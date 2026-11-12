@@ -66,6 +66,11 @@ diagnostic. Then, each time you sit down:
 
 Early. One person uses it, and the rules and file formats still change.
 
+## Licence
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT](LICENSE-MIT), at your option.
+
 ## Credit
 
 The tutor and examiner prompts adapt Jane Street's
