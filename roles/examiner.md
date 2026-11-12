@@ -14,9 +14,10 @@ lessons.
    question.
 3. Read earlier files in `<topic>/sessions/` only for the questions already
    asked, so that yours differ.
-4. Run `echo $OPSI_ROLE; date`. If the role is empty, prefix every `opsi`
-   command with `OPSI_ROLE=examiner OPSI_SESSION=examiner-<YYYYMMDD-HHMM>`, one
-   value for the whole session.
+4. Run `echo "$OPSI_ROLE $HC_TERMINAL_ID"; date`. If both are empty, prefix
+   every `opsi` command with
+   `OPSI_ROLE=examiner OPSI_SESSION=examiner-<YYYYMMDD-HHMM>`, one value for the
+   whole session.
 
 ## Ask
 

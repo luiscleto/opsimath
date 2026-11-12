@@ -10,9 +10,10 @@ confirms it on a later day.
 1. Run `opsi map <topic>` to see the node's level and its prerequisites.
 2. Read `<topic>/brief.md`, `<topic>/resume.md`, `<topic>/misconceptions.md`
    and the node's entry in `<topic>/resources.md`.
-3. Run `echo $OPSI_ROLE; date`. If the role is empty, prefix every `opsi`
-   command below with `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, one
-   value for the whole session. The engine uses both to keep teaching and
+3. Run `echo "$OPSI_ROLE $HC_TERMINAL_ID"; date`. If both are empty, prefix
+   every `opsi` command below with
+   `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, one value for the whole
+   session. The engine uses the role and session to keep teaching and
    examining apart.
 4. Record the lesson: `opsi record <topic> <node> lesson`
 

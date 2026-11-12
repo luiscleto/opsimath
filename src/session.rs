@@ -1,7 +1,7 @@
 //! Role prompts, herdr-core templates, and launching agent sessions through `hc`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -137,9 +137,10 @@ fn terminal_name(role: &str, topic: &str) -> String {
 }
 
 pub struct Launch {
-    /// The agent command with its environment, for running by hand.
+    /// The agent command with `env` setting its role and session, for running by hand.
     pub agent: Vec<String>,
-    /// The full `hc run` command.
+    /// The `hc run` command. It runs the agent program directly, so hc reports the real
+    /// program, and the role travels as the `opsi_role` label instead.
     pub hc: Vec<String>,
 }
 
@@ -153,15 +154,18 @@ pub fn launch(
 ) -> Result<Launch> {
     role_text(role)?;
     let command = config.role_command(role)?;
+    let mut program = Vec::new();
+    for word in command.split_whitespace() {
+        program.push(word.to_string());
+    }
+    program.push(first_message(role, topic, node));
+
     let mut agent = vec![
         "env".to_string(),
         format!("OPSI_ROLE={role}"),
         format!("OPSI_SESSION={}", session_id(role, topic, now)),
     ];
-    for word in command.split_whitespace() {
-        agent.push(word.to_string());
-    }
-    agent.push(first_message(role, topic, node));
+    agent.extend(program.iter().cloned());
 
     let mut hc = vec![
         "hc".to_string(),
@@ -178,8 +182,32 @@ pub fn launch(
         format!("opsi_topic={topic}"),
         "--".to_string(),
     ];
-    hc.extend(agent.iter().cloned());
+    hc.extend(program);
     Ok(Launch { agent, hc })
+}
+
+/// The `opsi_role` label of an hc terminal. Any failure means no role.
+pub fn hc_terminal_role(terminal: &str) -> Option<String> {
+    let output = Command::new("hc")
+        .args(["get", terminal, "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    role_label(&text)
+}
+
+/// Reads `labels.opsi_role` from the JSON that `hc get --json` prints.
+pub fn role_label(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let role = value.get("labels")?.get("opsi_role")?.as_str()?.trim();
+    if role.is_empty() {
+        return None;
+    }
+    Some(role.to_string())
 }
 
 pub fn hc_on_path() -> bool {
@@ -265,10 +293,26 @@ mod tests {
         let launch = launch(Path::new("/v"), &config, "tutor", "rust", Some("r1.3"), now).unwrap();
         assert_eq!(
             shell_line(&launch.hc),
-            "hc run --bg --outlive-parent --name opsi-tutor-rust --cwd /v --label opsi_role=tutor --label opsi_topic=rust -- env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
+            "hc run --bg --outlive-parent --name opsi-tutor-rust --cwd /v --label opsi_role=tutor --label opsi_topic=rust -- claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
         );
-        assert_eq!(launch.agent[0], "env");
+        assert!(shell_line(&launch.agent).starts_with(
+            "env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are"
+        ));
         assert!(super::launch(Path::new("/v"), &config, "nobody", "rust", None, now).is_err());
+    }
+
+    #[test]
+    fn the_role_label_is_read_from_hc_get() {
+        let shown = r#"{"address":"t133","argv":["claude"],"labels":{"opsi_role":"examiner","opsi_topic":"rust"},"name":"opsi-examiner-rust","state":"running"}"#;
+        assert_eq!(role_label(shown).as_deref(), Some("examiner"));
+        let unlabelled = r#"{"address":"t12x","argv":["claude"],"labels":{}}"#;
+        assert_eq!(role_label(unlabelled), None);
+        let blank = r#"{"labels":{"opsi_role":""}}"#;
+        assert_eq!(role_label(blank), None);
+        let missing = r#"{"error":{"kind":"not_found","message":"no terminal \"x\""}}"#;
+        assert_eq!(role_label(missing), None);
+        assert_eq!(role_label("not json"), None);
+        assert_eq!(role_label(r#"{"labels":{"opsi_role":3}}"#), None);
     }
 
     #[test]

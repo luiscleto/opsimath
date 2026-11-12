@@ -7,6 +7,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
+use crate::session;
 use crate::state::{self, State};
 use crate::vault::{Topic, Vault};
 
@@ -18,14 +19,34 @@ pub struct Source {
 
 impl Source {
     pub fn from_env() -> Source {
-        let session = match std::env::var("OPSI_SESSION") {
-            Ok(session) => session,
-            Err(_) => match std::env::var("HC_TERMINAL_ID") {
-                Ok(id) => id,
-                Err(_) => MANUAL_SESSION.to_string(),
+        Source::resolve(
+            std::env::var("OPSI_SESSION").ok(),
+            std::env::var("OPSI_ROLE").ok(),
+            std::env::var("HC_TERMINAL_ID").ok(),
+            session::hc_terminal_role,
+        )
+    }
+
+    /// The role is `OPSI_ROLE`, else the `opsi_role` label of the hc terminal; the session is
+    /// `OPSI_SESSION`, else the hc terminal id, else "manual".
+    pub fn resolve(
+        opsi_session: Option<String>,
+        opsi_role: Option<String>,
+        hc_terminal: Option<String>,
+        terminal_role: fn(&str) -> Option<String>,
+    ) -> Source {
+        let role = match opsi_role {
+            Some(role) => Some(role),
+            None => match &hc_terminal {
+                Some(terminal) => terminal_role(terminal),
+                None => None,
             },
         };
-        let role = std::env::var("OPSI_ROLE").ok();
+        let session = match (opsi_session, hc_terminal) {
+            (Some(session), _) => session,
+            (None, Some(terminal)) => terminal,
+            (None, None) => MANUAL_SESSION.to_string(),
+        };
         Source { session, role }
     }
 }
@@ -290,6 +311,37 @@ module = "m"
 
     fn refusal(records: Vec<Record>, record: &Record) -> String {
         format!("{:#}", check(records, record).unwrap_err())
+    }
+
+    fn examiner_label(_terminal: &str) -> Option<String> {
+        Some("examiner".to_string())
+    }
+
+    fn no_label(_terminal: &str) -> Option<String> {
+        None
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_string())
+    }
+
+    #[test]
+    fn source_prefers_env_then_the_hc_terminal() {
+        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), examiner_label);
+        assert_eq!(source.session, "s1");
+        assert_eq!(source.role.as_deref(), Some("tutor"));
+
+        let source = Source::resolve(None, None, some("t7"), examiner_label);
+        assert_eq!(source.session, "t7");
+        assert_eq!(source.role.as_deref(), Some("examiner"));
+
+        let source = Source::resolve(None, None, some("t7"), no_label);
+        assert_eq!(source.session, "t7");
+        assert_eq!(source.role, None);
+
+        let source = Source::resolve(None, None, None, examiner_label);
+        assert_eq!(source.session, MANUAL_SESSION);
+        assert_eq!(source.role, None);
     }
 
     #[test]

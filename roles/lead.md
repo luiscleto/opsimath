@@ -11,9 +11,9 @@ evidence you record is a diagnostic placement.
 2. For the topic in play, read `<topic>/brief.md`, `<topic>/resume.md` and
    `<topic>/misconceptions.md`.
 3. Read `opsimath.toml` for `[schedule] profile` and `max_active_modules`.
-4. Run `echo $OPSI_ROLE`. If it prints nothing, prefix every `opsi record` with
-   `OPSI_ROLE=lead OPSI_SESSION=lead-<YYYYMMDD-HHMM>`, one fixed value for the
-   whole session.
+4. Run `echo "$OPSI_ROLE $HC_TERMINAL_ID"`. If both are empty, prefix every
+   `opsi record` with `OPSI_ROLE=lead OPSI_SESSION=lead-<YYYYMMDD-HHMM>`, one
+   fixed value for the whole session.
 
 ## Plan a topic
 

@@ -287,7 +287,10 @@ fn start_and_roles_install_dry_runs() {
         command.starts_with("hc run --bg --outlive-parent --name opsi-tutor-rust --cwd "),
         "{command}"
     );
-    assert!(command.contains(" -- env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.2`"));
+    assert!(command.contains(
+        " -- claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.2`"
+    ));
+    assert!(!command.contains("env "), "{command}");
     refused(
         vault,
         now,
@@ -299,4 +302,51 @@ fn start_and_roles_install_dry_runs() {
     assert_eq!(install.lines().count(), 4);
     assert!(install.starts_with("would create "));
     assert!(!vault.join(".config").exists());
+}
+
+/// Runs opsi with no `hc` on PATH and only the given variables set.
+fn without_hc(vault: &Path, vars: &[(&str, &str)], args: &[&str]) -> String {
+    let empty = vault.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    command
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
+        .env("HOME", vault)
+        .env("PATH", &empty)
+        .env_remove("OPSI_ROLE")
+        .env_remove("OPSI_SESSION")
+        .env_remove("HC_TERMINAL_ID");
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    without_hc(vault, &[], &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+
+    without_hc(
+        vault,
+        &[("HC_TERMINAL_ID", "t9z")],
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let log = std::fs::read_to_string(vault.join("rust").join("log.jsonl")).unwrap();
+    assert!(log.contains(r#""session":"t9z""#), "{log}");
+    assert!(!log.contains(r#""role""#), "{log}");
+
+    let by_hand = without_hc(vault, &[], &["start", "examiner", "rust"]);
+    assert!(by_hand.starts_with("hc is not on PATH."), "{by_hand}");
+    assert!(
+        by_hand.contains(" && env OPSI_ROLE=examiner OPSI_SESSION=examiner-rust-20261114-190211 claude --model opus "),
+        "{by_hand}"
+    );
 }
