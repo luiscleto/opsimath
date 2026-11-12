@@ -1,0 +1,20 @@
+[package]
+name = "opsimath"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "opsi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+chrono = { version = "0.4.45", features = ["serde"] }
+clap = { version = "4.6.7", features = ["derive"] }
+rs-fsrs = "1.2.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.1"
+
+[dev-dependencies]
+tempfile = "3"

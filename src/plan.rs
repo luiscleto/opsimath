@@ -1,0 +1,939 @@
+//! What to do today and this week: reviews, gates, the focus node and study slots.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
+use serde::Serialize;
+
+use crate::clock::Time;
+use crate::config::{Config, Profile, Slot};
+use crate::graph::{Node, node_key};
+use crate::state::State;
+use crate::vault::{RESUME_TEMPLATE, Topic};
+
+const RESUME_LINES: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Focus {
+    /// Teach or practise this node next.
+    Continue { node: String },
+    /// No started module has work left; this module starts with a diagnostic.
+    Diagnostic { node: String, module: String },
+}
+
+impl Focus {
+    pub fn node(&self) -> &str {
+        match self {
+            Focus::Continue { node } => node,
+            Focus::Diagnostic { node, .. } => node,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Today {
+    pub budget_minutes: u32,
+    pub resume: Option<Resume>,
+    pub reviews: Vec<ReviewItem>,
+    pub review_minutes: u32,
+    pub reviews_left: usize,
+    pub gates: Vec<String>,
+    /// Level 4 nodes not yet taught back; listed only when the target is level 5.
+    pub teach_checks: Vec<String>,
+    /// One per topic that has a focus, the most recently active topic first.
+    pub focus: Vec<Focus>,
+    pub new_today: usize,
+    pub new_per_day: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Resume {
+    pub topic: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewItem {
+    pub node: String,
+    pub retrievability: f64,
+    pub covers_due: usize,
+}
+
+pub fn module_started(topic: &Topic, module: &str, state: &State) -> bool {
+    for node in topic.graph.module_nodes(module) {
+        if let Some(node_state) = state.node(&node_key(&topic.name, &node.id))
+            && node_state.has_records
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn module_finished(topic: &Topic, module: &str, state: &State, config: &Config) -> bool {
+    for node in topic.graph.module_nodes(module) {
+        if state.level(&node_key(&topic.name, &node.id)) < config.target_level {
+            return false;
+        }
+    }
+    true
+}
+
+/// The node to work on next across `topics`, in topic and graph order.
+pub fn focus(topics: &[Topic], state: &State, config: &Config) -> Option<Focus> {
+    let mut first_untouched = None;
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            if !module_started(topic, &node.module, state) {
+                continue;
+            }
+            let key = node_key(&topic.name, &node.id);
+            let Some(node_state) = state.node(&key) else {
+                continue;
+            };
+            let level = node_state.level;
+            // Level 3 waits for its gate rather than more teaching.
+            if !node_state.unlocked || level >= config.target_level || level == 3 {
+                continue;
+            }
+            if level == 1 || level == 2 {
+                return Some(Focus::Continue { node: key });
+            }
+            if first_untouched.is_none() {
+                first_untouched = Some(key);
+            }
+        }
+    }
+    if let Some(node) = first_untouched {
+        return Some(Focus::Continue { node });
+    }
+
+    for topic in topics {
+        for module in &topic.graph.modules {
+            if module_started(topic, &module.id, state) {
+                continue;
+            }
+            for node in topic.graph.module_nodes(&module.id) {
+                let key = node_key(&topic.name, &node.id);
+                if state.node(&key).is_some_and(|n| n.unlocked) {
+                    return Some(Focus::Diagnostic {
+                        node: key,
+                        module: node_key(&topic.name, &module.id),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Each topic's own focus, ordered by the topic's latest record, newest first. Topics with no
+/// records come last, by name.
+pub fn focus_by_topic(topics: &[Topic], state: &State, config: &Config) -> Vec<Focus> {
+    let mut ordered: Vec<(Option<Time>, &Topic)> = Vec::new();
+    for topic in topics {
+        let mut latest = None;
+        for record in &topic.records {
+            if latest.is_none_or(|time| record.ts > time) {
+                latest = Some(record.ts);
+            }
+        }
+        ordered.push((latest, topic));
+    }
+    ordered.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+
+    let mut result = Vec::new();
+    for (_, topic) in ordered {
+        if let Some(focus) = focus(std::slice::from_ref(topic), state, config) {
+            result.push(focus);
+        }
+    }
+    result
+}
+
+/// Minutes for today: the flag, else the fixed profile's slot for today, else the default.
+pub fn budget(config: &Config, now: Time, minutes: Option<u32>) -> Result<u32> {
+    if let Some(minutes) = minutes {
+        return Ok(minutes);
+    }
+    if config.schedule.profile == Profile::Fixed {
+        let time = now.time();
+        let mut best: Option<Slot> = None;
+        for slot in config.slots()? {
+            if slot.weekday != now.weekday() {
+                continue;
+            }
+            let end = slot.start + Duration::minutes(i64::from(slot.minutes));
+            let covers_now = slot.start <= time && (time < end || end < slot.start);
+            if (covers_now || slot.start > time) && best.is_none_or(|b| slot.start < b.start) {
+                best = Some(slot);
+            }
+        }
+        if let Some(slot) = best {
+            return Ok(slot.minutes);
+        }
+    }
+    Ok(config.schedule.default_minutes)
+}
+
+pub fn today(
+    topics: &[Topic],
+    state: &State,
+    config: &Config,
+    now: Time,
+    budget_minutes: u32,
+) -> Result<Today> {
+    let resume = latest_resume(topics)?;
+
+    let mut due: Vec<String> = Vec::new();
+    for (key, node_state) in &state.nodes {
+        // A gate-ready node's gate is its review.
+        if node_state.due && !node_state.gate_ready {
+            due.push(key.clone());
+        }
+    }
+    let mut kept: Vec<ReviewItem> = Vec::new();
+    for key in &due {
+        if covered_by_other(topics, key, &due) {
+            continue;
+        }
+        let mut covers_due = 0;
+        if let Some((topic, node)) = find_node(topics, key) {
+            for covered in node.covers.keys() {
+                if due.contains(&node_key(&topic.name, covered)) {
+                    covers_due += 1;
+                }
+            }
+        }
+        let retrievability = state
+            .node(key)
+            .and_then(|n| n.retrievability)
+            .unwrap_or(0.0);
+        kept.push(ReviewItem {
+            node: key.clone(),
+            retrievability,
+            covers_due,
+        });
+    }
+    kept.sort_by(|a, b| {
+        b.covers_due
+            .cmp(&a.covers_due)
+            .then(a.retrievability.total_cmp(&b.retrievability))
+    });
+    let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
+    let fit = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
+    let take = fit.min(kept.len());
+    let reviews_left = kept.len() - take;
+    kept.truncate(take);
+    let review_minutes = take as u32 * config.schedule.review_minutes_each;
+
+    let mut gates = Vec::new();
+    for (key, node_state) in &state.nodes {
+        if node_state.gate_ready {
+            gates.push(key.clone());
+        }
+    }
+    sort_in_graph_order(topics, &mut gates);
+
+    let mut teach_checks = Vec::new();
+    if config.target_level == 5 {
+        for (key, node_state) in &state.nodes {
+            if node_state.level == 4 && !node_state.progress.taught {
+                teach_checks.push(key.clone());
+            }
+        }
+        sort_in_graph_order(topics, &mut teach_checks);
+    }
+
+    let mut new_today = 0;
+    for node_state in state.nodes.values() {
+        if let Some(first) = node_state.first_lesson
+            && first.with_timezone(now.offset()).date_naive() == now.date_naive()
+        {
+            new_today += 1;
+        }
+    }
+
+    let mut active = Vec::new();
+    for topic in topics {
+        for module in &topic.graph.modules {
+            if module_started(topic, &module.id, state)
+                && !module_finished(topic, &module.id, state, config)
+            {
+                active.push(node_key(&topic.name, &module.id));
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    if active.len() > config.max_active_modules {
+        warnings.push(format!(
+            "{} modules are in progress ({}); the limit is {}. Finish one before starting another",
+            active.len(),
+            active.join(", "),
+            config.max_active_modules
+        ));
+    }
+
+    Ok(Today {
+        budget_minutes,
+        resume,
+        reviews: kept,
+        review_minutes,
+        reviews_left,
+        gates,
+        teach_checks,
+        focus: focus_by_topic(topics, state, config),
+        new_today,
+        new_per_day: config.schedule.new_per_day,
+        warnings,
+    })
+}
+
+fn covered_by_other(topics: &[Topic], key: &str, due: &[String]) -> bool {
+    for other in due {
+        if other == key {
+            continue;
+        }
+        let Some((topic, node)) = find_node(topics, other) else {
+            continue;
+        };
+        for (covered, weight) in &node.covers {
+            if *weight >= 0.5 && node_key(&topic.name, covered) == key {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn find_node<'a>(topics: &'a [Topic], key: &str) -> Option<(&'a Topic, &'a Node)> {
+    let (topic_name, id) = key.split_once('/')?;
+    let topic = topics.iter().find(|t| t.name == topic_name)?;
+    let node = topic.graph.node(id)?;
+    Some((topic, node))
+}
+
+fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
+    let mut order = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            order.push(node_key(&topic.name, &node.id));
+        }
+    }
+    keys.sort_by_key(|key| order.iter().position(|k| k == key));
+}
+
+/// The most recently modified `resume.md` that holds a real note.
+fn latest_resume(topics: &[Topic]) -> Result<Option<Resume>> {
+    let mut latest = None;
+    let mut latest_time = None;
+    for topic in topics {
+        let path = topic.dir.join("resume.md");
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if text.trim().is_empty() || text.trim() == RESUME_TEMPLATE.trim() {
+            continue;
+        }
+        let modified = metadata
+            .modified()
+            .with_context(|| format!("reading the time of {}", path.display()))?;
+        if latest_time.is_none_or(|time| modified > time) {
+            latest_time = Some(modified);
+            latest = Some((topic.name.clone(), text));
+        }
+    }
+    let Some((topic, text)) = latest else {
+        return Ok(None);
+    };
+    let mut lines = Vec::new();
+    for line in text.lines().take(RESUME_LINES) {
+        lines.push(line.to_string());
+    }
+    Ok(Some(Resume { topic, lines }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct Week {
+    pub fixed: bool,
+    pub slots: Vec<WeekSlot>,
+    pub streak: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WeekSlot {
+    pub date: NaiveDate,
+    pub start: NaiveTime,
+    pub minutes: u32,
+    pub status: SlotStatus,
+    /// For upcoming slots: reviews due by the slot's start.
+    pub reviews_due: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotStatus {
+    Done,
+    Missed,
+    Upcoming,
+}
+
+pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Result<Week> {
+    if config.schedule.profile != Profile::Fixed {
+        return Ok(Week {
+            fixed: false,
+            slots: Vec::new(),
+            streak: None,
+        });
+    }
+    let mut slots = config.slots()?;
+    slots.sort_by_key(|slot| (slot.weekday.num_days_from_monday(), slot.start));
+
+    let mut study_days = BTreeSet::new();
+    for topic in topics {
+        for record in &topic.records {
+            study_days.insert(record.ts.with_timezone(now.offset()).date_naive());
+        }
+    }
+
+    let today = now.date_naive();
+    let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let mut week_slots = Vec::new();
+    for slot in &slots {
+        let date = monday + Duration::days(i64::from(slot.weekday.num_days_from_monday()));
+        let Some(start) = slot_time(now, date, slot.start) else {
+            continue;
+        };
+        let (status, reviews_due) = if start <= now {
+            if study_days.contains(&date) {
+                (SlotStatus::Done, None)
+            } else {
+                (SlotStatus::Missed, None)
+            }
+        } else {
+            (SlotStatus::Upcoming, Some(reviews_due_by(state, start)))
+        };
+        week_slots.push(WeekSlot {
+            date,
+            start: slot.start,
+            minutes: slot.minutes,
+            status,
+            reviews_due,
+        });
+    }
+
+    let streak = if config.schedule.show_streak {
+        Some(streak(&slots, &study_days, now, monday))
+    } else {
+        None
+    };
+    Ok(Week {
+        fixed: true,
+        slots: week_slots,
+        streak,
+    })
+}
+
+fn slot_time(now: Time, date: NaiveDate, start: NaiveTime) -> Option<Time> {
+    now.offset()
+        .from_local_datetime(&date.and_time(start))
+        .single()
+}
+
+fn reviews_due_by(state: &State, time: Time) -> usize {
+    let mut count = 0;
+    for node_state in state.nodes.values() {
+        if let Some(card) = &node_state.card
+            && card.due() <= time
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Consecutive past slots with study, counting back from the most recent.
+fn streak(slots: &[Slot], study_days: &BTreeSet<NaiveDate>, now: Time, monday: NaiveDate) -> usize {
+    let Some(first_day) = study_days.first() else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut week_start = monday;
+    while week_start + Duration::days(6) >= *first_day {
+        for slot in slots.iter().rev() {
+            let date = week_start + Duration::days(i64::from(slot.weekday.num_days_from_monday()));
+            let Some(start) = slot_time(now, date, slot.start) else {
+                continue;
+            };
+            if start > now {
+                continue;
+            }
+            if !study_days.contains(&date) {
+                return count;
+            }
+            count += 1;
+        }
+        week_start -= Duration::days(7);
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::{Grade, Grader, Kind, Record};
+    use crate::graph::Graph;
+    use crate::state::derive;
+    use chrono::DateTime;
+
+    fn at(text: &str) -> Time {
+        DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    fn rec(ts: &str, node: &str, kind: Kind, grade: Option<Grade>) -> Record {
+        Record {
+            ts: at(ts),
+            node: node.to_string(),
+            kind,
+            grade,
+            level: None,
+            assisted: false,
+            grader: Grader::Tutor,
+            session: "s".to_string(),
+            role: None,
+            question: None,
+            note: None,
+        }
+    }
+
+    fn graph(modules: &[(&str, &[&str])]) -> String {
+        let mut text = String::new();
+        for (module, nodes) in modules {
+            text.push_str(&format!(
+                "[[module]]\nid = \"{module}\"\ntitle = \"{module}\"\n"
+            ));
+            for node in *nodes {
+                text.push_str(&format!(
+                    "[[node]]\nid = \"{node}\"\ntitle = \"{node}\"\nmodule = \"{module}\"\n"
+                ));
+            }
+        }
+        text
+    }
+
+    fn topic(graph_text: &str, records: Vec<Record>) -> Topic {
+        named_topic("t", graph_text, records)
+    }
+
+    fn named_topic(name: &str, graph_text: &str, records: Vec<Record>) -> Topic {
+        Topic {
+            name: name.to_string(),
+            dir: std::path::PathBuf::from("/nonexistent"),
+            graph: toml::from_str::<Graph>(graph_text).unwrap(),
+            records,
+        }
+    }
+
+    fn level_3(node: &str, day: &str) -> Vec<Record> {
+        let mut records = Vec::new();
+        for hour in ["09", "10", "11"] {
+            let ts = format!("2026-11-{day}T{hour}:00:00+00:00");
+            records.push(rec(&ts, node, Kind::Practice, Some(Grade::Good)));
+        }
+        records
+    }
+
+    /// Placed at level 4, so the node has a card and is not waiting for a gate.
+    fn placed_at_4(node: &str, day: &str) -> Record {
+        let ts = format!("2026-11-{day}T11:00:00+00:00");
+        let mut record = rec(&ts, node, Kind::Diagnostic, None);
+        record.level = Some(4);
+        record
+    }
+
+    #[test]
+    fn reviews_fit_the_budget_and_report_the_rest() {
+        let nodes = ["a", "b", "c", "d", "e"];
+        let text = graph(&[("m", &nodes)]);
+        let mut records = Vec::new();
+        for node in nodes {
+            records.push(placed_at_4(node, "01"));
+        }
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        // 45 minutes * 0.25 = 11.25 minutes, at 4 minutes each.
+        assert_eq!(today.reviews.len(), 2);
+        assert_eq!(today.review_minutes, 8);
+        assert_eq!(today.reviews_left, 3);
+        let today = super::today(&topics, &state, &config, now, 120).unwrap();
+        assert_eq!(today.reviews.len(), 5);
+        assert_eq!(today.reviews_left, 0);
+    }
+
+    #[test]
+    fn covered_due_nodes_are_dropped_and_coverers_go_first() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+[[node]]
+id = "c"
+title = "C"
+module = "m"
+covers = { "a" = 0.5, "b" = 0.3 }
+[[node]]
+id = "d"
+title = "D"
+module = "m"
+"#;
+        let records = vec![
+            placed_at_4("d", "01"),
+            placed_at_4("a", "02"),
+            placed_at_4("b", "02"),
+            placed_at_4("c", "02"),
+        ];
+        let topics = vec![topic(text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 200).unwrap();
+        let mut order = Vec::new();
+        for item in &today.reviews {
+            order.push(item.node.as_str());
+        }
+        // c covers two due nodes; d is the least retrievable of the rest; a is dropped.
+        assert_eq!(order, vec!["t/c", "t/d", "t/b"]);
+        assert_eq!(today.reviews[0].covers_due, 2);
+    }
+
+    #[test]
+    fn focus_prefers_started_work_then_untouched_then_the_next_module() {
+        let text = graph(&[("m1", &["a", "b", "c"]), ("m2", &["x", "y"])]);
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+
+        let topics = vec![topic(&text, Vec::new())];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Diagnostic {
+                node: "t/a".to_string(),
+                module: "t/m1".to_string()
+            })
+        );
+
+        let records = vec![rec("2026-11-01T09:00:00+00:00", "b", Kind::Lesson, None)];
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Continue {
+                node: "t/b".to_string()
+            })
+        );
+
+        let mut records = level_3("b", "01");
+        records.push(rec("2026-11-01T09:00:00+00:00", "c", Kind::Lesson, None));
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Continue {
+                node: "t/c".to_string()
+            })
+        );
+
+        let mut records = level_3("a", "01");
+        records.extend(level_3("b", "01"));
+        records.extend(level_3("c", "01"));
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Diagnostic {
+                node: "t/x".to_string(),
+                module: "t/m2".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn today_has_one_focus_per_topic_newest_activity_first() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let older = vec![rec("2026-11-01T09:00:00+00:00", "b", Kind::Lesson, None)];
+        let newer = vec![rec("2026-11-05T09:00:00+00:00", "a", Kind::Lesson, None)];
+        let topics = vec![
+            named_topic("alpha", &text, older),
+            named_topic("beta", &text, newer),
+            named_topic("delta", &text, Vec::new()),
+            named_topic("gamma", &text, Vec::new()),
+        ];
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        let mut keys = Vec::new();
+        for focus in &today.focus {
+            keys.push(focus.node());
+        }
+        assert_eq!(keys, vec!["beta/a", "alpha/b", "delta/a", "gamma/a"]);
+        assert_eq!(
+            today.focus[2],
+            Focus::Diagnostic {
+                node: "delta/a".to_string(),
+                module: "delta/m".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn gate_ready_nodes_are_not_listed_as_reviews() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+covers = { "a" = 1.0 }
+"#;
+        let mut records = level_3("a", "01");
+        records.push(rec(
+            "2026-11-02T12:00:00+00:00",
+            "a",
+            Kind::Gate,
+            Some(Grade::Good),
+        ));
+        records.extend(level_3("b", "01"));
+        let topics = vec![topic(text, records)];
+        let config = Config::default();
+        let now = at("2026-12-20T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        assert!(state.node("t/a").unwrap().due);
+        assert!(state.node("t/b").unwrap().due);
+        assert!(state.node("t/b").unwrap().gate_ready);
+        let today = today(&topics, &state, &config, now, 200).unwrap();
+        let mut reviews = Vec::new();
+        for item in &today.reviews {
+            reviews.push(item.node.as_str());
+        }
+        // b is gate ready, so it neither appears nor stands in for a.
+        assert_eq!(reviews, vec!["t/a"]);
+        assert_eq!(today.gates, vec!["t/b"]);
+    }
+
+    #[test]
+    fn the_resume_skips_untouched_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = graph(&[("m", &["a"])]);
+        let mut topics = Vec::new();
+        for name in ["noted", "fresh"] {
+            let mut topic = named_topic(name, &text, Vec::new());
+            topic.dir = dir.path().join(name);
+            std::fs::create_dir_all(&topic.dir).unwrap();
+            topics.push(topic);
+        }
+        std::fs::write(topics[1].dir.join("resume.md"), RESUME_TEMPLATE).unwrap();
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        assert!(
+            today(&topics, &state, &config, now, 45)
+                .unwrap()
+                .resume
+                .is_none()
+        );
+
+        std::fs::write(
+            topics[0].dir.join("resume.md"),
+            "Stopped at r1.3, lab half done.\n",
+        )
+        .unwrap();
+        std::fs::write(topics[1].dir.join("resume.md"), RESUME_TEMPLATE).unwrap();
+        let resume = today(&topics, &state, &config, now, 45)
+            .unwrap()
+            .resume
+            .unwrap();
+        assert_eq!(resume.topic, "noted");
+        assert_eq!(resume.lines, vec!["Stopped at r1.3, lab half done."]);
+    }
+
+    #[test]
+    fn focus_skips_locked_nodes() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+requires = ["a"]
+"#;
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let records = vec![
+            rec("2026-11-01T09:00:00+00:00", "b", Kind::Lesson, None),
+            rec("2026-11-01T09:00:00+00:00", "a", Kind::Lesson, None),
+        ];
+        let topics = vec![topic(text, records)];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Continue {
+                node: "t/a".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn new_subskills_started_today_are_counted() {
+        let nodes = ["a", "b", "c", "d", "e"];
+        let text = graph(&[("m", &nodes)]);
+        let mut records = Vec::new();
+        for node in ["a", "b", "c"] {
+            records.push(rec("2026-11-10T09:00:00+00:00", node, Kind::Lesson, None));
+        }
+        records.push(rec("2026-11-09T09:00:00+00:00", "d", Kind::Lesson, None));
+        records.push(rec("2026-11-10T10:00:00+00:00", "d", Kind::Lesson, None));
+        let mut config = Config::default();
+        config.schedule.new_per_day = 3;
+        let now = at("2026-11-10T12:00:00+00:00");
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(today.new_today, 3);
+        assert_eq!(today.new_per_day, 3);
+    }
+
+    #[test]
+    fn teach_checks_show_only_when_the_target_is_5() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let mut records = Vec::new();
+        for node in ["a", "b"] {
+            let mut placed = rec("2026-11-01T09:00:00+00:00", node, Kind::Override, None);
+            placed.level = Some(4);
+            records.push(placed);
+        }
+        records.push(rec(
+            "2026-11-02T09:00:00+00:00",
+            "b",
+            Kind::Teach,
+            Some(Grade::Good),
+        ));
+        let now = at("2026-11-03T12:00:00+00:00");
+        let topics = vec![topic(&text, records)];
+        let mut config = Config::default();
+        let state = derive(&topics, &config, now);
+        assert!(
+            today(&topics, &state, &config, now, 45)
+                .unwrap()
+                .teach_checks
+                .is_empty()
+        );
+        config.target_level = 5;
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(today.teach_checks, vec!["t/a"]);
+    }
+
+    #[test]
+    fn too_many_active_modules_warn() {
+        let text = graph(&[("m1", &["a"]), ("m2", &["b"]), ("m3", &["c"])]);
+        let mut records = Vec::new();
+        for node in ["a", "b", "c"] {
+            records.push(rec("2026-11-10T09:00:00+00:00", node, Kind::Lesson, None));
+        }
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(today.warnings.len(), 1);
+        assert!(today.warnings[0].starts_with("3 modules are in progress"));
+    }
+
+    #[test]
+    fn budget_comes_from_flag_slot_or_default() {
+        let mut config = Config::default();
+        let tuesday_evening = at("2026-11-10T18:00:00+00:00");
+        assert_eq!(budget(&config, tuesday_evening, Some(90)).unwrap(), 90);
+        assert_eq!(budget(&config, tuesday_evening, None).unwrap(), 45);
+        config.schedule.profile = Profile::Fixed;
+        config.schedule.slots = vec!["tue 17:30 1h".to_string(), "tue 20:00 2h".to_string()];
+        assert_eq!(budget(&config, tuesday_evening, None).unwrap(), 60);
+        let later = at("2026-11-10T19:00:00+00:00");
+        assert_eq!(budget(&config, later, None).unwrap(), 120);
+        let night = at("2026-11-10T23:00:00+00:00");
+        assert_eq!(budget(&config, night, None).unwrap(), 45);
+    }
+
+    #[test]
+    fn week_marks_slots_and_counts_the_streak() {
+        let text = graph(&[("m", &["a"])]);
+        let mut records = level_3("a", "02");
+        records.push(rec(
+            "2026-11-04T19:30:00+00:00",
+            "a",
+            Kind::Practice,
+            Some(Grade::Good),
+        ));
+        records.push(rec(
+            "2026-11-09T19:30:00+00:00",
+            "a",
+            Kind::Practice,
+            Some(Grade::Good),
+        ));
+        let mut config = Config::default();
+        config.schedule.profile = Profile::Fixed;
+        config.schedule.slots = vec![
+            "mon 19:00 45m".to_string(),
+            "wed 19:00 45m".to_string(),
+            "fri 19:00 45m".to_string(),
+        ];
+        config.schedule.show_streak = true;
+        let now = at("2026-11-12T12:00:00+00:00");
+        let topics = vec![topic(&text, records)];
+        let state = derive(&topics, &config, now);
+        let week = week(&topics, &state, &config, now).unwrap();
+        let mut statuses = Vec::new();
+        for slot in &week.slots {
+            statuses.push(slot.status);
+        }
+        assert_eq!(
+            statuses,
+            vec![SlotStatus::Done, SlotStatus::Missed, SlotStatus::Upcoming]
+        );
+        assert_eq!(week.slots[2].reviews_due, Some(1));
+        assert_eq!(week.streak, Some(0));
+
+        let now = at("2026-11-11T12:00:00+00:00");
+        let week = super::week(&topics, &state, &config, now).unwrap();
+        assert_eq!(week.streak, Some(1));
+    }
+}

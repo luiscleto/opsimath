@@ -1,0 +1,632 @@
+//! Levels, review cards and per-node flags, replayed from the evidence logs.
+
+use std::collections::BTreeMap;
+
+use chrono::Duration;
+
+use crate::clock::Time;
+use crate::config::Config;
+use crate::evidence::{Grade, Kind, Record};
+use crate::graph::node_key;
+use crate::schedule::{ReviewCard, Scheduler};
+use crate::vault::Topic;
+
+/// How long a review must hold after the previous passing exam to count toward level 5.
+const LONG_HOLD_DAYS: i64 = 30;
+
+/// What one node's records add up to, before the level 5 rule.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Progress {
+    pub level: u8,
+    pub provisional: bool,
+    pub streak: u32,
+    pub taught: bool,
+    pub long_hold: bool,
+    pub reached_3_at: Option<Time>,
+    last_exam_pass: Option<Time>,
+}
+
+impl Progress {
+    pub fn apply(&mut self, record: &Record) {
+        let before = self.level;
+        let passed = record.passed();
+        match record.kind {
+            Kind::Diagnostic => {
+                self.level = record.level.unwrap_or(0).min(4);
+                self.provisional = true;
+                self.streak = 0;
+            }
+            Kind::Lesson => self.level = self.level.max(1),
+            Kind::Practice | Kind::Lab => {
+                if !passed {
+                    self.streak = 0;
+                } else if record.assisted {
+                    self.level = self.level.max(2);
+                    self.streak = 0;
+                } else {
+                    self.level = self.level.max(2);
+                    self.streak += 1;
+                    if self.streak >= 3 {
+                        self.level = self.level.max(3);
+                    }
+                }
+            }
+            Kind::Gate => {
+                if passed {
+                    self.level = self.level.max(4);
+                    self.provisional = false;
+                } else {
+                    self.level = self.level.saturating_sub(1).max(1);
+                    self.streak = 0;
+                }
+            }
+            Kind::Review => {
+                if passed {
+                    self.provisional = false;
+                    if let Some(previous) = self.last_exam_pass
+                        && record.ts - previous >= Duration::days(LONG_HOLD_DAYS)
+                    {
+                        self.long_hold = true;
+                    }
+                } else if self.level == 4 && self.taught && self.long_hold {
+                    // At level 5 a lapse costs the long hold, which takes the node back to 4.
+                    self.long_hold = false;
+                } else {
+                    self.level = self.level.saturating_sub(1).max(1);
+                    self.streak = 0;
+                    self.provisional = false;
+                    self.long_hold = false;
+                }
+            }
+            Kind::Teach => {
+                if passed {
+                    self.taught = true;
+                }
+            }
+            Kind::Override => {
+                self.level = record.level.unwrap_or(0);
+                self.provisional = false;
+                self.streak = 0;
+            }
+        }
+        if record.kind.is_exam() && passed {
+            self.last_exam_pass = Some(record.ts);
+        }
+        if self.level < 3 {
+            self.reached_3_at = None;
+        } else if before < 3 || (before > 3 && self.level == 3) {
+            // A lapse back to 3 restarts the wait for the gate, as a first arrival does.
+            self.reached_3_at = Some(record.ts);
+        }
+    }
+
+    pub fn level(&self) -> u8 {
+        if self.level == 4 && self.taught && self.long_hold {
+            5
+        } else {
+            self.level
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeState {
+    pub progress: Progress,
+    pub card: Option<ReviewCard>,
+    pub has_records: bool,
+    pub first_lesson: Option<Time>,
+    pub level: u8,
+    pub due: bool,
+    pub retrievability: Option<f64>,
+    pub stale: bool,
+    pub gate_ready: bool,
+    pub unlocked: bool,
+}
+
+/// Every node in the vault, keyed `topic/id`.
+pub struct State {
+    pub nodes: BTreeMap<String, NodeState>,
+}
+
+impl State {
+    pub fn node(&self, key: &str) -> Option<&NodeState> {
+        self.nodes.get(key)
+    }
+
+    pub fn level(&self, key: &str) -> u8 {
+        match self.nodes.get(key) {
+            Some(node) => node.level,
+            None => 0,
+        }
+    }
+}
+
+/// Replays every topic's log in time order. Topics replay together because a pass in one
+/// topic can credit a card in another.
+pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
+    let scheduler = Scheduler::new(config.retention);
+    let mut nodes: BTreeMap<String, NodeState> = BTreeMap::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            nodes.insert(node_key(&topic.name, &node.id), NodeState::default());
+        }
+    }
+
+    let mut order: Vec<(Time, usize, usize)> = Vec::new();
+    for (topic_index, topic) in topics.iter().enumerate() {
+        for (record_index, record) in topic.records.iter().enumerate() {
+            order.push((record.ts, topic_index, record_index));
+        }
+    }
+    order.sort_by_key(|entry| entry.0);
+
+    for (_, topic_index, record_index) in order {
+        let topic = &topics[topic_index];
+        let record = &topic.records[record_index];
+        let Some(graph_node) = topic.graph.node(&record.node) else {
+            continue;
+        };
+        let key = node_key(&topic.name, &record.node);
+        let Some(state) = nodes.get_mut(&key) else {
+            continue;
+        };
+        state.has_records = true;
+        if record.kind == Kind::Lesson && state.first_lesson.is_none() {
+            state.first_lesson = Some(record.ts);
+        }
+        state.progress.apply(record);
+        if let Some(card) = &mut state.card {
+            if let Some(grade) = record.grade
+                && record.kind.is_exam()
+            {
+                scheduler.rate(card, grade, record.ts);
+            }
+        } else if state.progress.level >= 3 {
+            state.card = Some(scheduler.start(record.ts));
+        }
+
+        if gives_credit(record) {
+            for (covered, weight) in &graph_node.covers {
+                let covered_key = node_key(&topic.name, covered);
+                if let Some(covered_state) = nodes.get_mut(&covered_key)
+                    && let Some(card) = &mut covered_state.card
+                {
+                    card.credit(record.ts, *weight);
+                }
+            }
+        }
+    }
+
+    for state in nodes.values_mut() {
+        state.level = state.progress.level();
+        if let Some(card) = &state.card {
+            let retrievability = card.retrievability(now);
+            state.retrievability = Some(retrievability);
+            state.due = card.due() <= now;
+            state.stale = retrievability < config.stale_below;
+        }
+        if state.level == 3
+            && let Some(reached) = state.progress.reached_3_at
+        {
+            let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
+            state.gate_ready = now - reached >= gap;
+        }
+    }
+
+    let mut unlocked = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            let mut open = true;
+            for required in &node.requires {
+                let level = match nodes.get(&node_key(&topic.name, required)) {
+                    Some(state) => state.level,
+                    None => 0,
+                };
+                if level < 3 {
+                    open = false;
+                }
+            }
+            unlocked.push((node_key(&topic.name, &node.id), open));
+        }
+    }
+    for (key, open) in unlocked {
+        if let Some(state) = nodes.get_mut(&key) {
+            state.unlocked = open;
+        }
+    }
+
+    State { nodes }
+}
+
+fn gives_credit(record: &Record) -> bool {
+    let strong = matches!(record.grade, Some(Grade::Good) | Some(Grade::Easy));
+    if record.kind.is_exam() {
+        return strong;
+    }
+    record.kind == Kind::Lab && record.passed() && !record.assisted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::Grader;
+    use crate::graph::Graph;
+    use chrono::DateTime;
+
+    fn at(day: u32, hour: u32) -> Time {
+        let text = format!("2026-11-{day:02}T{hour:02}:00:00+00:00");
+        DateTime::parse_from_rfc3339(&text).unwrap()
+    }
+
+    fn rec(ts: Time, node: &str, kind: Kind, grade: Option<Grade>) -> Record {
+        Record {
+            ts,
+            node: node.to_string(),
+            kind,
+            grade,
+            level: None,
+            assisted: false,
+            grader: Grader::Examiner,
+            session: "s".to_string(),
+            role: None,
+            question: None,
+            note: None,
+        }
+    }
+
+    fn replay(records: &[Record]) -> Progress {
+        let mut progress = Progress::default();
+        for record in records {
+            progress.apply(record);
+        }
+        progress
+    }
+
+    fn practice(day: u32, grade: Grade) -> Record {
+        rec(at(day, 10), "n", Kind::Practice, Some(grade))
+    }
+
+    fn with_level(mut record: Record, level: u8) -> Record {
+        record.level = Some(level);
+        record
+    }
+
+    fn assisted(mut record: Record) -> Record {
+        record.assisted = true;
+        record
+    }
+
+    #[test]
+    fn diagnostic_places_provisionally_and_caps_at_4() {
+        let p = replay(&[with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 5)]);
+        assert_eq!(p.level, 4);
+        assert!(p.provisional);
+        let p = replay(&[
+            practice(1, Grade::Good),
+            with_level(rec(at(2, 9), "n", Kind::Diagnostic, None), 2),
+        ]);
+        assert_eq!(p.level, 2);
+        assert_eq!(p.streak, 0);
+    }
+
+    #[test]
+    fn lesson_raises_to_1() {
+        let p = replay(&[rec(at(1, 9), "n", Kind::Lesson, None)]);
+        assert_eq!(p.level, 1);
+        let p = replay(&[
+            with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 3),
+            rec(at(1, 10), "n", Kind::Lesson, None),
+        ]);
+        assert_eq!(p.level, 3);
+    }
+
+    #[test]
+    fn assisted_pass_reaches_2_and_resets_streak() {
+        let p = replay(&[practice(1, Grade::Good), assisted(practice(2, Grade::Good))]);
+        assert_eq!(p.level, 2);
+        assert_eq!(p.streak, 0);
+    }
+
+    #[test]
+    fn three_unassisted_passes_reach_3() {
+        let p = replay(&[practice(1, Grade::Good), practice(2, Grade::Hard)]);
+        assert_eq!(p.level, 2);
+        assert_eq!(p.streak, 2);
+        let mut records = vec![practice(1, Grade::Good), practice(2, Grade::Hard)];
+        records.push(rec(at(3, 10), "n", Kind::Lab, Some(Grade::Easy)));
+        let p = replay(&records);
+        assert_eq!(p.level, 3);
+        assert_eq!(p.reached_3_at, Some(at(3, 10)));
+    }
+
+    #[test]
+    fn a_failed_practice_resets_the_streak() {
+        let p = replay(&[
+            practice(1, Grade::Good),
+            practice(2, Grade::Good),
+            practice(3, Grade::Again),
+            practice(4, Grade::Good),
+        ]);
+        assert_eq!(p.level, 2);
+        assert_eq!(p.streak, 1);
+    }
+
+    fn at_level_3() -> Vec<Record> {
+        vec![
+            practice(1, Grade::Good),
+            practice(2, Grade::Good),
+            practice(3, Grade::Good),
+        ]
+    }
+
+    #[test]
+    fn gate_pass_reaches_4_and_confirms() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 3)];
+        records.push(rec(at(2, 10), "n", Kind::Gate, Some(Grade::Good)));
+        let p = replay(&records);
+        assert_eq!(p.level, 4);
+        assert!(!p.provisional);
+    }
+
+    #[test]
+    fn gate_fail_drops_a_level_but_not_below_1() {
+        let mut records = at_level_3();
+        records.push(rec(at(5, 10), "n", Kind::Gate, Some(Grade::Again)));
+        let p = replay(&records);
+        assert_eq!(p.level, 2);
+        assert_eq!(p.streak, 0);
+        assert_eq!(p.reached_3_at, None);
+        let p = replay(&[rec(at(5, 10), "n", Kind::Gate, Some(Grade::Again))]);
+        assert_eq!(p.level, 1);
+    }
+
+    #[test]
+    fn regaining_3_resets_reached_3_at() {
+        let mut records = at_level_3();
+        records.push(rec(at(5, 10), "n", Kind::Gate, Some(Grade::Again)));
+        records.push(practice(6, Grade::Good));
+        records.push(practice(7, Grade::Good));
+        let p = replay(&records);
+        assert_eq!(p.level, 2);
+        records.push(practice(8, Grade::Good));
+        let p = replay(&records);
+        assert_eq!(p.level, 3);
+        assert_eq!(p.reached_3_at, Some(at(8, 10)));
+    }
+
+    #[test]
+    fn review_pass_confirms_and_sets_long_hold_after_30_days() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 4)];
+        records.push(rec(at(2, 9), "n", Kind::Review, Some(Grade::Good)));
+        let p = replay(&records);
+        assert!(!p.provisional);
+        assert!(!p.long_hold);
+        let mut late = rec(at(2, 9), "n", Kind::Review, Some(Grade::Good));
+        late.ts = at(2, 9) + Duration::days(30);
+        records.push(late);
+        let p = replay(&records);
+        assert!(p.long_hold);
+    }
+
+    #[test]
+    fn review_fail_drops_a_level_and_clears_long_hold() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 4)];
+        records.push(rec(at(2, 9), "n", Kind::Review, Some(Grade::Good)));
+        let mut late = rec(at(2, 9), "n", Kind::Review, Some(Grade::Good));
+        late.ts = at(2, 9) + Duration::days(31);
+        records.push(late.clone());
+        late.ts += Duration::days(1);
+        late.grade = Some(Grade::Again);
+        records.push(late);
+        let p = replay(&records);
+        assert_eq!(p.level, 3);
+        assert!(!p.long_hold);
+        assert!(!p.provisional);
+        assert_eq!(p.streak, 0);
+    }
+
+    #[test]
+    fn teach_pass_marks_taught_and_fail_changes_nothing() {
+        let base = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 4)];
+        let mut failed = base.clone();
+        failed.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Again)));
+        assert_eq!(replay(&failed), replay(&base));
+        let mut passed = base;
+        passed.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Good)));
+        assert!(replay(&passed).taught);
+    }
+
+    #[test]
+    fn review_fail_at_level_5_drops_to_4() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 4)];
+        records.push(rec(at(1, 10), "n", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Good)));
+        let mut review = rec(at(2, 9), "n", Kind::Review, Some(Grade::Good));
+        review.ts += Duration::days(30);
+        records.push(review.clone());
+        assert_eq!(replay(&records).level(), 5);
+
+        review.ts += Duration::days(1);
+        review.grade = Some(Grade::Again);
+        records.push(review.clone());
+        let p = replay(&records);
+        assert_eq!(p.level(), 4);
+        assert!(!p.long_hold);
+        assert!(p.taught);
+
+        review.ts += Duration::days(1);
+        records.push(review);
+        assert_eq!(replay(&records).level(), 3);
+    }
+
+    #[test]
+    fn override_sets_the_level() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Diagnostic, None), 4)];
+        records.push(with_level(rec(at(2, 9), "n", Kind::Override, None), 1));
+        let p = replay(&records);
+        assert_eq!(p.level, 1);
+        assert!(!p.provisional);
+    }
+
+    #[test]
+    fn level_5_needs_teaching_and_a_long_hold() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 4)];
+        records.push(rec(at(1, 10), "n", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Good)));
+        assert_eq!(replay(&records).level(), 4);
+        let mut late = rec(at(2, 9), "n", Kind::Review, Some(Grade::Good));
+        late.ts += Duration::days(30);
+        records.push(late);
+        let p = replay(&records);
+        assert_eq!(p.level, 4);
+        assert_eq!(p.level(), 5);
+    }
+
+    fn topic(graph: &str, records: Vec<Record>) -> Topic {
+        Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::from("t"),
+            graph: toml::from_str::<Graph>(graph).unwrap(),
+            records,
+        }
+    }
+
+    const GRAPH: &str = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+requires = ["a"]
+covers = { "a" = 0.5 }
+"#;
+
+    fn three_passes(node: &str, day: u32) -> Vec<Record> {
+        let mut records = Vec::new();
+        for hour in [9, 10, 11] {
+            records.push(rec(at(day, hour), node, Kind::Practice, Some(Grade::Good)));
+        }
+        records
+    }
+
+    #[test]
+    fn the_card_starts_at_level_3_and_rates_exams_in_order() {
+        let config = Config::default();
+        let mut records = vec![rec(at(1, 8), "a", Kind::Lesson, None)];
+        records.extend(three_passes("a", 1));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(1, 12));
+        let card = state.node("t/a").unwrap().card.clone().unwrap();
+        assert_eq!(card.due(), at(4, 11));
+        assert!(!state.node("t/a").unwrap().due);
+
+        records.push(rec(at(4, 12), "a", Kind::Practice, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 13));
+        assert_eq!(
+            state.node("t/a").unwrap().card.clone().unwrap().due(),
+            at(4, 11)
+        );
+        assert!(state.node("t/a").unwrap().due);
+
+        records.push(rec(at(4, 12), "a", Kind::Review, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 13));
+        let reviewed = state.node("t/a").unwrap().card.clone().unwrap();
+        assert!(reviewed.due() > at(10, 0));
+        assert!(!state.node("t/a").unwrap().due);
+
+        let scheduler = Scheduler::new(config.retention);
+        let mut expected = scheduler.start(at(1, 11));
+        scheduler.rate(&mut expected, Grade::Good, at(4, 12));
+        assert_eq!(reviewed.due(), expected.due());
+    }
+
+    #[test]
+    fn the_card_stays_when_the_level_drops() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(4, 12), "a", Kind::Review, Some(Grade::Again)));
+        records.push(rec(at(5, 12), "a", Kind::Review, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(5, 13));
+        let node = state.node("t/a").unwrap();
+        assert_eq!(node.level, 1);
+        assert!(node.card.is_some());
+    }
+
+    #[test]
+    fn a_strong_pass_credits_covered_cards() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.extend(three_passes("b", 3));
+        records.push(rec(at(4, 10), "b", Kind::Review, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(4, 12));
+        // Half of a's 3 day interval, counted from the review.
+        let card = state.node("t/a").unwrap().card.clone().unwrap();
+        assert_eq!(card.due(), at(5, 22));
+        assert!(!state.node("t/a").unwrap().due);
+    }
+
+    #[test]
+    fn hard_grades_and_assisted_labs_give_no_credit() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.extend(three_passes("b", 3));
+        records.push(rec(at(4, 10), "b", Kind::Review, Some(Grade::Hard)));
+        let mut lab = rec(at(4, 10), "b", Kind::Lab, Some(Grade::Good));
+        lab.assisted = true;
+        records.push(lab);
+        let state = derive(&[topic(GRAPH, records)], &config, at(4, 12));
+        assert_eq!(
+            state.node("t/a").unwrap().card.clone().unwrap().due(),
+            at(4, 11)
+        );
+    }
+
+    #[test]
+    fn an_unassisted_lab_pass_gives_credit() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(3, 10), "b", Kind::Lab, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(3, 12));
+        assert_eq!(
+            state.node("t/a").unwrap().card.clone().unwrap().due(),
+            at(4, 22)
+        );
+    }
+
+    #[test]
+    fn flags() {
+        let config = Config::default();
+        let records = three_passes("a", 1);
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(2, 6));
+        let a = state.node("t/a").unwrap();
+        assert!(a.unlocked);
+        assert!(!a.gate_ready);
+        assert!(state.node("t/b").unwrap().unlocked);
+        let state = derive(&[topic(GRAPH, records)], &config, at(2, 7));
+        assert!(state.node("t/a").unwrap().gate_ready);
+        let state = derive(&[topic(GRAPH, Vec::new())], &config, at(2, 7));
+        assert!(!state.node("t/b").unwrap().unlocked);
+        let stale = derive(&[topic(GRAPH, three_passes("a", 1))], &config, at(20, 7));
+        assert!(stale.node("t/a").unwrap().stale);
+    }
+
+    #[test]
+    fn a_lapse_to_3_restarts_the_gate_gap() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(10, 9), "a", Kind::Review, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(11, 4));
+        let a = state.node("t/a").unwrap();
+        assert_eq!(a.level, 3);
+        assert_eq!(a.progress.reached_3_at, Some(at(10, 9)));
+        assert!(!a.gate_ready);
+        let state = derive(&[topic(GRAPH, records)], &config, at(11, 5));
+        assert!(state.node("t/a").unwrap().gate_ready);
+    }
+}

@@ -1,0 +1,27 @@
+flowchart LR
+  learner(["Learner"])
+  subgraph roles ["Agent sessions"]
+    lead["lead"]
+    tutor["tutor"]
+    examiner["examiner"]
+    builder["builder"]
+    scout["scout"]
+  end
+  opsi[["opsi engine"]]
+  subgraph vault ["Topic folder"]
+    notes["brief.md, resume.md<br/>misconceptions.md<br/>sessions/"]
+    plan["graph.toml<br/>resources.md"]
+    labs["labs/&lt;node&gt;/"]
+    log[("log.jsonl")]
+  end
+  state[(".opsimath/<br/>state.json")]
+  learner <-->|chat| roles
+  learner -->|"today, map, override"| opsi
+  roles -->|"record, check, start"| opsi
+  roles -->|"read, write"| notes
+  scout -->|drafts| plan
+  builder -->|"task, checker"| labs
+  opsi -->|appends| log
+  opsi -->|reads| plan
+  opsi -->|"runs checker"| labs
+  opsi -->|writes| state

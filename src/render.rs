@@ -1,0 +1,541 @@
+//! Plain text and JSON output, and the `.opsimath/state.json` snapshot.
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+use crate::clock::Time;
+use crate::config::Config;
+use crate::evidence::Record;
+use crate::graph::node_key;
+use crate::plan::{self, Focus, SlotStatus, Today, Week};
+use crate::state::{NodeState, State};
+use crate::vault::{Topic, Vault};
+
+const FULL: char = '\u{2588}';
+const EMPTY: char = '\u{2591}';
+const RULE_WIDTH: usize = 68;
+const HEADER_WIDTH: usize = 40;
+
+#[derive(Debug, Serialize)]
+pub struct StateFile {
+    pub generated: String,
+    pub config: ConfigSummary,
+    pub topics: Vec<TopicView>,
+    pub today: TodaySummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConfigSummary {
+    pub target_level: u8,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TodaySummary {
+    pub reviews: Vec<String>,
+    pub gates: Vec<String>,
+    pub focus: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TopicView {
+    pub name: String,
+    pub percent: u32,
+    pub modules: Vec<ModuleView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModuleView {
+    pub id: String,
+    pub title: String,
+    pub started: bool,
+    pub nodes: Vec<NodeView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NodeView {
+    pub id: String,
+    pub title: String,
+    pub level: u8,
+    pub provisional: bool,
+    pub due: Option<String>,
+    pub review_due: bool,
+    pub retrievability: Option<f64>,
+    pub stale: bool,
+    pub gate_ready: bool,
+    pub unlocked: bool,
+    pub focus: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DueItem {
+    pub node: String,
+    pub title: String,
+    pub due: String,
+    pub retrievability: Option<f64>,
+}
+
+pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> TopicView {
+    let focus = plan::focus(std::slice::from_ref(topic), state, config);
+    let focus_key = focus.as_ref().map(|f| f.node().to_string());
+    let mut modules = Vec::new();
+    for module in &topic.graph.modules {
+        let mut nodes = Vec::new();
+        for node in topic.graph.module_nodes(&module.id) {
+            let key = node_key(&topic.name, &node.id);
+            let node_state = state.node(&key).cloned().unwrap_or_default();
+            let due = node_state.card.as_ref().map(|card| {
+                card.due()
+                    .with_timezone(now.offset())
+                    .format("%Y-%m-%d")
+                    .to_string()
+            });
+            nodes.push(NodeView {
+                id: node.id.clone(),
+                title: node.title.clone(),
+                level: node_state.level,
+                provisional: node_state.progress.provisional,
+                due,
+                review_due: node_state.due,
+                retrievability: node_state.retrievability.map(round2),
+                stale: node_state.stale,
+                gate_ready: node_state.gate_ready,
+                unlocked: node_state.unlocked,
+                focus: focus_key.as_deref() == Some(key.as_str()),
+            });
+        }
+        modules.push(ModuleView {
+            id: module.id.clone(),
+            title: module.title.clone(),
+            started: plan::module_started(topic, &module.id, state),
+            nodes,
+        });
+    }
+    TopicView {
+        name: topic.name.clone(),
+        percent: percent(topic, state),
+        modules,
+    }
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// The sum of levels over the most they could add up to.
+fn percent(topic: &Topic, state: &State) -> u32 {
+    let count = topic.graph.nodes.len() as u32;
+    if count == 0 {
+        return 0;
+    }
+    let mut sum = 0;
+    for node in &topic.graph.nodes {
+        sum += u32::from(state.level(&node_key(&topic.name, &node.id)));
+    }
+    sum * 100 / (count * 5)
+}
+
+fn bar(filled: usize, width: usize) -> String {
+    let mut text = String::new();
+    for i in 0..width {
+        text.push(if i < filled { FULL } else { EMPTY });
+    }
+    text
+}
+
+fn annotation(node: &NodeView) -> &'static str {
+    if node.focus {
+        "<- focus"
+    } else if node.gate_ready {
+        "gate ready"
+    } else if node.review_due {
+        "review due"
+    } else if node.stale {
+        "stale"
+    } else if node.provisional {
+        "provisional"
+    } else if !node.unlocked {
+        "locked"
+    } else {
+        ""
+    }
+}
+
+pub fn map_text(view: &TopicView) -> String {
+    let mut out = String::new();
+    let header = format!("Topic: {}", view.name);
+    let filled = (view.percent as usize + 5) / 10;
+    out.push_str(&format!(
+        "{header:<HEADER_WIDTH$}overall: {} {}%\n",
+        bar(filled, 10),
+        view.percent
+    ));
+    let rule = "-".repeat(RULE_WIDTH);
+    out.push_str(&rule);
+    out.push('\n');
+
+    let mut label_width = 0;
+    for module in &view.modules {
+        for node in &module.nodes {
+            label_width = label_width.max(node.id.chars().count() + 1 + node.title.chars().count());
+        }
+    }
+    label_width = label_width.max(28) + 2;
+
+    let mut any_nodes = false;
+    for module in &view.modules {
+        out.push_str(&format!("{} {}\n", module.id, module.title));
+        for node in &module.nodes {
+            any_nodes = true;
+            let label = format!("{} {}", node.id, node.title);
+            let line = format!(
+                "  {label:<label_width$}[{}]  {}/5  {}",
+                bar(usize::from(node.level) * 2, 10),
+                node.level,
+                annotation(node)
+            );
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+    if !any_nodes {
+        out.push_str("not planned yet\n");
+    }
+    out.push_str(&rule);
+    out.push('\n');
+    out
+}
+
+pub fn today_text(today: &Today, topics: &[Topic]) -> String {
+    let mut out = format!("Today: {} minutes\n", today.budget_minutes);
+
+    if let Some(resume) = &today.resume {
+        out.push_str(&format!("\nResume ({})\n", resume.topic));
+        for line in &resume.lines {
+            let indented = format!("  {line}");
+            out.push_str(indented.trim_end());
+            out.push('\n');
+        }
+    }
+
+    out.push_str(&format!(
+        "\nReviews: {} ({} minutes)",
+        today.reviews.len(),
+        today.review_minutes
+    ));
+    if today.reviews_left > 0 {
+        out.push_str(&format!(", {} left for another day", today.reviews_left));
+    }
+    out.push('\n');
+    if today.reviews.is_empty() && today.reviews_left == 0 {
+        out.push_str("  none due\n");
+    }
+    for item in &today.reviews {
+        let mut line = format!(
+            "  {}  retrievability {:.2}",
+            labelled(topics, &item.node),
+            item.retrievability
+        );
+        if item.covers_due > 0 {
+            line.push_str(&format!(", stands in for {} more", item.covers_due));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+
+    if !today.gates.is_empty() {
+        out.push_str("\nGates ready\n");
+        for key in &today.gates {
+            out.push_str(&format!("  {}\n", labelled(topics, key)));
+        }
+    }
+
+    if !today.teach_checks.is_empty() {
+        out.push_str("\nTeach checks\n");
+        for key in &today.teach_checks {
+            out.push_str(&format!("  {}\n", labelled(topics, key)));
+        }
+    }
+
+    out.push_str("\nFocus\n");
+    if today.focus.is_empty() {
+        out.push_str("  nothing unlocked below the target level\n");
+    }
+    for focus in &today.focus {
+        match focus {
+            Focus::Continue { node } => {
+                out.push_str(&format!("  {}\n", labelled(topics, node)));
+            }
+            Focus::Diagnostic { node, module } => {
+                out.push_str(&format!(
+                    "  {}  (module {module} needs its diagnostic first)\n",
+                    labelled(topics, node)
+                ));
+            }
+        }
+    }
+    if today.new_today >= today.new_per_day {
+        out.push_str(&format!(
+            "  {} new subskills started today, the daily limit. Spend the rest on labs or project work instead of a new subskill.\n",
+            today.new_today
+        ));
+    }
+
+    if !today.warnings.is_empty() {
+        out.push_str("\nWarnings\n");
+        for warning in &today.warnings {
+            out.push_str(&format!("  {warning}\n"));
+        }
+    }
+    out
+}
+
+/// `topic/id Title`, or the bare key if the node is gone from its graph.
+fn labelled(topics: &[Topic], key: &str) -> String {
+    match plan::find_node(topics, key) {
+        Some((_, node)) => format!("{key} {}", node.title),
+        None => key.to_string(),
+    }
+}
+
+pub fn week_text(week: &Week) -> String {
+    if !week.fixed {
+        return "The bursty profile has no slots. Set profile = \"fixed\" and slots = [\"mon 19:00 45m\"] under [schedule] in opsimath.toml.\n".to_string();
+    }
+    if week.slots.is_empty() {
+        return "No slots set. Add slots = [\"mon 19:00 45m\"] under [schedule] in opsimath.toml.\n"
+            .to_string();
+    }
+    let mut out = String::new();
+    for slot in &week.slots {
+        let status = match slot.status {
+            SlotStatus::Done => "done".to_string(),
+            SlotStatus::Missed => "missed".to_string(),
+            SlotStatus::Upcoming => {
+                format!("{} reviews due by then", slot.reviews_due.unwrap_or(0))
+            }
+        };
+        out.push_str(&format!(
+            "{} {}  {}  {:>4}  {status}\n",
+            slot.date.format("%a"),
+            slot.date.format("%Y-%m-%d"),
+            slot.start.format("%H:%M"),
+            format_minutes(slot.minutes)
+        ));
+    }
+    if let Some(streak) = week.streak {
+        out.push_str(&format!("Streak: {streak} slots in a row\n"));
+    }
+    out
+}
+
+fn format_minutes(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m}m"),
+    }
+}
+
+pub fn due_items(topics: &[Topic], state: &State, now: Time) -> Vec<DueItem> {
+    let mut items = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            let key = node_key(&topic.name, &node.id);
+            let Some(node_state) = state.node(&key) else {
+                continue;
+            };
+            if !node_state.due {
+                continue;
+            }
+            items.push(DueItem {
+                node: key,
+                title: node.title.clone(),
+                due: due_date(node_state, now),
+                retrievability: node_state.retrievability.map(round2),
+            });
+        }
+    }
+    items
+}
+
+fn due_date(node_state: &NodeState, now: Time) -> String {
+    match &node_state.card {
+        Some(card) => card
+            .due()
+            .with_timezone(now.offset())
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn due_text(items: &[DueItem]) -> String {
+    if items.is_empty() {
+        return "Nothing due.\n".to_string();
+    }
+    let mut out = String::new();
+    for item in items {
+        let retrievability = match item.retrievability {
+            Some(r) => format!("{r:.2}"),
+            None => "-".to_string(),
+        };
+        out.push_str(&format!(
+            "{} {}  due {}  retrievability {retrievability}\n",
+            item.node, item.title, item.due
+        ));
+    }
+    out
+}
+
+pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
+    let mut out = String::new();
+    for (topic, record) in entries {
+        let mut line = format!(
+            "{}  {}/{}  {}",
+            record
+                .ts
+                .with_timezone(now.offset())
+                .format("%Y-%m-%d %H:%M"),
+            topic,
+            record.node,
+            record.kind.name()
+        );
+        if let Some(grade) = record.grade {
+            line.push_str(&format!(" {}", grade.name()));
+        }
+        if let Some(level) = record.level {
+            line.push_str(&format!(" level {level}"));
+        }
+        if record.assisted {
+            line.push_str(" assisted");
+        }
+        line.push_str(&format!("  {} ({})", record.grader.name(), record.session));
+        if let Some(note) = &record.note {
+            line.push_str(&format!("  {note}"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+pub fn state_file(
+    topics: &[Topic],
+    state: &State,
+    config: &Config,
+    now: Time,
+) -> Result<StateFile> {
+    let budget = plan::budget(config, now, None)?;
+    let today = plan::today(topics, state, config, now, budget)?;
+    let mut views = Vec::new();
+    for topic in topics {
+        views.push(topic_view(topic, state, config, now));
+    }
+    let mut reviews = Vec::new();
+    for item in &today.reviews {
+        reviews.push(item.node.clone());
+    }
+    let mut focus_keys = Vec::new();
+    for focus in &today.focus {
+        focus_keys.push(focus.node().to_string());
+    }
+    Ok(StateFile {
+        generated: now.to_rfc3339(),
+        config: ConfigSummary {
+            target_level: config.target_level,
+        },
+        topics: views,
+        today: TodaySummary {
+            reviews,
+            gates: today.gates,
+            focus: focus_keys,
+        },
+    })
+}
+
+pub fn write_state(vault: &Vault, topics: &[Topic], state: &State, now: Time) -> Result<StateFile> {
+    let file = state_file(topics, state, &vault.config, now)?;
+    let path = vault.state_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&file)?;
+    std::fs::write(&path, text + "\n").with_context(|| format!("writing {}", path.display()))?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, level: u8) -> NodeView {
+        NodeView {
+            id: id.to_string(),
+            title: format!("Node {id}"),
+            level,
+            provisional: false,
+            due: None,
+            review_due: false,
+            retrievability: None,
+            stale: false,
+            gate_ready: false,
+            unlocked: true,
+            focus: false,
+        }
+    }
+
+    #[test]
+    fn the_map_shows_bars_and_one_annotation() {
+        let mut focus = node("r1.3", 1);
+        focus.focus = true;
+        focus.provisional = true;
+        let mut ready = node("r1.2", 3);
+        ready.gate_ready = true;
+        let mut locked = node("r1.5", 0);
+        locked.unlocked = false;
+        let view = TopicView {
+            name: "rust".to_string(),
+            percent: 28,
+            modules: vec![ModuleView {
+                id: "r1".to_string(),
+                title: "Ownership".to_string(),
+                started: true,
+                nodes: vec![node("r1.1", 4), ready, focus, locked],
+            }],
+        };
+        let text = map_text(&view);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "Topic: rust                             overall: ███░░░░░░░ 28%"
+        );
+        assert_eq!(lines[1], "-".repeat(68));
+        assert_eq!(lines[2], "r1 Ownership");
+        assert_eq!(
+            lines[3],
+            "  r1.1 Node r1.1                [████████░░]  4/5"
+        );
+        assert_eq!(
+            lines[4],
+            "  r1.2 Node r1.2                [██████░░░░]  3/5  gate ready"
+        );
+        assert_eq!(
+            lines[5],
+            "  r1.3 Node r1.3                [██░░░░░░░░]  1/5  <- focus"
+        );
+        assert_eq!(
+            lines[6],
+            "  r1.5 Node r1.5                [░░░░░░░░░░]  0/5  locked"
+        );
+    }
+
+    #[test]
+    fn an_empty_topic_is_not_planned_yet() {
+        let view = TopicView {
+            name: "go".to_string(),
+            percent: 0,
+            modules: Vec::new(),
+        };
+        assert!(map_text(&view).contains("not planned yet"));
+    }
+}

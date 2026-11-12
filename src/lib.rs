@@ -1,0 +1,14 @@
+//! The opsimath engine: a learner's graphs, evidence and the state derived from them.
+
+pub mod cli;
+pub mod clock;
+pub mod config;
+pub mod evidence;
+pub mod graph;
+pub mod plan;
+pub mod record;
+pub mod render;
+pub mod schedule;
+pub mod session;
+pub mod state;
+pub mod vault;

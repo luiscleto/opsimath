@@ -1,0 +1,27 @@
+# opsimath settings. Every key is optional; the values shown are the defaults.
+# Uncomment a line to change it.
+
+# target_level = 4             # the level a subskill is taught to (1-5)
+# gate_min_gap_hours = 20      # hours between reaching level 3 and the gate; 0 allows a same-day gate
+# max_active_modules = 2       # modules in progress before `opsi today` warns
+# retention = 0.9              # FSRS desired retention
+# stale_below = 0.7            # retrievability under this shows as "stale"
+
+# [schedule]
+# profile = "bursty"           # "bursty" or "fixed"
+# default_minutes = 45         # session length when no slot or flag gives one
+# review_share = 0.25          # most of a session that review may take
+# review_minutes_each = 4
+# new_per_day = 4              # new subskills started in one day
+# slots = []                   # fixed profile: ["mon 19:00 45m", "sat 10:00 2h"]
+# show_streak = false          # fixed profile only
+
+# Commands that start each agent role.
+# [roles.tutor]
+# command = "claude --model opus"
+# [roles.examiner]
+# command = "claude --model opus"
+# [roles.builder]
+# command = "claude --model opus"
+# [roles.scout]
+# command = "claude --model opus"

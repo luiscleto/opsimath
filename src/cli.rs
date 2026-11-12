@@ -1,0 +1,617 @@
+//! The `opsi` command line: argument parsing and one function per command.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+
+use crate::clock::{self, Time};
+use crate::config::Config;
+use crate::evidence::{Grade, Grader, Kind, Record};
+use crate::graph::{self, node_key};
+use crate::plan;
+use crate::record::{self, Outcome, Request, Source};
+use crate::render;
+use crate::session::{self, Install};
+use crate::state;
+use crate::vault::{self, Scaffold, Topic, Vault};
+
+const ENVIRONMENT_HELP: &str = "\
+Environment:
+  OPSI_VAULT    the vault directory; otherwise the nearest opsimath.toml upward
+  OPSI_ROLE     the agent role recording evidence
+  OPSI_SESSION  the session id on records; otherwise HC_TERMINAL_ID, else \"manual\"
+  OPSI_NOW      an RFC 3339 time to use as now, for tests";
+
+#[derive(Parser)]
+#[command(
+    name = "opsi",
+    version,
+    about = "Learner state for LLM-guided learning"
+)]
+#[command(after_help = ENVIRONMENT_HELP)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a vault in DIR (default: the current directory)
+    Init { dir: Option<PathBuf> },
+    /// Manage topics
+    #[command(subcommand)]
+    Topic(TopicCommand),
+    /// Check prerequisite graphs
+    #[command(subcommand)]
+    Graph(GraphCommand),
+    /// Show levels for one topic or all
+    Map {
+        topic: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan today's session
+    Today {
+        #[arg(long, conflicts_with = "hours")]
+        minutes: Option<u32>,
+        #[arg(long)]
+        hours: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show this week's study slots
+    Week {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List nodes due for review
+    Due {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Append one evidence record
+    Record(RecordArgs),
+    /// Run a node's check_cmd in its lab and record the result
+    Check {
+        topic: String,
+        node: String,
+        #[arg(long)]
+        assisted: bool,
+        /// Print the verdict and append nothing
+        #[arg(long)]
+        no_record: bool,
+    },
+    /// Set a node's level by hand
+    Override {
+        topic: String,
+        node: String,
+        level: u8,
+        #[arg(long)]
+        note: String,
+    },
+    /// Show recent evidence
+    Log {
+        topic: Option<String>,
+        #[arg(short = 'n', default_value_t = 20)]
+        n: usize,
+    },
+    /// Write .opsimath/state.json
+    State {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read the role prompts
+    #[command(subcommand)]
+    Role(RoleCommand),
+    /// Install herdr-core templates for the roles
+    #[command(subcommand)]
+    Roles(RolesCommand),
+    /// Start an agent session through hc
+    Start {
+        role: String,
+        topic: String,
+        node: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TopicCommand {
+    /// Create a topic from the templates
+    New { name: String },
+}
+
+#[derive(Subcommand)]
+enum GraphCommand {
+    /// Report errors and warnings in graph.toml
+    Lint { topic: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum RoleCommand {
+    /// List the roles
+    List,
+    /// Print a role prompt
+    Show { role: String },
+}
+
+#[derive(Subcommand)]
+enum RolesCommand {
+    /// Write ~/.config/herdr-core/templates/opsi-<role>.md
+    Install {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+
+#[derive(Args)]
+struct RecordArgs {
+    topic: String,
+    node: String,
+    /// diagnostic, lesson, practice, lab, review, gate or teach
+    kind: String,
+    /// again, hard, good, easy, pass or fail
+    grade: Option<String>,
+    #[arg(long)]
+    level: Option<u8>,
+    #[arg(long)]
+    assisted: bool,
+    /// machine, examiner, tutor or learner
+    #[arg(long)]
+    grader: Option<String>,
+    #[arg(long)]
+    question: Option<String>,
+    #[arg(long)]
+    note: Option<String>,
+}
+
+pub fn run() -> Result<i32> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Init { dir } => init(dir),
+        Command::Topic(TopicCommand::New { name }) => topic_new(&name),
+        Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),
+        Command::Map { topic, json } => map(topic.as_deref(), json),
+        Command::Today {
+            minutes,
+            hours,
+            json,
+        } => today(minutes, hours, json),
+        Command::Week { json } => week(json),
+        Command::Due { json } => due(json),
+        Command::Record(args) => record_command(args),
+        Command::Check {
+            topic,
+            node,
+            assisted,
+            no_record,
+        } => check(&topic, &node, assisted, no_record),
+        Command::Override {
+            topic,
+            node,
+            level,
+            note,
+        } => override_level(topic, node, level, note),
+        Command::Log { topic, n } => log(topic.as_deref(), n),
+        Command::State { json } => state_command(json),
+        Command::Role(RoleCommand::List) => role_list(),
+        Command::Role(RoleCommand::Show { role }) => role_show(&role),
+        Command::Roles(RolesCommand::Install { dry_run, overwrite }) => {
+            roles_install(dry_run, overwrite)
+        }
+        Command::Start {
+            role,
+            topic,
+            node,
+            dry_run,
+        } => start(&role, &topic, node.as_deref(), dry_run),
+    }
+}
+
+fn print_json<T: Serialize>(value: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn print_scaffold(scaffold: &Scaffold) {
+    for path in &scaffold.created {
+        println!("created {}", path.display());
+    }
+    for path in &scaffold.kept {
+        println!("kept    {}", path.display());
+    }
+}
+
+fn init(dir: Option<PathBuf>) -> Result<i32> {
+    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    print_scaffold(&vault::init(&dir)?);
+    Ok(0)
+}
+
+fn topic_new(name: &str) -> Result<i32> {
+    let vault = Vault::find()?;
+    print_scaffold(&vault.create_topic(name)?);
+    Ok(0)
+}
+
+fn lint(only: Option<&str>) -> Result<i32> {
+    let vault = Vault::find()?;
+    let topics = vault.load_topics()?;
+    let mut known = BTreeSet::new();
+    for topic in &topics {
+        for node in &topic.graph.nodes {
+            known.insert(node_key(&topic.name, &node.id));
+        }
+    }
+    let selected = select(&topics, only)?;
+    let mut errors = 0;
+    let mut warnings = 0;
+    for topic in selected {
+        let mut result = graph::lint(&topic.name, &topic.graph, &known);
+        let mut orphans = BTreeSet::new();
+        for record in &topic.records {
+            if topic.graph.node(&record.node).is_none() {
+                orphans.insert(record.node.as_str());
+            }
+        }
+        for orphan in orphans {
+            result.warnings.push(format!(
+                "log.jsonl has records for {orphan}, which is not in the graph"
+            ));
+        }
+        for error in &result.errors {
+            println!("{}: error: {error}", topic.name);
+        }
+        for warning in &result.warnings {
+            println!("{}: warning: {warning}", topic.name);
+        }
+        errors += result.errors.len();
+        warnings += result.warnings.len();
+    }
+    println!("{errors} errors, {warnings} warnings");
+    Ok(if errors > 0 { 1 } else { 0 })
+}
+
+fn select<'a>(topics: &'a [Topic], only: Option<&str>) -> Result<Vec<&'a Topic>> {
+    let mut selected = Vec::new();
+    for topic in topics {
+        if only.is_none_or(|name| name == topic.name) {
+            selected.push(topic);
+        }
+    }
+    if let Some(name) = only
+        && selected.is_empty()
+    {
+        bail!("no topic {name:?} in this vault");
+    }
+    Ok(selected)
+}
+
+struct Loaded {
+    vault: Vault,
+    topics: Vec<Topic>,
+    state: state::State,
+    now: Time,
+}
+
+fn load() -> Result<Loaded> {
+    let vault = Vault::find()?;
+    let topics = vault.load_topics()?;
+    let now = clock::now()?;
+    let state = state::derive(&topics, &vault.config, now);
+    Ok(Loaded {
+        vault,
+        topics,
+        state,
+        now,
+    })
+}
+
+fn map(only: Option<&str>, json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let mut views = Vec::new();
+    for topic in select(&loaded.topics, only)? {
+        views.push(render::topic_view(
+            topic,
+            &loaded.state,
+            &loaded.vault.config,
+            loaded.now,
+        ));
+    }
+    if json {
+        print_json(&views)?;
+        return Ok(0);
+    }
+    if views.is_empty() {
+        println!("No topics yet. `opsi topic new <name>` creates one.");
+    }
+    for (index, view) in views.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
+        print!("{}", render::map_text(view));
+    }
+    Ok(0)
+}
+
+fn today(minutes: Option<u32>, hours: Option<f64>, json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let mut requested = minutes;
+    if let Some(hours) = hours {
+        if hours <= 0.0 {
+            bail!("--hours must be more than 0");
+        }
+        requested = Some((hours * 60.0).round() as u32);
+    }
+    let config = &loaded.vault.config;
+    let budget = plan::budget(config, loaded.now, requested)?;
+    let today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
+    if json {
+        print_json(&today)?;
+    } else {
+        print!("{}", render::today_text(&today, &loaded.topics));
+    }
+    Ok(0)
+}
+
+fn week(json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let week = plan::week(
+        &loaded.topics,
+        &loaded.state,
+        &loaded.vault.config,
+        loaded.now,
+    )?;
+    if json {
+        print_json(&week)?;
+    } else {
+        print!("{}", render::week_text(&week));
+    }
+    Ok(0)
+}
+
+fn due(json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let items = render::due_items(&loaded.topics, &loaded.state, loaded.now);
+    if json {
+        print_json(&items)?;
+    } else {
+        print!("{}", render::due_text(&items));
+    }
+    Ok(0)
+}
+
+fn record_command(args: RecordArgs) -> Result<i32> {
+    let kind = Kind::parse(&args.kind)?;
+    if kind == Kind::Override {
+        bail!("use `opsi override <topic> <node> <level> --note TEXT` to set a level by hand");
+    }
+    let grade = match &args.grade {
+        Some(text) => Some(Grade::parse(text)?),
+        None => None,
+    };
+    let grader = match &args.grader {
+        Some(text) => Some(Grader::parse(text)?),
+        None => None,
+    };
+    let request = Request {
+        topic: args.topic,
+        node: args.node,
+        kind,
+        grade,
+        level: args.level,
+        assisted: args.assisted,
+        grader,
+        question: args.question,
+        note: args.note,
+    };
+    append(request)
+}
+
+fn override_level(topic: String, node: String, level: u8, note: String) -> Result<i32> {
+    let request = Request {
+        topic,
+        node,
+        kind: Kind::Override,
+        grade: None,
+        level: Some(level),
+        assisted: false,
+        grader: Some(Grader::Learner),
+        question: None,
+        note: Some(note),
+    };
+    append(request)
+}
+
+fn append(request: Request) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let topic = request.topic.clone();
+    let record = record::build(request, &Source::from_env(), now);
+    let outcome = record::append(&vault, &topic, &record, now)?;
+    print_outcome(&outcome);
+    Ok(0)
+}
+
+fn print_outcome(outcome: &Outcome) {
+    for note in &outcome.notes {
+        eprintln!("note: {note}");
+    }
+    let mut line = format!("{}: level {}", outcome.key, outcome.level);
+    if outcome.provisional {
+        line.push_str(" (provisional)");
+    }
+    match outcome.next_review {
+        Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
+        None => line.push_str(", no review scheduled yet"),
+    }
+    println!("{line}");
+}
+
+fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let topics = vault.load_topics()?;
+    let Some(topic) = topics.iter().find(|t| t.name == topic_name) else {
+        bail!("no topic {topic_name:?} in this vault");
+    };
+    let Some(node) = topic.graph.node(node_id) else {
+        bail!("topic {topic_name} has no node {node_id:?}");
+    };
+    let Some(command) = node.check_cmd.clone() else {
+        bail!("{topic_name}/{node_id} has no check_cmd in graph.toml");
+    };
+    let lab = topic.dir.join("labs").join(node_id);
+    if !lab.is_dir() {
+        bail!(
+            "{} does not exist; the builder creates the lab",
+            lab.display()
+        );
+    }
+
+    let source = Source::from_env();
+    let draft = |grade: Grade, now: Time| {
+        let request = Request {
+            topic: topic_name.to_string(),
+            node: node_id.to_string(),
+            kind: Kind::Lab,
+            grade: Some(grade),
+            level: None,
+            assisted,
+            grader: Some(Grader::Machine),
+            question: None,
+            note: Some(format!("check_cmd: {command}")),
+        };
+        record::build(request, &source, now)
+    };
+    if !no_record {
+        let now = clock::now()?;
+        let state = state::derive(&topics, &vault.config, now);
+        record::validate(
+            &topics,
+            &state,
+            &vault.config,
+            topic_name,
+            &draft(Grade::Good, now),
+        )?;
+    }
+
+    let status = Process::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .current_dir(&lab)
+        .status()
+        .with_context(|| format!("running `{command}` in {}", lab.display()))?;
+    let code = status.code().unwrap_or(1);
+    let grade = if status.success() {
+        println!("check passed");
+        Grade::Good
+    } else {
+        println!("check failed (exit {code})");
+        Grade::Again
+    };
+
+    if !no_record {
+        let now = clock::now()?;
+        let record: Record = draft(grade, now);
+        let outcome = record::append(&vault, topic_name, &record, now)?;
+        print_outcome(&outcome);
+    }
+    Ok(code)
+}
+
+fn log(only: Option<&str>, count: usize) -> Result<i32> {
+    let vault = Vault::find()?;
+    let topics = vault.load_topics()?;
+    let now = clock::now()?;
+    let mut entries = Vec::new();
+    for topic in select(&topics, only)? {
+        for record in &topic.records {
+            entries.push((topic.name.clone(), record.clone()));
+        }
+    }
+    entries.sort_by_key(|entry| entry.1.ts);
+    let skip = entries.len().saturating_sub(count);
+    print!("{}", render::log_text(&entries[skip..], now));
+    Ok(0)
+}
+
+fn state_command(json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let file = render::write_state(&loaded.vault, &loaded.topics, &loaded.state, loaded.now)?;
+    if json {
+        print_json(&file)?;
+    } else {
+        println!("wrote {}", loaded.vault.state_path().display());
+    }
+    Ok(0)
+}
+
+fn role_list() -> Result<i32> {
+    for role in session::role_names() {
+        println!("{role:<10} {}", session::role_description(role)?);
+    }
+    Ok(0)
+}
+
+fn role_show(role: &str) -> Result<i32> {
+    print!("{}", session::role_text(role)?);
+    Ok(0)
+}
+
+fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
+    let config = match Vault::find() {
+        Ok(vault) => vault.config,
+        Err(_) => Config::default(),
+    };
+    let dir = session::templates_dir()?;
+    let prefix = if dry_run { "would " } else { "" };
+    for (path, action) in session::install(&dir, &config, dry_run, overwrite)? {
+        let path = path.display();
+        match action {
+            Install::Created => println!("{prefix}create {path}"),
+            Install::Replaced => println!("{prefix}replace {path}"),
+            Install::Unchanged => println!("unchanged {path}"),
+            Install::Kept => println!("kept {path}: it differs; --overwrite replaces it"),
+        }
+    }
+    Ok(0)
+}
+
+fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let loaded_topic = vault.load_topic(topic)?;
+    if let Some(node) = node
+        && loaded_topic.graph.node(node).is_none()
+    {
+        bail!("topic {topic} has no node {node:?}");
+    }
+    let root = absolute(&vault.root)?;
+    let now = clock::now()?;
+    let launch = session::launch(&root, &vault.config, role, topic, node, now)?;
+    if dry_run {
+        println!("{}", session::shell_line(&launch.hc));
+        return Ok(0);
+    }
+    if !session::hc_on_path() {
+        println!("hc is not on PATH. Start the agent by hand with this first message:\n");
+        println!("{}\n", session::first_message(role, topic, node));
+        println!(
+            "cd {} && {}",
+            session::shell_line(&[root.display().to_string()]),
+            session::shell_line(&launch.agent)
+        );
+        return Ok(0);
+    }
+    session::run(&launch.hc)
+}
+
+fn absolute(path: &Path) -> Result<PathBuf> {
+    std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
+}

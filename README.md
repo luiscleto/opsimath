@@ -1,0 +1,74 @@
+# opsimath
+
+A local tool for learning a technical subject with LLM agents as tutor and
+examiner. The `opsi` binary keeps the learner's state in plain files: a
+prerequisite graph per topic, an append-only log of evidence, and the levels
+and review dates derived from it.
+
+## The idea
+
+- Agents teach and examine. The engine decides what the evidence adds up to.
+- A level comes from logged evidence by fixed rules. No agent can set one.
+- Only unassisted work counts, and level 4 needs a gate on a later day.
+- A test rules on answers where one exists. Otherwise a fresh examiner does.
+- Reviews are spaced with FSRS and sized to the time you have today.
+
+![Learner, agent roles, the opsi engine and the files each one reads and writes](docs/img/architecture.svg)
+
+*Agents talk to the learner and report evidence to `opsi`.*
+
+[How opsimath works](docs/DESIGN.md) explains the rules and the reasons for them.
+
+## Install
+
+    cargo install --path .
+
+`opsi start` launches agent sessions through herdr-core (`hc`). Without `hc`, it
+prints the first message to paste into any agent.
+
+## A first session
+
+    opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
+    cd ~/learning
+    opsi topic new rust           # brief.md, graph.toml, resources.md and the rest
+
+Open an agent in the vault. It reads `AGENTS.md` and acts as the lead: it
+interviews you for `brief.md`, drafts the graph with a scout, and runs a short
+diagnostic. Then, each time you sit down:
+
+    opsi today                    # resume note, reviews, gates, focus
+    opsi start tutor rust r1.3    # one subskill with a tutor
+
+## Commands
+
+    opsi init [dir]                       create a vault
+    opsi topic new <name>                 create a topic folder
+    opsi graph lint [topic]               check graph.toml
+    opsi map [topic]                      levels per node
+    opsi today [--minutes N | --hours H]  what to do now
+    opsi week                             this week's slots (fixed profile)
+    opsi due                              nodes due for review
+    opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
+                [--grader G] [--question TEXT] [--note TEXT]
+    opsi check <topic> <node> [--assisted] [--no-record]
+                                          run the node's checker
+    opsi override <topic> <node> <level> --note TEXT
+    opsi log [topic] [-n N]               recent evidence
+    opsi state                            write .opsimath/state.json
+    opsi role list | show <role>          role prompts
+    opsi roles install [--dry-run] [--overwrite]
+                                          write hc templates for the roles
+    opsi start <role> <topic> [node] [--dry-run]
+
+`map`, `today`, `due`, `week` and `state` take `--json`.
+
+## Status
+
+Early. One person uses it, and the rules and file formats still change.
+
+## Credit
+
+The tutor and examiner prompts adapt Jane Street's
+[socratic-tutor skill](https://github.com/janestreet/agent_skills), MIT
+licensed. An unmodified copy with its licence is in
+[`third_party/socratic-tutor/`](third_party/socratic-tutor/).

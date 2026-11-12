@@ -1,0 +1,228 @@
+//! Finding a vault, loading its topics, and creating vaults and topics from templates.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::config::Config;
+use crate::evidence::{self, Record};
+use crate::graph::Graph;
+
+pub const CONFIG_FILE: &str = "opsimath.toml";
+
+const VAULT_TEMPLATES: [(&str, &str); 4] = [
+    (
+        CONFIG_FILE,
+        include_str!("../templates/vault/opsimath.toml"),
+    ),
+    ("AGENTS.md", include_str!("../templates/vault/AGENTS.md")),
+    ("CLAUDE.md", "@AGENTS.md\n"),
+    (".gitignore", ".opsimath/\n"),
+];
+
+const TOPIC_TEMPLATES: [(&str, &str); 6] = [
+    ("brief.md", include_str!("../templates/topic/brief.md")),
+    ("graph.toml", include_str!("../templates/topic/graph.toml")),
+    (
+        "resources.md",
+        include_str!("../templates/topic/resources.md"),
+    ),
+    (
+        "misconceptions.md",
+        include_str!("../templates/topic/misconceptions.md"),
+    ),
+    ("resume.md", RESUME_TEMPLATE),
+    ("log.jsonl", ""),
+];
+
+/// The `resume.md` a new topic starts with, before any agent has left a note.
+pub const RESUME_TEMPLATE: &str = include_str!("../templates/topic/resume.md");
+
+const TOPIC_DIRS: [&str; 2] = ["labs", "sessions"];
+
+pub struct Vault {
+    pub root: PathBuf,
+    pub config: Config,
+}
+
+pub struct Topic {
+    pub name: String,
+    pub dir: PathBuf,
+    pub graph: Graph,
+    pub records: Vec<Record>,
+}
+
+/// What `init` and `topic new` did with each file.
+pub struct Scaffold {
+    pub created: Vec<PathBuf>,
+    pub kept: Vec<PathBuf>,
+}
+
+impl Vault {
+    /// `OPSI_VAULT` if set, else the nearest directory upward holding `opsimath.toml`.
+    pub fn find() -> Result<Vault> {
+        if let Ok(root) = std::env::var("OPSI_VAULT") {
+            return Vault::open(Path::new(&root));
+        }
+        let cwd = std::env::current_dir().context("reading the current directory")?;
+        let mut dir = cwd.as_path();
+        loop {
+            if dir.join(CONFIG_FILE).is_file() {
+                return Vault::open(dir);
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent,
+                None => bail!(
+                    "no {CONFIG_FILE} in {} or above; run `opsi init` or set OPSI_VAULT",
+                    cwd.display()
+                ),
+            }
+        }
+    }
+
+    pub fn open(root: &Path) -> Result<Vault> {
+        let config_path = root.join(CONFIG_FILE);
+        if !config_path.is_file() {
+            bail!("{} is not a vault: no {CONFIG_FILE}", root.display());
+        }
+        let config = Config::load(&config_path)?;
+        Ok(Vault {
+            root: root.to_path_buf(),
+            config,
+        })
+    }
+
+    /// Topic names, sorted. A topic is a directory holding `graph.toml`.
+    pub fn topic_names(&self) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        let entries = std::fs::read_dir(&self.root)
+            .with_context(|| format!("reading {}", self.root.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if entry.path().join("graph.toml").is_file() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn load_topics(&self) -> Result<Vec<Topic>> {
+        let mut topics = Vec::new();
+        for name in self.topic_names()? {
+            topics.push(self.load_topic(&name)?);
+        }
+        Ok(topics)
+    }
+
+    pub fn load_topic(&self, name: &str) -> Result<Topic> {
+        let dir = self.root.join(name);
+        let graph_path = dir.join("graph.toml");
+        if !graph_path.is_file() {
+            bail!("no topic {name:?} in this vault; `opsi topic new {name}` creates one");
+        }
+        let graph = Graph::load(&graph_path)?;
+        let records = evidence::read_log(&dir.join("log.jsonl"))?;
+        Ok(Topic {
+            name: name.to_string(),
+            dir,
+            graph,
+            records,
+        })
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.root.join(".opsimath").join("state.json")
+    }
+
+    pub fn create_topic(&self, name: &str) -> Result<Scaffold> {
+        check_topic_name(name)?;
+        let dir = self.root.join(name);
+        let mut scaffold = write_files(&dir, &TOPIC_TEMPLATES)?;
+        for sub in TOPIC_DIRS {
+            let path = dir.join(sub);
+            if path.is_dir() {
+                scaffold.kept.push(path);
+            } else {
+                std::fs::create_dir_all(&path)
+                    .with_context(|| format!("creating {}", path.display()))?;
+                scaffold.created.push(path);
+            }
+        }
+        Ok(scaffold)
+    }
+}
+
+pub fn init(root: &Path) -> Result<Scaffold> {
+    write_files(root, &VAULT_TEMPLATES)
+}
+
+fn check_topic_name(name: &str) -> Result<()> {
+    let mut ok = !name.is_empty() && !name.starts_with('.') && !name.starts_with('-');
+    for c in name.chars() {
+        if !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+            ok = false;
+        }
+    }
+    if !ok {
+        bail!(
+            "topic name {name:?}: use letters, digits, '-', '_' or '.', like `rust` or `linear-algebra`"
+        );
+    }
+    Ok(())
+}
+
+/// Writes each file that does not exist yet. Existing files are never touched.
+fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<Scaffold> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut scaffold = Scaffold {
+        created: Vec::new(),
+        kept: Vec::new(),
+    };
+    for (name, content) in files {
+        let path = dir.join(name);
+        if path.exists() {
+            scaffold.kept.push(path);
+            continue;
+        }
+        std::fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+        scaffold.created.push(path);
+    }
+    Ok(scaffold)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_and_topic_new_keep_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "mine").unwrap();
+        let scaffold = init(dir.path()).unwrap();
+        assert_eq!(scaffold.created.len(), 3);
+        assert_eq!(scaffold.kept, vec![dir.path().join("AGENTS.md")]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
+            "@AGENTS.md\n"
+        );
+
+        let vault = Vault::open(dir.path()).unwrap();
+        let scaffold = vault.create_topic("rust").unwrap();
+        assert_eq!(scaffold.created.len(), 8);
+        let again = vault.create_topic("rust").unwrap();
+        assert!(again.created.is_empty());
+        assert_eq!(vault.topic_names().unwrap(), vec!["rust"]);
+        let topic = vault.load_topic("rust").unwrap();
+        assert!(topic.graph.nodes.is_empty());
+        assert!(vault.create_topic("../x").is_err());
+    }
+}

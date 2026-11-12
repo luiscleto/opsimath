@@ -1,0 +1,22 @@
+flowchart LR
+  rec["opsi record<br/>opsi check<br/>opsi override"]
+  rules{"recording<br/>rules"}
+  log[("log.jsonl<br/>append-only")]
+  gtoml["graph.toml"]
+  levels["levels 0 to 5<br/>per node"]
+  cards["review cards<br/>FSRS"]
+  map["opsi map"]
+  today["opsi today"]
+  state[(".opsimath/<br/>state.json")]
+  rec --> rules
+  rules -->|accepted| log
+  rules -.->|"refused, with reason"| rec
+  log -->|"replay in time order"| levels
+  log -->|"replay in time order"| cards
+  gtoml -->|"nodes, requires"| levels
+  gtoml -->|"covers: credit"| cards
+  levels --> map
+  levels --> today
+  cards --> today
+  levels --> state
+  cards --> state

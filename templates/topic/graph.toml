@@ -1,0 +1,15 @@
+# The prerequisite graph for this topic. Node order is teaching order.
+#
+# [[module]]
+# id = "m1"
+# title = "First module"
+#
+# [[node]]
+# id = "m1.1"
+# title = "First subskill"
+# module = "m1"
+# requires = []                 # node ids in this topic; "othertopic/id" crosses topics
+# covers = {}                   # review credit passed down on a pass, e.g. { "m1.0" = 0.5 }
+# check = "question"            # question | sim | code | build
+# check_cmd = "cargo test"      # optional; `opsi check` runs it in labs/<node-id>/
+# source = "Chapter, section or URL this node is taught from"
