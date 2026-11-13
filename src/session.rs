@@ -1,5 +1,7 @@
 //! Role prompts, herdr-core templates, and launching agent sessions through `hc`.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -136,7 +138,27 @@ fn terminal_name(role: &str, topic: &str) -> String {
     name
 }
 
+/// Tutor and examiner sessions are the ones the learner works in, so they need a tab.
+pub fn talks_to_learner(role: &str) -> bool {
+    role == "tutor" || role == "examiner"
+}
+
+/// A herdr-app tab to open the session in.
+pub struct Tab {
+    pub space: String,
+    pub id: String,
+}
+
+/// herdr-app opens a tab id it does not know as a new tab in that space.
+pub fn new_tab_id() -> String {
+    let high = RandomState::new().build_hasher().finish();
+    let low = RandomState::new().build_hasher().finish();
+    format!("tb{high:016x}{low:016x}")
+}
+
 pub struct Launch {
+    /// The hc terminal name.
+    pub name: String,
     /// The agent command with `env` setting its role and session, for running by hand.
     pub agent: Vec<String>,
     /// The `hc run` command. It runs the agent program directly, so hc reports the real
@@ -151,6 +173,7 @@ pub fn launch(
     topic: &str,
     node: Option<&str>,
     now: Time,
+    tab: Option<&Tab>,
 ) -> Result<Launch> {
     role_text(role)?;
     let command = config.role_command(role)?;
@@ -167,47 +190,64 @@ pub fn launch(
     ];
     agent.extend(program.iter().cloned());
 
+    let name = terminal_name(role, topic);
     let mut hc = vec![
         "hc".to_string(),
         "run".to_string(),
         "--bg".to_string(),
         "--outlive-parent".to_string(),
         "--name".to_string(),
-        terminal_name(role, topic),
+        name.clone(),
         "--cwd".to_string(),
         vault.display().to_string(),
         "--label".to_string(),
         format!("opsi_role={role}"),
         "--label".to_string(),
         format!("opsi_topic={topic}"),
-        "--".to_string(),
     ];
+    if let Some(tab) = tab {
+        hc.push("--label".to_string());
+        hc.push(format!("herdr.space={}", tab.space));
+        hc.push("--label".to_string());
+        hc.push(format!("herdr.tab={}", tab.id));
+    }
+    hc.push("--".to_string());
     hc.extend(program);
-    Ok(Launch { agent, hc })
+    Ok(Launch { name, agent, hc })
 }
 
 /// The `opsi_role` label of an hc terminal. Any failure means no role.
 pub fn hc_terminal_role(terminal: &str) -> Option<String> {
+    label(&hc_get(terminal)?, "opsi_role")
+}
+
+/// The herdr-app space an hc terminal is shown in, if any.
+pub fn hc_terminal_space(terminal: &str) -> Option<String> {
+    label(&hc_get(terminal)?, "herdr.space")
+}
+
+/// What `hc get <terminal> --json` prints, or None if it fails.
+fn hc_get(terminal: &str) -> Option<String> {
     let output = Command::new("hc")
         .args(["get", terminal, "--json"])
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    role_label(&text)
+    String::from_utf8(output.stdout).ok()
 }
 
-/// Reads `labels.opsi_role` from the JSON that `hc get --json` prints.
-pub fn role_label(json: &str) -> Option<String> {
+/// Reads one non-empty string from `labels` in the JSON that `hc get --json` prints.
+pub fn label(json: &str, name: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let role = value.get("labels")?.get("opsi_role")?.as_str()?.trim();
-    if role.is_empty() {
+    let text = value.get("labels")?.get(name)?.as_str()?.trim();
+    if text.is_empty() {
         return None;
     }
-    Some(role.to_string())
+    Some(text.to_string())
 }
 
 pub fn hc_on_path() -> bool {
@@ -222,16 +262,30 @@ pub fn hc_on_path() -> bool {
     false
 }
 
-/// Runs a command and returns its exit code.
-pub fn run(argv: &[String]) -> Result<i32> {
+/// Runs a command with its output captured, returning its exit code and output.
+/// Errors from the command still reach the terminal on stderr.
+pub fn run_quiet(argv: &[String]) -> Result<(i32, String)> {
     let Some((program, args)) = argv.split_first() else {
         bail!("empty command");
     };
-    let status = Command::new(program)
+    let output = Command::new(program)
         .args(args)
-        .status()
+        .stderr(Stdio::inherit())
+        .output()
         .with_context(|| format!("running {program}"))?;
-    Ok(status.code().unwrap_or(1))
+    let code = output.status.code().unwrap_or(1);
+    Ok((code, String::from_utf8_lossy(&output.stdout).to_string()))
+}
+
+/// The line `opsi start` prints once the session is running.
+pub fn started_line(role: &str, name: &str, in_tab: bool) -> String {
+    if in_tab {
+        format!("{name} started in a new tab of this space")
+    } else if talks_to_learner(role) {
+        format!("{name} started. Open it with: hc attach {name}")
+    } else {
+        format!("{name} started")
+    }
 }
 
 /// Quotes a command so it can be pasted into a POSIX shell.
@@ -290,7 +344,17 @@ mod tests {
     fn launch_sets_role_and_session() {
         let now = DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap();
         let config = Config::default();
-        let launch = launch(Path::new("/v"), &config, "tutor", "rust", Some("r1.3"), now).unwrap();
+        let launch = launch(
+            Path::new("/v"),
+            &config,
+            "tutor",
+            "rust",
+            Some("r1.3"),
+            now,
+            None,
+        )
+        .unwrap();
+        assert_eq!(launch.name, "opsi-tutor-rust");
         assert_eq!(
             shell_line(&launch.hc),
             "hc run --bg --outlive-parent --name opsi-tutor-rust --cwd /v --label opsi_role=tutor --label opsi_topic=rust -- claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
@@ -298,21 +362,87 @@ mod tests {
         assert!(shell_line(&launch.agent).starts_with(
             "env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are"
         ));
-        assert!(super::launch(Path::new("/v"), &config, "nobody", "rust", None, now).is_err());
+        assert!(
+            super::launch(Path::new("/v"), &config, "nobody", "rust", None, now, None).is_err()
+        );
     }
 
     #[test]
-    fn the_role_label_is_read_from_hc_get() {
-        let shown = r#"{"address":"t133","argv":["claude"],"labels":{"opsi_role":"examiner","opsi_topic":"rust"},"name":"opsi-examiner-rust","state":"running"}"#;
-        assert_eq!(role_label(shown).as_deref(), Some("examiner"));
-        let unlabelled = r#"{"address":"t12x","argv":["claude"],"labels":{}}"#;
-        assert_eq!(role_label(unlabelled), None);
-        let blank = r#"{"labels":{"opsi_role":""}}"#;
-        assert_eq!(role_label(blank), None);
+    fn a_tab_adds_the_herdr_labels() {
+        let now = DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap();
+        let tab = Tab {
+            space: "sp7".to_string(),
+            id: "tb0123456789abcdef0123456789abcdef".to_string(),
+        };
+        let launch = launch(
+            Path::new("/v"),
+            &Config::default(),
+            "examiner",
+            "rust",
+            None,
+            now,
+            Some(&tab),
+        )
+        .unwrap();
+        assert!(shell_line(&launch.hc).starts_with(
+            "hc run --bg --outlive-parent --name opsi-examiner-rust --cwd /v --label opsi_role=examiner --label opsi_topic=rust --label herdr.space=sp7 --label herdr.tab=tb0123456789abcdef0123456789abcdef -- claude "
+        ));
+        assert!(!shell_line(&launch.agent).contains("herdr"));
+    }
+
+    #[test]
+    fn only_tutor_and_examiner_get_a_tab() {
+        assert!(talks_to_learner("tutor"));
+        assert!(talks_to_learner("examiner"));
+        assert!(!talks_to_learner("builder"));
+        assert!(!talks_to_learner("scout"));
+        assert!(!talks_to_learner("lead"));
+    }
+
+    #[test]
+    fn new_tab_ids_are_tb_and_32_hex() {
+        let id = new_tab_id();
+        assert_eq!(id.len(), 34);
+        assert!(id.starts_with("tb"));
+        assert!(
+            id[2..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        );
+        assert_ne!(id, new_tab_id());
+    }
+
+    #[test]
+    fn the_started_line_says_where_the_session_is() {
+        assert_eq!(
+            started_line("tutor", "opsi-tutor-rust", true),
+            "opsi-tutor-rust started in a new tab of this space"
+        );
+        assert_eq!(
+            started_line("examiner", "opsi-examiner-rust", false),
+            "opsi-examiner-rust started. Open it with: hc attach opsi-examiner-rust"
+        );
+        assert_eq!(
+            started_line("builder", "opsi-builder-rust", false),
+            "opsi-builder-rust started"
+        );
+    }
+
+    #[test]
+    fn labels_are_read_from_hc_get() {
+        let shown = r#"{"address":"t133","argv":["claude"],"labels":{"opsi_role":"examiner","opsi_topic":"rust","herdr.space":"sp7","herdr.tab":"tb1"},"name":"opsi-examiner-rust","state":"running"}"#;
+        assert_eq!(label(shown, "opsi_role").as_deref(), Some("examiner"));
+        assert_eq!(label(shown, "herdr.space").as_deref(), Some("sp7"));
+        let unlabelled = r#"{"address":"t12x","argv":["claude"],"labels":{"herdr.seen":"0"}}"#;
+        assert_eq!(label(unlabelled, "opsi_role"), None);
+        assert_eq!(label(unlabelled, "herdr.space"), None);
+        let blank = r#"{"labels":{"opsi_role":"","herdr.space":"  "}}"#;
+        assert_eq!(label(blank, "opsi_role"), None);
+        assert_eq!(label(blank, "herdr.space"), None);
         let missing = r#"{"error":{"kind":"not_found","message":"no terminal \"x\""}}"#;
-        assert_eq!(role_label(missing), None);
-        assert_eq!(role_label("not json"), None);
-        assert_eq!(role_label(r#"{"labels":{"opsi_role":3}}"#), None);
+        assert_eq!(label(missing, "herdr.space"), None);
+        assert_eq!(label("not json", "opsi_role"), None);
+        assert_eq!(label(r#"{"labels":{"opsi_role":3}}"#, "opsi_role"), None);
     }
 
     #[test]

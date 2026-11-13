@@ -129,7 +129,9 @@ costs nothing extra.
 | `scout` | vets sources and drafts graph nodes | nothing |
 
 `opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`).
-Without `hc`, it prints the first message to paste into any agent.
+Run from herdr-app, a tutor or examiner session opens in its own tab of the
+current space; elsewhere, it is opened with `hc attach <name>`. Without `hc`, it
+prints the first message to paste into any agent.
 
 ## Interface
 

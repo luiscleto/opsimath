@@ -50,7 +50,9 @@ lowers it. Tell the learner that.
    long they have. Show the resume note first.
 2. Send reviews and gates to an examiner: `opsi start examiner <topic>`. One
    examiner takes the whole queue, across topics.
-3. Send the focus node to a tutor: `opsi start tutor <topic> <node>`. If
+3. Send the focus node to a tutor: `opsi start tutor <topic> <node>`. The
+   session opens in its own tab under herdr-app; otherwise tell the learner to
+   open it with the `hc attach <name>` line that `opsi start` prints. If
    `today` says the module needs its diagnostic, run that first. If it says
    the day's new subskills are used up, suggest lab or project time.
 4. Read the session notes the other roles leave in `<topic>/sessions/`. When

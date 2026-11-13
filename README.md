@@ -24,7 +24,8 @@ and review dates derived from it.
     cargo install --path .
 
 `opsi start` launches agent sessions through herdr-core (`hc`). Without `hc`, it
-prints the first message to paste into any agent.
+prints the first message to paste into any agent. Run from herdr-app, a tutor or
+examiner session opens in its own tab; elsewhere, open it with `hc attach <name>`.
 
 ## A first session
 

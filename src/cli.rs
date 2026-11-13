@@ -15,7 +15,7 @@ use crate::graph::{self, node_key};
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::render;
-use crate::session::{self, Install};
+use crate::session::{self, Install, Tab};
 use crate::state;
 use crate::vault::{self, Scaffold, Topic, Vault};
 
@@ -594,7 +594,8 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
     }
     let root = absolute(&vault.root)?;
     let now = clock::now()?;
-    let launch = session::launch(&root, &vault.config, role, topic, node, now)?;
+    let tab = learner_tab(role);
+    let launch = session::launch(&root, &vault.config, role, topic, node, now, tab.as_ref())?;
     if dry_run {
         println!("{}", session::shell_line(&launch.hc));
         return Ok(0);
@@ -609,7 +610,29 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
         );
         return Ok(0);
     }
-    session::run(&launch.hc)
+    let (code, output) = session::run_quiet(&launch.hc)?;
+    if code != 0 {
+        print!("{output}");
+        return Ok(code);
+    }
+    println!(
+        "{}",
+        session::started_line(role, &launch.name, tab.is_some())
+    );
+    Ok(0)
+}
+
+/// A new tab in the caller's herdr-app space, for sessions the learner works in.
+fn learner_tab(role: &str) -> Option<Tab> {
+    if !session::talks_to_learner(role) {
+        return None;
+    }
+    let terminal = std::env::var("HC_TERMINAL_ID").ok()?;
+    let space = session::hc_terminal_space(&terminal)?;
+    Some(Tab {
+        space,
+        id: session::new_tab_id(),
+    })
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

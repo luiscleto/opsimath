@@ -350,3 +350,65 @@ fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
         "{by_hand}"
     );
 }
+
+/// Runs opsi from terminal `t1` with a stand-in `hc` that shows `t1` in space `sp7`,
+/// writes the arguments of `hc run` to `run-args`, and prints what hc prints.
+fn with_fake_hc(vault: &Path, args: &[&str]) -> String {
+    let bin = vault.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = get ]; then\n  printf '%s\\n' '{{\"address\":\"t1\",\"labels\":{{\"herdr.space\":\"sp7\",\"herdr.tab\":\"tb1\"}}}}'\nelse\n  printf '%s\\n' \"$@\" > {}\n  echo 't13z started'\nfi\n",
+        vault.join("run-args").display()
+    );
+    let hc = bin.join("hc");
+    std::fs::write(&hc, script).unwrap();
+    std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
+        .env("HOME", vault)
+        .env("PATH", &bin)
+        .env("HC_TERMINAL_ID", "t1")
+        .env_remove("OPSI_ROLE")
+        .env_remove("OPSI_SESSION")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn tutor_and_examiner_open_in_a_new_tab_of_the_callers_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    without_hc(vault, &[], &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+
+    let dry = with_fake_hc(vault, &["start", "examiner", "rust", "--dry-run"]);
+    assert!(
+        dry.contains(" --label opsi_topic=rust --label herdr.space=sp7 --label herdr.tab=tb"),
+        "{dry}"
+    );
+    assert!(!vault.join("run-args").exists());
+
+    let started = with_fake_hc(vault, &["start", "tutor", "rust", "r1.1"]);
+    assert_eq!(
+        started,
+        "opsi-tutor-rust started in a new tab of this space\n"
+    );
+    let run_args = std::fs::read_to_string(vault.join("run-args")).unwrap();
+    assert!(run_args.contains("\nherdr.space=sp7\n"), "{run_args}");
+    let tab = run_args
+        .lines()
+        .find_map(|line| line.strip_prefix("herdr.tab="))
+        .unwrap();
+    assert_eq!(tab.len(), 34);
+    assert!(tab.starts_with("tb") && tab != "tb1", "{tab}");
+
+    let builder = with_fake_hc(vault, &["start", "builder", "rust", "r1.4"]);
+    assert_eq!(builder, "opsi-builder-rust started\n");
+    let run_args = std::fs::read_to_string(vault.join("run-args")).unwrap();
+    assert!(!run_args.contains("herdr."), "{run_args}");
+}
