@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::clock::{self, Time};
@@ -33,10 +33,17 @@ Environment:
     version,
     about = "Learner state for LLM-guided learning"
 )]
-#[command(after_help = ENVIRONMENT_HELP)]
+#[command(
+    after_help = ENVIRONMENT_HELP,
+    arg_required_else_help = true,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    /// Print the manual for agents
+    #[arg(long)]
+    skill: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -185,9 +192,20 @@ struct RecordArgs {
     note: Option<String>,
 }
 
+/// The agent manual `opsi --skill` prints.
+const SKILL: &str = include_str!("../skills/opsimath/SKILL.md");
+
 pub fn run() -> Result<i32> {
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        if cli.skill {
+            print!("{SKILL}");
+            return Ok(0);
+        }
+        Cli::command().print_help().context("printing help")?;
+        return Ok(2);
+    };
+    match command {
         Command::Init { dir, start } => init(dir, start),
         Command::Topic(TopicCommand::New { name }) => topic_new(&name),
         Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),

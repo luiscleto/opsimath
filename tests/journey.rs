@@ -710,3 +710,30 @@ fn init_starts_the_dean_or_says_how() {
         "{run_args}"
     );
 }
+
+#[test]
+fn skill_prints_the_agent_manual_outside_a_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .arg("--skill")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env_remove("OPSI_VAULT")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let manual = String::from_utf8(output.stdout).unwrap();
+    assert!(manual.starts_with("---\n"), "{manual}");
+    assert!(manual.trim().len() > 3);
+
+    let help = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help.lines()
+            .any(|line| line.trim() == "--skill    Print the manual for agents"),
+        "{help}"
+    );
+}

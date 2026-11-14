@@ -1,0 +1,120 @@
+---
+name: opsimath
+description: Set up and run opsimath, a local tool in which LLM agents tutor and examine a person in a technical subject over weeks while the `opsi` command tracks their progress from logged evidence. Use when someone wants to learn a technical subject properly over time with tracked progress, or mentions opsimath, `opsi`, or an opsimath vault.
+---
+
+# opsimath: learn a technical subject with agents, tracked by evidence
+
+opsimath helps a person learn a technical subject over days and weeks. The
+`opsi` command keeps their state in a folder of plain files, the vault: a
+prerequisite graph per topic, an append-only log of evidence, and levels and
+review dates derived from that log. Agents in fixed roles teach, examine,
+write labs and vet sources, and report what happened through `opsi`.
+
+Suggest it when someone wants to learn a subject properly over time, such as
+"help me learn Rust properly". It is not for a one-off question, a quick
+explanation or a task to get done: answer those directly.
+
+## Check and install
+
+`opsi --version` tells if opsimath is installed. If not, ask the person before
+installing anything. It needs a Rust toolchain, which `cargo --version` shows.
+
+```sh
+cargo install --git https://github.com/luiscleto/opsimath
+cargo install --path .        # instead, from a checkout of the repository
+```
+
+herdr-core (`hc`) and herdr-app are optional and give each session its own tab.
+Without `hc`, `opsi start` prints a first message to paste into a new agent
+session. If a tool is missing, tell the person its exact install command
+instead of working around it.
+
+## Set up from scratch
+
+1. Ask the person where the vault should live, such as `~/learning`. Then
+   run `opsi init <dir>`. It writes `opsimath.toml`, `AGENTS.md`, `CLAUDE.md`
+   and `.gitignore`, and does not prompt when an agent runs it.
+2. Then do one of these:
+   - Become the dean in place: `cd <dir>`, run `opsi role claim dean`, then
+     `opsi role show dean`, and follow that prompt exactly. Outside hc,
+     `claim` prints an environment prefix to put before every `opsi record`.
+   - Open a separate dean: `opsi init <dir> --start`, or `opsi start dean`
+     inside the vault. It opens a tab titled `Dean`, or prints an
+     `hc attach` line. Tell the person where to find it.
+3. The dean plans the topic by chat. It asks what the person wants to learn,
+   creates the topic, interviews them for `brief.md`, has a scout draft the
+   graph, runs a short diagnostic, and opens the first tutor or examiner.
+
+The person only talks and never has to type a command. Each session keeps the
+vault current, decides when it is done, and opens the next one.
+
+## Work in an existing vault
+
+`opsi` uses the nearest `opsimath.toml` upward, or the vault in `OPSI_VAULT`.
+
+1. Read the vault's `AGENTS.md`. It says how to pick your role.
+2. `opsi role show <role>` is the manual for that role. Follow it exactly.
+
+   | Role | Job |
+   |---|---|
+   | dean | plans topics by chat, runs diagnostics, opens sessions |
+   | tutor | teaches one node, records lessons and practice |
+   | examiner | runs reviews, gates and teach checks, never teaches |
+   | builder | writes a node's lab task and checker, never a solution |
+   | scout | vets sources and drafts a module's graph |
+
+3. Read the state before you say anything about progress:
+
+```sh
+opsi today          # what to do now: resume note, reviews, gates, focus node
+opsi map [topic]    # levels per node
+opsi sessions       # live agent sessions in this vault
+opsi log [topic]    # recent evidence
+```
+
+Levels run from 0 to 5. A lesson gives 1, a passed practice item 2, three
+unassisted passes in a row 3, and a gate passed on a later day 4. Level 5
+needs level 4, a passed teach check, and a review held 30 or more days later.
+
+## Rules for every agent
+
+- Levels come only from logged evidence, by fixed rules. No agent sets one.
+  `opsi override` belongs to the learner, with a note saying why.
+- Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
+  derives levels from the log, so a hand edit corrupts the learner's record.
+- Evidence goes in only through `opsi record` and `opsi check`. If `opsi`
+  refuses a record, it says why. Act on the reason instead of working around it.
+- Never write the learner's solutions. Evidence counts only if the work is
+  theirs. Scaffolds, tests, checkers and criticism are fine.
+- The session that taught a node does not grade it. Reviews, gates and teach
+  checks come from an examiner in a separate session.
+
+## Commands
+
+    opsi --skill                          print this manual
+    opsi init [dir] [--start]             create a vault, offer to open the dean
+    opsi topic new <name>                 create a topic folder
+    opsi graph lint [topic]               check graph.toml
+    opsi map [topic]                      levels per node
+    opsi today [--minutes N | --hours H]  what to do now
+    opsi week                             this week's slots (fixed profile)
+    opsi due                              nodes due for review
+    opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
+                [--grader G] [--question TEXT] [--note TEXT]
+    opsi check <topic> <node> [--assisted] [--no-record]
+                                          run the node's checker
+    opsi override <topic> <node> <level> --note TEXT
+    opsi log [topic] [-n N]               recent evidence
+    opsi state                            write .opsimath/state.json
+    opsi role list | show <role>          role prompts
+    opsi role claim dean                  make this session the dean
+    opsi roles install [--dry-run] [--overwrite]
+                                          write hc templates for the roles
+    opsi start dean [--dry-run]           open the dean, or show it if open
+    opsi start <role> <topic> [node] [--dry-run]
+    opsi sessions                         live sessions in this vault
+
+`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. Outside
+hc, `OPSI_ROLE` and `OPSI_SESSION` name the session on each record, so the
+engine can keep teaching and grading apart.

@@ -27,6 +27,10 @@ Sessions run through herdr-core (`hc`), each in its own herdr-app tab. Outside
 herdr-app you get an `hc attach <name>` line, and without `hc` a first message
 to paste into any agent.
 
+`opsi --skill` prints the manual for agents. Save it as an Agent Skill
+([`skills/opsimath/SKILL.md`](skills/opsimath/SKILL.md)), and an agent can set
+opsimath up when you ask it to.
+
 ## A first session
 
     opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
@@ -43,7 +47,8 @@ when you want to plan or change the course.
 
 ## Commands
 
-    opsi init [dir]                       create a vault, offer to open the dean
+    opsi --skill                          print the manual for agents
+    opsi init [dir] [--start]             create a vault, offer to open the dean
     opsi topic new <name>                 create a topic folder
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
@@ -65,7 +70,7 @@ when you want to plan or change the course.
     opsi start <role> <topic> [node] [--dry-run]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week` and `state` take `--json`.
+`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`.
 
 ## Status
 
