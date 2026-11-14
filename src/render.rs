@@ -388,35 +388,77 @@ pub fn due_text(items: &[DueItem]) -> String {
 }
 
 pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
+    let rows: Vec<[String; 3]> = entries
+        .iter()
+        .map(|(topic, record)| {
+            [
+                format!("{topic}/{}", record.node),
+                record.kind.name().to_string(),
+                outcome(record),
+            ]
+        })
+        .collect();
+    let width = |column: usize| {
+        rows.iter()
+            .map(|row| row[column].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let (node_width, kind_width, outcome_width) = (width(0), width(1), width(2));
+
     let mut out = String::new();
-    for (topic, record) in entries {
-        let mut line = format!(
-            "{}  {}/{}  {}",
-            record
-                .ts
-                .with_timezone(now.offset())
-                .format("%Y-%m-%d %H:%M"),
-            topic,
-            record.node,
-            record.kind.name()
-        );
-        if let Some(grade) = record.grade {
-            line.push_str(&format!(" {}", grade.name()));
-        }
-        if let Some(level) = record.level {
-            line.push_str(&format!(" level {level}"));
-        }
-        if record.assisted {
-            line.push_str(" assisted");
-        }
-        line.push_str(&format!("  {}", recorded_by(record)));
+    for ([node, kind, outcome], (_, record)) in rows.iter().zip(entries) {
+        let when = record
+            .ts
+            .with_timezone(now.offset())
+            .format("%Y-%m-%d %H:%M");
+        out.push_str(&format!(
+            "{when}  {node:node_width$}  {kind:kind_width$}  {outcome:outcome_width$}  by {}\n",
+            recorded_by(record)
+        ));
         if let Some(note) = &record.note {
-            line.push_str(&format!("  {note}"));
+            for line in wrap(note, NOTE_WIDTH) {
+                out.push_str(&format!("    {line}\n"));
+            }
         }
-        out.push_str(&line);
-        out.push('\n');
     }
     out
+}
+
+const NOTE_WIDTH: usize = 72;
+
+/// The grade, placed level and whether help was given, as one cell.
+fn outcome(record: &Record) -> String {
+    let mut parts = Vec::new();
+    if let Some(grade) = record.grade {
+        parts.push(grade.name().to_string());
+    }
+    if let Some(level) = record.level {
+        parts.push(format!("level {level}"));
+    }
+    if record.assisted {
+        parts.push("assisted".to_string());
+    }
+    parts.join(", ")
+}
+
+/// Breaks text into lines of at most `width` characters, at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// The role that recorded the evidence, marked when a checker gave the verdict.
@@ -508,10 +550,18 @@ mod tests {
         let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
         assert_eq!(
             log_text(&entries, now),
-            "2026-11-12 20:29  rust/r1.1  diagnostic level 1  lead  guessed\n\
-             2026-11-14 00:46  rust/r1.1  lab good assisted  tutor, machine-checked\n\
-             2026-11-15 09:00  rust/r1.1  review again  examiner\n"
+            "2026-11-12 20:29  rust/r1.1  diagnostic  level 1         by lead\n\
+             \x20   guessed\n\
+             2026-11-14 00:46  rust/r1.1  lab         good, assisted  by tutor, machine-checked\n\
+             2026-11-15 09:00  rust/r1.1  review      again           by examiner\n"
         );
+    }
+
+    #[test]
+    fn notes_wrap_at_spaces() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("unbreakable", 4), ["unbreakable"]);
+        assert!(wrap("  ", 4).is_empty());
     }
 
     #[test]

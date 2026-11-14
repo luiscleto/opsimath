@@ -219,7 +219,7 @@ fn a_learner_across_several_days() {
     assert_eq!(log_lines(vault), lines + 1);
     let last = ok(vault, day2, "log", &["log", "-n", "1"]);
     assert!(
-        last.contains("rust/r1.4  lab again  machine  check_cmd"),
+        last.contains("rust/r1.4  lab  again  by machine\n    check_cmd"),
         "{last}"
     );
 
