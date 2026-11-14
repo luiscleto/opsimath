@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::Record;
+use crate::evidence::{Grader, Record};
 use crate::graph::node_key;
 use crate::plan::{self, Focus, SlotStatus, Today, Week};
 use crate::state::{NodeState, State};
@@ -409,7 +409,7 @@ pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
         if record.assisted {
             line.push_str(" assisted");
         }
-        line.push_str(&format!("  {} ({})", record.grader.name(), record.session));
+        line.push_str(&format!("  {}", recorded_by(record)));
         if let Some(note) = &record.note {
             line.push_str(&format!("  {note}"));
         }
@@ -417,6 +417,16 @@ pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The role that recorded the evidence, marked when a checker gave the verdict.
+fn recorded_by(record: &Record) -> String {
+    let who = record.role.as_deref().unwrap_or(record.grader.name());
+    if record.grader == Grader::Machine && who != "machine" {
+        format!("{who}, machine-checked")
+    } else {
+        who.to_string()
+    }
 }
 
 pub fn state_file(
@@ -482,6 +492,26 @@ mod tests {
             unlocked: true,
             focus: false,
         }
+    }
+
+    #[test]
+    fn the_log_names_the_role_not_the_session() {
+        let lines = [
+            r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":1,"grader":"tutor","session":"t2f","role":"lead","note":"guessed"}"#,
+            r#"{"ts":"2026-11-14T00:46:00Z","node":"r1.1","kind":"lab","grade":"good","assisted":true,"grader":"machine","session":"t13z","role":"tutor"}"#,
+            r#"{"ts":"2026-11-15T09:00:00Z","node":"r1.1","kind":"review","grade":"again","grader":"examiner","session":"manual"}"#,
+        ];
+        let entries: Vec<(String, Record)> = lines
+            .iter()
+            .map(|line| ("rust".to_string(), serde_json::from_str(line).unwrap()))
+            .collect();
+        let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
+        assert_eq!(
+            log_text(&entries, now),
+            "2026-11-12 20:29  rust/r1.1  diagnostic level 1  lead  guessed\n\
+             2026-11-14 00:46  rust/r1.1  lab good assisted  tutor, machine-checked\n\
+             2026-11-15 09:00  rust/r1.1  review again  examiner\n"
+        );
     }
 
     #[test]
