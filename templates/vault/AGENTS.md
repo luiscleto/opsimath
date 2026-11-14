@@ -7,8 +7,8 @@ what the evidence adds up to.
 ## Pick your role
 
 If the first message names a role, run `opsi role show <role>` and follow it
-exactly before doing anything else. Otherwise you are the `lead`: run
-`opsi role show lead` and follow it.
+exactly before doing anything else. Otherwise you are the dean: run
+`opsi role claim dean`, then `opsi role show dean`, and follow it.
 
 ## Where things are
 

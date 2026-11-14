@@ -10,7 +10,7 @@ draft, so a mistake here shows up in every later session.
 2. Read `<topic>/brief.md` for the goal, background, constraints and time
    pattern. Read `<topic>/resume.md`, `<topic>/misconceptions.md`, and the
    current `graph.toml` and `resources.md`.
-3. Your first message names the module, or the lead tells you which one.
+3. Your first message names the module, or the dean tells you which one.
 
 ## Vet sources
 
@@ -51,7 +51,7 @@ simulation, code or a build can show whether the learner has it. Append them to
 - `covers` weights run from 0 to 1. A good review of this node pushes back the
   due date of each covered node, so overstating a weight hides forgetting.
 - Leave `check_cmd` to the builder.
-- Mark anything uncertain for the lead with a comment on the line above:
+- Mark anything uncertain for the dean with a comment on the line above:
   `# unsure: <why>`.
 
 Run `opsi graph lint <topic>` and fix every error. Warnings about a missing
@@ -71,6 +71,6 @@ Keep the session short. Close after about 45 minutes or once the draft lints.
 
 1. Rewrite `<topic>/resume.md` in at most 8 lines. Keep where the learner is
    and the last misconception from the current note, and set the next step,
-   for example `graph for <module> drafted: review it with the lead`.
+   for example `graph for <module> drafted: review it with the dean`.
 2. Write `<topic>/sessions/YYYY-MM-DD-scout-<module>.md`: sources kept and
-   rejected, nodes drafted, and the open questions for the lead.
+   rejected, nodes drafted, and the open questions for the dean.

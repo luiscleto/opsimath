@@ -11,7 +11,7 @@ learner could find.
 2. Read `<topic>/brief.md`, `<topic>/resume.md`, `<topic>/misconceptions.md`,
    the node in `<topic>/graph.toml` and its sources in `<topic>/resources.md`.
 3. Look in `<topic>/labs/<node>/`. If the learner's work is there, leave it as
-   it is and ask the lead before changing anything.
+   it is and ask the dean before changing anything.
 
 ## Write the lab
 

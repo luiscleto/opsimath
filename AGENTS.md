@@ -9,7 +9,7 @@ what the evidence adds up to. Design and reasons: `docs/DESIGN.md`.
 
     src/                 the engine (library plus a thin `opsi` binary)
     tests/               integration tests that drive the binary
-    roles/               prompts for lead, tutor, examiner, builder, scout
+    roles/               prompts for dean, tutor, examiner, builder, scout
     templates/           files `opsi init` and `opsi topic new` write
     third_party/         vendored material with its licence
     docs/                how the tool works and why

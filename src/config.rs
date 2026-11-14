@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 
-pub const ROLE_NAMES: [&str; 5] = ["lead", "tutor", "examiner", "builder", "scout"];
+pub const ROLE_NAMES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
 
 const DEFAULT_ROLE_COMMAND: &str = "claude --model opus";
 
@@ -59,7 +59,7 @@ pub struct Slot {
 impl Default for Config {
     fn default() -> Self {
         let mut roles = BTreeMap::new();
-        for name in ["tutor", "examiner", "builder", "scout"] {
+        for name in ROLE_NAMES {
             let role = RoleConfig {
                 command: DEFAULT_ROLE_COMMAND.to_string(),
             };
@@ -136,10 +136,11 @@ impl Config {
         Ok(slots)
     }
 
-    pub fn role_command(&self, role: &str) -> Result<&str> {
+    /// The command from `[roles.<role>]`, else the default command.
+    pub fn role_command(&self, role: &str) -> &str {
         match self.roles.get(role) {
-            Some(config) => Ok(&config.command),
-            None => bail!("opsimath.toml has no [roles.{role}] command"),
+            Some(config) => &config.command,
+            None => DEFAULT_ROLE_COMMAND,
         }
     }
 }
@@ -216,8 +217,9 @@ mod tests {
     #[test]
     fn one_role_keeps_the_other_defaults() {
         let config = Config::parse("[roles.tutor]\ncommand = \"x\"\n").unwrap();
-        assert_eq!(config.role_command("tutor").unwrap(), "x");
-        assert_eq!(config.role_command("scout").unwrap(), DEFAULT_ROLE_COMMAND);
+        assert_eq!(config.role_command("tutor"), "x");
+        assert_eq!(config.role_command("scout"), DEFAULT_ROLE_COMMAND);
+        assert_eq!(config.role_command("dean"), DEFAULT_ROLE_COMMAND);
     }
 
     #[test]

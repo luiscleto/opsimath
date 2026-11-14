@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn the_log_names_the_role_not_the_session() {
         let lines = [
-            r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":1,"grader":"tutor","session":"t2f","role":"lead","note":"guessed"}"#,
+            r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":1,"grader":"tutor","session":"t2f","role":"dean","note":"guessed"}"#,
             r#"{"ts":"2026-11-14T00:46:00Z","node":"r1.1","kind":"lab","grade":"good","assisted":true,"grader":"machine","session":"t13z","role":"tutor"}"#,
             r#"{"ts":"2026-11-15T09:00:00Z","node":"r1.1","kind":"review","grade":"again","grader":"examiner","session":"manual"}"#,
         ];
@@ -550,7 +550,7 @@ mod tests {
         let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
         assert_eq!(
             log_text(&entries, now),
-            "2026-11-12 20:29  rust/r1.1  diagnostic  level 1         by lead\n\
+            "2026-11-12 20:29  rust/r1.1  diagnostic  level 1         by dean\n\
              \x20   guessed\n\
              2026-11-14 00:46  rust/r1.1  lab         good, assisted  by tutor, machine-checked\n\
              2026-11-15 09:00  rust/r1.1  review      again           by examiner\n"

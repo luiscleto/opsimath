@@ -17,6 +17,8 @@
 # show_streak = false          # fixed profile only
 
 # Commands that start each agent role.
+# [roles.dean]
+# command = "claude --model opus"
 # [roles.tutor]
 # command = "claude --model opus"
 # [roles.examiner]

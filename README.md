@@ -30,20 +30,20 @@ to paste into any agent.
 ## A first session
 
     opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
-    cd ~/learning
 
-Open an agent in the vault. It reads `AGENTS.md` and acts as the lead: it
-creates a topic, interviews you for `brief.md`, has a scout draft the graph,
-runs a short diagnostic, and starts the first tutor or examiner session.
+Answer yes when it offers to start the dean, and setup is done. The dean asks
+what you want to learn, creates the topic, interviews you for `brief.md`, has a
+scout draft the graph, runs a short diagnostic, and opens the first tutor or
+examiner session.
 
 After that you only talk. Each session keeps the vault current, so you can
 stop at any point, and decides for itself when it is finished. Your next
-message then opens what comes next in a new tab. You return to the lead only to
-plan or change the course.
+message then opens what comes next in a new tab. Sessions bring the dean back
+when you want to plan or change the course.
 
 ## Commands
 
-    opsi init [dir]                       create a vault
+    opsi init [dir]                       create a vault, offer to open the dean
     opsi topic new <name>                 create a topic folder
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
@@ -58,9 +58,12 @@ plan or change the course.
     opsi log [topic] [-n N]               recent evidence
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts
+    opsi role claim dean                  make this session the dean
     opsi roles install [--dry-run] [--overwrite]
                                           write hc templates for the roles
+    opsi start dean [--dry-run]           open the dean, or show it if open
     opsi start <role> <topic> [node] [--dry-run]
+    opsi sessions                         live sessions in this vault
 
 `map`, `today`, `due`, `week` and `state` take `--json`.
 

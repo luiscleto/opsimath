@@ -43,7 +43,7 @@ default, so the map moves slower than a tutor that hands out levels in the chat.
 
 ## One session day
 
-![A day: the lead reads opsi today, an examiner runs reviews, a tutor teaches the focus node and a checker rules on the lab](img/day.svg)
+![A day: the dean reads opsi today and opens an examiner, which runs reviews and hands off to a tutor, whose lab a checker rules on](img/day.svg)
 
 *Each role runs in its own fresh session.*
 
@@ -122,17 +122,17 @@ They differ only in planning and display.
 
 | role | job | records |
 |---|---|---|
-| `lead` | plans topics, runs diagnostics, dispatches the day | `diagnostic` |
+| `dean` | plans topics by chat, runs diagnostics, opens the day's sessions | `diagnostic` |
 | `tutor` | teaches one node per session | `lesson`, `practice`, `lab` |
 | `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach` |
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
 
-`opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`), in
-its own herdr-app tab or behind a printed `hc attach <name>` line. It then
-closes any other live session of that role and topic, and a calling tutor or
-examiner, so each session hands off to the next. The learner returns to the lead
-only to plan or change the course.
+`opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`) in
+a herdr-app tab, such as `Tutor rust/r1.3`, or prints an `hc attach <name>`
+line. It closes any other live session of that role and topic, and a calling
+tutor or examiner, so each session hands off to the next. `opsi start dean`
+opens or shows the vault's one dean, for planning.
 
 ## Interface
 

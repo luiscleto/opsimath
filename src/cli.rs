@@ -1,7 +1,7 @@
 //! The `opsi` command line: argument parsing and one function per command.
 
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
@@ -16,7 +16,7 @@ use crate::graph::{self, node_key};
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::render;
-use crate::session::{self, Install, Placement, Tab, Terminal};
+use crate::session::{self, Decision, Install, Placement, Tab, Terminal};
 use crate::state;
 use crate::vault::{self, Scaffold, Topic, Vault};
 
@@ -42,7 +42,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a vault in DIR (default: the current directory)
-    Init { dir: Option<PathBuf> },
+    Init {
+        dir: Option<PathBuf>,
+        /// Start the dean session without asking
+        #[arg(long)]
+        start: bool,
+    },
     /// Manage topics
     #[command(subcommand)]
     Topic(TopicCommand),
@@ -111,13 +116,18 @@ enum Command {
     /// Install herdr-core templates for the roles
     #[command(subcommand)]
     Roles(RolesCommand),
-    /// Start an agent session through hc
+    /// Start an agent session through hc; the dean takes no topic
     Start {
         role: String,
-        topic: String,
+        topic: Option<String>,
         node: Option<String>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// List the live agent sessions of this vault
+    Sessions {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -139,6 +149,8 @@ enum RoleCommand {
     List,
     /// Print a role prompt
     Show { role: String },
+    /// Make the calling agent session the dean
+    Claim { role: String },
 }
 
 #[derive(Subcommand)]
@@ -176,7 +188,7 @@ struct RecordArgs {
 pub fn run() -> Result<i32> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Init { dir } => init(dir),
+        Command::Init { dir, start } => init(dir, start),
         Command::Topic(TopicCommand::New { name }) => topic_new(&name),
         Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),
         Command::Map { topic, json } => map(topic.as_deref(), json),
@@ -204,6 +216,7 @@ pub fn run() -> Result<i32> {
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
+        Command::Role(RoleCommand::Claim { role }) => role_claim(&role),
         Command::Roles(RolesCommand::Install { dry_run, overwrite }) => {
             roles_install(dry_run, overwrite)
         }
@@ -212,7 +225,14 @@ pub fn run() -> Result<i32> {
             topic,
             node,
             dry_run,
-        } => start(&role, &topic, node.as_deref(), dry_run),
+        } => start(
+            &Vault::find()?,
+            &role,
+            topic.as_deref(),
+            node.as_deref(),
+            dry_run,
+        ),
+        Command::Sessions { json } => sessions(json),
     }
 }
 
@@ -230,10 +250,40 @@ fn print_scaffold(scaffold: &Scaffold) {
     }
 }
 
-fn init(dir: Option<PathBuf>) -> Result<i32> {
+fn init(dir: Option<PathBuf>, start_dean: bool) -> Result<i32> {
     let dir = dir.unwrap_or_else(|| PathBuf::from("."));
     print_scaffold(&vault::init(&dir)?);
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let start_now = if start_dean {
+        true
+    } else if interactive && session::on_path("hc") {
+        ask("Start the dean session now? [Y/n] ")?
+    } else {
+        false
+    };
+    if start_now {
+        return start(&Vault::open(&dir)?, session::DEAN, None, None, false);
+    }
+    println!(
+        "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.",
+        dir.display()
+    );
     Ok(0)
+}
+
+/// Asks a yes/no question where yes is the default.
+fn ask(question: &str) -> Result<bool> {
+    print!("{question}");
+    std::io::stdout().flush().context("writing to stdout")?;
+    let mut answer = String::new();
+    let read = std::io::stdin()
+        .read_line(&mut answer)
+        .context("reading the answer")?;
+    if read == 0 {
+        return Ok(false);
+    }
+    let answer = answer.trim().to_ascii_lowercase();
+    Ok(answer.is_empty() || answer == "y" || answer == "yes")
 }
 
 fn topic_new(name: &str) -> Result<i32> {
@@ -585,18 +635,69 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i32> {
+fn role_claim(role: &str) -> Result<i32> {
+    session::role_text(role)?;
+    if role != session::DEAN {
+        bail!(
+            "only the dean can be claimed; the other roles are started with `opsi start {role} <topic>`"
+        );
+    }
     let vault = Vault::find()?;
-    let loaded_topic = vault.load_topic(topic)?;
-    if let Some(node) = node
-        && loaded_topic.graph.node(node).is_none()
-    {
-        bail!("topic {topic} has no node {node:?}");
+    let vault_label = absolute(&vault.root)?.display().to_string();
+    let terminal = match std::env::var("HC_TERMINAL_ID") {
+        Ok(terminal) if session::on_path("hc") => terminal,
+        _ => {
+            let now = clock::now()?;
+            println!("Not inside hc. Put this before opsi commands that record evidence:");
+            println!(
+                "OPSI_ROLE=dean OPSI_SESSION=dean-{}",
+                now.format("%Y%m%d-%H%M")
+            );
+            return Ok(0);
+        }
+    };
+    let labels = [
+        format!("{}={}", session::ROLE_LABEL, session::DEAN),
+        format!("{}={vault_label}", session::VAULT_LABEL),
+    ];
+    if !session::hc_label(&terminal, &labels) {
+        bail!("hc could not label terminal {terminal}");
+    }
+    println!("this session is now the dean");
+    let sessions = session::hc_vault_sessions(&vault_label);
+    for dean in session::other_deans(&sessions, &vault_label, &terminal) {
+        println!("another dean session is open: {}", dean.title());
+    }
+    Ok(0)
+}
+
+fn start(
+    vault: &Vault,
+    role: &str,
+    topic: Option<&str>,
+    node: Option<&str>,
+    dry_run: bool,
+) -> Result<i32> {
+    session::role_text(role)?;
+    if role == session::DEAN {
+        if topic.is_some() {
+            bail!("the dean takes no topic: run `opsi start dean`");
+        }
+    } else {
+        let Some(topic) = topic else {
+            bail!("{role} needs a topic: `opsi start {role} <topic> [node]`");
+        };
+        let loaded_topic = vault.load_topic(topic)?;
+        if let Some(node) = node
+            && loaded_topic.graph.node(node).is_none()
+        {
+            bail!("topic {topic} has no node {node:?}");
+        }
     }
     let root = absolute(&vault.root)?;
     let now = clock::now()?;
     let vault_label = root.display().to_string();
-    let hc = session::hc_on_path();
+    let hc = session::on_path("hc");
 
     let mut caller = None;
     let mut taken = Vec::new();
@@ -611,19 +712,17 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
             }
         }
         if session::talks_to_learner(role) {
-            let filter = format!("{}={vault_label}", session::VAULT_LABEL);
-            for listed in session::hc_ls(&[filter]) {
-                if let Some(terminal) = session::hc_get(&listed.address) {
-                    sessions.push(terminal);
-                }
-            }
+            sessions = session::hc_vault_sessions(&vault_label);
         }
     }
+    let retire = match session::decide(role, topic, &vault_label, &sessions, caller.as_ref()) {
+        Decision::Start(retire) => retire,
+        Decision::ShowDean { dean, caller } => return show_dean(&dean, caller.as_ref(), dry_run),
+    };
     let placement = Placement {
         name: session::free_name(&session::base_name(role, topic), &taken),
         tab: learner_tab(role, caller.as_ref()),
     };
-    let retire = session::to_retire(role, topic, &vault_label, &sessions, caller.as_ref());
     let launch = session::launch(&root, &vault.config, role, topic, node, now, &placement)?;
 
     if dry_run {
@@ -648,10 +747,16 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
         print!("{output}");
         return Ok(code);
     }
+    let title = session::tab_title(role, topic, node);
     println!(
         "{}",
-        session::started_line(role, &placement.name, placement.tab.is_some())
+        session::started_line(role, &title, &placement.name, placement.tab.is_some())
     );
+    if let Some(tab) = &placement.tab
+        && session::on_path("herdr-app")
+    {
+        session::name_and_show_tab(&tab.id, &title);
+    }
     for terminal in &retire.replaced {
         if session::hc_kill(&terminal.address) {
             println!("closed {} (replaced)", terminal.title());
@@ -659,13 +764,58 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
             eprintln!("could not close {}: hc kill failed", terminal.title());
         }
     }
-    if let Some(terminal) = &retire.caller {
-        println!("this session closes now");
-        std::io::stdout().flush().context("writing to stdout")?;
-        // opsi runs inside this terminal, so killing it may end opsi too.
-        if !session::hc_kill(&terminal.address) {
-            eprintln!("could not close {}: hc kill failed", terminal.title());
+    close_caller(retire.caller.as_ref())?;
+    Ok(0)
+}
+
+fn show_dean(dean: &Terminal, caller: Option<&Terminal>, dry_run: bool) -> Result<i32> {
+    println!("dean is already open: {}", dean.title());
+    if dry_run {
+        if let Some(caller) = caller {
+            println!("would close {}", caller.title());
         }
+        return Ok(0);
+    }
+    if let Some(tab) = dean.label(session::TAB_LABEL)
+        && session::on_path("herdr-app")
+    {
+        session::show_tab(tab);
+    }
+    close_caller(caller)?;
+    Ok(0)
+}
+
+/// Closes the terminal opsi runs in, so it goes last, after all output.
+fn close_caller(caller: Option<&Terminal>) -> Result<()> {
+    let Some(caller) = caller else {
+        return Ok(());
+    };
+    println!("this session closes now");
+    std::io::stdout().flush().context("writing to stdout")?;
+    if !session::hc_kill(&caller.address) {
+        eprintln!("could not close {}: hc kill failed", caller.title());
+    }
+    Ok(())
+}
+
+fn sessions(json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let vault_label = absolute(&vault.root)?.display().to_string();
+    if !session::on_path("hc") {
+        let message = "hc is not on PATH, so opsi cannot see live sessions";
+        if json {
+            eprintln!("{message}");
+            println!("[]");
+        } else {
+            println!("{message}");
+        }
+        return Ok(0);
+    }
+    let views = session::session_views(&session::hc_vault_sessions(&vault_label), &vault_label);
+    if json {
+        print_json(&views)?;
+    } else {
+        print!("{}", session::sessions_text(&views));
     }
     Ok(0)
 }

@@ -1,22 +1,26 @@
 sequenceDiagram
   actor learner as Learner
-  participant lead
+  participant dean
   participant opsi
   participant examiner
   participant tutor
   participant checker
-  learner->>lead: open the vault
-  lead->>opsi: opsi today
-  opsi-->>lead: resume, reviews, gates, focus
-  lead->>opsi: opsi start examiner rust
-  opsi->>examiner: new session
+  learner->>dean: what is next?
+  dean->>opsi: opsi today
+  opsi-->>dean: resume, reviews, gates, focus
+  dean->>opsi: opsi start examiner rust
+  opsi->>examiner: tab Examiner
   loop each due node
     examiner->>learner: recall, then application
     learner->>examiner: answers
     examiner->>opsi: record review good
   end
-  lead->>opsi: opsi start tutor rust r1.3
-  opsi->>tutor: new session
+  examiner->>learner: feedback
+  learner->>examiner: next message
+  examiner->>opsi: opsi today
+  examiner->>opsi: opsi start tutor rust r1.3
+  opsi->>tutor: tab Tutor rust/r1.3
+  opsi-xexaminer: close
   tutor->>opsi: record lesson
   tutor->>learner: what would you do first?
   learner->>tutor: attempt
