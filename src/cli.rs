@@ -1,6 +1,7 @@
 //! The `opsi` command line: argument parsing and one function per command.
 
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
@@ -15,7 +16,7 @@ use crate::graph::{self, node_key};
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::render;
-use crate::session::{self, Install, Tab};
+use crate::session::{self, Install, Placement, Tab, Terminal};
 use crate::state;
 use crate::vault::{self, Scaffold, Topic, Vault};
 
@@ -594,13 +595,45 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
     }
     let root = absolute(&vault.root)?;
     let now = clock::now()?;
-    let tab = learner_tab(role);
-    let launch = session::launch(&root, &vault.config, role, topic, node, now, tab.as_ref())?;
+    let vault_label = root.display().to_string();
+    let hc = session::hc_on_path();
+
+    let mut caller = None;
+    let mut taken = Vec::new();
+    let mut sessions = Vec::new();
+    if hc {
+        if let Ok(terminal) = std::env::var("HC_TERMINAL_ID") {
+            caller = session::hc_get(&terminal);
+        }
+        for terminal in session::hc_ls(&[]) {
+            if let Some(name) = terminal.name {
+                taken.push(name);
+            }
+        }
+        if session::talks_to_learner(role) {
+            let filter = format!("{}={vault_label}", session::VAULT_LABEL);
+            for listed in session::hc_ls(&[filter]) {
+                if let Some(terminal) = session::hc_get(&listed.address) {
+                    sessions.push(terminal);
+                }
+            }
+        }
+    }
+    let placement = Placement {
+        name: session::free_name(&session::base_name(role, topic), &taken),
+        tab: learner_tab(role, caller.as_ref()),
+    };
+    let retire = session::to_retire(role, topic, &vault_label, &sessions, caller.as_ref());
+    let launch = session::launch(&root, &vault.config, role, topic, node, now, &placement)?;
+
     if dry_run {
         println!("{}", session::shell_line(&launch.hc));
+        for terminal in retire.replaced.iter().chain(retire.caller.iter()) {
+            println!("would close {}", terminal.title());
+        }
         return Ok(0);
     }
-    if !session::hc_on_path() {
+    if !hc {
         println!("hc is not on PATH. Start the agent by hand with this first message:\n");
         println!("{}\n", session::first_message(role, topic, node));
         println!(
@@ -617,20 +650,34 @@ fn start(role: &str, topic: &str, node: Option<&str>, dry_run: bool) -> Result<i
     }
     println!(
         "{}",
-        session::started_line(role, &launch.name, tab.is_some())
+        session::started_line(role, &placement.name, placement.tab.is_some())
     );
+    for terminal in &retire.replaced {
+        if session::hc_kill(&terminal.address) {
+            println!("closed {} (replaced)", terminal.title());
+        } else {
+            eprintln!("could not close {}: hc kill failed", terminal.title());
+        }
+    }
+    if let Some(terminal) = &retire.caller {
+        println!("this session closes now");
+        std::io::stdout().flush().context("writing to stdout")?;
+        // opsi runs inside this terminal, so killing it may end opsi too.
+        if !session::hc_kill(&terminal.address) {
+            eprintln!("could not close {}: hc kill failed", terminal.title());
+        }
+    }
     Ok(0)
 }
 
 /// A new tab in the caller's herdr-app space, for sessions the learner works in.
-fn learner_tab(role: &str) -> Option<Tab> {
+fn learner_tab(role: &str, caller: Option<&Terminal>) -> Option<Tab> {
     if !session::talks_to_learner(role) {
         return None;
     }
-    let terminal = std::env::var("HC_TERMINAL_ID").ok()?;
-    let space = session::hc_terminal_space(&terminal)?;
+    let space = caller?.label(session::SPACE_LABEL)?;
     Some(Tab {
-        space,
+        space: space.to_string(),
         id: session::new_tab_id(),
     })
 }

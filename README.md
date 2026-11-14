@@ -23,22 +23,23 @@ and review dates derived from it.
 
     cargo install --path .
 
-`opsi start` launches agent sessions through herdr-core (`hc`). Without `hc`, it
-prints the first message to paste into any agent. Run from herdr-app, a tutor or
-examiner session opens in its own tab; elsewhere, open it with `hc attach <name>`.
+Sessions run through herdr-core (`hc`), each in its own herdr-app tab. Outside
+herdr-app you get an `hc attach <name>` line, and without `hc` a first message
+to paste into any agent.
 
 ## A first session
 
     opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
     cd ~/learning
-    opsi topic new rust           # brief.md, graph.toml, resources.md and the rest
 
 Open an agent in the vault. It reads `AGENTS.md` and acts as the lead: it
-interviews you for `brief.md`, drafts the graph with a scout, and runs a short
-diagnostic. Then, each time you sit down:
+creates a topic, interviews you for `brief.md`, has a scout draft the graph,
+runs a short diagnostic, and starts the first tutor or examiner session.
 
-    opsi today                    # resume note, reviews, gates, focus
-    opsi start tutor rust r1.3    # one subskill with a tutor
+After that you only talk. Each session keeps the vault current, so you can
+stop at any point, and decides for itself when it is finished. Your next
+message then opens what comes next in a new tab. You return to the lead only to
+plan or change the course.
 
 ## Commands
 

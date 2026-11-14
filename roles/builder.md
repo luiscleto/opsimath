@@ -70,7 +70,7 @@ Keep the session short. Close after about 45 minutes or once the lab is proven.
 
 1. Rewrite `<topic>/resume.md` in at most 8 lines. Keep where the learner is
    and the last misconception from the current note, and set the next step,
-   for example `lab ready: opsi start tutor <topic> <node>`.
+   for example `lab for <node> ready`.
 2. Write `<topic>/sessions/YYYY-MM-DD-builder-<node>.md`: what the lab asks,
    what the checker tests, and that it failed the scaffold and passed a
    solution. Never put the solution in it.

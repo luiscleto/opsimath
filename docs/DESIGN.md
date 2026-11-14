@@ -37,10 +37,9 @@ rewrites the log, so every level traces back to the lines that produced it.
 A failed `review` or `gate` drops the level by one, never below 1. Assisted work
 never counts toward level 3, because work done with an AI present overstates
 what a learner can do alone. A `diagnostic` places a node at 0 to 4 and marks it
-provisional until its first review. `opsi override` sets any level. It belongs
-to the learner, needs a note, and is logged. Level 4 takes at least two days
-per node by default, so the map moves slower than a tutor that hands out levels
-in the chat. That is the trade.
+provisional until its first review. The learner's `opsi override` sets any
+level, with a note, and is logged. Level 4 takes at least two days per node by
+default, so the map moves slower than a tutor that hands out levels in the chat.
 
 ## One session day
 
@@ -48,12 +47,14 @@ in the chat. That is the trade.
 
 *Each role runs in its own fresh session.*
 
-Sessions are short because tutoring quality falls over long dialogues. The tutor
-opens with a "what would you do first?" probe, because the map can be wrong in
-either direction. With no model yet, it explains or works an example, then fades
-it. With a partial model, it sets a problem first. With a solid one, it asks for
-edge cases and teach-backs. Question-only teaching loses to explicit instruction
-for a learner who has nothing to retrieve yet.
+The learner never has to start, end or close a session, or type an `opsi`
+command. Each session updates `resume.md` and its note after each record, so
+closing it loses nothing. It decides when it is done, since long dialogues teach
+worse. The learner's next message opens what `opsi today` lists first.
+
+The tutor opens with a "what would you do first?" probe, since the map can be
+wrong either way. It explains first to a learner with nothing to retrieve, where
+question-only teaching loses, and sets a problem first for one who has a model.
 
 ## Who decides whether an answer is right
 
@@ -94,9 +95,8 @@ suggests lab work, because one long day does not give several days of spacing.
 
 ## Schedule profiles
 
-The rules are the same under both. A profile sets planning and display.
-`bursty` suits irregular time: the scheduler uses real elapsed time, so a gap
-costs nothing extra.
+Both profiles run the same rules, and under both a gap costs nothing extra.
+They differ only in planning and display.
 
 | `profile` | `opsi today` budget | `opsi week` | streaks |
 |---|---|---|---|
@@ -128,20 +128,18 @@ costs nothing extra.
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
 
-`opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`).
-Run from herdr-app, a tutor or examiner session opens in its own tab of the
-current space; elsewhere, it is opened with `hc attach <name>`. Without `hc`, it
-prints the first message to paste into any agent.
+`opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`), in
+its own herdr-app tab or behind a printed `hc attach <name>` line. It then
+closes any other live session of that role and topic, and a calling tutor or
+examiner, so each session hands off to the next. The learner returns to the lead
+only to plan or change the course.
 
 ## Interface
 
-The engine's plain-text output and the files are the interface. Two displays
-could sit on top. Both would read `.opsimath/state.json` and hold no logic.
-
-- **A read-only herdr app panel** beside the tutor terminal: today, the map,
-  figures, and buttons that start sessions. It renders markdown, PNG, SVG,
-  tables and progress bars, but has no web view or typeset maths.
-- **A local web page** adds typeset maths and live simulators in a second window.
+The interface is the plain-text output of `opsi` and the files. Two displays
+could read `.opsimath/state.json` without holding logic. A read-only herdr app
+panel renders markdown, PNG, SVG, tables and progress bars, but no web view or
+typeset maths. A local web page adds typeset maths and live simulators.
 
 ## Where the evidence is thin
 

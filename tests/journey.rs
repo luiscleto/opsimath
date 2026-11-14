@@ -277,12 +277,7 @@ fn start_and_roles_install_dry_runs() {
     ok(vault, now, "setup", &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
 
-    let command = ok(
-        vault,
-        now,
-        "s",
-        &["start", "tutor", "rust", "r1.2", "--dry-run"],
-    );
+    let command = without_hc(vault, &[], &["start", "tutor", "rust", "r1.2", "--dry-run"]);
     assert!(
         command.starts_with("hc run --bg --outlive-parent --name opsi-tutor-rust --cwd "),
         "{command}"
@@ -351,14 +346,27 @@ fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
     );
 }
 
-/// Runs opsi from terminal `t1` with a stand-in `hc` that shows `t1` in space `sp7`,
-/// writes the arguments of `hc run` to `run-args`, and prints what hc prints.
-fn with_fake_hc(vault: &Path, args: &[&str]) -> String {
+/// Runs opsi from terminal `caller` with a stand-in `hc` that serves `hc ls` and `hc get`
+/// from files in `<vault>/fake-hc` and records `hc run` and `hc kill` there.
+fn with_fake_hc(vault: &Path, caller: &str, args: &[&str]) -> String {
+    let dir = vault.join("fake-hc");
     let bin = vault.join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = get ]; then\n  printf '%s\\n' '{{\"address\":\"t1\",\"labels\":{{\"herdr.space\":\"sp7\",\"herdr.tab\":\"tb1\"}}}}'\nelse\n  printf '%s\\n' \"$@\" > {}\n  echo 't13z started'\nfi\n",
-        vault.join("run-args").display()
+        r#"#!/bin/sh
+dir='{}'
+case "$1" in
+get)
+  if [ -f "$dir/get-$2" ]; then cat "$dir/get-$2"; else echo '{{"error":{{"kind":"not_found"}}}}'; exit 3; fi ;;
+ls)
+  case "$*" in *--label*) echo "$*" > "$dir/ls-filter"; cat "$dir/ls-vault" ;; *) cat "$dir/ls-all" ;; esac ;;
+run)
+  printf '%s\n' "$@" > "$dir/run-args"; echo 't13z started' ;;
+kill)
+  echo "$2" >> "$dir/killed"; echo "$2 killed" ;;
+esac
+"#,
+        dir.display()
     );
     let hc = bin.join("hc");
     std::fs::write(&hc, script).unwrap();
@@ -368,8 +376,8 @@ fn with_fake_hc(vault: &Path, args: &[&str]) -> String {
         .env("OPSI_VAULT", vault)
         .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
         .env("HOME", vault)
-        .env("PATH", &bin)
-        .env("HC_TERMINAL_ID", "t1")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HC_TERMINAL_ID", caller)
         .env_remove("OPSI_ROLE")
         .env_remove("OPSI_SESSION")
         .output()
@@ -378,37 +386,111 @@ fn with_fake_hc(vault: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
 #[test]
-fn tutor_and_examiner_open_in_a_new_tab_of_the_callers_space() {
+fn start_replaces_sessions_and_hands_off_from_the_caller() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
     without_hc(vault, &[], &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+    let root = std::fs::canonicalize(vault).unwrap();
+    let root = root.display();
 
-    let dry = with_fake_hc(vault, &["start", "examiner", "rust", "--dry-run"]);
+    // t1 is a tutor in space sp7 and t2 an examiner, both of this vault. t3 is an
+    // examiner of another vault and t4 an unlabelled terminal; both hold names.
+    let fake = vault.join("fake-hc");
+    std::fs::create_dir_all(&fake).unwrap();
+    let files = [
+        (
+            "ls-all",
+            r#"{"terminals":[{"address":"t1","name":"opsi-tutor-rust"},{"address":"t2","name":"opsi-examiner-rust"},{"address":"t3","name":"opsi-examiner-rust-2"},{"address":"t4","name":"opsi-examiner-rust-3"}]}"#.to_string(),
+        ),
+        (
+            "ls-vault",
+            r#"{"terminals":[{"address":"t1"},{"address":"t2"},{"address":"t3"}]}"#.to_string(),
+        ),
+        (
+            "get-t1",
+            format!(
+                r#"{{"address":"t1","name":"opsi-tutor-rust","labels":{{"opsi_vault":"{root}","opsi_role":"tutor","opsi_topic":"rust","herdr.space":"sp7","herdr.tab":"tb1"}}}}"#
+            ),
+        ),
+        (
+            "get-t2",
+            format!(
+                r#"{{"address":"t2","name":"opsi-examiner-rust","labels":{{"opsi_vault":"{root}","opsi_role":"examiner","opsi_topic":"rust"}}}}"#
+            ),
+        ),
+        (
+            "get-t3",
+            r#"{"address":"t3","name":"opsi-examiner-rust-2","labels":{"opsi_vault":"/elsewhere","opsi_role":"examiner","opsi_topic":"rust"}}"#.to_string(),
+        ),
+        (
+            "get-t4",
+            r#"{"address":"t4","name":"opsi-examiner-rust-3","labels":{}}"#.to_string(),
+        ),
+    ];
+    for (name, text) in files {
+        std::fs::write(fake.join(name), text).unwrap();
+    }
+
+    let dry = with_fake_hc(vault, "t1", &["start", "examiner", "rust", "--dry-run"]);
+    let lines: Vec<&str> = dry.lines().collect();
+    assert_eq!(lines.len(), 3, "{dry}");
+    assert!(lines[0].contains(" --name opsi-examiner-rust-4 "), "{dry}");
     assert!(
-        dry.contains(" --label opsi_topic=rust --label herdr.space=sp7 --label herdr.tab=tb"),
+        lines[0].contains(&format!(
+            " --label opsi_vault={root} --label opsi_role=examiner --label opsi_topic=rust --label herdr.space=sp7 --label herdr.tab=tb"
+        )),
         "{dry}"
     );
-    assert!(!vault.join("run-args").exists());
-
-    let started = with_fake_hc(vault, &["start", "tutor", "rust", "r1.1"]);
     assert_eq!(
-        started,
-        "opsi-tutor-rust started in a new tab of this space\n"
+        lines[1..],
+        [
+            "would close opsi-examiner-rust",
+            "would close opsi-tutor-rust"
+        ]
     );
-    let run_args = std::fs::read_to_string(vault.join("run-args")).unwrap();
+    assert_eq!(
+        read(&fake.join("ls-filter")),
+        format!("ls --json --label opsi_vault={root}\n")
+    );
+    assert!(!fake.join("run-args").exists());
+    assert!(!fake.join("killed").exists());
+
+    let builder = with_fake_hc(vault, "t1", &["start", "builder", "rust", "r1.4"]);
+    assert_eq!(builder, "opsi-builder-rust started\n");
+    assert!(!read(&fake.join("run-args")).contains("herdr."));
+    assert!(!fake.join("killed").exists());
+
+    let clash = with_fake_hc(vault, "t4", &["start", "tutor", "rust", "r1.1"]);
+    assert_eq!(
+        clash,
+        "opsi-tutor-rust-2 started. Open it with: hc attach opsi-tutor-rust-2\nclosed opsi-tutor-rust (replaced)\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t1\n");
+    std::fs::remove_file(fake.join("killed")).unwrap();
+
+    let handoff = with_fake_hc(vault, "t1", &["start", "examiner", "rust"]);
+    assert_eq!(
+        handoff,
+        "opsi-examiner-rust-4 started in a new tab of this space\nclosed opsi-examiner-rust (replaced)\nthis session closes now\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t2\nt1\n");
+    let run_args = read(&fake.join("run-args"));
     assert!(run_args.contains("\nherdr.space=sp7\n"), "{run_args}");
+    assert!(
+        run_args.contains(&format!("\nopsi_vault={root}\n")),
+        "{run_args}"
+    );
     let tab = run_args
         .lines()
         .find_map(|line| line.strip_prefix("herdr.tab="))
         .unwrap();
     assert_eq!(tab.len(), 34);
     assert!(tab.starts_with("tb") && tab != "tb1", "{tab}");
-
-    let builder = with_fake_hc(vault, &["start", "builder", "rust", "r1.4"]);
-    assert_eq!(builder, "opsi-builder-rust started\n");
-    let run_args = std::fs::read_to_string(vault.join("run-args")).unwrap();
-    assert!(!run_args.contains("herdr."), "{run_args}");
 }
