@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
+use crate::agent;
 use crate::clock::Time;
 use crate::config::Config;
 
@@ -56,7 +57,7 @@ pub fn template_text(role: &str, config: &Config) -> Result<String> {
     Ok(format!(
         "---\nname: opsi-{role}\ndescription: {}\ncommand: {}\n---\nRun `opsi role show {role}` and follow it exactly before doing anything else.\n",
         role_description(role)?,
-        config.role_command(role)
+        config.command_for(role)?
     ))
 }
 
@@ -222,12 +223,8 @@ pub fn launch(
     placement: &Placement,
 ) -> Result<Launch> {
     role_text(role)?;
-    let command = config.role_command(role);
-    let mut program = Vec::new();
-    for word in command.split_whitespace() {
-        program.push(word.to_string());
-    }
-    program.push(first_message(role, topic, node));
+    let command = config.command_for(role)?;
+    let program = agent::argv(command, &first_message(role, topic, node))?;
 
     let mut agent = vec![
         "env".to_string(),
@@ -634,7 +631,11 @@ pub fn hc_terminal_role(terminal: &str) -> Option<String> {
     Some(role.to_string())
 }
 
+/// Whether a program can be run: a path to a file, or a name found on PATH.
 pub fn on_path(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
     let Ok(path) = std::env::var("PATH") else {
         return false;
     };
@@ -692,12 +693,22 @@ pub fn shell_line(argv: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Change;
     use chrono::DateTime;
+
+    fn configured(command: &str) -> Config {
+        let mut config = Config::default();
+        config.apply(&[Change::Agent {
+            command: command.to_string(),
+            unattended: command.to_string(),
+        }]);
+        config
+    }
 
     #[test]
     fn install_writes_four_templates_and_keeps_edits() {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config::default();
+        let config = configured("claude --model opus");
         let dry = install(dir.path(), &config, true, false).unwrap();
         assert_eq!(dry.len(), 4);
         assert!(!dir.path().join("opsi-tutor.md").exists());
@@ -737,7 +748,7 @@ mod tests {
 
     #[test]
     fn launch_sets_role_and_session() {
-        let config = Config::default();
+        let config = configured("claude --model opus");
         let place = placement("opsi-tutor-rust-2", None);
         let topic = Some("rust");
         let launch = launch(
@@ -774,7 +785,7 @@ mod tests {
         let place = placement("opsi-dean", None);
         let launch = launch(
             Path::new("/v"),
-            &Config::default(),
+            &configured("claude --model opus"),
             DEAN,
             None,
             None,
@@ -794,13 +805,36 @@ mod tests {
     }
 
     #[test]
+    fn a_session_needs_an_agent_and_may_take_its_message_by_flag() {
+        let place = placement("opsi-dean", None);
+        let none = launch(
+            Path::new("/v"),
+            &Config::default(),
+            DEAN,
+            None,
+            None,
+            now(),
+            &place,
+        );
+        let err = format!("{:#}", none.err().unwrap());
+        assert!(err.contains("run `opsi config`"), "{err}");
+
+        let config = configured("opencode --prompt {message}");
+        let launch = launch(Path::new("/v"), &config, DEAN, None, None, now(), &place).unwrap();
+        assert!(
+            shell_line(&launch.hc)
+                .ends_with(" -- opencode --prompt 'You are the dean of this opsimath vault. Run `opsi role show dean` and follow it exactly before doing anything else.'")
+        );
+    }
+
+    #[test]
     fn a_tab_adds_the_herdr_labels() {
         let tab = Tab {
             space: "sp7".to_string(),
             id: "tb0123456789abcdef0123456789abcdef".to_string(),
         };
         let place = placement("opsi-examiner-rust", Some(tab));
-        let config = Config::default();
+        let config = configured("claude --model opus");
         let launch = launch(
             Path::new("/v"),
             &config,

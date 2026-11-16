@@ -47,6 +47,14 @@ fn opsi(vault: &Path, now: &str, session: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Sets the vault's agent command, as `opsi config agent` would.
+fn give_agent(vault: &Path, command: &str) {
+    let path = vault.join("opsimath.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&format!("\n[agent]\ncommand = {command:?}\n"));
+    std::fs::write(&path, text).unwrap();
+}
+
 fn ok(vault: &Path, now: &str, session: &str, args: &[&str]) -> String {
     let output = opsi(vault, now, session, args);
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -274,6 +282,7 @@ fn start_and_roles_install_dry_runs() {
     let vault = dir.path();
     let now = "2026-11-14T19:02:11+00:00";
     ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    give_agent(vault, "claude --model opus");
     ok(vault, now, "setup", &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
 
@@ -326,6 +335,7 @@ fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    give_agent(vault, "claude --model opus");
     without_hc(vault, &[], &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
 
@@ -441,6 +451,7 @@ fn clear(fake: &Path) {
 /// - t5: the dean of this vault, in tab tbD of space sp7
 fn fake_world(vault: &Path) -> String {
     without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    give_agent(vault, "claude --model opus");
     without_hc(vault, &[], &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
     fake_tools(vault);
@@ -690,6 +701,10 @@ fn init_starts_the_dean_or_says_how() {
     let fresh = vault.join("fresh");
     let asked = with_fake_hc(vault, "t4", &["init", fresh.to_str().unwrap()]);
     assert!(
+        asked.contains("\nNo agent CLI is set. Run `opsi config agent <name>` with one of claude, codex, gemini, pi, opencode, cursor-agent (or a command) before sessions can start.\n"),
+        "{asked}"
+    );
+    assert!(
         asked.ends_with(&format!(
             "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.\n",
             fresh.display()
@@ -697,7 +712,10 @@ fn init_starts_the_dean_or_says_how() {
         "{asked}"
     );
     assert!(!fake.join("run-args").exists());
+    let unset = fake_refused(vault, "t4", &["init", fresh.to_str().unwrap(), "--start"]);
+    assert!(unset.contains("run `opsi config`"), "{unset}");
 
+    give_agent(&fresh, "claude");
     let started = with_fake_hc(vault, "t4", &["init", fresh.to_str().unwrap(), "--start"]);
     assert!(
         started.ends_with("Dean started. Open it with: hc attach opsi-dean-2\n"),
@@ -736,4 +754,180 @@ fn skill_prints_the_agent_manual_outside_a_vault() {
             .any(|line| line.trim() == "--skill    Print the manual for agents"),
         "{help}"
     );
+}
+
+#[test]
+fn config_show_and_start_with_another_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    without_hc(vault, &[], &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+
+    let unset = without_hc(vault, &[], &["config", "show"]);
+    assert!(
+        unset.starts_with("dean      not set: run `opsi config agent <name>`\n"),
+        "{unset}"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["start", "tutor", "rust", "--dry-run"])
+        .env("OPSI_VAULT", vault)
+        .env("HOME", vault)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        err.contains("no agent CLI is set to start the tutor: run `opsi config`"),
+        "{err}"
+    );
+
+    let path = vault.join("opsimath.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n[agent]\ncommand = \"claude\"\nunattended = \"claude --permission-mode auto\"\n\n[roles.examiner]\ncommand = \"opencode --prompt {message}\"\n");
+    std::fs::write(&path, &text).unwrap();
+
+    let shown = without_hc(vault, &[], &["config", "show", "--json"]);
+    let lines: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    let lines = lines.as_array().unwrap();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["role"], "dean");
+    assert_eq!(lines[0]["from"], "agent.command");
+    assert_eq!(
+        lines[0]["argv"],
+        serde_json::json!(["claude", "<first message>"])
+    );
+    assert_eq!(lines[2]["role"], "examiner");
+    assert_eq!(lines[2]["from"], "role");
+    assert_eq!(
+        lines[2]["argv"],
+        serde_json::json!(["opencode", "--prompt", "<first message>"])
+    );
+    assert_eq!(lines[3]["from"], "agent.unattended");
+    assert_eq!(lines[3]["on_path"], false);
+    let text_view = without_hc(vault, &[], &["config"]);
+    assert!(text_view.contains("\nexaminer  opencode --prompt '<first message>'\n          warning: opencode is not on PATH\n"), "{text_view}");
+
+    let with = without_hc(
+        vault,
+        &[],
+        &["start", "examiner", "rust", "--with", "codex", "--dry-run"],
+    );
+    assert!(
+        with.contains(" -- codex --no-daemon 'You are the examiner"),
+        "{with}"
+    );
+    let raw = without_hc(
+        vault,
+        &[],
+        &[
+            "start",
+            "builder",
+            "rust",
+            "--with",
+            "my-agent --x 'a b'",
+            "--dry-run",
+        ],
+    );
+    assert!(
+        raw.contains(" -- my-agent --x 'a b' 'You are the builder"),
+        "{raw}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn config_agent_and_role_write_the_vault_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    let path = vault.join("opsimath.toml");
+    let template = std::fs::read_to_string(&path).unwrap();
+
+    let shown = without_hc(vault, &[], &["config", "agent", "claude"]);
+    assert!(
+        shown.starts_with("dean      claude '<first message>'\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\nbuilder   claude --permission-mode auto '<first message>'\n"),
+        "{shown}"
+    );
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with(&template),
+        "comments and layout are kept"
+    );
+
+    let pinned = without_hc(
+        vault,
+        &[],
+        &["config", "role", "examiner", "codex --no-daemon"],
+    );
+    assert!(
+        pinned.contains("\nexaminer  codex --no-daemon '<first message>'\n"),
+        "{pinned}"
+    );
+    let dropped = without_hc(vault, &[], &["config", "role", "examiner", "--default"]);
+    assert!(
+        dropped.contains("\nexaminer  claude '<first message>'\n"),
+        "{dropped}"
+    );
+
+    let raw = without_hc(vault, &[], &["config", "agent", "my-agent --x"]);
+    assert!(
+        raw.contains("\nscout     my-agent --x '<first message>'\n"),
+        "{raw}"
+    );
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("unattended = \"my-agent")
+    );
+}
+
+#[test]
+fn init_with_an_agent_sets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let shown = without_hc(
+        vault,
+        &[],
+        &["init", vault.to_str().unwrap(), "--agent", "codex"],
+    );
+    assert!(
+        shown.contains("\ndean      codex --no-daemon '<first message>'\n"),
+        "{shown}"
+    );
+    let text = std::fs::read_to_string(vault.join("opsimath.toml")).unwrap();
+    assert!(
+        text.contains("[agent]\ncommand = \"codex --no-daemon\"\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn init_without_a_terminal_uses_the_only_installed_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pi = bin.join("pi");
+    std::fs::write(&pi, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let vault = dir.path().join("vault");
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["init", vault.to_str().unwrap()])
+        .env("HOME", dir.path())
+        .env("PATH", &bin)
+        .env_remove("OPSI_VAULT")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("\nSessions start with pi (`pi`), the only known agent CLI on PATH."),
+        "{stdout}"
+    );
+    let text = std::fs::read_to_string(vault.join("opsimath.toml")).unwrap();
+    assert!(text.ends_with("\n[agent]\ncommand = \"pi\"\n"), "{text}");
 }

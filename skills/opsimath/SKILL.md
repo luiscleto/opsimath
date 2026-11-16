@@ -32,22 +32,25 @@ instead of working around it.
 
 ## Set up from scratch
 
-1. Ask the person where the vault should live, such as `~/learning`. Then
-   run `opsi init <dir>`. It writes `opsimath.toml`, `AGENTS.md`, `CLAUDE.md`
-   and `.gitignore`, and does not prompt when an agent runs it.
+1. Ask the person where the vault should live, such as `~/learning`, and
+   which agent CLI should run the sessions: `claude`, `codex`, `gemini`, `pi`,
+   `opencode`, `cursor-agent`, or a command.
+   Then run `opsi init <dir> --agent <name>`. It writes `opsimath.toml`,
+   `AGENTS.md`, `CLAUDE.md` and `.gitignore`, and does not prompt when an
+   agent runs it. `opsi config show` prints the command each role starts
+   with. No model is named, so the CLI's default applies.
 2. Then do one of these:
    - Become the dean in place: `cd <dir>`, run `opsi role claim dean`, then
      `opsi role show dean`, and follow that prompt exactly. Outside hc,
      `claim` prints an environment prefix to put before every `opsi record`.
-   - Open a separate dean: `opsi init <dir> --start`, or `opsi start dean`
-     inside the vault. It opens a tab titled `Dean`, or prints an
-     `hc attach` line. Tell the person where to find it.
+   - Open a separate dean: add `--start` to `opsi init`, or run
+     `opsi start dean` inside the vault. It opens a tab titled `Dean`, or
+     prints an `hc attach` line. Tell the person where to find it.
 3. The dean plans the topic by chat. It asks what the person wants to learn,
    creates the topic, interviews them for `brief.md`, has a scout draft the
    graph, runs a short diagnostic, and opens the first tutor or examiner.
-
-The person only talks and never has to type a command. Each session keeps the
-vault current, decides when it is done, and opens the next one.
+   The person only talks and never types a command: each session keeps the
+   vault current, decides when it is done, and opens the next one.
 
 ## Work in an existing vault
 
@@ -55,14 +58,8 @@ vault current, decides when it is done, and opens the next one.
 
 1. Read the vault's `AGENTS.md`. It says how to pick your role.
 2. `opsi role show <role>` is the manual for that role. Follow it exactly.
-
-   | Role | Job |
-   |---|---|
-   | dean | plans topics by chat, runs diagnostics, opens sessions |
-   | tutor | teaches one node, records lessons and practice |
-   | examiner | runs reviews, gates and teach checks, never teaches |
-   | builder | writes a node's lab task and checker, never a solution |
-   | scout | vets sources and drafts a module's graph |
+   The dean plans and opens sessions, a tutor teaches one node, an examiner
+   runs reviews and gates, a builder writes labs, and a scout vets sources.
 
 3. Read the state before you say anything about progress:
 
@@ -93,7 +90,13 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
 ## Commands
 
     opsi --skill                          print this manual
-    opsi init [dir] [--start]             create a vault, offer to open the dean
+    opsi init [dir] [--start] [--agent A]
+                                          create a vault, offer to open the dean
+    opsi config                           choose the agent CLIs, step by step
+    opsi config show [--json]             the command each role starts with
+    opsi config agent <name-or-command>   set the agent for every role
+    opsi config role <role> <command> | --default
+                                          a role's own command, or remove it
     opsi topic new <name>                 create a topic folder
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
@@ -112,9 +115,8 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
     opsi roles install [--dry-run] [--overwrite]
                                           write hc templates for the roles
     opsi start dean [--dry-run]           open the dean, or show it if open
-    opsi start <role> <topic> [node] [--dry-run]
+    opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. Outside
-hc, `OPSI_ROLE` and `OPSI_SESSION` name the session on each record, so the
-engine can keep teaching and grading apart.
+`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. `--with`
+starts one session with another agent and changes no settings.

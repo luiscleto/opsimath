@@ -6,10 +6,12 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Table, value};
 
 pub const ROLE_NAMES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
 
-const DEFAULT_ROLE_COMMAND: &str = "claude --model opus";
+/// Builder and scout work without the learner, so they use `[agent] unattended`.
+pub const UNATTENDED_ROLES: [&str; 2] = ["builder", "scout"];
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -20,7 +22,17 @@ pub struct Config {
     pub retention: f64,
     pub stale_below: f64,
     pub schedule: Schedule,
+    pub agent: AgentConfig,
     pub roles: BTreeMap<String, RoleConfig>,
+}
+
+/// The agent CLI that starts sessions. Nothing is set by default.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentConfig {
+    pub command: Option<String>,
+    /// Defaults to `command`.
+    pub unattended: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -58,13 +70,6 @@ pub struct Slot {
 
 impl Default for Config {
     fn default() -> Self {
-        let mut roles = BTreeMap::new();
-        for name in ROLE_NAMES {
-            let role = RoleConfig {
-                command: DEFAULT_ROLE_COMMAND.to_string(),
-            };
-            roles.insert(name.to_string(), role);
-        }
         Config {
             target_level: 4,
             gate_min_gap_hours: 20,
@@ -72,7 +77,8 @@ impl Default for Config {
             retention: 0.9,
             stale_below: 0.7,
             schedule: Schedule::default(),
-            roles,
+            agent: AgentConfig::default(),
+            roles: BTreeMap::new(),
         }
     }
 }
@@ -99,11 +105,7 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Config> {
-        let mut config: Config = toml::from_str(text)?;
-        // A vault that configures one role still gets the defaults for the others.
-        for (name, role) in Config::default().roles {
-            config.roles.entry(name).or_insert(role);
-        }
+        let config: Config = toml::from_str(text)?;
         config.check()?;
         Ok(config)
     }
@@ -125,6 +127,14 @@ impl Config {
             bail!("schedule.review_minutes_each must be at least 1");
         }
         self.slots()?;
+        for role in self.roles.keys() {
+            if !ROLE_NAMES.contains(&role.as_str()) {
+                bail!(
+                    "[roles.{role}]: no such role; the roles are {}",
+                    ROLE_NAMES.join(", ")
+                );
+            }
+        }
         Ok(())
     }
 
@@ -136,12 +146,177 @@ impl Config {
         Ok(slots)
     }
 
-    /// The command from `[roles.<role>]`, else the default command.
-    pub fn role_command(&self, role: &str) -> &str {
-        match self.roles.get(role) {
-            Some(config) => &config.command,
-            None => DEFAULT_ROLE_COMMAND,
+    /// `[roles.<role>] command`, else `[agent] unattended` for builder and scout, else
+    /// `[agent] command`. None when nothing is set.
+    pub fn role_command(&self, role: &str) -> Option<&str> {
+        let (command, _) = self.role_source(role)?;
+        Some(command)
+    }
+
+    /// The config as it reads once these changes are saved.
+    pub fn apply(&mut self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::Agent {
+                    command,
+                    unattended,
+                } => {
+                    self.agent.command = Some(command.clone());
+                    self.agent.unattended = if unattended == command {
+                        None
+                    } else {
+                        Some(unattended.clone())
+                    };
+                }
+                Change::Role {
+                    role,
+                    command: Some(command),
+                } => {
+                    let own = RoleConfig {
+                        command: command.clone(),
+                    };
+                    self.roles.insert(role.clone(), own);
+                }
+                Change::Role {
+                    role,
+                    command: None,
+                } => {
+                    self.roles.remove(role);
+                }
+            }
         }
+    }
+
+    /// Like `role_command`, but nothing set is an error that says what to run.
+    pub fn command_for(&self, role: &str) -> Result<&str> {
+        match self.role_command(role) {
+            Some(command) => Ok(command),
+            None => bail!(
+                "no agent CLI is set to start the {role}: run `opsi config`, or `opsi config agent <name>` with one of {}",
+                crate::agent::known_names()
+            ),
+        }
+    }
+
+    /// The command for a role and the key it came from.
+    pub fn role_source(&self, role: &str) -> Option<(&str, &'static str)> {
+        if let Some(own) = self.roles.get(role) {
+            return Some((&own.command, "role"));
+        }
+        if UNATTENDED_ROLES.contains(&role)
+            && let Some(unattended) = &self.agent.unattended
+        {
+            return Some((unattended, "agent.unattended"));
+        }
+        let command = self.agent.command.as_deref()?;
+        Some((command, "agent.command"))
+    }
+}
+
+/// One change to `opsimath.toml`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Sets `[agent]`. An `unattended` equal to `command` is left out.
+    Agent { command: String, unattended: String },
+    /// Sets `[roles.<role>] command`, or removes it with None.
+    Role {
+        role: String,
+        command: Option<String>,
+    },
+}
+
+/// Applies changes to `opsimath.toml`, keeping its comments and layout. The result
+/// must still be a valid config, or nothing is written.
+pub fn save(path: &Path, changes: &[Change]) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let edited = edit(&text, changes).with_context(|| format!("in {}", path.display()))?;
+    std::fs::write(path, edited).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The text of `opsimath.toml` with the changes made.
+pub fn edit(text: &str, changes: &[Change]) -> Result<String> {
+    let mut document: DocumentMut = text.parse()?;
+    let trailing = document.trailing().as_str().unwrap_or("").to_string();
+    // The first table this edit adds, as a path of keys.
+    let mut first_new: Option<Vec<String>> = None;
+    let root = document.as_table_mut();
+    for change in changes {
+        match change {
+            Change::Agent {
+                command,
+                unattended,
+            } => {
+                if first_new.is_none() && !root.contains_key("agent") {
+                    first_new = Some(vec!["agent".to_string()]);
+                }
+                let agent = table(root, "agent", false)?;
+                agent.insert("command", value(command.as_str()));
+                if unattended == command {
+                    agent.remove("unattended");
+                } else {
+                    agent.insert("unattended", value(unattended.as_str()));
+                }
+            }
+            Change::Role {
+                role,
+                command: Some(command),
+            } => {
+                let roles = table(root, "roles", true)?;
+                if first_new.is_none() && !roles.contains_key(role) {
+                    first_new = Some(vec!["roles".to_string(), role.clone()]);
+                }
+                table(roles, role, false)?.insert("command", value(command.as_str()));
+            }
+            Change::Role {
+                role,
+                command: None,
+            } => {
+                let Some(roles) = root.get_mut("roles").and_then(Item::as_table_mut) else {
+                    continue;
+                };
+                if let Some(own) = roles.get_mut(role).and_then(Item::as_table_mut) {
+                    own.remove("command");
+                    if own.is_empty() {
+                        roles.remove(role);
+                    }
+                }
+                if roles.is_empty() {
+                    root.remove("roles");
+                }
+            }
+        }
+    }
+    // Comments after the last table belong where they were, but toml_edit prints new
+    // tables before them, so they move in front of the first new table.
+    if let Some(path) = first_new
+        && !trailing.trim().is_empty()
+    {
+        let mut new = document.as_table_mut();
+        for key in &path {
+            new = table(new, key, false)?;
+        }
+        new.decor_mut().set_prefix(format!("{trailing}\n"));
+        document.set_trailing("");
+    }
+    let edited = document.to_string();
+    Config::parse(&edited)?;
+    Ok(edited)
+}
+
+/// The table at `key`, made if missing. An implicit table prints no header of its own.
+fn table<'a>(parent: &'a mut Table, key: &str, implicit: bool) -> Result<&'a mut Table> {
+    if !parent.contains_key(key) {
+        let mut new = Table::new();
+        new.set_implicit(implicit);
+        parent.insert(key, Item::Table(new));
+    }
+    match parent.get_mut(key).and_then(Item::as_table_mut) {
+        Some(table) => Ok(table),
+        None => bail!("`{key}` is not a table"),
     }
 }
 
@@ -199,6 +374,8 @@ mod tests {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
     }
 
+    /// Every value the template shows is the default, except the agent commands,
+    /// which are examples: there is no default agent.
     #[test]
     fn uncommented_template_matches_defaults() {
         let mut text = String::new();
@@ -211,15 +388,136 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(Config::parse(&text).unwrap(), Config::default());
+        let mut config = Config::parse(&text).unwrap();
+        assert_eq!(config.agent.command.as_deref(), Some("claude"));
+        assert_eq!(
+            config.agent.unattended.as_deref(),
+            Some("claude --permission-mode auto")
+        );
+        assert!(!config.roles.is_empty());
+        config.agent = AgentConfig::default();
+        config.roles.clear();
+        assert_eq!(config, Config::default());
     }
 
     #[test]
-    fn one_role_keeps_the_other_defaults() {
-        let config = Config::parse("[roles.tutor]\ncommand = \"x\"\n").unwrap();
-        assert_eq!(config.role_command("tutor"), "x");
-        assert_eq!(config.role_command("scout"), DEFAULT_ROLE_COMMAND);
-        assert_eq!(config.role_command("dean"), DEFAULT_ROLE_COMMAND);
+    fn a_role_takes_its_own_command_then_unattended_then_the_agent() {
+        assert_eq!(Config::default().role_command("dean"), None);
+
+        let config = Config::parse("[agent]\ncommand = \"a\"\n").unwrap();
+        assert_eq!(config.role_command("dean"), Some("a"));
+        assert_eq!(config.role_command("scout"), Some("a"));
+
+        let text = "[agent]\ncommand = \"a\"\nunattended = \"u\"\n[roles.tutor]\ncommand = \"t\"\n[roles.scout]\ncommand = \"s\"\n";
+        let config = Config::parse(text).unwrap();
+        assert_eq!(config.role_source("tutor"), Some(("t", "role")));
+        assert_eq!(config.role_source("examiner"), Some(("a", "agent.command")));
+        assert_eq!(
+            config.role_source("builder"),
+            Some(("u", "agent.unattended"))
+        );
+        assert_eq!(config.role_source("scout"), Some(("s", "role")));
+
+        let only_role = Config::parse("[roles.dean]\ncommand = \"d\"\n").unwrap();
+        assert_eq!(only_role.role_command("dean"), Some("d"));
+        assert_eq!(only_role.role_command("tutor"), None);
+        assert!(Config::parse("[roles.lead]\ncommand = \"x\"\n").is_err());
+    }
+
+    const MINE: &str = "# my vault
+target_level = 5 # taught deeper
+
+[schedule]
+# slots for weekdays
+new_per_day = 2
+
+# set by opsi config
+[agent]
+command = \"claude\"
+
+[roles.dean]
+command = \"claude --model opus\" # pinned
+
+[roles.tutor]
+command = \"pi\"
+# end of file
+";
+
+    fn agent(command: &str, unattended: &str) -> Change {
+        Change::Agent {
+            command: command.to_string(),
+            unattended: unattended.to_string(),
+        }
+    }
+
+    fn role(role: &str, command: Option<&str>) -> Change {
+        Change::Role {
+            role: role.to_string(),
+            command: command.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_save_leaves_unrelated_comments_and_keys_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opsimath.toml");
+        std::fs::write(&path, MINE).unwrap();
+        let changes = [
+            agent("codex --no-daemon", "codex --no-daemon"),
+            role("tutor", None),
+            role("examiner", Some("claude --model opus")),
+        ];
+        save(&path, &changes).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# my vault
+target_level = 5 # taught deeper
+
+[schedule]
+# slots for weekdays
+new_per_day = 2
+
+# set by opsi config
+[agent]
+command = \"codex --no-daemon\"
+
+[roles.dean]
+command = \"claude --model opus\" # pinned
+# end of file
+
+[roles.examiner]
+command = \"claude --model opus\"
+"
+        );
+        save(&path, &changes).unwrap();
+        let again = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(again, edit(&again, &changes).unwrap());
+        assert_eq!(
+            Config::load(&path).unwrap().role_command("tutor"),
+            Some("codex --no-daemon")
+        );
+    }
+
+    #[test]
+    fn edits_add_after_the_template_comments_and_refuse_a_bad_result() {
+        let edited = edit(
+            TEMPLATE,
+            &[agent("claude", "claude --permission-mode auto")],
+        )
+        .unwrap();
+        assert_eq!(
+            edited,
+            format!(
+                "{TEMPLATE}\n[agent]\ncommand = \"claude\"\nunattended = \"claude --permission-mode auto\"\n"
+            )
+        );
+        let same = edit(&edited, &[agent("pi", "pi")]).unwrap();
+        assert!(same.ends_with("\n[agent]\ncommand = \"pi\"\n"), "{same}");
+        assert_eq!(edit("", &[role("dean", None)]).unwrap(), "");
+
+        assert!(edit("agent = 3\n", &[agent("pi", "pi")]).is_err());
+        assert!(edit("", &[role("lead", Some("pi"))]).is_err());
+        assert!(edit("target_level = [", &[agent("pi", "pi")]).is_err());
     }
 
     #[test]

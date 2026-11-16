@@ -134,6 +134,13 @@ line. It closes any other live session of that role and topic, and a calling
 tutor or examiner, so each session hands off to the next. `opsi start dean`
 opens or shows the vault's one dean, for planning.
 
+A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
+can also give a role its own command. opsimath names no model, so the CLI's
+default applies, and `opsi config show` prints each exact command line. Giving
+the examiner a different model from the tutor keeps grading independent: with
+one model, its gaps in the subject shape both what is taught and what is
+marked correct.
+
 ## Interface
 
 The interface is the plain-text output of `opsi` and the files. Two displays

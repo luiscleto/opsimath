@@ -35,20 +35,47 @@ opsimath up when you ask it to.
 
     opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
 
-Answer yes when it offers to start the dean, and setup is done. The dean asks
-what you want to learn, creates the topic, interviews you for `brief.md`, has a
-scout draft the graph, runs a short diagnostic, and opens the first tutor or
-examiner session.
+It asks which agent CLI runs the sessions. Answer yes when it offers to start
+the dean, and setup is done. The dean asks what you want to learn, creates the
+topic, interviews you for `brief.md`, has a scout draft the graph, runs a short
+diagnostic, and opens the first tutor or examiner session.
 
 After that you only talk. Each session keeps the vault current, so you can
 stop at any point, and decides for itself when it is finished. Your next
 message then opens what comes next in a new tab. Sessions bring the dean back
 when you want to plan or change the course.
 
+## Agents
+
+Sessions run in the agent CLI you choose. `opsi init` asks which one, and
+`opsi config` changes it later. opsi knows how to start Claude Code (`claude`),
+Codex (`codex`), Gemini CLI (`gemini`), pi (`pi`), OpenCode (`opencode`) and
+Cursor Agent (`cursor-agent`). For any other CLI, give its command. If it takes
+the first message through a flag, put `{message}` where the message goes.
+
+No model is named by default, so each CLI uses its own. To pin one for a role,
+give that role its own command:
+
+    opsi config role examiner "claude --model opus"
+    opsi config role examiner --default     # back to the shared command
+
+`opsi config show` prints the exact command each role starts with.
+
+Builder and scout work without you. With Claude Code they start with
+`--permission-mode auto`. With other CLIs they use the same command as the
+other roles, so they may stop at a permission prompt until you answer it.
+`[agent] unattended` in `opsimath.toml` gives them a command of their own.
+
 ## Commands
 
     opsi --skill                          print the manual for agents
-    opsi init [dir] [--start]             create a vault, offer to open the dean
+    opsi init [dir] [--start] [--agent A]
+                                          create a vault, offer to open the dean
+    opsi config                           choose the agent CLIs, step by step
+    opsi config show [--json]             the command each role starts with
+    opsi config agent <name-or-command>   set the agent for every role
+    opsi config role <role> <command> | --default
+                                          a role's own command, or remove it
     opsi topic new <name>                 create a topic folder
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
@@ -67,10 +94,11 @@ when you want to plan or change the course.
     opsi roles install [--dry-run] [--overwrite]
                                           write hc templates for the roles
     opsi start dean [--dry-run]           open the dean, or show it if open
-    opsi start <role> <topic> [node] [--dry-run]
+    opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`.
+`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. `--with`
+starts one session with another agent and changes no settings.
 
 ## Status
 

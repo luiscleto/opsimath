@@ -9,14 +9,16 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
+use crate::agent;
 use crate::clock::{self, Time};
-use crate::config::Config;
+use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
 use crate::graph::{self, node_key};
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::render;
 use crate::session::{self, Decision, Install, Placement, Tab, Terminal};
+use crate::setup;
 use crate::state;
 use crate::vault::{self, Scaffold, Topic, Vault};
 
@@ -54,6 +56,9 @@ enum Command {
         /// Start the dean session without asking
         #[arg(long)]
         start: bool,
+        /// The agent CLI that starts sessions: a known name or a command
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Manage topics
     #[command(subcommand)]
@@ -130,11 +135,38 @@ enum Command {
         node: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// Start this one session with another agent: a known name or a command
+        #[arg(long)]
+        with: Option<String>,
+    },
+    /// Choose the agent CLIs that start sessions; without a terminal, show them
+    #[command(name = "config")]
+    Settings {
+        #[command(subcommand)]
+        command: Option<ConfigCommand>,
     },
     /// List the live agent sessions of this vault
     Sessions {
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Print the command line each role starts with
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the agent CLI for every role: a known name or a command
+    Agent { agent: String },
+    /// Set one role's own command, or remove it with --default
+    Role {
+        role: String,
+        command: Option<String>,
+        #[arg(long, conflicts_with = "command")]
+        default: bool,
     },
 }
 
@@ -206,7 +238,7 @@ pub fn run() -> Result<i32> {
         return Ok(2);
     };
     match command {
-        Command::Init { dir, start } => init(dir, start),
+        Command::Init { dir, start, agent } => init(dir, start, agent.as_deref()),
         Command::Topic(TopicCommand::New { name }) => topic_new(&name),
         Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),
         Command::Map { topic, json } => map(topic.as_deref(), json),
@@ -243,13 +275,25 @@ pub fn run() -> Result<i32> {
             topic,
             node,
             dry_run,
+            with,
         } => start(
             &Vault::find()?,
             &role,
             topic.as_deref(),
             node.as_deref(),
             dry_run,
+            with.as_deref(),
         ),
+        Command::Settings { command } => match command {
+            None => config_wizard(),
+            Some(ConfigCommand::Show { json }) => config_show(&Vault::find()?.config, json),
+            Some(ConfigCommand::Agent { agent }) => config_agent(&agent),
+            Some(ConfigCommand::Role {
+                role,
+                command,
+                default,
+            }) => config_role(&role, command.as_deref(), default),
+        },
         Command::Sessions { json } => sessions(json),
     }
 }
@@ -268,10 +312,35 @@ fn print_scaffold(scaffold: &Scaffold) {
     }
 }
 
-fn init(dir: Option<PathBuf>, start_dean: bool) -> Result<i32> {
+fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> Result<i32> {
     let dir = dir.unwrap_or_else(|| PathBuf::from("."));
     print_scaffold(&vault::init(&dir)?);
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let config = Vault::open(&dir)?.config;
+    let path = dir.join(vault::CONFIG_FILE);
+    if let Some(choice) = agent_choice {
+        let (command, unattended) = agent::choice(choice)?;
+        save_and_show(
+            &path,
+            &[Change::Agent {
+                command,
+                unattended,
+            }],
+        )?;
+    } else if config.agent.command.is_none() {
+        if interactive {
+            println!();
+            let changes = setup::wizard(
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout(),
+                &config,
+                session::on_path,
+            )?;
+            config::save(&path, &changes)?;
+        } else {
+            pick_installed_agent(&path)?;
+        }
+    }
     let start_now = if start_dean {
         true
     } else if interactive && session::on_path("hc") {
@@ -280,13 +349,124 @@ fn init(dir: Option<PathBuf>, start_dean: bool) -> Result<i32> {
         false
     };
     if start_now {
-        return start(&Vault::open(&dir)?, session::DEAN, None, None, false);
+        return start(&Vault::open(&dir)?, session::DEAN, None, None, false, None);
     }
     println!(
         "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.",
         dir.display()
     );
     Ok(0)
+}
+
+/// Without a terminal to ask in, the one known agent on PATH is used, if there is one.
+fn pick_installed_agent(path: &Path) -> Result<()> {
+    let mut installed = Vec::new();
+    for known in &agent::KNOWN {
+        if let Some(program) = agent::program(known.command)
+            && session::on_path(&program)
+        {
+            installed.push(known);
+        }
+    }
+    if let [known] = installed.as_slice() {
+        let change = Change::Agent {
+            command: known.command.to_string(),
+            unattended: known.unattended.to_string(),
+        };
+        config::save(path, &[change])?;
+        println!(
+            "\nSessions start with {} (`{}`), the only known agent CLI on PATH. `opsi config` changes it.",
+            known.label, known.name
+        );
+    } else {
+        println!(
+            "\nNo agent CLI is set. Run `opsi config agent <name>` with one of {} (or a command) before sessions can start.",
+            agent::known_names()
+        );
+    }
+    Ok(())
+}
+
+fn config_wizard() -> Result<i32> {
+    let vault = Vault::find()?;
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !interactive {
+        return config_show(&vault.config, false);
+    }
+    let changes = setup::wizard(
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout(),
+        &vault.config,
+        session::on_path,
+    )?;
+    if changes.is_empty() {
+        println!("Nothing changed.");
+        return Ok(0);
+    }
+    let path = vault.root.join(vault::CONFIG_FILE);
+    config::save(&path, &changes)?;
+    println!("Saved to {}.", path.display());
+    Ok(0)
+}
+
+fn config_show(config: &Config, json: bool) -> Result<i32> {
+    let lines = setup::role_lines(config, session::on_path);
+    if json {
+        print_json(&lines)?;
+    } else {
+        print!("{}", setup::show_text(&lines));
+    }
+    Ok(0)
+}
+
+fn config_agent(choice: &str) -> Result<i32> {
+    let vault = Vault::find()?;
+    let (command, unattended) = agent::choice(choice)?;
+    save_and_show(
+        &vault.root.join(vault::CONFIG_FILE),
+        &[Change::Agent {
+            command,
+            unattended,
+        }],
+    )?;
+    Ok(0)
+}
+
+fn config_role(role: &str, command: Option<&str>, default: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    if !config::ROLE_NAMES.contains(&role) {
+        bail!(
+            "no role {role:?}; the roles are {}",
+            config::ROLE_NAMES.join(", ")
+        );
+    }
+    let command = match (command, default) {
+        (_, true) => None,
+        (Some(command), false) => {
+            if agent::split(command)?.is_empty() {
+                bail!("the command is empty");
+            }
+            Some(command.to_string())
+        }
+        (None, false) => bail!("give the command, quoted, or --default to remove the role's own"),
+    };
+    let change = Change::Role {
+        role: role.to_string(),
+        command,
+    };
+    save_and_show(&vault.root.join(vault::CONFIG_FILE), &[change])?;
+    Ok(0)
+}
+
+/// Saves the changes, then prints what `opsi config show` prints for the saved file.
+fn save_and_show(path: &Path, changes: &[Change]) -> Result<()> {
+    config::save(path, changes)?;
+    let config = Config::load(path)?;
+    print!(
+        "{}",
+        setup::show_text(&setup::role_lines(&config, session::on_path))
+    );
+    Ok(())
 }
 
 /// Asks a yes/no question where yes is the default.
@@ -695,8 +875,24 @@ fn start(
     topic: Option<&str>,
     node: Option<&str>,
     dry_run: bool,
+    with: Option<&str>,
 ) -> Result<i32> {
     session::role_text(role)?;
+    let mut config = vault.config.clone();
+    if let Some(with) = with {
+        let (command, unattended) = agent::choice(with)?;
+        config.apply(&[
+            Change::Agent {
+                command,
+                unattended,
+            },
+            Change::Role {
+                role: role.to_string(),
+                command: None,
+            },
+        ]);
+    }
+    config.command_for(role)?;
     if role == session::DEAN {
         if topic.is_some() {
             bail!("the dean takes no topic: run `opsi start dean`");
@@ -741,7 +937,7 @@ fn start(
         name: session::free_name(&session::base_name(role, topic), &taken),
         tab: learner_tab(role, caller.as_ref()),
     };
-    let launch = session::launch(&root, &vault.config, role, topic, node, now, &placement)?;
+    let launch = session::launch(&root, &config, role, topic, node, now, &placement)?;
 
     if dry_run {
         println!("{}", session::shell_line(&launch.hc));

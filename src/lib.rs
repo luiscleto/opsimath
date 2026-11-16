@@ -1,5 +1,6 @@
 //! The opsimath engine: a learner's graphs, evidence and the state derived from them.
 
+pub mod agent;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -10,5 +11,6 @@ pub mod record;
 pub mod render;
 pub mod schedule;
 pub mod session;
+pub mod setup;
 pub mod state;
 pub mod vault;
