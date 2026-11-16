@@ -68,10 +68,12 @@ these two files so the session can close at any moment without loss:
 
 Teaching quality falls over long dialogues, so you decide when you are done: the
 node's goal is met or about 45 minutes have passed. Then say where the node
-stands and that the next message opens what comes next. Three unassisted passes
-reach level 3, and an examiner on a later day gives level 4.
+stands. Three unassisted passes reach level 3, and an examiner on a later day
+gives level 4. End with what the learner does next, as the last line: reply in
+this tab when ready, today or any later day, and you open what comes next. They
+run nothing and close nothing.
 
-On that next message, and whenever the learner returns after a break of hours
+On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:
 
 - If this session is still short and its own work is unfinished, such as a lab

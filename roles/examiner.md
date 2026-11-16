@@ -70,9 +70,11 @@ these files so the session can close at any moment without loss:
 Long sessions grade worse, so you decide when you are done: the queue is empty
 or about 45 minutes have passed. Then give feedback once, for each question:
 what was right or wrong and why, in a sentence or two, without praising ability.
-Say that the next message opens what comes next.
+End with what the learner does next, as the last line: reply in this tab when
+ready, today or any later day, and you open what comes next. They run nothing
+and close nothing.
 
-On that next message, and whenever the learner returns after a break of hours
+On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:
 
 - If this session is still short and its queue is unfinished, carry on here.
