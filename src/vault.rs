@@ -186,7 +186,24 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
     temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
     std::fs::write(&temporary, text).with_context(|| format!("writing {}", temporary.display()))?;
-    std::fs::rename(&temporary, path).with_context(|| format!("writing {}", path.display()))
+    let renamed = std::fs::rename(&temporary, path);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    renamed.with_context(|| format!("writing {}", path.display()))
+}
+
+/// Holds `.opsimath/<name>.lock` until the returned file is dropped, so one opsi process
+/// at a time reads and then changes what the lock guards.
+pub fn lock(root: &Path, name: &str) -> Result<std::fs::File> {
+    let dir = root.join(".opsimath");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(format!("{name}.lock"));
+    let file =
+        std::fs::File::create(&path).with_context(|| format!("opening {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
 }
 
 /// Writes each file that does not exist yet. Existing files are never touched.

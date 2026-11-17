@@ -155,6 +155,7 @@ mod tests {
     fn entry(role: &str, node: Option<&str>) -> Entry {
         Entry {
             id: "t1".to_string(),
+            host: "fake".to_string(),
             name: "opsi-tutor-rust".to_string(),
             role: role.to_string(),
             topic: Some("rust".to_string()),

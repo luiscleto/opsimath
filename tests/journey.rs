@@ -128,7 +128,16 @@ fn a_learner_across_several_days() {
         vault,
         "2026-11-02T10:00:00+00:00",
         "tutor-1",
-        &["record", "rust", "r1.1", "practice", "pass", "--assisted"],
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "pass",
+            "--assisted",
+            "--question",
+            "what is moved?",
+        ],
     );
     assert_eq!(
         map_line(vault, "2026-11-02T10:00:00+00:00", "r1.1"),
@@ -140,14 +149,30 @@ fn a_learner_across_several_days() {
             vault,
             &now,
             "tutor-1",
-            &["record", "rust", "r1.1", "practice", "good"],
+            &[
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "good",
+                "--question",
+                &format!("move at {minute}"),
+            ],
         );
     }
     let third = ok(
         vault,
         "2026-11-02T10:30:00+00:00",
         "tutor-1",
-        &["record", "rust", "r1.1", "practice", "good"],
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "good",
+            "--question",
+            "is a String Copy?",
+        ],
     );
     assert_eq!(
         third,
@@ -562,22 +587,21 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
     assert!(!fake.join("run-args").exists());
     assert!(!fake.join("killed").exists());
     assert!(!fake.join("herdr-app").exists());
-    assert_eq!(
-        registered(vault),
-        [
-            "t1 opsi-tutor-rust tutor rust",
-            "t2 opsi-examiner-rust examiner rust",
-            "t5 opsi-dean dean"
-        ]
-    );
+    assert_eq!(registered(vault).len(), 4, "a dry run writes nothing");
 
     let builder = with_fake_hc(vault, "t1", &["start", "builder", "rust", "r1.4"]);
     assert_eq!(builder, "opsi-builder-rust started\n");
     assert!(!read(&fake.join("run-args")).contains("herdr."));
     assert!(!fake.join("killed").exists());
     assert_eq!(
-        registered(vault).last().unwrap(),
-        "t13z opsi-builder-rust builder rust r1.4"
+        registered(vault),
+        [
+            "t1 opsi-tutor-rust tutor rust",
+            "t2 opsi-examiner-rust examiner rust",
+            "t5 opsi-dean dean",
+            "t13z opsi-builder-rust builder rust r1.4"
+        ],
+        "a start drops the gone t9"
     );
     clear(&fake);
 
@@ -680,7 +704,7 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
             "tutor rust opsi-tutor-rust idle learning / 1",
         ]
     );
-    assert_eq!(registered(vault).len(), 3, "the gone t9 is dropped");
+    assert_eq!(registered(vault).len(), 4, "listing writes nothing");
     let json: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "t4", &["sessions", "--json"])).unwrap();
     assert_eq!(json.as_array().unwrap().len(), 3);
@@ -1166,4 +1190,479 @@ fn agents_write_notes_through_opsi_note() {
     );
     let args = ["misconception", "rust", "r7", "words"];
     assert!(not_noted(note(vault, None, &[], &args, "")).contains("topic rust has no node \"r7\""));
+}
+
+/// A vault with the topic `rust` and its graph, made without `hc`.
+fn rust_vault(vault: &Path) {
+    let now = "2026-11-02T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+}
+
+#[test]
+fn records_from_many_processes_at_once_all_land_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    // Torn lines are rare in one round, so run several.
+    let mut children = Vec::new();
+    for n in 0..96 {
+        let question = format!("question {n} {}", "x".repeat(4000));
+        let child = Command::new(env!("CARGO_BIN_EXE_opsi"))
+            .args([
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "good",
+                "--question",
+                &question,
+            ])
+            .env("OPSI_VAULT", vault)
+            .env("OPSI_NOW", "2026-11-02T10:00:00+00:00")
+            .env("OPSI_SESSION", format!("tutor-{n}"))
+            .env("HOME", vault)
+            .env_remove("OPSI_ROLE")
+            .env_remove("HC_TERMINAL_ID")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let log = read(&vault.join("rust").join("log.jsonl"));
+    assert_eq!(log.lines().count(), 96);
+    for line in log.lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
+    ok(vault, "2026-11-02T10:00:00+00:00", "setup", &["map"]);
+}
+
+#[test]
+fn a_record_counts_once_when_the_state_file_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    std::fs::create_dir_all(vault.join(".opsimath").join("state.json")).unwrap();
+    let output = opsi(
+        vault,
+        "2026-11-02T10:00:00+00:00",
+        "tutor-1",
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(stdout, "rust/r1.1: level 1, no review scheduled yet\n");
+    assert!(stderr.contains("warning: could not write"), "{stderr}");
+    assert!(stderr.contains("state.json"), "{stderr}");
+    assert_eq!(log_lines(vault), 1);
+}
+
+#[test]
+fn an_unfinished_last_line_is_ignored_and_replaced_by_the_next_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    let log = vault.join("rust").join("log.jsonl");
+    let lesson = r#"{"ts":"2026-11-02T09:30:00+00:00","node":"r1.1","kind":"lesson","grader":"tutor","session":"tutor-1"}"#;
+    std::fs::write(&log, format!("{lesson}\n{{\"ts\":\"2026-11-02T09:4")).unwrap();
+
+    let now = "2026-11-02T10:00:00+00:00";
+    let output = opsi(vault, now, "setup", &["map", "rust"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("unfinished last line"), "{stderr}");
+    assert_eq!(map_line(vault, now, "r1.1"), "[██░░░░░░░░]  1/5  <- focus");
+
+    let output = opsi(
+        vault,
+        now,
+        "tutor-1",
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "good",
+            "--question",
+            "q",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("removed the unfinished last line"),
+        "{stderr}"
+    );
+    let text = read(&log);
+    assert!(
+        text.starts_with(&format!("{lesson}\n{{\"ts\":\"2026-11-02T10:00:00")),
+        "{text}"
+    );
+    assert!(text.ends_with('\n'));
+    assert_eq!(text.lines().count(), 2);
+
+    std::fs::write(&log, format!("{lesson}\n{{oops\n{lesson}\n")).unwrap();
+    let error = refused(vault, now, "setup", &["map", "rust"]);
+    assert!(error.contains("log.jsonl line 2"), "{error}");
+}
+
+#[test]
+fn an_answer_hc_cannot_vouch_for_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let before = read(&vault.join(".opsimath").join("sessions.json"));
+
+    std::fs::write(fake.join("ls"), "{}").unwrap();
+    let error = fake_refused(vault, "t1", &["sessions"]);
+    assert!(error.contains("hc ls printed no terminals list"), "{error}");
+    fake_refused(vault, "t1", &["start", "tutor", "rust"]);
+    fake_refused(vault, "t1", &["role", "claim", "dean"]);
+    assert!(!fake.join("run-args").exists());
+
+    std::fs::write(
+        fake.join("ls"),
+        r#"{"terminals":[{"address":"t5","name":"opsi-dean"}]}"#,
+    )
+    .unwrap();
+    let error = fake_refused(vault, "t1", &["start", "tutor", "rust"]);
+    assert!(
+        error.contains("hc ls does not list this session (t1)"),
+        "{error}"
+    );
+    assert!(!fake.join("run-args").exists());
+    assert_eq!(read(&vault.join(".opsimath").join("sessions.json")), before);
+}
+
+#[test]
+fn a_dean_that_cannot_be_shown_leaves_the_caller_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    std::fs::remove_file(fake.join("get-t5")).unwrap();
+    let shown = with_fake_hc(vault, "t1", &["start", "dean"]);
+    assert_eq!(
+        shown,
+        "dean is already open: opsi-dean\ncould not bring opsi-dean to the front; open it from there\n"
+    );
+    assert!(!fake.join("killed").exists());
+}
+
+#[test]
+fn a_session_that_cannot_be_registered_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // The claim drops the gone t9, so the start below has nothing to drop.
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    let before = registered(vault);
+
+    let state = vault.join(".opsimath");
+    let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
+    std::fs::set_permissions(&state, mode(0o555)).unwrap();
+    let output = fake_opsi(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+    std::fs::set_permissions(&state, mode(0o755)).unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("registering opsi-builder-rust"), "{stderr}");
+    assert!(stderr.contains("so it was closed"), "{stderr}");
+    assert_eq!(read(&fake.join("killed")), "t13z\n");
+    assert_eq!(registered(vault), before);
+}
+
+const LAB_GRAPH: &str = r#"
+[[module]]
+id = "r1"
+title = "Ownership"
+
+[[node]]
+id = "r1.1"
+title = "Moves and copies"
+module = "r1"
+check = "code"
+check_cmd = "true"
+
+[[node]]
+id = "r1.2"
+title = "Borrowing"
+module = "r1"
+check = "code"
+check_cmd = "no-such-checker-anywhere"
+
+[[node]]
+id = "r1.3"
+title = "Lifetimes"
+module = "r1"
+check = "code"
+check_cmd = "./check.sh"
+"#;
+
+/// Runs opsi as session `session` with `OPSI_ROLE` set to `role`, when there is one.
+fn as_role(vault: &Path, now: &str, session: &str, role: Option<&str>, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    command
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", now)
+        .env("OPSI_SESSION", session)
+        .env("HOME", vault)
+        .env_remove("OPSI_ROLE")
+        .env_remove("HC_TERMINAL_ID");
+    if let Some(role) = role {
+        command.env("OPSI_ROLE", role);
+    }
+    command.output().unwrap()
+}
+
+fn lab_vault(vault: &Path) {
+    rust_vault(vault);
+    std::fs::write(vault.join("rust").join("graph.toml"), LAB_GRAPH).unwrap();
+    for node in ["r1.1", "r1.2", "r1.3"] {
+        std::fs::create_dir_all(vault.join("rust").join("labs").join(node)).unwrap();
+    }
+    std::fs::write(
+        vault
+            .join("rust")
+            .join("labs")
+            .join("r1.3")
+            .join("check.sh"),
+        "exit 0\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn reruns_of_the_same_task_count_once_toward_level_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    for _ in 0..3 {
+        let output = as_role(
+            vault,
+            now,
+            "tutor-1",
+            Some("tutor"),
+            &["check", "rust", "r1.1"],
+        );
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(log_lines(vault), 3);
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- focus");
+
+    let practice = |question: &str| {
+        let args = [
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "good",
+            "--question",
+            question,
+        ];
+        let output = as_role(vault, now, "tutor-1", Some("tutor"), &args);
+        assert!(output.status.success(), "{output:?}");
+    };
+    practice("what moves here?");
+    practice("what moves here?");
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- focus");
+    practice("is [i32; 3] Copy?");
+    assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+}
+
+#[test]
+fn only_opsi_check_records_a_machine_grade() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let output = as_role(
+        vault,
+        now,
+        "tutor-1",
+        Some("tutor"),
+        &["record", "rust", "r1.1", "lab", "good"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let log = read(&vault.join("rust").join("log.jsonl"));
+    assert!(log.contains(r#""grader":"tutor""#), "{log}");
+    let args = [
+        "record", "rust", "r1.1", "lab", "good", "--grader", "machine",
+    ];
+    let output = as_role(vault, now, "tutor-1", Some("tutor"), &args);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("only `opsi check` records a machine grade"),
+        "{stderr}"
+    );
+    assert_eq!(log_lines(vault), 1);
+}
+
+#[test]
+fn a_checker_that_cannot_run_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    for node in ["r1.2", "r1.3"] {
+        let output = as_role(
+            vault,
+            now,
+            "tutor-1",
+            Some("tutor"),
+            &["check", "rust", node],
+        );
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("the checker could not run"), "{stderr}");
+        assert!(stderr.contains("nothing was recorded"), "{stderr}");
+    }
+    assert_eq!(log_lines(vault), 0);
+}
+
+#[test]
+fn each_role_records_only_its_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let refusals = [
+        ("dean", vec!["record", "rust", "r1.1", "lesson"]),
+        (
+            "examiner",
+            vec![
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "good",
+                "--question",
+                "q",
+            ],
+        ),
+        ("builder", vec!["record", "rust", "r1.1", "lab", "good"]),
+        (
+            "scout",
+            vec!["record", "rust", "r1.1", "diagnostic", "--level", "2"],
+        ),
+        (
+            "tutor",
+            vec!["record", "rust", "r1.1", "diagnostic", "--level", "2"],
+        ),
+        (
+            "tutor",
+            vec!["override", "rust", "r1.1", "3", "--note", "knew it"],
+        ),
+        ("examiner", vec!["check", "rust", "r1.1"]),
+    ];
+    for (role, args) in &refusals {
+        let output = as_role(vault, now, "s", Some(role), args);
+        assert!(!output.status.success(), "{role} {args:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("a {role} records only")),
+            "{stderr}"
+        );
+    }
+    assert_eq!(log_lines(vault), 0);
+    let allowed = [
+        (
+            "dean",
+            vec!["record", "rust", "r1.1", "diagnostic", "--level", "1"],
+        ),
+        ("tutor", vec!["record", "rust", "r1.1", "lesson"]),
+        (
+            "tutor",
+            vec![
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "good",
+                "--question",
+                "q",
+            ],
+        ),
+        ("tutor", vec!["check", "rust", "r1.1"]),
+        ("examiner", vec!["check", "rust", "r1.1", "--no-record"]),
+    ];
+    for (role, args) in &allowed {
+        let output = as_role(vault, now, "s", Some(role), args);
+        assert!(output.status.success(), "{role} {args:?}: {output:?}");
+    }
+    let output = as_role(
+        vault,
+        now,
+        "manual",
+        None,
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(log_lines(vault), 5);
+}
+
+#[test]
+fn a_session_that_ran_the_lab_check_cannot_gate_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let day1 = "2026-11-02T10:00:00+00:00";
+    for question in ["q1", "q2"] {
+        let args = [
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "good",
+            "--question",
+            question,
+        ];
+        assert!(
+            as_role(vault, day1, "tutor-1", None, &args)
+                .status
+                .success()
+        );
+    }
+    let output = as_role(vault, day1, "lab-1", None, &["check", "rust", "r1.1"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(map_line(vault, day1, "r1.1"), "[██████░░░░]  3/5");
+
+    let day3 = "2026-11-04T10:00:00+00:00";
+    let gate = ["record", "rust", "r1.1", "gate", "pass"];
+    let output = as_role(vault, day3, "lab-1", None, &gate);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("session lab-1 taught r1.1 (a lab record)"),
+        "{stderr}"
+    );
+    assert!(as_role(vault, day3, "exam-1", None, &gate).status.success());
+}
+
+#[test]
+fn practice_needs_its_question_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let args = ["record", "rust", "r1.1", "practice", "good"];
+    let output = as_role(vault, now, "tutor-1", Some("tutor"), &args);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("a practice record needs --question \"<the question, short>\": the question text is what tells one task from another"),
+        "{stderr}"
+    );
+    assert_eq!(log_lines(vault), 0);
 }

@@ -7,13 +7,16 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
-use crate::host::{Host, Live};
+use crate::host::{Host, Live, herdr};
 use crate::vault;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     /// The host's id for the session.
     pub id: String,
+    /// The name of the host that runs it.
+    #[serde(default = "first_host")]
+    pub host: String,
     pub name: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,6 +24,11 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     pub started: Time,
+}
+
+/// Registries written before entries named their host held only herdr-core sessions.
+fn first_host() -> String {
+    herdr::NAME.to_string()
 }
 
 pub fn path(root: &Path) -> PathBuf {
@@ -43,60 +51,81 @@ fn write(root: &Path, entries: &[Entry]) -> Result<()> {
     vault::write_atomic(&path(root), &(text + "\n"))
 }
 
-/// Holds the registry for one read-modify-write until it is dropped, so two opsi
-/// processes never write back lists they read before the other's change.
 fn lock(root: &Path) -> Result<File> {
-    let dir = root.join(".opsimath");
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join("sessions.lock");
-    let file = File::create(&path).with_context(|| format!("opening {}", path.display()))?;
-    file.lock()
-        .with_context(|| format!("locking {}", path.display()))?;
-    Ok(file)
+    vault::lock(root, "sessions")
 }
 
-/// Adds an entry, replacing any with the same id, and returns the registry as written.
+/// Adds an entry, replacing any with the same host and id, and returns the registry as
+/// written.
 pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
     let mut entries = read(root)?;
-    entries.retain(|old| old.id != entry.id);
+    entries.retain(|old| old.id != entry.id || old.host != entry.host);
     entries.push(entry);
     write(root, &entries)?;
     Ok(entries)
 }
 
-/// Drops the entries whose session is not in the live list, and returns the rest.
-fn drop_gone(root: &Path, live: &[Live]) -> Result<Vec<Entry>> {
-    let _lock = lock(root)?;
+/// The entry of the session this process runs in, if it has one.
+pub fn current(root: &Path, host: &dyn Host) -> Result<Option<Entry>> {
+    let Some(id) = host.current() else {
+        return Ok(None);
+    };
     let entries = read(root)?;
-    let count = entries.len();
-    let mut kept = Vec::new();
-    for entry in entries {
-        if live.iter().any(|session| session.id == entry.id) {
-            kept.push(entry);
-        }
-    }
-    if kept.len() != count {
-        write(root, &kept)?;
-    }
-    Ok(kept)
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.id == id && entry.host == host.name()))
 }
 
 /// What opsi knows about the live sessions of a vault.
 pub struct Sessions {
-    /// Registry entries whose session is live.
+    /// Registry entries of this host whose session is live.
     pub entries: Vec<Entry>,
     /// Every live session on the host, in this vault or not.
     pub live: Vec<Live>,
+    /// The registry as read before the host was asked.
+    read: Vec<Entry>,
+    host: String,
 }
 
 impl Sessions {
-    /// Reads the registry together with the host's live list, and writes back the
-    /// registry without the entries that are gone.
+    /// Reads the registry, then asks the host what is live, and joins the two in memory.
     pub fn load(root: &Path, host: &dyn Host) -> Result<Sessions> {
+        let read = read(root)?;
         let live = host.live().context("listing the live sessions")?;
-        let entries = drop_gone(root, &live)?;
-        Ok(Sessions { entries, live })
+        let mut entries = Vec::new();
+        for entry in &read {
+            if entry.host == host.name() && live.iter().any(|session| session.id == entry.id) {
+                entries.push(entry.clone());
+            }
+        }
+        Ok(Sessions {
+            entries,
+            live,
+            read,
+            host: host.name().to_string(),
+        })
+    }
+
+    /// Removes from the registry the entries of this host that were in it at `load` and are
+    /// not live. Entries added since, or of another host, stay.
+    pub fn drop_gone(&self, root: &Path) -> Result<()> {
+        let _lock = lock(root)?;
+        let entries = read(root)?;
+        let count = entries.len();
+        let mut kept = Vec::new();
+        for entry in entries {
+            let gone = entry.host == self.host
+                && self.read.contains(&entry)
+                && !self.live.iter().any(|session| session.id == entry.id);
+            if !gone {
+                kept.push(entry);
+            }
+        }
+        if kept.len() != count {
+            write(root, &kept)?;
+        }
+        Ok(())
     }
 
     pub fn live(&self, id: &str) -> Option<&Live> {
@@ -124,12 +153,17 @@ mod tests {
     fn entry(id: &str, role: &str, topic: Option<&str>) -> Entry {
         Entry {
             id: id.to_string(),
+            host: "fake".to_string(),
             name: format!("name-{id}"),
             role: role.to_string(),
             topic: topic.map(str::to_string),
             node: None,
             started: DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap(),
         }
+    }
+
+    fn ids(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.id.as_str()).collect()
     }
 
     #[test]
@@ -146,6 +180,7 @@ mod tests {
             text.contains(r#""started": "2026-11-14T19:02:11Z""#),
             "{text}"
         );
+        assert!(text.contains(r#""host": "fake""#), "{text}");
         assert!(!text.contains("topic\": null"), "{text}");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(".opsimath"))
             .unwrap()
@@ -155,25 +190,63 @@ mod tests {
     }
 
     #[test]
-    fn loading_drops_sessions_that_are_gone() {
+    fn an_entry_without_a_host_belongs_to_herdr_core() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".opsimath")).unwrap();
+        std::fs::write(
+            path(dir.path()),
+            r#"[{"id": "t1", "name": "opsi-dean", "role": "dean", "started": "2026-11-14T17:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(read(dir.path()).unwrap()[0].host, "herdr-core");
+    }
+
+    #[test]
+    fn loading_joins_the_live_list_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = entry("t1", "tutor", Some("go"));
+        other.host = "other".to_string();
         let entries = vec![
             entry("t1", "tutor", Some("rust")),
             entry("t2", "examiner", Some("rust")),
             entry("t5", "dean", None),
+            other,
         ];
         write(dir.path(), &entries).unwrap();
         let host = FakeHost::new(&["t1", "t5", "t9"], None);
         let sessions = Sessions::load(dir.path(), &host).unwrap();
-        let ids: Vec<&str> = sessions.entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["t1", "t5"]);
+        assert_eq!(ids(&sessions.entries), vec!["t1", "t5"]);
+        assert_eq!(sessions.entries[0].topic.as_deref(), Some("rust"));
         assert_eq!(
             sessions.taken_names(),
             vec!["name-t1", "name-t5", "name-t9"]
         );
-        assert_eq!(read(dir.path()).unwrap().len(), 2);
+        assert_eq!(read(dir.path()).unwrap(), entries);
         assert!(sessions.live("t9").is_some());
         assert!(sessions.live("t2").is_none());
+    }
+
+    #[test]
+    fn dropping_gone_sessions_keeps_entries_added_since_and_other_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = entry("t2", "tutor", Some("go"));
+        other.host = "other".to_string();
+        write(
+            dir.path(),
+            &[
+                entry("t1", "tutor", None),
+                entry("t2", "examiner", None),
+                other,
+            ],
+        )
+        .unwrap();
+        let host = FakeHost::new(&["t1"], None);
+        let sessions = Sessions::load(dir.path(), &host).unwrap();
+        add(dir.path(), entry("t7", "dean", None)).unwrap();
+        sessions.drop_gone(dir.path()).unwrap();
+        let left = read(dir.path()).unwrap();
+        assert_eq!(ids(&left), vec!["t1", "t2", "t7"]);
+        assert_eq!(left[1].host, "other");
     }
 
     #[test]
@@ -185,6 +258,20 @@ mod tests {
         host.down = true;
         assert!(Sessions::load(dir.path(), &host).is_err());
         assert_eq!(read(dir.path()).unwrap(), entries);
+    }
+
+    #[test]
+    fn the_current_entry_is_this_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = entry("t4", "dean", None);
+        other.host = "other".to_string();
+        write(dir.path(), &[other]).unwrap();
+        let host = FakeHost::new(&["t4"], Some("t4"));
+        assert_eq!(current(dir.path(), &host).unwrap(), None);
+        add(dir.path(), entry("t4", "tutor", None)).unwrap();
+        let found = current(dir.path(), &host).unwrap().unwrap();
+        assert_eq!(found.role, "tutor");
+        assert_eq!(read(dir.path()).unwrap().len(), 2);
     }
 
     #[test]

@@ -18,6 +18,10 @@ the log and the derived state.*
 Each line of a topic's `log.jsonl` is one piece of evidence: the node, the kind,
 the grade, whether the learner had help, who graded it, and the session. Nothing
 rewrites the log, so every level traces back to the lines that produced it.
+One record at a time is checked and appended, under a lock, as a single write.
+An unfinished last line, as a crash leaves, is skipped with a warning, and the
+next record removes it. A record counts once it is in the log, even if
+`state.json` then fails to update.
 
 ## A level is derived, not awarded
 
@@ -30,16 +34,21 @@ rewrites the log, so every level traces back to the lines that produced it.
 | 0 | unaware | no evidence |
 | 1 | heard of it | a `lesson` |
 | 2 | can follow along | a passing `practice` or `lab`, with or without help |
-| 3 | can do with help | three unassisted passing `practice` or `lab` records in a row |
+| 3 | can do with help | three different tasks passed unassisted in a row, by `practice` or `lab` |
 | 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
 A failed `review` or `gate` drops the level by one, never below 1. Assisted work
 never counts toward level 3, because work done with an AI present overstates
-what a learner can do alone. A `diagnostic` places a node at 0 to 4 and marks it
-provisional until its first review. The learner's `opsi override` sets any
-level, with a note, and is logged. Level 4 takes at least two days per node by
-default, so the map moves slower than a tutor that hands out levels in the chat.
+what a learner can do alone. Nor does repeating a task: within a streak, the
+node's lab counts once however often its check passes, and practice counts once
+per question text. Reruns are still logged and still give feedback. Practice
+in older logs without question text counts as a task of its own.
+
+A `diagnostic` places a node at 0 to 4 and marks it provisional until its first
+review. The learner's `opsi override` sets any level, with a note, and is
+logged. Level 4 takes at least two days per node by default, so the map moves
+slower than a tutor that hands out levels in the chat.
 
 ## One session day
 
@@ -60,6 +69,8 @@ question-only teaching loses, and sets a problem first for one who has a model.
 
 1. **A machine, where the node allows it.** `opsi check` runs the node's
    `check_cmd` in `labs/<node>/`. Exit 0 is a pass, and no agent can argue.
+   Exit 126 or 127 means the checker itself could not run, so nothing is
+   recorded. Only `opsi check` writes the `machine` grader.
 2. **A fresh examiner session otherwise.** It writes the rubric before it asks
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.
@@ -67,9 +78,13 @@ question-only teaching loses, and sets a problem first for one who has a model.
 
 `opsi record` refuses, and says why, when:
 
-- a session with role `tutor` records a `review`, `gate` or `teach`
+- a session with a role records a kind outside that role's column in the roles
+  table below; records with no role, made by hand, are accepted
+- a `practice` has no `--question`, since the question tells tasks apart
+- a record by hand claims `--grader machine`
 - a `review`, `gate` or `teach` is `--assisted` (help means the grade is `again`)
-- a `gate` or `teach` comes from a session that taught or practised that node
+- a `gate` or `teach` comes from a session that taught, practised or ran the lab
+  check for that node
 - a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
 - a `review` targets a node with no card, or a `teach` a node below level 4
 
@@ -108,7 +123,7 @@ They differ only in planning and display.
     opsimath.toml            settings
     AGENTS.md, CLAUDE.md     instructions for any agent that opens the vault
     .opsimath/state.json     derived, rewritten on every change, git-ignored
-    .opsimath/sessions.json  live sessions: role, topic, node, host id
+    .opsimath/sessions.json  sessions: role, topic, node, host, host id
     <topic>/
       brief.md               goal, background, constraints, time pattern
       graph.toml             modules and nodes, in teaching order
@@ -155,8 +170,14 @@ reaches sessions only through the session host interface (start, list, close,
 focus), with one adapter per host. herdr-core is the only host today.
 
 Session bookkeeping lives in the vault, not in the host.
-`.opsimath/sessions.json` records each live session's role, topic, node and
-host id, so a host only has to run terminals. Agent sessions call back into
+`.opsimath/sessions.json` records each session's role, topic, node, host and
+id on that host, so a host only has to run terminals. Listing sessions joins
+the registry with the host's live list and changes neither. `opsi start` and
+`opsi role claim` drop entries whose session has ended, and only those they read
+before asking the host, so a session registered meanwhile stays. A host answer
+opsi cannot trust, such as one that omits the session opsi runs in, is an
+error, never an empty list. A session that starts but cannot be registered is
+closed. Agent sessions call back into
 `opsi` with `record`, `check`, `note` and `start`, and write the resume note,
 session notes and misconceptions only through `note`. Messages from a session
 to a surface, through `say`, and replies from a surface are planned. Replies

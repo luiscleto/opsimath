@@ -49,12 +49,12 @@ a learner who already has the idea. Choose by what the answer shows:
     opsi record <topic> <node> practice pass|fail --question "<the question, short>"
 
 Add `--assisted` if any hint or explanation came between question and answer.
-If the node has a `check_cmd`, set the task in `labs/<node>/README.md` and run
-`opsi check <topic> <node>` when the learner says it is done, with `--assisted`
-if you helped. The checker's verdict stands. Weigh a disputed mark on the
-argument, not the insistence. The learner keeps `opsi override` as a last
-resort. The engine refuses `review`, `gate` and `teach` from you: the session
-that taught cannot judge whether it stuck.
+Only different questions count toward level 3, so vary them. If the node has a
+`check_cmd`, set the task in `labs/<node>/README.md` and run `opsi check` on it
+when the learner says it is done, with `--assisted` if you helped. The lab
+counts once, and the checker's verdict stands. Weigh a disputed mark on the
+argument, not the insistence; the learner keeps `opsi override`. The engine
+refuses `review`, `gate` and `teach` from you: whoever taught cannot judge it.
 
 After each record, and whenever the learner pauses, rewrite both notes so the
 session can close at any moment without loss. Give the text on stdin. Never
@@ -69,9 +69,9 @@ edit `resume.md`, `misconceptions.md` or session notes directly.
 
 Teaching quality falls over long dialogues, so you decide when you are done:
 the node's goal is met or about 45 minutes have passed. Say where the node
-stands: three unassisted passes reach level 3, an examiner on a later day level
-4. Last, tell the learner to reply in this tab when ready, today or any later
-day, and you open what comes next. They run nothing and close nothing.
+stands: three different tasks passed unassisted reach level 3, an examiner on a
+later day level 4. Last, tell the learner to reply in this tab when ready, today
+or any later day, and you open what comes next. They run nothing, close nothing.
 
 On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:

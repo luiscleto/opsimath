@@ -9,8 +9,8 @@ use serde::Serialize;
 use crate::agent;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::host::Opened;
-use crate::registry::{Entry, Sessions};
+use crate::host::{Live, Opened};
+use crate::registry::Entry;
 
 const ROLES: [(&str, &str); 5] = [
     ("dean", include_str!("../roles/dean.md")),
@@ -251,10 +251,10 @@ pub struct SessionView {
 }
 
 /// The live sessions of this vault, dean first, then by role, topic and name.
-pub fn session_views(sessions: &Sessions) -> Vec<SessionView> {
+pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
     let mut views = Vec::new();
-    for entry in &sessions.entries {
-        let live = sessions.live(&entry.id);
+    for entry in entries {
+        let live = live.iter().find(|session| session.id == entry.id);
         views.push(SessionView {
             id: entry.id.clone(),
             name: entry.name.clone(),
@@ -481,6 +481,7 @@ mod tests {
     fn entry(id: &str, role: &str, topic: &str) -> Entry {
         Entry {
             id: id.to_string(),
+            host: "fake".to_string(),
             name: format!("name-{id}"),
             role: role.to_string(),
             topic: if topic.is_empty() {
@@ -585,20 +586,18 @@ mod tests {
             status: status.map(str::to_string),
             place: place.map(str::to_string),
         };
-        let sessions = Sessions {
-            entries: vec![
-                entry("t1", "tutor", "rust"),
-                entry("t5", "dean", ""),
-                entry("t2", "examiner", "rust"),
-            ],
-            live: vec![
-                live("t1", Some("idle"), Some("learning / 3")),
-                live("t2", None, None),
-                live("t5", None, None),
-                live("t8", Some("working"), None),
-            ],
-        };
-        let views = session_views(&sessions);
+        let entries = vec![
+            entry("t1", "tutor", "rust"),
+            entry("t5", "dean", ""),
+            entry("t2", "examiner", "rust"),
+        ];
+        let live = vec![
+            live("t1", Some("idle"), Some("learning / 3")),
+            live("t2", None, None),
+            live("t5", None, None),
+            live("t8", Some("working"), None),
+        ];
+        let views = session_views(&entries, &live);
         assert_eq!(
             sessions_text(&views),
             "dean      -              name-t5                    -\n\

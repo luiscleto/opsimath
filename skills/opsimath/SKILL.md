@@ -71,8 +71,10 @@ opsi log [topic]    # recent evidence
 ```
 
 Levels run from 0 to 5. A lesson gives 1, a passed practice item 2, three
-unassisted passes in a row 3, and a gate passed on a later day 4. Level 5
-needs level 4, a passed teach check, and a review held 30 or more days later.
+different tasks passed unassisted in a row 3, and a gate passed on a later day
+4. Level 5 needs level 4, a passed teach check, and a review held 30 or more
+days later. Practice is told apart by its `--question` text and a node's lab
+counts once, so a rerun gives feedback but adds nothing.
 
 ## Rules for every agent
 
@@ -86,6 +88,9 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
   theirs. Scaffolds, tests, checkers and criticism are fine.
 - The session that taught a node does not grade it. Reviews, gates and teach
   checks come from an examiner in a separate session.
+- Each role records only its own kinds: the dean diagnostics; a tutor lessons,
+  practice and labs; an examiner reviews, gates and teach checks. Builders and
+  scouts record nothing. Only `opsi check` records a `machine` grade.
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
   edits clutter the learner's view, and `opsi` keeps the format `today` reads.

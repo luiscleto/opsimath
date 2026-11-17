@@ -24,6 +24,8 @@ pub struct Progress {
     pub long_hold: bool,
     pub reached_3_at: Option<Time>,
     last_exam_pass: Option<Time>,
+    /// The tasks the current streak has counted, so a rerun of one adds nothing.
+    streak_tasks: Vec<String>,
 }
 
 impl Progress {
@@ -34,18 +36,25 @@ impl Progress {
             Kind::Diagnostic => {
                 self.level = record.level.unwrap_or(0).min(4);
                 self.provisional = true;
-                self.streak = 0;
+                self.reset_streak();
             }
             Kind::Lesson => self.level = self.level.max(1),
             Kind::Practice | Kind::Lab => {
                 if !passed {
-                    self.streak = 0;
+                    self.reset_streak();
                 } else if record.assisted {
                     self.level = self.level.max(2);
-                    self.streak = 0;
+                    self.reset_streak();
                 } else {
                     self.level = self.level.max(2);
-                    self.streak += 1;
+                    let task = task(record);
+                    let counted = task
+                        .as_ref()
+                        .is_some_and(|task| self.streak_tasks.contains(task));
+                    if !counted {
+                        self.streak += 1;
+                        self.streak_tasks.extend(task);
+                    }
                     if self.streak >= 3 {
                         self.level = self.level.max(3);
                     }
@@ -57,7 +66,7 @@ impl Progress {
                     self.provisional = false;
                 } else {
                     self.level = self.level.saturating_sub(1).max(1);
-                    self.streak = 0;
+                    self.reset_streak();
                 }
             }
             Kind::Review => {
@@ -73,7 +82,7 @@ impl Progress {
                     self.long_hold = false;
                 } else {
                     self.level = self.level.saturating_sub(1).max(1);
-                    self.streak = 0;
+                    self.reset_streak();
                     self.provisional = false;
                     self.long_hold = false;
                 }
@@ -86,7 +95,7 @@ impl Progress {
             Kind::Override => {
                 self.level = record.level.unwrap_or(0);
                 self.provisional = false;
-                self.streak = 0;
+                self.reset_streak();
             }
         }
         if record.kind.is_exam() && passed {
@@ -100,12 +109,33 @@ impl Progress {
         }
     }
 
+    fn reset_streak(&mut self) {
+        self.streak = 0;
+        self.streak_tasks.clear();
+    }
+
     pub fn level(&self) -> u8 {
         if self.level == 4 && self.taught && self.long_hold {
             5
         } else {
             self.level
         }
+    }
+}
+
+/// What tells one passing task from another in a streak: every lab pass is the node's one
+/// lab, and practice is told apart by its question. A practice pass without question text,
+/// which older logs hold, counts as a task of its own.
+fn task(record: &Record) -> Option<String> {
+    match record.kind {
+        Kind::Lab => Some("lab".to_string()),
+        Kind::Practice => record
+            .question
+            .as_deref()
+            .map(str::trim)
+            .filter(|question| !question.is_empty())
+            .map(|question| format!("practice: {question}")),
+        _ => None,
     }
 }
 
@@ -287,6 +317,36 @@ mod tests {
             progress.apply(record);
         }
         progress
+    }
+
+    fn passing(kind: Kind, question: Option<&str>, assisted: bool) -> Record {
+        let mut record = rec(at(1, 9), "a", kind, Some(Grade::Good));
+        record.question = question.map(str::to_string);
+        record.assisted = assisted;
+        record
+    }
+
+    #[test]
+    fn a_streak_counts_each_task_once() {
+        let lab = passing(Kind::Lab, None, false);
+        assert_eq!(replay(&[lab.clone(), lab.clone(), lab.clone()]).streak, 1);
+        let q1 = passing(Kind::Practice, Some("q1"), false);
+        let q1_again = passing(Kind::Practice, Some(" q1 "), false);
+        let q2 = passing(Kind::Practice, Some("q2"), false);
+        let p = replay(&[lab.clone(), q1.clone(), q1_again, lab.clone()]);
+        assert_eq!((p.streak, p.level), (2, 2));
+        assert_eq!(replay(&[lab.clone(), q1.clone(), q2.clone()]).level, 3);
+
+        let unasked = passing(Kind::Practice, None, false);
+        let p = replay(&[unasked.clone(), unasked.clone(), unasked]);
+        assert_eq!(
+            p.level, 3,
+            "older logs without question text replay as before"
+        );
+
+        let assisted = passing(Kind::Practice, Some("q3"), true);
+        let p = replay(&[lab.clone(), q1.clone(), assisted, lab, q1]);
+        assert_eq!(p.streak, 2, "a reset streak counts its tasks afresh");
     }
 
     fn practice(day: u32, grade: Grade) -> Record {

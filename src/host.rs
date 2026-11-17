@@ -50,13 +50,18 @@ pub struct Live {
 }
 
 pub trait Host {
+    /// A short stable name, recorded with each session so entries of another host are
+    /// left alone.
+    fn name(&self) -> &'static str;
     /// The command `start` would run, for dry runs.
     fn command(&self, session: &NewSession) -> Vec<String>;
     fn start(&self, session: &NewSession) -> Result<Started>;
+    /// Every live session. An answer the host cannot vouch for is an error, never an
+    /// empty list.
     fn live(&self) -> Result<Vec<Live>>;
     fn close(&self, id: &str) -> Result<()>;
-    /// Brings the session to the front, when the host can.
-    fn show(&self, id: &str) -> Result<()>;
+    /// Brings the session to the front. False when the host could not show it.
+    fn show(&self, id: &str) -> Result<bool>;
     /// The session this process runs in.
     fn current(&self) -> Option<String>;
 }
@@ -83,6 +88,8 @@ pub mod fake {
         pub current: Option<String>,
         /// `live` fails, as when the multiplexer is not running.
         pub down: bool,
+        /// What `show` answers.
+        pub shows: bool,
     }
 
     impl FakeHost {
@@ -100,11 +107,16 @@ pub mod fake {
                 live: RefCell::new(live),
                 current: current.map(str::to_string),
                 down: false,
+                shows: true,
             }
         }
     }
 
     impl Host for FakeHost {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
         fn command(&self, session: &NewSession) -> Vec<String> {
             let mut command = vec!["fake".to_string(), session.name.to_string()];
             command.extend(session.argv.iter().cloned());
@@ -137,8 +149,8 @@ pub mod fake {
             Ok(())
         }
 
-        fn show(&self, _id: &str) -> Result<()> {
-            Ok(())
+        fn show(&self, _id: &str) -> Result<bool> {
+            Ok(self.shows)
         }
 
         fn current(&self) -> Option<String> {

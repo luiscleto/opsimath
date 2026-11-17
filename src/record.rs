@@ -9,7 +9,7 @@ use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
 use crate::registry::Entry;
 use crate::state::{self, State};
-use crate::vault::{Topic, Vault};
+use crate::vault::{self, Topic, Vault};
 
 /// Who is recording: from `OPSI_SESSION` or the host's session, and `OPSI_ROLE`.
 pub struct Source {
@@ -24,18 +24,9 @@ impl Source {
         opsi_session: Option<String>,
         opsi_role: Option<String>,
         current: Option<String>,
-        registered: &[Entry],
+        registered: Option<&Entry>,
     ) -> Source {
-        let role = match opsi_role {
-            Some(role) => Some(role),
-            None => match &current {
-                Some(id) => registered
-                    .iter()
-                    .find(|entry| &entry.id == id)
-                    .map(|entry| entry.role.clone()),
-                None => None,
-            },
-        };
+        let role = opsi_role.or_else(|| registered.map(|entry| entry.role.clone()));
         let session = match (opsi_session, current) {
             (Some(session), _) => session,
             (None, Some(id)) => id,
@@ -57,13 +48,66 @@ pub struct Request {
     pub note: Option<String>,
 }
 
+/// The grader of a record written by hand. Only `opsi check` writes `machine`.
 pub fn default_grader(kind: Kind) -> Grader {
     match kind {
         Kind::Review | Kind::Gate | Kind::Teach => Grader::Examiner,
-        Kind::Lab => Grader::Machine,
         Kind::Override => Grader::Learner,
-        Kind::Lesson | Kind::Practice | Kind::Diagnostic => Grader::Tutor,
+        Kind::Lesson | Kind::Practice | Kind::Lab | Kind::Diagnostic => Grader::Tutor,
     }
+}
+
+/// The kinds each known role records. Builders and scouts record none.
+fn role_kinds(role: &str) -> Option<&'static [Kind]> {
+    let kinds: &'static [Kind] = match role {
+        "dean" => &[Kind::Diagnostic],
+        "tutor" => &[Kind::Lesson, Kind::Practice, Kind::Lab],
+        "examiner" => &[Kind::Review, Kind::Gate, Kind::Teach],
+        "builder" | "scout" => &[],
+        _ => return None,
+    };
+    Some(kinds)
+}
+
+/// Who records a kind, for the refusal that sends it there.
+fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
+    match kind {
+        Kind::Diagnostic => "the dean, when it activates a module".to_string(),
+        Kind::Lesson | Kind::Practice | Kind::Lab => {
+            format!("a tutor: `opsi start tutor {topic} {node}`")
+        }
+        Kind::Review | Kind::Gate | Kind::Teach => format!(
+            "an examiner, since whoever taught a subskill does not examine it: \
+             `opsi start examiner {topic}`"
+        ),
+        Kind::Override => "the learner, by hand".to_string(),
+    }
+}
+
+fn check_role(record: &Record, topic: &str) -> Result<()> {
+    let Some(role) = record.role.as_deref() else {
+        return Ok(());
+    };
+    let Some(kinds) = role_kinds(role) else {
+        return Ok(());
+    };
+    if kinds.contains(&record.kind) {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    for kind in kinds {
+        names.push(kind.name());
+    }
+    let allowed = match names.as_slice() {
+        [] => "notes, not evidence".to_string(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    bail!(
+        "a {role} records only {allowed}; a {} comes from {}",
+        record.kind.name(),
+        kind_owner(record.kind, topic, &record.node)
+    );
 }
 
 pub fn build(request: Request, source: &Source, now: Time) -> Record {
@@ -109,12 +153,12 @@ pub fn validate(
     }
     check_shape(record)?;
 
+    check_role(record, topic)?;
     let kind = record.kind.name();
-    if record.kind.is_exam() && record.role.as_deref() == Some("tutor") {
+    if record.kind == Kind::Practice && record.question.as_deref().unwrap_or("").trim().is_empty() {
         bail!(
-            "a tutor cannot record a {kind}: the person who taught a subskill does not examine it. \
-             Record a lesson or practice, or start the examiner with `opsi start examiner {topic} {}`",
-            record.node
+            "a practice record needs --question \"<the question, short>\": the question text is \
+             what tells one task from another, and only different tasks count toward level 3"
         );
     }
     if record.kind.is_exam() && record.assisted {
@@ -129,7 +173,7 @@ pub fn validate(
         ));
     } else if separate_session {
         for earlier in &topic_data.records {
-            let taught_here = matches!(earlier.kind, Kind::Lesson | Kind::Practice);
+            let taught_here = matches!(earlier.kind, Kind::Lesson | Kind::Practice | Kind::Lab);
             if taught_here && earlier.node == record.node && earlier.session == record.session {
                 bail!(
                     "session {} taught {} (a {} record), so it cannot also record its {kind}. \
@@ -221,19 +265,34 @@ pub struct Outcome {
     pub provisional: bool,
     pub next_review: Option<Time>,
     pub notes: Vec<String>,
+    /// Problems after the append, which leave the record counted.
+    pub warnings: Vec<String>,
 }
 
-/// Validates, appends, and rewrites the state file.
+/// Validates and appends under the vault's log lock, so validation sees the log it appends
+/// to. Then rewrites the state file; failing that is only a warning, since the record is in.
 pub fn append(vault: &Vault, topic: &str, record: &Record, now: Time) -> Result<Outcome> {
-    let topics = vault.load_topics()?;
+    let mut warnings = Vec::new();
+    let lock = vault::lock(&vault.root, "log")?;
+    let mut topics = vault.load_topics()?;
     let before = state::derive(&topics, &vault.config, now);
     let notes = validate(&topics, &before, &vault.config, topic, record)?;
     let log = vault.root.join(topic).join("log.jsonl");
-    evidence::append(&log, record)?;
+    if let Some(repaired) = evidence::append(&log, record)? {
+        warnings.push(repaired);
+    }
+    drop(lock);
 
-    let topics = vault.load_topics()?;
+    if let Some(appended) = topics.iter_mut().find(|t| t.name == topic) {
+        appended.records.push(record.clone());
+    }
     let after = state::derive(&topics, &vault.config, now);
-    crate::render::write_state(vault, &topics, &after, now)?;
+    if let Err(err) = crate::render::write_state(vault, &topics, &after, now) {
+        warnings.push(format!(
+            "could not write {}: {err:#}. The record is in; the next command rewrites the state",
+            vault.state_path().display()
+        ));
+    }
     let key = node_key(topic, &record.node);
     let node = after.node(&key);
     Ok(Outcome {
@@ -242,6 +301,7 @@ pub fn append(vault: &Vault, topic: &str, record: &Record, now: Time) -> Result<
         next_review: node.and_then(|n| n.card.as_ref()).map(|card| card.due()),
         key,
         notes,
+        warnings,
     })
 }
 
@@ -283,7 +343,9 @@ module = "m"
     }
 
     fn practice(day: u32, hour: u32) -> Record {
-        rec(at(day, hour), Kind::Practice, Some(Grade::Good), "tutor-1")
+        let mut record = rec(at(day, hour), Kind::Practice, Some(Grade::Good), "tutor-1");
+        record.question = Some(format!("question {day}-{hour}"));
+        record
     }
 
     fn level_3_on_day_1() -> Vec<Record> {
@@ -313,27 +375,28 @@ module = "m"
 
     #[test]
     fn source_prefers_env_then_the_registered_session() {
-        let registered = vec![Entry {
+        let registered = Entry {
             id: "t7".to_string(),
+            host: "fake".to_string(),
             name: "opsi-examiner-rust".to_string(),
             role: "examiner".to_string(),
             topic: Some("rust".to_string()),
             node: None,
             started: at(1, 9),
-        }];
-        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), &registered);
+        };
+        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), Some(&registered));
         assert_eq!(source.session, "s1");
         assert_eq!(source.role.as_deref(), Some("tutor"));
 
-        let source = Source::resolve(None, None, some("t7"), &registered);
+        let source = Source::resolve(None, None, some("t7"), Some(&registered));
         assert_eq!(source.session, "t7");
         assert_eq!(source.role.as_deref(), Some("examiner"));
 
-        let source = Source::resolve(None, None, some("t8"), &registered);
+        let source = Source::resolve(None, None, some("t8"), None);
         assert_eq!(source.session, "t8");
         assert_eq!(source.role, None);
 
-        let source = Source::resolve(None, None, None, &registered);
+        let source = Source::resolve(None, None, None, None);
         assert_eq!(source.session, MANUAL_SESSION);
         assert_eq!(source.role, None);
     }
@@ -387,7 +450,9 @@ module = "m"
         let mut review = rec(at(5, 9), Kind::Review, Some(Grade::Good), "exam-1");
         assert!(check(level_3_on_day_1(), &review).is_ok());
         review.role = Some("tutor".to_string());
-        assert!(refusal(level_3_on_day_1(), &review).contains("a tutor cannot record a review"));
+        assert!(refusal(level_3_on_day_1(), &review).contains(
+            "a tutor records only lesson, practice and lab; a review comes from an examiner"
+        ));
         let mut lesson = rec(at(5, 9), Kind::Lesson, None, "exam-1");
         lesson.role = Some("tutor".to_string());
         assert!(check(level_3_on_day_1(), &lesson).is_ok());

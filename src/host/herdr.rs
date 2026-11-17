@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::session;
 
 pub const PROGRAM: &str = "hc";
+pub const NAME: &str = "herdr-core";
 const APP: &str = "herdr-app";
 /// herdr-app shows a terminal in a tab only when it carries both of these labels.
 const SPACE_LABEL: &str = "herdr.space";
@@ -25,6 +26,10 @@ const PLACE_LABEL: &str = "where";
 pub struct Herdr;
 
 impl Host for Herdr {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
     fn command(&self, session: &NewSession) -> Vec<String> {
         run_command(session, learner_tab(session).as_ref())
     }
@@ -59,8 +64,14 @@ impl Host for Herdr {
         let Some(json) = hc_output(&["ls", "--json"]) else {
             bail!("hc ls failed");
         };
+        let terminals = parse_ls(&json)?;
+        if let Some(current) = self.current()
+            && !terminals.iter().any(|terminal| terminal.address == current)
+        {
+            bail!("hc ls does not list this session ({current}), so its list cannot be trusted");
+        }
         let mut live = Vec::new();
-        for terminal in parse_ls(&json) {
+        for terminal in terminals {
             live.push(Live {
                 id: terminal.address,
                 name: terminal.name,
@@ -78,16 +89,19 @@ impl Host for Herdr {
         Ok(())
     }
 
-    fn show(&self, id: &str) -> Result<()> {
+    fn show(&self, id: &str) -> Result<bool> {
         let Some(tab) =
             hc_get(id).and_then(|terminal| terminal.label(TAB_LABEL).map(str::to_string))
         else {
-            return Ok(());
+            return Ok(false);
         };
-        if session::on_path(APP) && !herdr_app_do(&["tab.select", "--id", &tab]) {
+        if !session::on_path(APP) {
+            return Ok(false);
+        }
+        if !herdr_app_do(&["tab.select", "--id", &tab]) {
             bail!("herdr-app could not select tab {tab}");
         }
-        Ok(())
+        Ok(true)
     }
 
     fn current(&self) -> Option<String> {
@@ -217,20 +231,22 @@ fn parse_get(json: &str) -> Option<Terminal> {
     terminal_from(&value)
 }
 
-/// Reads what `hc ls --json` prints. Anything unreadable gives no terminals.
-fn parse_ls(json: &str) -> Vec<Terminal> {
-    let mut terminals = Vec::new();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return terminals;
+/// Reads what `hc ls --json` prints. Anything but a list of terminals with addresses is an
+/// error, so a garbled answer never reads as "nothing is live".
+fn parse_ls(json: &str) -> Result<Vec<Terminal>> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).context("hc ls printed something other than JSON")?;
+    let Some(list) = value.get("terminals").and_then(|list| list.as_array()) else {
+        bail!("hc ls printed no terminals list");
     };
-    if let Some(list) = value.get("terminals").and_then(|list| list.as_array()) {
-        for item in list {
-            if let Some(terminal) = terminal_from(item) {
-                terminals.push(terminal);
-            }
-        }
+    let mut terminals = Vec::new();
+    for item in list {
+        let Some(terminal) = terminal_from(item) else {
+            bail!("hc ls listed a terminal without an address: {item}");
+        };
+        terminals.push(terminal);
     }
-    terminals
+    Ok(terminals)
 }
 
 /// What `hc` prints with these arguments, or None if it fails.
@@ -454,14 +470,25 @@ mod tests {
 
     #[test]
     fn hc_ls_gives_addresses_names_status_and_place() {
-        let listed = r#"{"hidden_finished":0,"terminals":[{"address":"t1n","name":"opsi-tutor-rust","state":"live","status":"idle","where":"learning / 1"},{"address":"t1w","state":"live"},{"state":"live"}]}"#;
-        let terminals = parse_ls(listed);
+        let listed = r#"{"hidden_finished":0,"terminals":[{"address":"t1n","name":"opsi-tutor-rust","state":"live","status":"idle","where":"learning / 1"},{"address":"t1w","state":"live"}]}"#;
+        let terminals = parse_ls(listed).unwrap();
         assert_eq!(terminals.len(), 2);
         assert_eq!(terminals[0].name.as_deref(), Some("opsi-tutor-rust"));
         assert_eq!(terminals[0].status.as_deref(), Some("idle"));
         assert_eq!(terminals[0].place.as_deref(), Some("learning / 1"));
         assert_eq!(terminals[1].name, None);
-        assert!(parse_ls(r#"{"terminals":[]}"#).is_empty());
-        assert!(parse_ls("hc: core not running").is_empty());
+        assert!(parse_ls(r#"{"terminals":[]}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_hc_ls_answer_without_a_clear_list_is_an_error() {
+        for answer in [
+            "hc: core not running",
+            "{}",
+            r#"{"terminals":{}}"#,
+            r#"{"terminals":[{"address":"t1"},{"state":"live"}]}"#,
+        ] {
+            assert!(parse_ls(answer).is_err(), "{answer}");
+        }
     }
 }

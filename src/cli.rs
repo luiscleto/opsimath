@@ -713,6 +713,14 @@ fn record_command(args: RecordArgs) -> Result<i32> {
         Some(text) => Some(Grader::parse(text)?),
         None => None,
     };
+    if grader == Some(Grader::Machine) {
+        bail!(
+            "only `opsi check` records a machine grade, because it runs the checker. Run \
+             `opsi check {} {}`, or record the lab with the grade you saw",
+            args.topic,
+            args.node
+        );
+    }
     let request = Request {
         topic: args.topic,
         node: args.node,
@@ -755,6 +763,9 @@ fn append(request: Request) -> Result<i32> {
 fn print_outcome(outcome: &Outcome) {
     for note in &outcome.notes {
         eprintln!("note: {note}");
+    }
+    for warning in &outcome.warnings {
+        eprintln!("warning: {warning}");
     }
     let mut line = format!("{}: level {}", outcome.key, outcome.level);
     if outcome.provisional {
@@ -821,6 +832,19 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         .status()
         .with_context(|| format!("running `{command}` in {}", lab.display()))?;
     let code = status.code().unwrap_or(1);
+    // sh exits 126 when the command is not executable and 127 when it is not found.
+    if code == 126 || code == 127 {
+        let reason = if code == 126 {
+            "not executable"
+        } else {
+            "not found"
+        };
+        bail!(
+            "the checker could not run: `{command}` in {} exited {code} ({reason}). \
+             Fix check_cmd or the lab; nothing was recorded",
+            lab.display()
+        );
+    }
     let grade = if status.success() {
         println!("check passed");
         Grade::Good
@@ -906,11 +930,10 @@ fn read_stdin() -> Result<String> {
 
 /// The registry entry of the session opsi runs in, if opsi started it or it claimed a role.
 fn current_entry(vault: &Vault) -> Result<Option<Entry>> {
-    let Some(current) = host::find().and_then(|host| host.current()) else {
-        return Ok(None);
-    };
-    let entries = registry::read(&vault.root)?;
-    Ok(entries.into_iter().find(|entry| entry.id == current))
+    match host::find() {
+        Some(host) => registry::current(&vault.root, host.as_ref()),
+        None => Ok(None),
+    }
 }
 
 fn state_command(json: bool) -> Result<i32> {
@@ -957,18 +980,18 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
 
 /// Who is recording evidence.
 fn source(vault: &Vault) -> Result<Source> {
-    let current = host::find().and_then(|host| host.current());
+    let host = host::find();
+    let current = host.as_ref().and_then(|host| host.current());
     let role = std::env::var("OPSI_ROLE").ok();
-    let registered = if role.is_none() && current.is_some() {
-        registry::read(&vault.root)?
-    } else {
-        Vec::new()
+    let registered = match &host {
+        Some(host) if role.is_none() => registry::current(&vault.root, host.as_ref())?,
+        _ => None,
     };
     Ok(Source::resolve(
         std::env::var("OPSI_SESSION").ok(),
         role,
         current,
-        &registered,
+        registered.as_ref(),
     ))
 }
 
@@ -996,21 +1019,23 @@ fn role_claim(role: &str) -> Result<i32> {
         return Ok(0);
     };
     let sessions = Sessions::load(&vault.root, host)?;
+    sessions.drop_gone(&vault.root)?;
     let name = match sessions.live(&id).and_then(|live| live.name.clone()) {
         Some(name) => name,
         None => id.clone(),
     };
     let entry = Entry {
         id: id.clone(),
+        host: host.name().to_string(),
         name,
         role: session::DEAN.to_string(),
         topic: None,
         node: None,
         started: now,
     };
-    let entries = registry::add(&vault.root, entry)?;
+    registry::add(&vault.root, entry)?;
     println!("this session is now the dean");
-    for dean in session::other_deans(&entries, &id) {
+    for dean in session::other_deans(&sessions.entries, &id) {
         println!("another dean session is open: {}", dean.name);
     }
     Ok(0)
@@ -1075,6 +1100,9 @@ fn start(
     let host = host.as_ref();
     let caller = host.current();
     let sessions = Sessions::load(&vault.root, host)?;
+    if !dry_run {
+        sessions.drop_gone(&vault.root)?;
+    }
     let retire = match session::decide(role, topic, &sessions.entries, caller.as_deref()) {
         Decision::Start(retire) => retire,
         Decision::ShowDean { dean, caller } => {
@@ -1100,14 +1128,20 @@ fn start(
     }
     let started = host.start(&new)?;
     let entry = Entry {
-        id: started.id,
+        id: started.id.clone(),
+        host: host.name().to_string(),
         name: name.clone(),
         role: role.to_string(),
         topic: topic.map(str::to_string),
         node: node.map(str::to_string),
         started: now,
     };
-    registry::add(&vault.root, entry)?;
+    if let Err(err) = registry::add(&vault.root, entry) {
+        if let Err(close) = host.close(&started.id) {
+            eprintln!("could not close {name}: {close:#}");
+        }
+        return Err(err.context(format!("registering {name}, so it was closed")));
+    }
     println!("{}", session::started_line(&title, &name, &started.opened));
     for entry in &retire.replaced {
         match host.close(&entry.id) {
@@ -1127,10 +1161,14 @@ fn show_dean(host: &dyn Host, dean: &Entry, caller: Option<&Entry>, dry_run: boo
         }
         return Ok(0);
     }
-    if let Err(err) = host.show(&dean.id) {
-        eprintln!("could not show {}: {err:#}", dean.name);
+    match host.show(&dean.id) {
+        Ok(true) => close_caller(host, caller)?,
+        Ok(false) => println!(
+            "could not bring {} to the front; open it from there",
+            dean.name
+        ),
+        Err(err) => eprintln!("could not show {}: {err:#}", dean.name),
     }
-    close_caller(host, caller)?;
     Ok(0)
 }
 
@@ -1159,7 +1197,8 @@ fn sessions(json: bool) -> Result<i32> {
         }
         return Ok(0);
     };
-    let views = session::session_views(&Sessions::load(&vault.root, host.as_ref())?);
+    let sessions = Sessions::load(&vault.root, host.as_ref())?;
+    let views = session::session_views(&sessions.entries, &sessions.live);
     if json {
         print_json(&views)?;
     } else {

@@ -156,15 +156,17 @@ impl Record {
     }
 }
 
-/// Reads a log. A missing file is an empty log.
+/// Reads a log. A missing file is an empty log. A last line without its newline, as a
+/// crash mid-write leaves, is ignored with a warning unless it holds a whole record.
 pub fn read_log(path: &Path) -> Result<Vec<Record>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let (complete, tail) = split_tail(&text);
     let mut records = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in complete.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
@@ -172,18 +174,61 @@ pub fn read_log(path: &Path) -> Result<Vec<Record>> {
             .with_context(|| format!("{} line {}", path.display(), index + 1))?;
         records.push(record);
     }
+    if let Some(tail) = tail {
+        match serde_json::from_str(tail) {
+            Ok(record) => records.push(record),
+            Err(_) => eprintln!(
+                "warning: {} ends in an unfinished last line, which is ignored",
+                path.display()
+            ),
+        }
+    }
     Ok(records)
 }
 
-pub fn append(path: &Path, record: &Record) -> Result<()> {
-    let line = serde_json::to_string(record)?;
+/// The text up to its last newline, and what follows it when that is not empty.
+fn split_tail(text: &str) -> (&str, Option<&str>) {
+    let cut = text.rfind('\n').map_or(0, |index| index + 1);
+    if cut == text.len() {
+        (text, None)
+    } else {
+        (&text[..cut], Some(&text[cut..]))
+    }
+}
+
+/// Appends one record as a single write. The caller holds the log lock. An unfinished last
+/// line is removed first, and the returned note says so.
+pub fn append(path: &Path, record: &Record) -> Result<Option<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+    };
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
-    writeln!(file, "{line}").with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    let mut buffer = String::new();
+    let mut note = None;
+    let (complete, tail) = split_tail(&text);
+    if let Some(tail) = tail {
+        if serde_json::from_str::<Record>(tail).is_ok() {
+            buffer.push('\n');
+        } else {
+            file.set_len(complete.len() as u64)
+                .with_context(|| format!("truncating {}", path.display()))?;
+            note = Some(format!(
+                "removed the unfinished last line of {}",
+                path.display()
+            ));
+        }
+    }
+    buffer.push_str(&serde_json::to_string(record)?);
+    buffer.push('\n');
+    file.write_all(buffer.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(note)
 }
 
 #[cfg(test)]
@@ -208,6 +253,27 @@ mod tests {
         std::fs::write(&path, format!("{good}\n{{oops\n")).unwrap();
         let err = read_log(&path).unwrap_err();
         assert!(format!("{err:#}").contains("log.jsonl line 2"));
+    }
+
+    #[test]
+    fn an_unfinished_last_line_is_dropped_unless_it_is_a_whole_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let good = r#"{"ts":"2026-11-14T19:02:11+00:00","node":"a","kind":"lesson","grader":"tutor","session":"s"}"#;
+        std::fs::write(&path, format!("{good}\n{{\"ts\":")).unwrap();
+        assert_eq!(read_log(&path).unwrap().len(), 1);
+        let record = read_log(&path).unwrap().remove(0);
+        let note = append(&path, &record).unwrap();
+        assert!(note.unwrap().contains("removed the unfinished last line"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{good}\n{}\n", serde_json::to_string(&record).unwrap())
+        );
+
+        std::fs::write(&path, good).unwrap();
+        assert_eq!(read_log(&path).unwrap().len(), 1);
+        assert_eq!(append(&path, &record).unwrap(), None);
+        assert_eq!(read_log(&path).unwrap().len(), 2);
     }
 
     #[test]
