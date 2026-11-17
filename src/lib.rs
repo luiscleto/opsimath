@@ -7,6 +7,7 @@ pub mod config;
 pub mod evidence;
 pub mod graph;
 pub mod host;
+pub mod jsonl;
 pub mod note;
 pub mod plan;
 pub mod record;
