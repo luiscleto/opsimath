@@ -167,10 +167,11 @@ marked correct.
 
 ![Surfaces talk to the opsi engine, which keeps the vault and starts agent sessions through one session host interface](img/layers.svg)
 
-*Parts marked next and later are planned and do not exist yet.*
+*Parts marked later are planned and do not exist yet.*
 
-Surfaces show what `opsi` computes and hold no rules. The terminal is the
-only surface today: `opsi` prints plain text, and `--json` for other programs.
+Surfaces show what `opsi` computes and hold no rules. There are two today:
+the terminal, where `opsi` prints plain text, and a read-only herdr-app panel
+in `surfaces/herdr-app/`, which draws the `--json` views.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
 focus), with one adapter per host. herdr-core is the only host today. A

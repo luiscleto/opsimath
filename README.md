@@ -41,8 +41,9 @@ subskill to learn. Sessions work through this list as you reply.*
 You talk to agent sessions, and they report what you did to `opsi`. The engine
 keeps the vault, a folder of plain files, and derives levels and review dates
 from its log. It starts and closes sessions through one session host interface,
-which herdr-core implements today. The only surface today is the terminal,
-where `opsi` prints plain text. Parts marked next and later do not exist yet.
+which herdr-core implements today. The surfaces today are the terminal, where
+`opsi` prints plain text, and an optional
+[herdr-app panel](surfaces/herdr-app/). Parts marked later do not exist yet.
 
 - Agents teach and examine. The engine decides what the evidence adds up to.
 - A level comes from logged evidence by fixed rules. No agent can set one.
@@ -129,8 +130,10 @@ vault and outranks `OPSI_VAULT`.
 
 ## Roadmap
 
-- Today: plain-text output in a terminal, and sessions run by herdr-core.
-- Next: a herdr-app panel that shows `opsi`'s views.
+- Today: plain-text output in a terminal, a read-only herdr-app panel, and
+  sessions run by herdr-core.
+- Next: messages between agents and the learner through `opsi`, so a surface
+  can show a conversation.
 - Later: a standalone app with a chat view, and Rex as a second session host.
 
 ## Licence
