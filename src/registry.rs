@@ -1,0 +1,216 @@
+//! `.opsimath/sessions.json`: the sessions opsi started or that claimed a role.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Time;
+use crate::host::{Host, Live};
+use crate::vault;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The host's id for the session.
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub started: Time,
+}
+
+pub fn path(root: &Path) -> PathBuf {
+    root.join(".opsimath").join("sessions.json")
+}
+
+/// The entries, or none when the file does not exist yet.
+pub fn read(root: &Path) -> Result<Vec<Entry>> {
+    let path = path(root);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+}
+
+fn write(root: &Path, entries: &[Entry]) -> Result<()> {
+    let text = serde_json::to_string_pretty(entries)?;
+    vault::write_atomic(&path(root), &(text + "\n"))
+}
+
+/// Holds the registry for one read-modify-write until it is dropped, so two opsi
+/// processes never write back lists they read before the other's change.
+fn lock(root: &Path) -> Result<File> {
+    let dir = root.join(".opsimath");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join("sessions.lock");
+    let file = File::create(&path).with_context(|| format!("opening {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
+}
+
+/// Adds an entry, replacing any with the same id, and returns the registry as written.
+pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
+    let _lock = lock(root)?;
+    let mut entries = read(root)?;
+    entries.retain(|old| old.id != entry.id);
+    entries.push(entry);
+    write(root, &entries)?;
+    Ok(entries)
+}
+
+/// Drops the entries whose session is not in the live list, and returns the rest.
+fn drop_gone(root: &Path, live: &[Live]) -> Result<Vec<Entry>> {
+    let _lock = lock(root)?;
+    let entries = read(root)?;
+    let count = entries.len();
+    let mut kept = Vec::new();
+    for entry in entries {
+        if live.iter().any(|session| session.id == entry.id) {
+            kept.push(entry);
+        }
+    }
+    if kept.len() != count {
+        write(root, &kept)?;
+    }
+    Ok(kept)
+}
+
+/// What opsi knows about the live sessions of a vault.
+pub struct Sessions {
+    /// Registry entries whose session is live.
+    pub entries: Vec<Entry>,
+    /// Every live session on the host, in this vault or not.
+    pub live: Vec<Live>,
+}
+
+impl Sessions {
+    /// Reads the registry together with the host's live list, and writes back the
+    /// registry without the entries that are gone.
+    pub fn load(root: &Path, host: &dyn Host) -> Result<Sessions> {
+        let live = host.live().context("listing the live sessions")?;
+        let entries = drop_gone(root, &live)?;
+        Ok(Sessions { entries, live })
+    }
+
+    pub fn live(&self, id: &str) -> Option<&Live> {
+        self.live.iter().find(|session| session.id == id)
+    }
+
+    /// The names every live session holds.
+    pub fn taken_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for session in &self.live {
+            if let Some(name) = &session.name {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::fake::FakeHost;
+    use chrono::DateTime;
+
+    fn entry(id: &str, role: &str, topic: Option<&str>) -> Entry {
+        Entry {
+            id: id.to_string(),
+            name: format!("name-{id}"),
+            role: role.to_string(),
+            topic: topic.map(str::to_string),
+            node: None,
+            started: DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_an_empty_registry_and_entries_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read(dir.path()).unwrap().is_empty());
+        let mut tutor = entry("t1", "tutor", Some("rust"));
+        tutor.node = Some("r1.2".to_string());
+        let entries = vec![entry("t5", "dean", None), tutor];
+        write(dir.path(), &entries).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), entries);
+        let text = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(
+            text.contains(r#""started": "2026-11-14T19:02:11Z""#),
+            "{text}"
+        );
+        assert!(!text.contains("topic\": null"), "{text}");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(".opsimath"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec!["sessions.json"]);
+    }
+
+    #[test]
+    fn loading_drops_sessions_that_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = vec![
+            entry("t1", "tutor", Some("rust")),
+            entry("t2", "examiner", Some("rust")),
+            entry("t5", "dean", None),
+        ];
+        write(dir.path(), &entries).unwrap();
+        let host = FakeHost::new(&["t1", "t5", "t9"], None);
+        let sessions = Sessions::load(dir.path(), &host).unwrap();
+        let ids: Vec<&str> = sessions.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["t1", "t5"]);
+        assert_eq!(
+            sessions.taken_names(),
+            vec!["name-t1", "name-t5", "name-t9"]
+        );
+        assert_eq!(read(dir.path()).unwrap().len(), 2);
+        assert!(sessions.live("t9").is_some());
+        assert!(sessions.live("t2").is_none());
+    }
+
+    #[test]
+    fn a_host_that_cannot_list_drops_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = vec![entry("t1", "tutor", Some("rust"))];
+        write(dir.path(), &entries).unwrap();
+        let mut host = FakeHost::new(&[], None);
+        host.down = true;
+        assert!(Sessions::load(dir.path(), &host).is_err());
+        assert_eq!(read(dir.path()).unwrap(), entries);
+    }
+
+    #[test]
+    fn adding_replaces_an_entry_with_the_same_id() {
+        let dir = tempfile::tempdir().unwrap();
+        add(dir.path(), entry("t1", "tutor", Some("rust"))).unwrap();
+        add(dir.path(), entry("t4", "tutor", None)).unwrap();
+        let entries = add(dir.path(), entry("t4", "dean", None)).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].role, "dean");
+        assert_eq!(read(dir.path()).unwrap(), entries);
+    }
+
+    #[test]
+    fn adds_at_the_same_time_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                scope.spawn(move || {
+                    for n in 0..25 {
+                        add(root, entry(&format!("t{thread}-{n}"), "builder", None)).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(read(root).unwrap().len(), 200);
+    }
+}

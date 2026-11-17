@@ -1,6 +1,6 @@
 //! What to do today and this week: reviews, gates, the focus node and study slots.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
@@ -47,6 +47,8 @@ pub struct Today {
     pub new_today: usize,
     pub new_per_day: usize,
     pub warnings: Vec<String>,
+    /// The title of each node named above.
+    pub titles: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +279,19 @@ pub fn today(
         ));
     }
 
+    let focus = focus_by_topic(topics, state, config);
+    let mut titles = BTreeMap::new();
+    let named = kept
+        .iter()
+        .map(|item| item.node.as_str())
+        .chain(gates.iter().map(String::as_str))
+        .chain(teach_checks.iter().map(String::as_str))
+        .chain(focus.iter().map(Focus::node));
+    for key in named {
+        if let Some((_, node)) = find_node(topics, key) {
+            titles.insert(key.to_string(), node.title.clone());
+        }
+    }
     Ok(Today {
         budget_minutes,
         resume,
@@ -285,10 +300,11 @@ pub fn today(
         reviews_left,
         gates,
         teach_checks,
-        focus: focus_by_topic(topics, state, config),
+        focus,
         new_today,
         new_per_day: config.schedule.new_per_day,
         warnings,
+        titles,
     })
 }
 

@@ -1,0 +1,148 @@
+//! The terminal multiplexer that runs agent sessions, behind one small interface.
+
+pub mod herdr;
+
+use std::path::Path;
+
+use anyhow::Result;
+
+use crate::session;
+
+/// What the person needs installed for opsi to start and see sessions.
+pub const MISSING: &str = "hc is not on PATH";
+
+/// A session to start.
+pub struct NewSession<'a> {
+    /// Unique among the host's live sessions.
+    pub name: &'a str,
+    pub cwd: &'a Path,
+    pub argv: &'a [String],
+    /// The learner works in it, so the host shows it where they can see it.
+    pub learner_facing: bool,
+    pub title: &'a str,
+}
+
+/// Where a started session went, for the line that says so.
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    /// In a new tab of the learner's window.
+    Tab,
+    /// Running unseen; this command opens it.
+    Attach(String),
+    /// Running unseen, with nobody to open it.
+    Background,
+}
+
+pub struct Started {
+    pub id: String,
+    pub opened: Opened,
+}
+
+/// A live session as the host lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Live {
+    pub id: String,
+    pub name: Option<String>,
+    /// Like `working` or `idle`, when the host knows.
+    pub status: Option<String>,
+    /// Where the host shows it, like `learning / 2`, when it knows.
+    pub place: Option<String>,
+}
+
+pub trait Host {
+    /// The command `start` would run, for dry runs.
+    fn command(&self, session: &NewSession) -> Vec<String>;
+    fn start(&self, session: &NewSession) -> Result<Started>;
+    fn live(&self) -> Result<Vec<Live>>;
+    fn close(&self, id: &str) -> Result<()>;
+    /// Brings the session to the front, when the host can.
+    fn show(&self, id: &str) -> Result<()>;
+    /// The session this process runs in.
+    fn current(&self) -> Option<String>;
+}
+
+/// The host on this machine, if there is one.
+pub fn find() -> Option<Box<dyn Host>> {
+    if session::on_path(herdr::PROGRAM) {
+        return Some(Box::new(herdr::Herdr));
+    }
+    None
+}
+
+#[cfg(test)]
+pub mod fake {
+    use std::cell::RefCell;
+
+    use anyhow::{Result, bail};
+
+    use super::{Host, Live, NewSession, Opened, Started};
+
+    /// A host that keeps its sessions in memory.
+    pub struct FakeHost {
+        pub live: RefCell<Vec<Live>>,
+        pub current: Option<String>,
+        /// `live` fails, as when the multiplexer is not running.
+        pub down: bool,
+    }
+
+    impl FakeHost {
+        pub fn new(ids: &[&str], current: Option<&str>) -> FakeHost {
+            let mut live = Vec::new();
+            for id in ids {
+                live.push(Live {
+                    id: id.to_string(),
+                    name: Some(format!("name-{id}")),
+                    status: None,
+                    place: None,
+                });
+            }
+            FakeHost {
+                live: RefCell::new(live),
+                current: current.map(str::to_string),
+                down: false,
+            }
+        }
+    }
+
+    impl Host for FakeHost {
+        fn command(&self, session: &NewSession) -> Vec<String> {
+            let mut command = vec!["fake".to_string(), session.name.to_string()];
+            command.extend(session.argv.iter().cloned());
+            command
+        }
+
+        fn start(&self, session: &NewSession) -> Result<Started> {
+            let id = format!("f{}", self.live.borrow().len() + 1);
+            self.live.borrow_mut().push(Live {
+                id: id.clone(),
+                name: Some(session.name.to_string()),
+                status: None,
+                place: None,
+            });
+            Ok(Started {
+                id,
+                opened: Opened::Background,
+            })
+        }
+
+        fn live(&self) -> Result<Vec<Live>> {
+            if self.down {
+                bail!("the fake host is down");
+            }
+            Ok(self.live.borrow().clone())
+        }
+
+        fn close(&self, id: &str) -> Result<()> {
+            self.live.borrow_mut().retain(|live| live.id != id);
+            Ok(())
+        }
+
+        fn show(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn current(&self) -> Option<String> {
+            self.current.clone()
+        }
+    }
+}

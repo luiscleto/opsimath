@@ -14,10 +14,12 @@ use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
 use crate::graph::{self, node_key};
+use crate::host::{self, Host, NewSession, herdr};
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
+use crate::registry::{self, Entry, Sessions};
 use crate::render;
-use crate::session::{self, Decision, Install, Placement, Tab, Terminal};
+use crate::session::{self, Decision};
 use crate::setup;
 use crate::state;
 use crate::vault::{self, Scaffold, Topic, Vault};
@@ -26,7 +28,8 @@ const ENVIRONMENT_HELP: &str = "\
 Environment:
   OPSI_VAULT    the vault directory; otherwise the nearest opsimath.toml upward
   OPSI_ROLE     the agent role recording evidence
-  OPSI_SESSION  the session id on records; otherwise HC_TERMINAL_ID, else \"manual\"
+  OPSI_SESSION  the session id on records; otherwise the id of the session
+                opsi runs in, else \"manual\"
   OPSI_NOW      an RFC 3339 time to use as now, for tests";
 
 #[derive(Parser)]
@@ -116,6 +119,8 @@ enum Command {
         topic: Option<String>,
         #[arg(short = 'n', default_value_t = 20)]
         n: usize,
+        #[arg(long)]
+        json: bool,
     },
     /// Write .opsimath/state.json
     State {
@@ -262,7 +267,7 @@ pub fn run() -> Result<i32> {
             level,
             note,
         } => override_level(topic, node, level, note),
-        Command::Log { topic, n } => log(topic.as_deref(), n),
+        Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -343,7 +348,7 @@ fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> R
     }
     let start_now = if start_dean {
         true
-    } else if interactive && session::on_path("hc") {
+    } else if interactive && host::find().is_some() {
         ask("Start the dean session now? [Y/n] ")?
     } else {
         false
@@ -605,7 +610,7 @@ fn today(minutes: Option<u32>, hours: Option<f64>, json: bool) -> Result<i32> {
     if json {
         print_json(&today)?;
     } else {
-        print!("{}", render::today_text(&today, &loaded.topics));
+        print!("{}", render::today_text(&today));
     }
     Ok(0)
 }
@@ -683,7 +688,7 @@ fn append(request: Request) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
     let topic = request.topic.clone();
-    let record = record::build(request, &Source::from_env(), now);
+    let record = record::build(request, &source(&vault)?, now);
     let outcome = record::append(&vault, &topic, &record, now)?;
     print_outcome(&outcome);
     Ok(0)
@@ -724,7 +729,7 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         );
     }
 
-    let source = Source::from_env();
+    let source = source(&vault)?;
     let draft = |grade: Grade, now: Time| {
         let request = Request {
             topic: topic_name.to_string(),
@@ -775,7 +780,7 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
     Ok(code)
 }
 
-fn log(only: Option<&str>, count: usize) -> Result<i32> {
+fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
     let topics = vault.load_topics()?;
     let now = clock::now()?;
@@ -787,7 +792,12 @@ fn log(only: Option<&str>, count: usize) -> Result<i32> {
     }
     entries.sort_by_key(|entry| entry.1.ts);
     let skip = entries.len().saturating_sub(count);
-    print!("{}", render::log_text(&entries[skip..], now));
+    let entries = render::log_entries(&entries[skip..], now);
+    if json {
+        print_json(&entries)?;
+    } else {
+        print!("{}", render::log_text(&entries));
+    }
     Ok(0)
 }
 
@@ -819,18 +829,35 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
         Ok(vault) => vault.config,
         Err(_) => Config::default(),
     };
-    let dir = session::templates_dir()?;
+    let dir = herdr::templates_dir()?;
     let prefix = if dry_run { "would " } else { "" };
-    for (path, action) in session::install(&dir, &config, dry_run, overwrite)? {
+    for (path, action) in herdr::install(&dir, &config, dry_run, overwrite)? {
         let path = path.display();
         match action {
-            Install::Created => println!("{prefix}create {path}"),
-            Install::Replaced => println!("{prefix}replace {path}"),
-            Install::Unchanged => println!("unchanged {path}"),
-            Install::Kept => println!("kept {path}: it differs; --overwrite replaces it"),
+            herdr::Install::Created => println!("{prefix}create {path}"),
+            herdr::Install::Replaced => println!("{prefix}replace {path}"),
+            herdr::Install::Unchanged => println!("unchanged {path}"),
+            herdr::Install::Kept => println!("kept {path}: it differs; --overwrite replaces it"),
         }
     }
     Ok(0)
+}
+
+/// Who is recording evidence.
+fn source(vault: &Vault) -> Result<Source> {
+    let current = host::find().and_then(|host| host.current());
+    let role = std::env::var("OPSI_ROLE").ok();
+    let registered = if role.is_none() && current.is_some() {
+        registry::read(&vault.root)?
+    } else {
+        Vec::new()
+    };
+    Ok(Source::resolve(
+        std::env::var("OPSI_SESSION").ok(),
+        role,
+        current,
+        &registered,
+    ))
 }
 
 fn role_claim(role: &str) -> Result<i32> {
@@ -841,30 +868,38 @@ fn role_claim(role: &str) -> Result<i32> {
         );
     }
     let vault = Vault::find()?;
-    let vault_label = absolute(&vault.root)?.display().to_string();
-    let terminal = match std::env::var("HC_TERMINAL_ID") {
-        Ok(terminal) if session::on_path("hc") => terminal,
-        _ => {
-            let now = clock::now()?;
-            println!("Not inside hc. Put this before opsi commands that record evidence:");
-            println!(
-                "OPSI_ROLE=dean OPSI_SESSION=dean-{}",
-                now.format("%Y%m%d-%H%M")
-            );
-            return Ok(0);
-        }
+    let now = clock::now()?;
+    let host = host::find();
+    let current = host
+        .as_deref()
+        .and_then(|host| Some((host, host.current()?)));
+    let Some((host, id)) = current else {
+        println!(
+            "Not in a session opsi can see. Put this before opsi commands that record evidence:"
+        );
+        println!(
+            "OPSI_ROLE=dean OPSI_SESSION=dean-{}",
+            now.format("%Y%m%d-%H%M")
+        );
+        return Ok(0);
     };
-    let labels = [
-        format!("{}={}", session::ROLE_LABEL, session::DEAN),
-        format!("{}={vault_label}", session::VAULT_LABEL),
-    ];
-    if !session::hc_label(&terminal, &labels) {
-        bail!("hc could not label terminal {terminal}");
-    }
+    let sessions = Sessions::load(&vault.root, host)?;
+    let name = match sessions.live(&id).and_then(|live| live.name.clone()) {
+        Some(name) => name,
+        None => id.clone(),
+    };
+    let entry = Entry {
+        id: id.clone(),
+        name,
+        role: session::DEAN.to_string(),
+        topic: None,
+        node: None,
+        started: now,
+    };
+    let entries = registry::add(&vault.root, entry)?;
     println!("this session is now the dean");
-    let sessions = session::hc_vault_sessions(&vault_label);
-    for dean in session::other_deans(&sessions, &vault_label, &terminal) {
-        println!("another dean session is open: {}", dean.title());
+    for dean in session::other_deans(&entries, &id) {
+        println!("another dean session is open: {}", dean.name);
     }
     Ok(0)
 }
@@ -910,113 +945,100 @@ fn start(
     }
     let root = absolute(&vault.root)?;
     let now = clock::now()?;
-    let vault_label = root.display().to_string();
-    let hc = session::on_path("hc");
+    let argv = session::argv(&config, role, topic, node)?;
 
-    let mut caller = None;
-    let mut taken = Vec::new();
-    let mut sessions = Vec::new();
-    if hc {
-        if let Ok(terminal) = std::env::var("HC_TERMINAL_ID") {
-            caller = session::hc_get(&terminal);
-        }
-        for terminal in session::hc_ls(&[]) {
-            if let Some(name) = terminal.name {
-                taken.push(name);
-            }
-        }
-        if session::talks_to_learner(role) {
-            sessions = session::hc_vault_sessions(&vault_label);
-        }
-    }
-    let retire = match session::decide(role, topic, &vault_label, &sessions, caller.as_ref()) {
-        Decision::Start(retire) => retire,
-        Decision::ShowDean { dean, caller } => return show_dean(&dean, caller.as_ref(), dry_run),
-    };
-    let placement = Placement {
-        name: session::free_name(&session::base_name(role, topic), &taken),
-        tab: learner_tab(role, caller.as_ref()),
-    };
-    let launch = session::launch(&root, &config, role, topic, node, now, &placement)?;
-
-    if dry_run {
-        println!("{}", session::shell_line(&launch.hc));
-        for terminal in retire.replaced.iter().chain(retire.caller.iter()) {
-            println!("would close {}", terminal.title());
-        }
-        return Ok(0);
-    }
-    if !hc {
-        println!("hc is not on PATH. Start the agent by hand with this first message:\n");
+    let Some(host) = host::find() else {
+        println!(
+            "{}. Start the agent by hand with this first message:\n",
+            host::MISSING
+        );
         println!("{}\n", session::first_message(role, topic, node));
         println!(
             "cd {} && {}",
             session::shell_line(&[root.display().to_string()]),
-            session::shell_line(&launch.agent)
+            session::shell_line(&session::by_hand(role, topic, now, &argv))
         );
         return Ok(0);
-    }
-    let (code, output) = session::run_quiet(&launch.hc)?;
-    if code != 0 {
-        print!("{output}");
-        return Ok(code);
-    }
-    let title = session::tab_title(role, topic, node);
-    println!(
-        "{}",
-        session::started_line(role, &title, &placement.name, placement.tab.is_some())
-    );
-    if let Some(tab) = &placement.tab
-        && session::on_path("herdr-app")
-    {
-        session::name_and_show_tab(&tab.id, &title);
-    }
-    for terminal in &retire.replaced {
-        if session::hc_kill(&terminal.address) {
-            println!("closed {} (replaced)", terminal.title());
-        } else {
-            eprintln!("could not close {}: hc kill failed", terminal.title());
+    };
+    let host = host.as_ref();
+    let caller = host.current();
+    let sessions = Sessions::load(&vault.root, host)?;
+    let retire = match session::decide(role, topic, &sessions.entries, caller.as_deref()) {
+        Decision::Start(retire) => retire,
+        Decision::ShowDean { dean, caller } => {
+            return show_dean(host, &dean, caller.as_ref(), dry_run);
         }
-    }
-    close_caller(retire.caller.as_ref())?;
-    Ok(0)
-}
+    };
+    let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
+    let title = session::tab_title(role, topic, node);
+    let new = NewSession {
+        name: &name,
+        cwd: &root,
+        argv: &argv,
+        learner_facing: session::talks_to_learner(role),
+        title: &title,
+    };
 
-fn show_dean(dean: &Terminal, caller: Option<&Terminal>, dry_run: bool) -> Result<i32> {
-    println!("dean is already open: {}", dean.title());
     if dry_run {
-        if let Some(caller) = caller {
-            println!("would close {}", caller.title());
+        println!("{}", session::shell_line(&host.command(&new)));
+        for entry in retire.replaced.iter().chain(retire.caller.iter()) {
+            println!("would close {}", entry.name);
         }
         return Ok(0);
     }
-    if let Some(tab) = dean.label(session::TAB_LABEL)
-        && session::on_path("herdr-app")
-    {
-        session::show_tab(tab);
+    let started = host.start(&new)?;
+    let entry = Entry {
+        id: started.id,
+        name: name.clone(),
+        role: role.to_string(),
+        topic: topic.map(str::to_string),
+        node: node.map(str::to_string),
+        started: now,
+    };
+    registry::add(&vault.root, entry)?;
+    println!("{}", session::started_line(&title, &name, &started.opened));
+    for entry in &retire.replaced {
+        match host.close(&entry.id) {
+            Ok(()) => println!("closed {} (replaced)", entry.name),
+            Err(err) => eprintln!("could not close {}: {err:#}", entry.name),
+        }
     }
-    close_caller(caller)?;
+    close_caller(host, retire.caller.as_ref())?;
     Ok(0)
 }
 
-/// Closes the terminal opsi runs in, so it goes last, after all output.
-fn close_caller(caller: Option<&Terminal>) -> Result<()> {
+fn show_dean(host: &dyn Host, dean: &Entry, caller: Option<&Entry>, dry_run: bool) -> Result<i32> {
+    println!("dean is already open: {}", dean.name);
+    if dry_run {
+        if let Some(caller) = caller {
+            println!("would close {}", caller.name);
+        }
+        return Ok(0);
+    }
+    if let Err(err) = host.show(&dean.id) {
+        eprintln!("could not show {}: {err:#}", dean.name);
+    }
+    close_caller(host, caller)?;
+    Ok(0)
+}
+
+/// Closes the session opsi runs in, so it goes last, after all output.
+fn close_caller(host: &dyn Host, caller: Option<&Entry>) -> Result<()> {
     let Some(caller) = caller else {
         return Ok(());
     };
     println!("this session closes now");
     std::io::stdout().flush().context("writing to stdout")?;
-    if !session::hc_kill(&caller.address) {
-        eprintln!("could not close {}: hc kill failed", caller.title());
+    if let Err(err) = host.close(&caller.id) {
+        eprintln!("could not close {}: {err:#}", caller.name);
     }
     Ok(())
 }
 
 fn sessions(json: bool) -> Result<i32> {
     let vault = Vault::find()?;
-    let vault_label = absolute(&vault.root)?.display().to_string();
-    if !session::on_path("hc") {
-        let message = "hc is not on PATH, so opsi cannot see live sessions";
+    let Some(host) = host::find() else {
+        let message = format!("{}, so opsi cannot see live sessions", host::MISSING);
         if json {
             eprintln!("{message}");
             println!("[]");
@@ -1024,26 +1046,14 @@ fn sessions(json: bool) -> Result<i32> {
             println!("{message}");
         }
         return Ok(0);
-    }
-    let views = session::session_views(&session::hc_vault_sessions(&vault_label), &vault_label);
+    };
+    let views = session::session_views(&Sessions::load(&vault.root, host.as_ref())?);
     if json {
         print_json(&views)?;
     } else {
         print!("{}", session::sessions_text(&views));
     }
     Ok(0)
-}
-
-/// A new tab in the caller's herdr-app space, for sessions the learner works in.
-fn learner_tab(role: &str, caller: Option<&Terminal>) -> Option<Tab> {
-    if !session::talks_to_learner(role) {
-        return None;
-    }
-    let space = caller?.label(session::SPACE_LABEL)?;
-    Some(Tab {
-        space: space.to_string(),
-        id: session::new_tab_id(),
-    })
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

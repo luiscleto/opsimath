@@ -199,6 +199,11 @@ fn a_learner_across_several_days() {
     );
     assert!(today.contains("Focus\n  rust/r1.2 Borrowing\n"), "{today}");
     assert!(!today.contains("Resume"), "{today}");
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, day2, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["gates"], serde_json::json!(["rust/r1.1"]));
+    assert_eq!(plan["titles"]["rust/r1.1"], "Moves and copies");
+    assert_eq!(plan["titles"]["rust/r1.2"], "Borrowing");
     let gate = ok(
         vault,
         day2,
@@ -230,6 +235,12 @@ fn a_learner_across_several_days() {
         last.contains("rust/r1.4  lab  again  by machine\n    check_cmd"),
         "{last}"
     );
+    let last: serde_json::Value =
+        serde_json::from_str(&ok(vault, day2, "log", &["log", "-n", "1", "--json"])).unwrap();
+    assert_eq!(last[0]["node"], "rust/r1.4");
+    assert_eq!(last[0]["grade"], "again");
+    assert_eq!(last[0]["by"], "machine");
+    assert_eq!(last[0]["note"], "check_cmd: exit 3");
 
     // A month later the review is due and fails.
     let later = "2026-12-20T09:00:00+00:00";
@@ -288,13 +299,12 @@ fn start_and_roles_install_dry_runs() {
 
     let command = without_hc(vault, &[], &["start", "tutor", "rust", "r1.2", "--dry-run"]);
     assert!(
-        command.starts_with("hc run --bg --outlive-parent --name opsi-tutor-rust --cwd "),
+        command.starts_with("hc is not on PATH. Start the agent by hand"),
         "{command}"
     );
     assert!(command.contains(
-        " -- claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.2`"
+        " && env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.2`"
     ));
-    assert!(!command.contains("env "), "{command}");
     refused(
         vault,
         now,
@@ -331,7 +341,7 @@ fn without_hc(vault: &Path, vars: &[(&str, &str)], args: &[&str]) -> String {
 }
 
 #[test]
-fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
+fn without_a_host_records_are_manual_and_start_prints_env() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
@@ -345,7 +355,7 @@ fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
         &["record", "rust", "r1.1", "lesson"],
     );
     let log = std::fs::read_to_string(vault.join("rust").join("log.jsonl")).unwrap();
-    assert!(log.contains(r#""session":"t9z""#), "{log}");
+    assert!(log.contains(r#""session":"manual""#), "{log}");
     assert!(!log.contains(r#""role""#), "{log}");
 
     let by_hand = without_hc(vault, &[], &["start", "examiner", "rust"]);
@@ -357,7 +367,7 @@ fn without_hc_the_terminal_id_is_the_session_and_start_prints_env() {
 }
 
 /// Writes a stand-in `hc` that serves `hc ls` and `hc get` from files in
-/// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc label` there, and a
+/// `<vault>/fake-hc` and records `hc run` and `hc kill` there, and a
 /// stand-in `herdr-app` that records its calls and fails the first renames while
 /// `rename-fails` counts down.
 fn fake_tools(vault: &Path) {
@@ -371,13 +381,11 @@ case "$1" in
 get)
   if [ -f "$dir/get-$2" ]; then cat "$dir/get-$2"; else echo '{{"error":{{"kind":"not_found"}}}}'; exit 3; fi ;;
 ls)
-  case "$*" in *--label*) echo "$*" > "$dir/ls-filter"; cat "$dir/ls-vault" ;; *) cat "$dir/ls-all" ;; esac ;;
+  cat "$dir/ls" ;;
 run)
-  printf '%s\n' "$@" > "$dir/run-args"; echo 't13z started' ;;
+  printf '%s\n' "$@" > "$dir/run-args"; echo '{{"address":"t13z","labels":{{}},"state":"live"}}' ;;
 kill)
   echo "$2" >> "$dir/killed"; echo "$2 killed" ;;
-label)
-  echo "$*" >> "$dir/labelled"; echo ok ;;
 esac
 "#,
         dir.display()
@@ -438,66 +446,74 @@ fn read(path: &Path) -> String {
 
 /// Forgets what the stand-ins recorded so far.
 fn clear(fake: &Path) {
-    for name in ["run-args", "killed", "labelled", "herdr-app", "ls-filter"] {
+    for name in ["run-args", "killed", "herdr-app"] {
         let _ = std::fs::remove_file(fake.join(name));
     }
 }
 
 /// A vault with the topic `rust` and these live terminals:
-/// - t1: a tutor of this vault, in space sp7
-/// - t2: an examiner of this vault
-/// - t3: an examiner of another vault
-/// - t4: an unlabelled terminal holding the name `opsi-examiner-rust-3`
-/// - t5: the dean of this vault, in tab tbD of space sp7
-fn fake_world(vault: &Path) -> String {
+/// - t1: the vault's tutor for rust, in space sp7
+/// - t2: the vault's examiner for rust
+/// - t3: a terminal of another vault holding the name `opsi-examiner-rust-2`
+/// - t4: a terminal opsi did not start, holding the name `opsi-examiner-rust-3`
+/// - t5: the vault's dean, in tab tbD of space sp7
+///
+/// The registry also holds t9, a tutor that is gone.
+fn fake_world(vault: &Path) {
     without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
     give_agent(vault, "claude --model opus");
     without_hc(vault, &[], &["topic", "new", "rust"]);
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
     fake_tools(vault);
-    let root = std::fs::canonicalize(vault).unwrap().display().to_string();
     let fake = vault.join("fake-hc");
     let files = [
         (
-            "ls-all",
-            r#"{"terminals":[{"address":"t1","name":"opsi-tutor-rust"},{"address":"t2","name":"opsi-examiner-rust"},{"address":"t3","name":"opsi-examiner-rust-2"},{"address":"t4","name":"opsi-examiner-rust-3"},{"address":"t5","name":"opsi-dean"}]}"#.to_string(),
-        ),
-        (
-            "ls-vault",
-            r#"{"terminals":[{"address":"t1"},{"address":"t2"},{"address":"t3"},{"address":"t5"}]}"#.to_string(),
+            "ls",
+            r#"{"terminals":[{"address":"t1","name":"opsi-tutor-rust","status":"idle","where":"learning / 1"},{"address":"t2","name":"opsi-examiner-rust"},{"address":"t3","name":"opsi-examiner-rust-2"},{"address":"t4","name":"opsi-examiner-rust-3"},{"address":"t5","name":"opsi-dean","status":"working","where":"learning / 2"}]}"#,
         ),
         (
             "get-t1",
-            format!(
-                r#"{{"address":"t1","name":"opsi-tutor-rust","status":{{"app":"claude-code","state":"idle"}},"labels":{{"opsi_vault":"{root}","opsi_role":"tutor","opsi_topic":"rust","herdr.space":"sp7","herdr.tab":"tb1","where":"learning / 1"}}}}"#
-            ),
-        ),
-        (
-            "get-t2",
-            format!(
-                r#"{{"address":"t2","name":"opsi-examiner-rust","labels":{{"opsi_vault":"{root}","opsi_role":"examiner","opsi_topic":"rust"}}}}"#
-            ),
-        ),
-        (
-            "get-t3",
-            r#"{"address":"t3","name":"opsi-examiner-rust-2","labels":{"opsi_vault":"/elsewhere","opsi_role":"examiner","opsi_topic":"rust"}}"#.to_string(),
+            r#"{"address":"t1","name":"opsi-tutor-rust","labels":{"herdr.space":"sp7","herdr.tab":"tb1"}}"#,
         ),
         (
             "get-t4",
-            r#"{"address":"t4","name":"opsi-examiner-rust-3","labels":{}}"#.to_string(),
+            r#"{"address":"t4","name":"opsi-examiner-rust-3","labels":{}}"#,
         ),
         (
             "get-t5",
-            format!(
-                r#"{{"address":"t5","name":"opsi-dean","status":{{"app":"claude-code","state":"working"}},"labels":{{"opsi_vault":"{root}","opsi_role":"dean","herdr.space":"sp7","herdr.tab":"tbD","where":"learning / 2"}}}}"#
-            ),
+            r#"{"address":"t5","name":"opsi-dean","labels":{"herdr.space":"sp7","herdr.tab":"tbD"}}"#,
         ),
     ];
     std::fs::create_dir_all(&fake).unwrap();
     for (name, text) in files {
         std::fs::write(fake.join(name), text).unwrap();
     }
-    root
+    let registry = r#"[
+  {"id": "t1", "name": "opsi-tutor-rust", "role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00"},
+  {"id": "t2", "name": "opsi-examiner-rust", "role": "examiner", "topic": "rust", "started": "2026-11-14T18:10:00+00:00"},
+  {"id": "t5", "name": "opsi-dean", "role": "dean", "started": "2026-11-14T17:00:00+00:00"},
+  {"id": "t9", "name": "opsi-tutor-go", "role": "tutor", "topic": "go", "started": "2026-11-13T09:00:00+00:00"}
+]
+"#;
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(vault.join(".opsimath").join("sessions.json"), registry).unwrap();
+}
+
+/// The registry as `id name role topic node` lines.
+fn registered(vault: &Path) -> Vec<String> {
+    let text = read(&vault.join(".opsimath").join("sessions.json"));
+    let entries: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut lines = Vec::new();
+    for entry in entries.as_array().unwrap() {
+        let mut words = Vec::new();
+        for key in ["id", "name", "role", "topic", "node"] {
+            if let Some(value) = entry[key].as_str() {
+                words.push(value.to_string());
+            }
+        }
+        lines.push(words.join(" "));
+    }
+    lines
 }
 
 /// The tab id the last `hc run` asked for.
@@ -520,19 +536,22 @@ fn new_tab(fake: &Path) -> String {
 fn start_replaces_sessions_and_hands_off_from_the_caller() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
-    let root = fake_world(vault);
+    fake_world(vault);
     let fake = vault.join("fake-hc");
 
     let dry = with_fake_hc(vault, "t1", &["start", "examiner", "rust", "--dry-run"]);
     let lines: Vec<&str> = dry.lines().collect();
     assert_eq!(lines.len(), 3, "{dry}");
-    assert!(lines[0].contains(" --name opsi-examiner-rust-4 "), "{dry}");
     assert!(
-        lines[0].contains(&format!(
-            " --label opsi_vault={root} --label opsi_role=examiner --label opsi_topic=rust --label herdr.space=sp7 --label herdr.tab=tb"
-        )),
+        lines[0]
+            .starts_with("hc run --bg --json --outlive-parent --name opsi-examiner-rust-4 --cwd "),
         "{dry}"
     );
+    assert!(
+        lines[0].contains(" --label herdr.space=sp7 --label herdr.tab=tb"),
+        "{dry}"
+    );
+    assert!(!lines[0].contains("opsi_"), "{dry}");
     assert_eq!(
         lines[1..],
         [
@@ -540,18 +559,26 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
             "would close opsi-tutor-rust"
         ]
     );
-    assert_eq!(
-        read(&fake.join("ls-filter")),
-        format!("ls --json --label opsi_vault={root}\n")
-    );
     assert!(!fake.join("run-args").exists());
     assert!(!fake.join("killed").exists());
     assert!(!fake.join("herdr-app").exists());
+    assert_eq!(
+        registered(vault),
+        [
+            "t1 opsi-tutor-rust tutor rust",
+            "t2 opsi-examiner-rust examiner rust",
+            "t5 opsi-dean dean"
+        ]
+    );
 
     let builder = with_fake_hc(vault, "t1", &["start", "builder", "rust", "r1.4"]);
     assert_eq!(builder, "opsi-builder-rust started\n");
     assert!(!read(&fake.join("run-args")).contains("herdr."));
     assert!(!fake.join("killed").exists());
+    assert_eq!(
+        registered(vault).last().unwrap(),
+        "t13z opsi-builder-rust builder rust r1.4"
+    );
     clear(&fake);
 
     let clash = with_fake_hc(vault, "t4", &["start", "tutor", "rust", "r1.1"]);
@@ -572,9 +599,9 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
     assert_eq!(read(&fake.join("killed")), "t2\nt1\n");
     let run_args = read(&fake.join("run-args"));
     assert!(run_args.contains("\nherdr.space=sp7\n"), "{run_args}");
-    assert!(
-        run_args.contains(&format!("\nopsi_vault={root}\n")),
-        "{run_args}"
+    assert_eq!(
+        registered(vault).last().unwrap(),
+        "t13z opsi-examiner-rust-4 examiner rust"
     );
     let tab = new_tab(&fake);
     let rename = format!("do tab.rename --id {tab} --name Examiner\n");
@@ -588,7 +615,7 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
 fn the_dean_is_one_per_vault_and_hands_off() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
-    let root = fake_world(vault);
+    fake_world(vault);
     let fake = vault.join("fake-hc");
 
     let shown = with_fake_hc(vault, "t4", &["start", "dean"]);
@@ -610,12 +637,9 @@ fn the_dean_is_one_per_vault_and_hands_off() {
     let lines: Vec<&str> = dry.lines().collect();
     assert!(lines[0].contains(" --name opsi-dean-2 "), "{dry}");
     assert!(
-        lines[0].contains(&format!(
-            " --label opsi_vault={root} --label opsi_role=dean --label herdr.space=sp7 --label herdr.tab=tb"
-        )),
+        lines[0].contains(" --label herdr.space=sp7 --label herdr.tab=tb"),
         "{dry}"
     );
-    assert!(!lines[0].contains("opsi_topic"), "{dry}");
     assert_eq!(lines[1..], ["would close opsi-dean"]);
 
     let handoff = with_fake_hc(vault, "t5", &["start", "dean"]);
@@ -624,6 +648,7 @@ fn the_dean_is_one_per_vault_and_hands_off() {
         "Dean started in a new tab\nthis session closes now\n"
     );
     assert_eq!(read(&fake.join("killed")), "t5\n");
+    assert_eq!(registered(vault).last().unwrap(), "t13z opsi-dean-2 dean");
     let tab = new_tab(&fake);
     assert_eq!(
         read(&fake.join("herdr-app")),
@@ -637,33 +662,10 @@ fn the_dean_is_one_per_vault_and_hands_off() {
 }
 
 #[test]
-fn an_agent_claims_the_dean_role_and_sessions_are_listed() {
+fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
-    let root = fake_world(vault);
-    let fake = vault.join("fake-hc");
-
-    let claimed = with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
-    assert_eq!(
-        claimed,
-        "this session is now the dean\nanother dean session is open: opsi-dean\n"
-    );
-    assert_eq!(
-        read(&fake.join("labelled")),
-        format!("label t4 opsi_role=dean opsi_vault={root}\n")
-    );
-    let again = with_fake_hc(vault, "t5", &["role", "claim", "dean"]);
-    assert_eq!(again, "this session is now the dean\n");
-    let tutor = fake_refused(vault, "t4", &["role", "claim", "tutor"]);
-    assert!(
-        tutor.contains("only the dean can be claimed; the other roles are started with `opsi start tutor <topic>`"),
-        "{tutor}"
-    );
-    let by_hand = without_hc(vault, &[], &["role", "claim", "dean"]);
-    assert!(
-        by_hand.ends_with("\nOPSI_ROLE=dean OPSI_SESSION=dean-20261114-1902\n"),
-        "{by_hand}"
-    );
+    fake_world(vault);
 
     let listed = with_fake_hc(vault, "t4", &["sessions"]);
     let rows: Vec<String> = listed
@@ -678,15 +680,47 @@ fn an_agent_claims_the_dean_role_and_sessions_are_listed() {
             "tutor rust opsi-tutor-rust idle learning / 1",
         ]
     );
+    assert_eq!(registered(vault).len(), 3, "the gone t9 is dropped");
     let json: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "t4", &["sessions", "--json"])).unwrap();
     assert_eq!(json.as_array().unwrap().len(), 3);
+    assert_eq!(json[0]["id"], "t5");
     assert_eq!(json[0]["role"], "dean");
     assert_eq!(json[0]["where"], "learning / 2");
     let without = without_hc(vault, &[], &["sessions"]);
     assert_eq!(
         without,
         "hc is not on PATH, so opsi cannot see live sessions\n"
+    );
+
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    let log = read(&vault.join("rust").join("log.jsonl"));
+    assert!(log.contains(r#""session":"t1","role":"tutor""#), "{log}");
+
+    let claimed = with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    assert_eq!(
+        claimed,
+        "this session is now the dean\nanother dean session is open: opsi-dean\n"
+    );
+    assert_eq!(
+        registered(vault).last().unwrap(),
+        "t4 opsi-examiner-rust-3 dean"
+    );
+    let again = with_fake_hc(vault, "t5", &["role", "claim", "dean"]);
+    assert_eq!(
+        again,
+        "this session is now the dean\nanother dean session is open: opsi-examiner-rust-3\n"
+    );
+    assert_eq!(registered(vault).len(), 4);
+    let tutor = fake_refused(vault, "t4", &["role", "claim", "tutor"]);
+    assert!(
+        tutor.contains("only the dean can be claimed; the other roles are started with `opsi start tutor <topic>`"),
+        "{tutor}"
+    );
+    let by_hand = without_hc(vault, &[], &["role", "claim", "dean"]);
+    assert!(
+        by_hand.ends_with("\nOPSI_ROLE=dean OPSI_SESSION=dean-20261114-1902\n"),
+        "{by_hand}"
     );
 }
 
@@ -721,12 +755,7 @@ fn init_starts_the_dean_or_says_how() {
         started.ends_with("Dean started. Open it with: hc attach opsi-dean-2\n"),
         "{started}"
     );
-    let run_args = read(&fake.join("run-args"));
-    let fresh_root = std::fs::canonicalize(&fresh).unwrap();
-    assert!(
-        run_args.contains(&format!("\nopsi_vault={}\n", fresh_root.display())),
-        "{run_args}"
-    );
+    assert_eq!(registered(&fresh), ["t13z opsi-dean-2 dean"]);
 }
 
 #[test]
@@ -814,7 +843,7 @@ fn config_show_and_start_with_another_agent() {
         &["start", "examiner", "rust", "--with", "codex", "--dry-run"],
     );
     assert!(
-        with.contains(" -- codex --no-daemon 'You are the examiner"),
+        with.contains(" codex --no-daemon 'You are the examiner"),
         "{with}"
     );
     let raw = without_hc(
@@ -830,7 +859,7 @@ fn config_show_and_start_with_another_agent() {
         ],
     );
     assert!(
-        raw.contains(" -- my-agent --x 'a b' 'You are the builder"),
+        raw.contains(" my-agent --x 'a b' 'You are the builder"),
         "{raw}"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);

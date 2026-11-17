@@ -7,44 +7,38 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
-use crate::session;
+use crate::registry::Entry;
 use crate::state::{self, State};
 use crate::vault::{Topic, Vault};
 
-/// Who is recording: from `OPSI_SESSION` or `HC_TERMINAL_ID`, and `OPSI_ROLE`.
+/// Who is recording: from `OPSI_SESSION` or the host's session, and `OPSI_ROLE`.
 pub struct Source {
     pub session: String,
     pub role: Option<String>,
 }
 
 impl Source {
-    pub fn from_env() -> Source {
-        Source::resolve(
-            std::env::var("OPSI_SESSION").ok(),
-            std::env::var("OPSI_ROLE").ok(),
-            std::env::var("HC_TERMINAL_ID").ok(),
-            session::hc_terminal_role,
-        )
-    }
-
-    /// The role is `OPSI_ROLE`, else the `opsi_role` label of the hc terminal; the session is
-    /// `OPSI_SESSION`, else the hc terminal id, else "manual".
+    /// The role is `OPSI_ROLE`, else the role registered for the current session; the
+    /// session is `OPSI_SESSION`, else the current session's id, else "manual".
     pub fn resolve(
         opsi_session: Option<String>,
         opsi_role: Option<String>,
-        hc_terminal: Option<String>,
-        terminal_role: fn(&str) -> Option<String>,
+        current: Option<String>,
+        registered: &[Entry],
     ) -> Source {
         let role = match opsi_role {
             Some(role) => Some(role),
-            None => match &hc_terminal {
-                Some(terminal) => terminal_role(terminal),
+            None => match &current {
+                Some(id) => registered
+                    .iter()
+                    .find(|entry| &entry.id == id)
+                    .map(|entry| entry.role.clone()),
                 None => None,
             },
         };
-        let session = match (opsi_session, hc_terminal) {
+        let session = match (opsi_session, current) {
             (Some(session), _) => session,
-            (None, Some(terminal)) => terminal,
+            (None, Some(id)) => id,
             (None, None) => MANUAL_SESSION.to_string(),
         };
         Source { session, role }
@@ -313,33 +307,33 @@ module = "m"
         format!("{:#}", check(records, record).unwrap_err())
     }
 
-    fn examiner_label(_terminal: &str) -> Option<String> {
-        Some("examiner".to_string())
-    }
-
-    fn no_label(_terminal: &str) -> Option<String> {
-        None
-    }
-
     fn some(text: &str) -> Option<String> {
         Some(text.to_string())
     }
 
     #[test]
-    fn source_prefers_env_then_the_hc_terminal() {
-        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), examiner_label);
+    fn source_prefers_env_then_the_registered_session() {
+        let registered = vec![Entry {
+            id: "t7".to_string(),
+            name: "opsi-examiner-rust".to_string(),
+            role: "examiner".to_string(),
+            topic: Some("rust".to_string()),
+            node: None,
+            started: at(1, 9),
+        }];
+        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), &registered);
         assert_eq!(source.session, "s1");
         assert_eq!(source.role.as_deref(), Some("tutor"));
 
-        let source = Source::resolve(None, None, some("t7"), examiner_label);
+        let source = Source::resolve(None, None, some("t7"), &registered);
         assert_eq!(source.session, "t7");
         assert_eq!(source.role.as_deref(), Some("examiner"));
 
-        let source = Source::resolve(None, None, some("t7"), no_label);
-        assert_eq!(source.session, "t7");
+        let source = Source::resolve(None, None, some("t8"), &registered);
+        assert_eq!(source.session, "t8");
         assert_eq!(source.role, None);
 
-        let source = Source::resolve(None, None, None, examiner_label);
+        let source = Source::resolve(None, None, None, &registered);
         assert_eq!(source.session, MANUAL_SESSION);
         assert_eq!(source.role, None);
     }

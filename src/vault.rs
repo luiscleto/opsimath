@@ -176,6 +176,19 @@ fn check_topic_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Writes the file through a temporary one beside it, so a reader sees the old text or
+/// the new, never part of it.
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, text).with_context(|| format!("writing {}", temporary.display()))?;
+    std::fs::rename(&temporary, path).with_context(|| format!("writing {}", path.display()))
+}
+
 /// Writes each file that does not exist yet. Existing files are never touched.
 fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<Scaffold> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

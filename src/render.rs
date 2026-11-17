@@ -1,6 +1,6 @@
 //! Plain text and JSON output, and the `.opsimath/state.json` snapshot.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::clock::Time;
@@ -9,7 +9,7 @@ use crate::evidence::{Grader, Record};
 use crate::graph::node_key;
 use crate::plan::{self, Focus, SlotStatus, Today, Week};
 use crate::state::{NodeState, State};
-use crate::vault::{Topic, Vault};
+use crate::vault::{self, Topic, Vault};
 
 const FULL: char = '\u{2588}';
 const EMPTY: char = '\u{2591}';
@@ -205,7 +205,7 @@ pub fn map_text(view: &TopicView) -> String {
     out
 }
 
-pub fn today_text(today: &Today, topics: &[Topic]) -> String {
+pub fn today_text(today: &Today) -> String {
     let mut out = format!("Today: {} minutes\n", today.budget_minutes);
 
     if let Some(resume) = &today.resume {
@@ -232,7 +232,7 @@ pub fn today_text(today: &Today, topics: &[Topic]) -> String {
     for item in &today.reviews {
         let mut line = format!(
             "  {}  retrievability {:.2}",
-            labelled(topics, &item.node),
+            labelled(today, &item.node),
             item.retrievability
         );
         if item.covers_due > 0 {
@@ -245,14 +245,14 @@ pub fn today_text(today: &Today, topics: &[Topic]) -> String {
     if !today.gates.is_empty() {
         out.push_str("\nGates ready\n");
         for key in &today.gates {
-            out.push_str(&format!("  {}\n", labelled(topics, key)));
+            out.push_str(&format!("  {}\n", labelled(today, key)));
         }
     }
 
     if !today.teach_checks.is_empty() {
         out.push_str("\nTeach checks\n");
         for key in &today.teach_checks {
-            out.push_str(&format!("  {}\n", labelled(topics, key)));
+            out.push_str(&format!("  {}\n", labelled(today, key)));
         }
     }
 
@@ -263,12 +263,12 @@ pub fn today_text(today: &Today, topics: &[Topic]) -> String {
     for focus in &today.focus {
         match focus {
             Focus::Continue { node } => {
-                out.push_str(&format!("  {}\n", labelled(topics, node)));
+                out.push_str(&format!("  {}\n", labelled(today, node)));
             }
             Focus::Diagnostic { node, module } => {
                 out.push_str(&format!(
                     "  {}  (module {module} needs its diagnostic first)\n",
-                    labelled(topics, node)
+                    labelled(today, node)
                 ));
             }
         }
@@ -290,9 +290,9 @@ pub fn today_text(today: &Today, topics: &[Topic]) -> String {
 }
 
 /// `topic/id Title`, or the bare key if the node is gone from its graph.
-fn labelled(topics: &[Topic], key: &str) -> String {
-    match plan::find_node(topics, key) {
-        Some((_, node)) => format!("{key} {}", node.title),
+fn labelled(today: &Today, key: &str) -> String {
+    match today.titles.get(key) {
+        Some(title) => format!("{key} {title}"),
         None => key.to_string(),
     }
 }
@@ -387,16 +387,42 @@ pub fn due_text(items: &[DueItem]) -> String {
     out
 }
 
-pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
+#[derive(Debug, Serialize)]
+pub struct LogEntry {
+    /// In the offset of now.
+    pub ts: Time,
+    pub node: String,
+    pub kind: &'static str,
+    pub grade: Option<&'static str>,
+    pub level: Option<u8>,
+    pub assisted: bool,
+    /// The role that recorded it, marked when a checker gave the verdict.
+    pub by: String,
+    pub note: Option<String>,
+}
+
+/// Records paired with their topic name, oldest first.
+pub fn log_entries(records: &[(String, Record)], now: Time) -> Vec<LogEntry> {
+    let mut entries = Vec::new();
+    for (topic, record) in records {
+        entries.push(LogEntry {
+            ts: record.ts.with_timezone(now.offset()),
+            node: format!("{topic}/{}", record.node),
+            kind: record.kind.name(),
+            grade: record.grade.map(|grade| grade.name()),
+            level: record.level,
+            assisted: record.assisted,
+            by: recorded_by(record),
+            note: record.note.clone(),
+        });
+    }
+    entries
+}
+
+pub fn log_text(entries: &[LogEntry]) -> String {
     let rows: Vec<[String; 3]> = entries
         .iter()
-        .map(|(topic, record)| {
-            [
-                format!("{topic}/{}", record.node),
-                record.kind.name().to_string(),
-                outcome(record),
-            ]
-        })
+        .map(|entry| [entry.node.clone(), entry.kind.to_string(), outcome(entry)])
         .collect();
     let width = |column: usize| {
         rows.iter()
@@ -407,16 +433,13 @@ pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
     let (node_width, kind_width, outcome_width) = (width(0), width(1), width(2));
 
     let mut out = String::new();
-    for ([node, kind, outcome], (_, record)) in rows.iter().zip(entries) {
-        let when = record
-            .ts
-            .with_timezone(now.offset())
-            .format("%Y-%m-%d %H:%M");
+    for ([node, kind, outcome], entry) in rows.iter().zip(entries) {
+        let when = entry.ts.format("%Y-%m-%d %H:%M");
         out.push_str(&format!(
             "{when}  {node:node_width$}  {kind:kind_width$}  {outcome:outcome_width$}  by {}\n",
-            recorded_by(record)
+            entry.by
         ));
-        if let Some(note) = &record.note {
+        if let Some(note) = &entry.note {
             for line in wrap(note, NOTE_WIDTH) {
                 out.push_str(&format!("    {line}\n"));
             }
@@ -428,15 +451,15 @@ pub fn log_text(entries: &[(String, Record)], now: Time) -> String {
 const NOTE_WIDTH: usize = 72;
 
 /// The grade, placed level and whether help was given, as one cell.
-fn outcome(record: &Record) -> String {
+fn outcome(entry: &LogEntry) -> String {
     let mut parts = Vec::new();
-    if let Some(grade) = record.grade {
-        parts.push(grade.name().to_string());
+    if let Some(grade) = entry.grade {
+        parts.push(grade.to_string());
     }
-    if let Some(level) = record.level {
+    if let Some(level) = entry.level {
         parts.push(format!("level {level}"));
     }
-    if record.assisted {
+    if entry.assisted {
         parts.push("assisted".to_string());
     }
     parts.join(", ")
@@ -461,7 +484,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The role that recorded the evidence, marked when a checker gave the verdict.
 fn recorded_by(record: &Record) -> String {
     let who = record.role.as_deref().unwrap_or(record.grader.name());
     if record.grader == Grader::Machine && who != "machine" {
@@ -507,12 +529,8 @@ pub fn state_file(
 
 pub fn write_state(vault: &Vault, topics: &[Topic], state: &State, now: Time) -> Result<StateFile> {
     let file = state_file(topics, state, &vault.config, now)?;
-    let path = vault.state_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
     let text = serde_json::to_string_pretty(&file)?;
-    std::fs::write(&path, text + "\n").with_context(|| format!("writing {}", path.display()))?;
+    vault::write_atomic(&vault.state_path(), &(text + "\n"))?;
     Ok(file)
 }
 
@@ -548,8 +566,22 @@ mod tests {
             .map(|line| ("rust".to_string(), serde_json::from_str(line).unwrap()))
             .collect();
         let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
+        let entries = log_entries(&entries, now);
         assert_eq!(
-            log_text(&entries, now),
+            serde_json::to_value(&entries[1]).unwrap(),
+            serde_json::json!({
+                "ts": "2026-11-14T00:46:00Z",
+                "node": "rust/r1.1",
+                "kind": "lab",
+                "grade": "good",
+                "level": null,
+                "assisted": true,
+                "by": "tutor, machine-checked",
+                "note": null
+            })
+        );
+        assert_eq!(
+            log_text(&entries),
             "2026-11-12 20:29  rust/r1.1  diagnostic  level 1         by dean\n\
              \x20   guessed\n\
              2026-11-14 00:46  rust/r1.1  lab         good, assisted  by tutor, machine-checked\n\

@@ -1,0 +1,467 @@
+//! The herdr-core host: sessions are `hc` terminals, shown in herdr-app tabs.
+
+use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use super::{Host, Live, NewSession, Opened, Started};
+use crate::config::Config;
+use crate::session;
+
+pub const PROGRAM: &str = "hc";
+const APP: &str = "herdr-app";
+/// herdr-app shows a terminal in a tab only when it carries both of these labels.
+const SPACE_LABEL: &str = "herdr.space";
+const TAB_LABEL: &str = "herdr.tab";
+/// Where herdr-app shows a terminal, like `learning / 2`.
+const PLACE_LABEL: &str = "where";
+
+pub struct Herdr;
+
+impl Host for Herdr {
+    fn command(&self, session: &NewSession) -> Vec<String> {
+        run_command(session, learner_tab(session).as_ref())
+    }
+
+    fn start(&self, session: &NewSession) -> Result<Started> {
+        let tab = learner_tab(session);
+        let command = run_command(session, tab.as_ref());
+        let (code, output) = session::run_quiet(&command)?;
+        if code != 0 {
+            bail!("hc run failed (exit {code}): {}", output.trim());
+        }
+        let Some(started) = parse_get(&output) else {
+            bail!("hc run printed no terminal address: {}", output.trim());
+        };
+        let opened = match &tab {
+            Some(tab) => {
+                if session::on_path(APP) {
+                    name_and_show_tab(&tab.id, session.title);
+                }
+                Opened::Tab
+            }
+            None if session.learner_facing => Opened::Attach(format!("hc attach {}", session.name)),
+            None => Opened::Background,
+        };
+        Ok(Started {
+            id: started.address,
+            opened,
+        })
+    }
+
+    fn live(&self) -> Result<Vec<Live>> {
+        let Some(json) = hc_output(&["ls", "--json"]) else {
+            bail!("hc ls failed");
+        };
+        let mut live = Vec::new();
+        for terminal in parse_ls(&json) {
+            live.push(Live {
+                id: terminal.address,
+                name: terminal.name,
+                status: terminal.status,
+                place: terminal.place,
+            });
+        }
+        Ok(live)
+    }
+
+    fn close(&self, id: &str) -> Result<()> {
+        if hc_output(&["kill", id]).is_none() {
+            bail!("hc kill failed");
+        }
+        Ok(())
+    }
+
+    fn show(&self, id: &str) -> Result<()> {
+        let Some(tab) =
+            hc_get(id).and_then(|terminal| terminal.label(TAB_LABEL).map(str::to_string))
+        else {
+            return Ok(());
+        };
+        if session::on_path(APP) && !herdr_app_do(&["tab.select", "--id", &tab]) {
+            bail!("herdr-app could not select tab {tab}");
+        }
+        Ok(())
+    }
+
+    fn current(&self) -> Option<String> {
+        let id = std::env::var("HC_TERMINAL_ID").ok()?;
+        if id.trim().is_empty() {
+            return None;
+        }
+        Some(id)
+    }
+}
+
+/// A herdr-app tab to open the session in.
+struct Tab {
+    space: String,
+    id: String,
+}
+
+/// A new tab in the caller's herdr-app space, for sessions the learner works in.
+fn learner_tab(session: &NewSession) -> Option<Tab> {
+    if !session.learner_facing {
+        return None;
+    }
+    let caller = hc_get(&Herdr.current()?)?;
+    let space = caller.label(SPACE_LABEL)?;
+    Some(Tab {
+        space: space.to_string(),
+        id: new_tab_id(),
+    })
+}
+
+/// herdr-app opens a tab id it does not know as a new tab in that space.
+fn new_tab_id() -> String {
+    let high = RandomState::new().build_hasher().finish();
+    let low = RandomState::new().build_hasher().finish();
+    format!("tb{high:016x}{low:016x}")
+}
+
+/// The `hc run` command. It runs the agent program directly, so hc reports the real program.
+fn run_command(session: &NewSession, tab: Option<&Tab>) -> Vec<String> {
+    let mut command = vec![
+        PROGRAM.to_string(),
+        "run".to_string(),
+        "--bg".to_string(),
+        "--json".to_string(),
+        "--outlive-parent".to_string(),
+        "--name".to_string(),
+        session.name.to_string(),
+        "--cwd".to_string(),
+        session.cwd.display().to_string(),
+    ];
+    if let Some(tab) = tab {
+        command.push("--label".to_string());
+        command.push(format!("{SPACE_LABEL}={}", tab.space));
+        command.push("--label".to_string());
+        command.push(format!("{TAB_LABEL}={}", tab.id));
+    }
+    command.push("--".to_string());
+    command.extend(session.argv.iter().cloned());
+    command
+}
+
+/// A terminal as `hc get --json`, `hc ls --json` and `hc run --json` describe it.
+#[derive(Debug, Clone, PartialEq)]
+struct Terminal {
+    address: String,
+    name: Option<String>,
+    /// Empty when the terminal came from `hc ls`, which does not print labels.
+    labels: BTreeMap<String, String>,
+    status: Option<String>,
+    place: Option<String>,
+}
+
+impl Terminal {
+    /// A label's value, or None when it is missing or blank.
+    fn label(&self, key: &str) -> Option<&str> {
+        let text = self.labels.get(key)?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        Some(text)
+    }
+}
+
+fn terminal_from(value: &serde_json::Value) -> Option<Terminal> {
+    let address = value.get("address")?.as_str()?.to_string();
+    let name = value
+        .get("name")
+        .and_then(|name| name.as_str())
+        .map(str::to_string);
+    let mut labels = BTreeMap::new();
+    if let Some(map) = value.get("labels").and_then(|labels| labels.as_object()) {
+        for (key, value) in map {
+            if let Some(text) = value.as_str() {
+                labels.insert(key.clone(), text.to_string());
+            }
+        }
+    }
+    // `hc ls` prints status as a string and `where` as a field; `hc get` prints
+    // status as an object and `where` as a label.
+    let status = match value.get("status") {
+        Some(serde_json::Value::String(state)) => Some(state.clone()),
+        Some(status) => status
+            .get("state")
+            .and_then(|state| state.as_str())
+            .map(str::to_string),
+        None => None,
+    };
+    let place = match labels.get(PLACE_LABEL) {
+        Some(place) => Some(place.clone()),
+        None => value
+            .get(PLACE_LABEL)
+            .and_then(|place| place.as_str())
+            .map(str::to_string),
+    };
+    Some(Terminal {
+        address,
+        name,
+        labels,
+        status,
+        place,
+    })
+}
+
+/// Reads what `hc get --json` or `hc run --json` prints. An error object gives None.
+fn parse_get(json: &str) -> Option<Terminal> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    terminal_from(&value)
+}
+
+/// Reads what `hc ls --json` prints. Anything unreadable gives no terminals.
+fn parse_ls(json: &str) -> Vec<Terminal> {
+    let mut terminals = Vec::new();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return terminals;
+    };
+    if let Some(list) = value.get("terminals").and_then(|list| list.as_array()) {
+        for item in list {
+            if let Some(terminal) = terminal_from(item) {
+                terminals.push(terminal);
+            }
+        }
+    }
+    terminals
+}
+
+/// What `hc` prints with these arguments, or None if it fails.
+fn hc_output(args: &[&str]) -> Option<String> {
+    let output = Command::new(PROGRAM)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+/// One terminal with its labels. Any failure gives None.
+fn hc_get(terminal: &str) -> Option<Terminal> {
+    parse_get(&hc_output(&["get", terminal, "--json"])?)
+}
+
+/// Runs `herdr-app do <command> <args>`. Returns whether it succeeded.
+fn herdr_app_do(args: &[&str]) -> bool {
+    let status = Command::new(APP)
+        .arg("do")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+/// Names a new tab and brings it forward. herdr-app learns of the tab only once it sees
+/// the new terminal, so the rename is retried for a short while.
+fn name_and_show_tab(tab: &str, title: &str) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !herdr_app_do(&["tab.rename", "--id", tab, "--name", title]) {
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    herdr_app_do(&["tab.select", "--id", tab]);
+}
+
+pub fn templates_dir() -> Result<PathBuf> {
+    let home = std::env::var("HOME").context("HOME is not set")?;
+    Ok(Path::new(&home)
+        .join(".config")
+        .join("herdr-core")
+        .join("templates"))
+}
+
+pub fn template_text(role: &str, config: &Config) -> Result<String> {
+    Ok(format!(
+        "---\nname: opsi-{role}\ndescription: {}\ncommand: {}\n---\nRun `opsi role show {role}` and follow it exactly before doing anything else.\n",
+        session::role_description(role)?,
+        config.command_for(role)?
+    ))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Install {
+    Created,
+    Replaced,
+    Unchanged,
+    /// The file differs and `--overwrite` was not given.
+    Kept,
+}
+
+/// Writes one template per role except `dean` into `dir`; the dean is started with
+/// `opsi start dean` or claimed by an agent opened in the vault.
+pub fn install(
+    dir: &Path,
+    config: &Config,
+    dry_run: bool,
+    overwrite: bool,
+) -> Result<Vec<(PathBuf, Install)>> {
+    let mut results = Vec::new();
+    for role in session::role_names() {
+        if role == session::DEAN {
+            continue;
+        }
+        let path = dir.join(format!("opsi-{role}.md"));
+        let text = template_text(role, config)?;
+        let action = if path.exists() {
+            let current = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            if current == text {
+                Install::Unchanged
+            } else if overwrite {
+                Install::Replaced
+            } else {
+                Install::Kept
+            }
+        } else {
+            Install::Created
+        };
+        let writes = matches!(action, Install::Created | Install::Replaced);
+        if writes && !dry_run {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+        }
+        results.push((path, action));
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Change;
+
+    fn configured(command: &str) -> Config {
+        let mut config = Config::default();
+        config.apply(&[Change::Agent {
+            command: command.to_string(),
+            unattended: command.to_string(),
+        }]);
+        config
+    }
+
+    #[test]
+    fn install_writes_four_templates_and_keeps_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = configured("claude --model opus");
+        let dry = install(dir.path(), &config, true, false).unwrap();
+        assert_eq!(dry.len(), 4);
+        assert!(!dir.path().join("opsi-tutor.md").exists());
+
+        let first = install(dir.path(), &config, false, false).unwrap();
+        assert!(first.iter().all(|(_, action)| *action == Install::Created));
+        let text = std::fs::read_to_string(dir.path().join("opsi-tutor.md")).unwrap();
+        let header = format!(
+            "---\nname: opsi-tutor\ndescription: {}\ncommand: claude --model opus\n---\n",
+            session::role_description("tutor").unwrap()
+        );
+        assert!(text.starts_with(&header));
+        assert!(!dir.path().join("opsi-dean.md").exists());
+
+        std::fs::write(dir.path().join("opsi-scout.md"), "edited").unwrap();
+        let second = install(dir.path(), &config, false, false).unwrap();
+        assert!(second.contains(&(dir.path().join("opsi-scout.md"), Install::Kept)));
+        assert!(second.contains(&(dir.path().join("opsi-tutor.md"), Install::Unchanged)));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("opsi-scout.md")).unwrap(),
+            "edited"
+        );
+        let third = install(dir.path(), &config, false, true).unwrap();
+        assert!(third.contains(&(dir.path().join("opsi-scout.md"), Install::Replaced)));
+    }
+
+    fn new_session<'a>(argv: &'a [String], learner_facing: bool) -> NewSession<'a> {
+        NewSession {
+            name: "opsi-examiner-rust",
+            cwd: Path::new("/v"),
+            argv,
+            learner_facing,
+            title: "Examiner",
+        }
+    }
+
+    #[test]
+    fn the_run_command_places_learner_sessions_in_a_tab() {
+        let argv = vec!["claude".to_string(), "hi there".to_string()];
+        let session = new_session(&argv, true);
+        assert_eq!(
+            session::shell_line(&run_command(&session, None)),
+            "hc run --bg --json --outlive-parent --name opsi-examiner-rust --cwd /v -- claude 'hi there'"
+        );
+        let tab = Tab {
+            space: "sp7".to_string(),
+            id: "tb0123456789abcdef0123456789abcdef".to_string(),
+        };
+        assert_eq!(
+            session::shell_line(&run_command(&session, Some(&tab))),
+            "hc run --bg --json --outlive-parent --name opsi-examiner-rust --cwd /v --label herdr.space=sp7 --label herdr.tab=tb0123456789abcdef0123456789abcdef -- claude 'hi there'"
+        );
+        assert!(learner_tab(&new_session(&argv, false)).is_none());
+    }
+
+    #[test]
+    fn new_tab_ids_are_tb_and_32_hex() {
+        let id = new_tab_id();
+        assert_eq!(id.len(), 34);
+        assert!(id.starts_with("tb"));
+        assert!(
+            id[2..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        );
+        assert_ne!(id, new_tab_id());
+    }
+
+    #[test]
+    fn hc_get_gives_a_terminal_with_labels() {
+        let shown = r#"{"address":"t133","argv":["claude"],"labels":{"herdr.space":"sp7","herdr.tab":"tb1","where":"learning / 2","n":3},"name":"opsi-examiner-rust","state":"live","status":{"app":"claude-code","state":"working"}}"#;
+        let terminal = parse_get(shown).unwrap();
+        assert_eq!(terminal.address, "t133");
+        assert_eq!(terminal.name.as_deref(), Some("opsi-examiner-rust"));
+        assert_eq!(terminal.label("herdr.space"), Some("sp7"));
+        assert_eq!(terminal.label("n"), None);
+        assert_eq!(terminal.status.as_deref(), Some("working"));
+        assert_eq!(terminal.place.as_deref(), Some("learning / 2"));
+
+        let unlabelled = parse_get(r#"{"address":"t12x","labels":{"herdr.seen":"0"}}"#).unwrap();
+        assert_eq!(unlabelled.name, None);
+        assert_eq!(unlabelled.label("herdr.tab"), None);
+        assert_eq!(unlabelled.status, None);
+        assert_eq!(unlabelled.place, None);
+        let blank = parse_get(r#"{"address":"t1","labels":{"herdr.tab":" "}}"#).unwrap();
+        assert_eq!(blank.label("herdr.tab"), None);
+        let missing = r#"{"error":{"kind":"not_found","message":"no terminal \"x\""}}"#;
+        assert_eq!(parse_get(missing), None);
+        assert_eq!(parse_get("not json"), None);
+    }
+
+    #[test]
+    fn hc_ls_gives_addresses_names_status_and_place() {
+        let listed = r#"{"hidden_finished":0,"terminals":[{"address":"t1n","name":"opsi-tutor-rust","state":"live","status":"idle","where":"learning / 1"},{"address":"t1w","state":"live"},{"state":"live"}]}"#;
+        let terminals = parse_ls(listed);
+        assert_eq!(terminals.len(), 2);
+        assert_eq!(terminals[0].name.as_deref(), Some("opsi-tutor-rust"));
+        assert_eq!(terminals[0].status.as_deref(), Some("idle"));
+        assert_eq!(terminals[0].place.as_deref(), Some("learning / 1"));
+        assert_eq!(terminals[1].name, None);
+        assert!(parse_ls(r#"{"terminals":[]}"#).is_empty());
+        assert!(parse_ls("hc: core not running").is_empty());
+    }
+}
