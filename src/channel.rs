@@ -225,7 +225,7 @@ pub fn reply(
     };
     let ask = &log[index];
     let refusal = match recipient(root, host, &log, index) {
-        Ok((host, entry)) => match host.send(&entry.id, text) {
+        Ok((host, entry, seen)) => match host.send(&entry.id, &delivered_text(ask, text), &seen) {
             Ok(()) => None,
             Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
         },
@@ -251,14 +251,26 @@ pub fn reply(
     })
 }
 
-/// The session that asked, if the ask is open and that session is registered, live and not
-/// blocked; otherwise why not.
+/// What the asking session receives: the learner's text after the question's id, so it can
+/// tell an answer to an older question from one to its latest.
+fn delivered_text(ask: &Message, text: &str) -> String {
+    format!("[{}] {text}", ask.id)
+}
+
+/// Whether this registry entry is the session that asked. The same id with another role or a
+/// later start is a different session.
+fn asked_by(entry: &Entry, ask: &Message) -> bool {
+    entry.id == ask.session && entry.role == ask.role && entry.started <= ask.ts
+}
+
+/// The session that asked and the status it waits in, if the ask is open and that session is
+/// registered, live and idle or done; otherwise why not.
 fn recipient<'h>(
     root: &Path,
     host: Option<&'h dyn Host>,
     log: &[Message],
     index: usize,
-) -> Result<(&'h dyn Host, Entry), String> {
+) -> Result<(&'h dyn Host, Entry, String), String> {
     let ask = &log[index];
     match ask_state(log, index) {
         AskState::Open => {}
@@ -273,13 +285,10 @@ fn recipient<'h>(
         return Err(format!("{}, so opsi cannot deliver replies", host::MISSING));
     };
     let entries = registry::read(root).map_err(|err| format!("{err:#}"))?;
-    // The same id with another role or a later start is a different session.
-    let Some(entry) = entries.into_iter().find(|entry| {
-        entry.host == host.name()
-            && entry.id == ask.session
-            && entry.role == ask.role
-            && entry.started <= ask.ts
-    }) else {
+    let Some(entry) = entries
+        .into_iter()
+        .find(|entry| entry.host == host.name() && asked_by(entry, ask))
+    else {
         return Err(format!(
             "the {} session that asked {} is no longer registered",
             ask.role, ask.id
@@ -291,13 +300,50 @@ fn recipient<'h>(
     let Some(session) = live.iter().find(|session| session.id == entry.id) else {
         return Err(format!("{} has ended", entry.name));
     };
-    if session.status.as_deref() == Some("blocked") {
-        return Err(format!(
-            "{} is blocked on a prompt in its terminal; answer that there first",
-            entry.name
-        ));
-    }
-    Ok((host, entry))
+    let seen = match session.status.as_deref() {
+        Some(status @ ("idle" | "done")) => status.to_string(),
+        Some("blocked") => {
+            return Err(format!(
+                "{} is blocked on a prompt in its terminal; answer that there first",
+                entry.name
+            ));
+        }
+        Some("working") => {
+            return Err(format!(
+                "{} is still working; send the reply again shortly",
+                entry.name
+            ));
+        }
+        Some(status) => {
+            return Err(format!(
+                "{} is {status}, not waiting for an answer; send the reply again shortly",
+                entry.name
+            ));
+        }
+        None => {
+            return Err(format!(
+                "{} reports no status, so opsi cannot tell that it is waiting for an answer",
+                entry.name
+            ));
+        }
+    };
+    Ok((host, entry, seen))
+}
+
+/// The sessions that asked questions and can still be answered: registered for this host and
+/// live. None when the host cannot say, so no question is called closed on a guess.
+pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entry>>> {
+    let Some(host) = host else {
+        return Ok(None);
+    };
+    let Ok(live) = host.live() else {
+        return Ok(None);
+    };
+    let mut entries = registry::read(root)?;
+    entries.retain(|entry| {
+        entry.host == host.name() && live.iter().any(|session| session.id == entry.id)
+    });
+    Ok(Some(entries))
 }
 
 /// Types the fixed `POKE` line into a session of this vault, by id or name, if the host
@@ -330,7 +376,8 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
             entry.name
         ),
     }
-    host.send(&entry.id, POKE)
+    let seen = session.status.clone().unwrap_or_default();
+    host.send(&entry.id, POKE, &seen)
         .with_context(|| format!("poking {}", entry.name))?;
     append(root, Message::new(entry, Kind::Poke, POKE, now))
 }
@@ -344,11 +391,13 @@ pub struct MessageView<'a> {
     pub state: Option<&'static str>,
 }
 
-/// The messages of one session or all, after the message `after` if given.
+/// The messages of one session or all, after the message `after` if given. An open ask
+/// whose session is not among `reachable` shows as closed.
 pub fn select<'a>(
     log: &'a [Message],
     session: Option<&str>,
     after: Option<&str>,
+    reachable: Option<&[Entry]>,
 ) -> Result<Vec<MessageView<'a>>> {
     let start = match after {
         Some(after) => match log.iter().position(|message| message.id == after) {
@@ -363,7 +412,16 @@ pub fn select<'a>(
             continue;
         }
         let state = match message.kind {
-            Kind::Ask => Some(ask_state(log, index).name()),
+            Kind::Ask => {
+                let state = ask_state(log, index);
+                let gone = reachable
+                    .is_some_and(|entries| !entries.iter().any(|entry| asked_by(entry, message)));
+                if state == AskState::Open && gone {
+                    Some("closed")
+                } else {
+                    Some(state.name())
+                }
+            }
             _ => None,
         };
         views.push(MessageView { message, state });
@@ -416,6 +474,7 @@ pub fn messages_text(views: &[MessageView]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::Live;
     use crate::host::fake::FakeHost;
     use chrono::DateTime;
 
@@ -436,6 +495,21 @@ mod tests {
         }
     }
 
+    /// A fake host whose sessions all report this status.
+    fn host_with(ids: &[&str], status: Option<&str>) -> FakeHost {
+        let host = FakeHost::new(ids, ids.first().copied());
+        for live in host.live.borrow_mut().iter_mut() {
+            live.status = status.map(str::to_string);
+        }
+        host
+    }
+
+    fn set_status(host: &FakeHost, status: Option<&str>) {
+        for live in host.live.borrow_mut().iter_mut() {
+            live.status = status.map(str::to_string);
+        }
+    }
+
     fn texts(host: &FakeHost) -> Vec<(String, String)> {
         host.sent.borrow().clone()
     }
@@ -446,7 +520,7 @@ mod tests {
         let root = dir.path();
         registry::add(root, entry("t1", "tutor")).unwrap();
         registry::add(root, entry("t2", "examiner")).unwrap();
-        let host = FakeHost::new(&["t1", "t2"], Some("t1"));
+        let host = host_with(&["t1", "t2"], Some("done"));
         let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
         assert_eq!(first.id, "m1");
         let log = read(root).unwrap();
@@ -468,26 +542,51 @@ mod tests {
         assert!(texts(&host).is_empty());
         let done = reply(root, Some(&host), &second.id, "  an i32\n", at(4)).unwrap();
         assert!(done.delivered, "{done:?}");
-        assert_eq!(texts(&host), [("t1".to_string(), "an i32".to_string())]);
+        assert_eq!(
+            texts(&host),
+            [("t1".to_string(), "[m2] an i32".to_string())],
+            "the answer starts with the id of the question it answers"
+        );
         let log = read(root).unwrap();
         assert_eq!(open_question(&log, "t1"), None);
         let ids: Vec<&str> = log.iter().map(|message| message.id.as_str()).collect();
         assert_eq!(ids, ["m1", "m2", "m3", "m4"]);
         assert_eq!(log[2].delivered, Some(false));
         assert_eq!(log[3].answers.as_deref(), Some("m2"));
+        assert_eq!(log[3].text, "an i32", "the log keeps the learner's words");
     }
 
     #[test]
-    fn a_reply_reaches_only_the_session_that_asked_while_it_can_take_it() {
+    fn a_reply_reaches_only_the_session_that_asked_while_it_waits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         registry::add(root, entry("t1", "tutor")).unwrap();
-        let host = FakeHost::new(&["t1"], Some("t1"));
+        let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
 
-        host.live.borrow_mut()[0].status = Some("blocked".to_string());
-        let blocked = reply(root, Some(&host), "m1", "yes", at(2)).unwrap();
-        assert!(blocked.reason.unwrap().contains("blocked"));
+        let refusals = [
+            (
+                Some("blocked"),
+                "name-t1 is blocked on a prompt in its terminal; answer that there first",
+            ),
+            (
+                Some("working"),
+                "name-t1 is still working; send the reply again shortly",
+            ),
+            (
+                Some("error"),
+                "name-t1 is error, not waiting for an answer; send the reply again shortly",
+            ),
+            (
+                None,
+                "name-t1 reports no status, so opsi cannot tell that it is waiting for an answer",
+            ),
+        ];
+        for (status, reason) in refusals {
+            set_status(&host, status);
+            let refused = reply(root, Some(&host), "m1", "yes", at(2)).unwrap();
+            assert_eq!(refused.reason.as_deref(), Some(reason));
+        }
         host.live.borrow_mut().clear();
         let ended = reply(root, Some(&host), "m1", "yes", at(3)).unwrap();
         assert_eq!(ended.reason.unwrap(), "name-t1 has ended");
@@ -496,7 +595,7 @@ mod tests {
         let mut later = entry("t1", "tutor");
         later.started = at(4);
         registry::add(root, later).unwrap();
-        host.live.borrow_mut().push(crate::host::Live {
+        host.live.borrow_mut().push(Live {
             id: "t1".to_string(),
             name: None,
             status: Some("idle".to_string()),
@@ -510,7 +609,7 @@ mod tests {
         assert_eq!(unknown.reason.unwrap(), "no question m9 in this vault");
         assert_eq!(
             read(root).unwrap().len(),
-            4,
+            7,
             "the unknown one is not logged"
         );
     }
@@ -529,23 +628,39 @@ mod tests {
     }
 
     #[test]
-    fn ids_continue_after_the_highest_and_the_view_names_ask_states() {
+    fn the_view_names_ask_states_and_closes_asks_whose_session_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         registry::add(root, entry("t1", "tutor")).unwrap();
-        let host = FakeHost::new(&["t1"], Some("t1"));
+        let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
         post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();
         let log = read(root).unwrap();
-        let views = select(&log, Some("t1"), Some("m1")).unwrap();
+        let views = select(&log, Some("t1"), Some("m1"), None).unwrap();
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].state, Some("open"));
         assert_eq!(
-            messages_text(&select(&log, None, None).unwrap()),
+            messages_text(&select(&log, None, None, None).unwrap()),
             "m1 2026-11-14 19:01 t1 tutor rust/r1.2 say\n    Line one\n    line two\n\
              m2 2026-11-14 19:02 t1 tutor rust/r1.2 ask (open)\n    Which?\n"
         );
-        assert!(select(&log, None, Some("m7")).is_err());
-        assert!(select(&log, Some("t2"), None).unwrap().is_empty());
+        assert!(select(&log, None, Some("m7"), None).is_err());
+        assert!(select(&log, Some("t2"), None, None).unwrap().is_empty());
+
+        let live = reachable(root, Some(&host)).unwrap().unwrap();
+        let views = select(&log, None, None, Some(&live)).unwrap();
+        assert_eq!(views[1].state, Some("open"));
+        host.live.borrow_mut().clear();
+        let live = reachable(root, Some(&host)).unwrap().unwrap();
+        let views = select(&log, None, None, Some(&live)).unwrap();
+        assert_eq!(views[1].state, Some("closed"));
+        let mut down = host_with(&["t1"], Some("idle"));
+        down.down = true;
+        assert_eq!(
+            reachable(root, Some(&down)).unwrap(),
+            None,
+            "a host that cannot say closes nothing"
+        );
+        assert_eq!(reachable(root, None).unwrap(), None);
     }
 }

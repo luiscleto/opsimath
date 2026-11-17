@@ -104,11 +104,18 @@ impl Host for Herdr {
         Ok(true)
     }
 
-    fn send(&self, id: &str, text: &str) -> Result<()> {
+    fn send(&self, id: &str, text: &str, seen: &str) -> Result<()> {
+        let mut args = vec!["send", "--json"];
+        // hc can hold a send to an idle session only; `--if` takes no other status that
+        // a session waiting for input reports.
+        if seen == "idle" {
+            args.extend(["--if", "idle"]);
+        }
+        args.extend(["--", id, text]);
         // From inside an hc terminal, hc wraps the text in a tag naming the sender. Without
         // the caller's terminal id it arrives as typed, which is what a reply should be.
         let output = Command::new(PROGRAM)
-            .args(["send", "--json", "--", id, text])
+            .args(&args)
             .env_remove("HC_TERMINAL_ID")
             .stdin(Stdio::null())
             .output()

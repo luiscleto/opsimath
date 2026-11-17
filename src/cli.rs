@@ -1030,7 +1030,9 @@ fn reply(ask: &str, text: Option<String>, json: bool) -> Result<i32> {
 fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
     let log = channel::read(&vault.root)?;
-    let views = channel::select(&log, session, after)?;
+    let host = host::find();
+    let reachable = channel::reachable(&vault.root, host.as_deref())?;
+    let views = channel::select(&log, session, after, reachable.as_deref())?;
     if json {
         print_json(&views)?;
     } else {

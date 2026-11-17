@@ -62,9 +62,10 @@ pub trait Host {
     fn close(&self, id: &str) -> Result<()>;
     /// Brings the session to the front. False when the host could not show it.
     fn show(&self, id: &str) -> Result<bool>;
-    /// Types the text into the session as one message and submits it. An error means
-    /// nothing was typed.
-    fn send(&self, id: &str, text: &str) -> Result<()>;
+    /// Types the text into the session as one message and submits it. `seen` is the status
+    /// the caller saw; where the host can, it types nothing if the session has left it since.
+    /// An error means nothing was typed.
+    fn send(&self, id: &str, text: &str, seen: &str) -> Result<()>;
     /// The session this process runs in. An error when the host's word for it is plainly
     /// wrong, so no command acts as another session.
     fn current(&self) -> Result<Option<String>>;
@@ -160,13 +161,13 @@ pub mod fake {
             Ok(self.shows)
         }
 
-        fn send(&self, id: &str, text: &str) -> Result<()> {
+        fn send(&self, id: &str, text: &str, seen: &str) -> Result<()> {
             let live = self.live.borrow();
             let Some(session) = live.iter().find(|live| live.id == id) else {
                 bail!("no session {id}");
             };
-            if session.status.as_deref() == Some("blocked") {
-                bail!("{id} is blocked");
+            if session.status.as_deref() != Some(seen) {
+                bail!("{id} is no longer {seen}");
             }
             self.sent
                 .borrow_mut()

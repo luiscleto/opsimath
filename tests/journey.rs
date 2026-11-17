@@ -438,8 +438,11 @@ run)
 kill)
   echo "$2" >> "$dir/killed"; echo "$2 killed" ;;
 send)
-  if [ -f "$dir/refuse-$4" ]; then echo '{{"error":{{"kind":"blocked","message":"'"$4"' is blocked (waiting)"}}}}'; exit 9; fi
-  printf '%s %s\n%s\n--\n' "$4" "${{HC_TERMINAL_ID:-untagged}}" "$5" >> "$dir/sent"; echo '{{"started":true}}' ;;
+  shift; guard=none
+  while [ "$1" != "--" ]; do if [ "$1" = "--if" ]; then guard="$2"; fi; shift; done
+  shift
+  if [ -f "$dir/refuse-$1" ]; then echo '{{"error":{{"kind":"blocked","message":"'"$1"' is blocked (waiting)"}}}}'; exit 9; fi
+  printf '%s %s if=%s\n%s\n--\n' "$1" "${{HC_TERMINAL_ID:-untagged}}" "$guard" "$2" >> "$dir/sent"; echo '{{"started":true}}' ;;
 esac
 "#,
         dir.display()
@@ -1956,8 +1959,8 @@ fn a_reply_reaches_the_session_that_asked_once() {
     assert_eq!(json, serde_json::json!({"delivered": true, "reason": null}));
     assert_eq!(
         read(&fake.join("sent")),
-        format!("t1 untagged\n{answer}\n--\n"),
-        "one send, to t1, as typed"
+        format!("t1 untagged if=idle\n[m1] {answer}\n--\n"),
+        "one send, to t1, after the question's id, held to an idle session"
     );
     clear(&fake);
 
@@ -2040,8 +2043,25 @@ fn a_reply_waits_for_a_session_that_can_take_it() {
     assert!(!fake.join("sent").exists());
 
     set_live(&fake, &[("t1", "opsi-tutor-rust", Some("working")), caller]);
+    assert_eq!(
+        refusal(vault, "m1"),
+        "opsi-tutor-rust is still working; send the reply again shortly"
+    );
+    set_live(&fake, &[("t1", "opsi-tutor-rust", None), caller]);
+    assert_eq!(
+        refusal(vault, "m1"),
+        "opsi-tutor-rust reports no status, so opsi cannot tell that it is waiting for an answer"
+    );
+    assert!(!fake.join("sent").exists());
+
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("done")), caller]);
     let (delivered, json) = reply_json(vault, "m1", "yes");
     assert!(delivered, "{json}");
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t1 untagged if=none\n[m1] yes\n--\n",
+        "hc can hold a send only to an idle session"
+    );
 }
 
 #[test]
@@ -2068,6 +2088,15 @@ fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
         "{reason}"
     );
     assert!(!fake.join("sent").exists(), "nothing reaches the new tutor");
+    let shown: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    assert_eq!(shown[0]["state"], "closed");
+    let unseen = without_hc(vault, &[], &["messages", "--json"]);
+    let unseen: serde_json::Value = serde_json::from_str(&unseen).unwrap();
+    assert_eq!(
+        unseen[0]["state"], "open",
+        "without the host nothing is called closed"
+    );
     open_channel(vault);
     let listed = with_fake_hc(vault, "t4", &["sessions", "--json"]);
     assert!(listed.contains(r#""question": null"#), "{listed}");
@@ -2145,7 +2174,7 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     );
     let sent = read(&fake.join("sent"));
     assert!(
-        sent.starts_with("t1 untagged\nThe learner cannot see this terminal."),
+        sent.starts_with("t1 untagged if=idle\nThe learner cannot see this terminal."),
         "{sent}"
     );
     assert!(
