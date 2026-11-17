@@ -104,6 +104,28 @@ impl Host for Herdr {
         Ok(true)
     }
 
+    fn send(&self, id: &str, text: &str) -> Result<()> {
+        // From inside an hc terminal, hc wraps the text in a tag naming the sender. Without
+        // the caller's terminal id it arrives as typed, which is what a reply should be.
+        let output = Command::new(PROGRAM)
+            .args(["send", "--json", "--", id, text])
+            .env_remove("HC_TERMINAL_ID")
+            .stdin(Stdio::null())
+            .output()
+            .context("running hc send")?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let message = serde_json::from_str::<serde_json::Value>(&printed)
+            .ok()
+            .and_then(|value| value["error"]["message"].as_str().map(str::to_string));
+        match message {
+            Some(message) => bail!("{message}"),
+            None => bail!("hc send failed ({})", output.status),
+        }
+    }
+
     fn current(&self) -> Result<Option<String>> {
         let Some(id) = terminal_id() else {
             return Ok(None);

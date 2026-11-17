@@ -62,6 +62,9 @@ pub trait Host {
     fn close(&self, id: &str) -> Result<()>;
     /// Brings the session to the front. False when the host could not show it.
     fn show(&self, id: &str) -> Result<bool>;
+    /// Types the text into the session as one message and submits it. An error means
+    /// nothing was typed.
+    fn send(&self, id: &str, text: &str) -> Result<()>;
     /// The session this process runs in. An error when the host's word for it is plainly
     /// wrong, so no command acts as another session.
     fn current(&self) -> Result<Option<String>>;
@@ -91,6 +94,8 @@ pub mod fake {
         pub down: bool,
         /// What `show` answers.
         pub shows: bool,
+        /// What `send` delivered, as (id, text).
+        pub sent: RefCell<Vec<(String, String)>>,
     }
 
     impl FakeHost {
@@ -109,6 +114,7 @@ pub mod fake {
                 current: current.map(str::to_string),
                 down: false,
                 shows: true,
+                sent: RefCell::new(Vec::new()),
             }
         }
     }
@@ -152,6 +158,20 @@ pub mod fake {
 
         fn show(&self, _id: &str) -> Result<bool> {
             Ok(self.shows)
+        }
+
+        fn send(&self, id: &str, text: &str) -> Result<()> {
+            let live = self.live.borrow();
+            let Some(session) = live.iter().find(|live| live.id == id) else {
+                bail!("no session {id}");
+            };
+            if session.status.as_deref() == Some("blocked") {
+                bail!("{id} is blocked");
+            }
+            self.sent
+                .borrow_mut()
+                .push((id.to_string(), text.to_string()));
+            Ok(())
         }
 
         fn current(&self) -> Result<Option<String>> {
