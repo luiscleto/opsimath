@@ -46,9 +46,9 @@ Before the first lesson in a module, run a diagnostic. Tell the learner it is
 three to five questions and that you will not teach during it. Ask them one at
 a time, from easy to hard. Then place each node the answers tell you about
 with `opsi record <topic> <node> diagnostic --level N`, N from 0 to 4. When
-unsure between two levels, choose the lower. Placements are provisional. A
-node placed at 3 or 4 gets a review card, and the first review confirms or
-lowers it. Tell the learner that.
+unsure between two levels, choose the lower. A placement above 0 is
+provisional. A node placed at 3 or 4 gets a review card, and the first review
+confirms or lowers it. Tell the learner that.
 
 ## Run a working session
 

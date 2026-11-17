@@ -65,24 +65,13 @@ async function showSession(vault, id) {
 function marks(t) {
   return {
     focus: { label: "focus", color: t.accent, pill: true },
-    gate: { label: "gate ready", color: t.done, pill: true },
-    review: { label: "review due", color: t.blocked, pill: true },
+    gate_ready: { label: "gate ready", color: t.done, pill: true },
+    review_due: { label: "review due", color: t.blocked, pill: true },
     teach: { label: "teach back", color: t.working, pill: true },
     stale: { label: "stale", color: t.blocked },
     provisional: { label: "provisional", color: t.dim },
     locked: { label: "locked", color: t.dim },
   };
-}
-
-// The same order `opsi map` uses for its one annotation per node.
-function annotation(node, m) {
-  if (node.focus) return m.focus;
-  if (node.gate_ready) return m.gate;
-  if (node.review_due) return m.review;
-  if (node.stale) return m.stale;
-  if (node.provisional) return m.provisional;
-  if (!node.unlocked) return m.locked;
-  return null;
 }
 
 function tag(mark) {
@@ -189,8 +178,8 @@ export default class Opsimath extends View {
       const row = todo.get(node) ?? { marks: [], more: 0 };
       todo.set(node, { marks: [...row.marks, mark], more: row.more + more });
     };
-    today.reviews.forEach((r) => add(r.node, m.review, r.covers_due));
-    today.gates.forEach((node) => add(node, m.gate));
+    today.reviews.forEach((r) => add(r.node, m.review_due, r.covers_due));
+    today.gates.forEach((node) => add(node, m.gate_ready));
     today.teach_checks.forEach((node) => add(node, m.teach));
     const resume = today.resume?.lines.filter((text) => text.trim() && !text.startsWith("#")) ?? [];
     return v_flex().gap(10)
@@ -241,7 +230,7 @@ export default class Opsimath extends View {
           .when(node.focus, (el) => el.bg(t.selected))
           .child(levelBar(node, t))
           .child(div().flex_1().min_w(0).truncate().text_color(node.unlocked ? t.foreground : t.dim).child(node.title))
-          .child(tag(annotation(node, m)))))))));
+          .child(tag(m[node.annotation]))))))));
   }
 
   sessions(running, t) {

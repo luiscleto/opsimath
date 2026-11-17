@@ -49,10 +49,13 @@ streak, the node's lab counts once however often its check passes, and practice
 counts once per question text. Reruns are still logged and still give feedback.
 Practice in older logs without question text counts as a task of its own.
 
-A `diagnostic` places a node at 0 to 4 and marks it provisional until its first
-review. The learner's `opsi override` sets any level, with a note, and is
-logged. Level 4 takes at least two days per node by default, so the map moves
-slower than a tutor that hands out levels in the chat.
+A `diagnostic` places a node at 0 to 4. A placement above 0 shows as
+provisional until a review, a passing gate or an override settles it. A node
+placed at 3 or below also settles when three different tasks in a row earn it
+level 3. Provisional is a label: it changes no level or schedule. The
+learner's `opsi override` sets any level, with a note, and is logged. Level 4
+takes at least two days per node by default, so the map moves slower than a
+tutor that hands out levels in the chat.
 
 ## One session day
 

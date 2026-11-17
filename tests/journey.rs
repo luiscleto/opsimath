@@ -77,15 +77,44 @@ fn refused(vault: &Path, now: &str, session: &str, args: &[&str]) -> String {
 }
 
 /// The map line for one node, with its label padding squeezed out.
+/// The node's line in `opsi map`, from the bar on, after checking that `--json` names the
+/// same annotation and still carries the flags.
 fn map_line(vault: &Path, now: &str, node: &str) -> String {
     let map = ok(vault, now, "map", &["map", "rust"]);
-    for line in map.lines() {
-        if line.trim_start().starts_with(&format!("{node} ")) {
-            let (_, rest) = line.split_once('[').unwrap();
-            return format!("[{rest}");
-        }
+    let Some(line) = map
+        .lines()
+        .find(|line| line.trim_start().starts_with(&format!("{node} ")))
+    else {
+        panic!("no line for {node} in\n{map}");
+    };
+    let (_, rest) = line.split_once('[').unwrap();
+    let shown = rest.split_once("/5").unwrap().1.trim();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "map", &["map", "rust", "--json"])).unwrap();
+    let mut nodes = json[0]["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|module| module["nodes"].as_array().unwrap());
+    let view = nodes.find(|view| view["id"] == node).unwrap();
+    let named = match shown {
+        "" => serde_json::Value::Null,
+        "<- focus" => "focus".into(),
+        text => text.replace(' ', "_").into(),
+    };
+    assert_eq!(view["annotation"], named, "{view}");
+    for flag in [
+        "focus",
+        "gate_ready",
+        "review_due",
+        "stale",
+        "provisional",
+        "unlocked",
+    ] {
+        assert!(view[flag].is_boolean(), "{flag} in {view}");
     }
-    panic!("no line for {node} in\n{map}");
+    format!("[{rest}")
 }
 
 fn log_lines(vault: &Path) -> usize {
@@ -175,14 +204,11 @@ fn a_learner_across_several_days() {
         ],
     );
     assert_eq!(
-        third,
-        "rust/r1.1: level 3 (provisional), next review 2026-11-05\n"
+        third, "rust/r1.1: level 3, next review 2026-11-05\n",
+        "the streak confirms the placement, so the level no longer waits on an examiner"
     );
     let afternoon = "2026-11-02T15:00:00+00:00";
-    assert_eq!(
-        map_line(vault, afternoon, "r1.1"),
-        "[██████░░░░]  3/5  provisional"
-    );
+    assert_eq!(map_line(vault, afternoon, "r1.1"), "[██████░░░░]  3/5");
     assert_eq!(
         map_line(vault, afternoon, "r1.2"),
         "[░░░░░░░░░░]  0/5  <- focus"

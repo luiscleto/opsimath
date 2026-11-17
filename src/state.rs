@@ -35,7 +35,7 @@ impl Progress {
         match record.kind {
             Kind::Diagnostic => {
                 self.level = record.level.unwrap_or(0).min(4);
-                self.provisional = true;
+                self.provisional = self.level > 0;
                 self.reset_streak();
             }
             Kind::Lesson => self.level = self.level.max(1),
@@ -57,6 +57,10 @@ impl Progress {
                     }
                     if self.streak >= 3 {
                         self.level = self.level.max(3);
+                        // Evidence now holds the level up, so a placement at 3 or below needs no examiner.
+                        if self.level == 3 {
+                            self.provisional = false;
+                        }
                     }
                 }
             }
@@ -386,6 +390,33 @@ mod tests {
         let assisted = passing(Kind::Practice, Some("q3"), true);
         let p = replay(&[lab.clone(), q1.clone(), assisted, lab, q1]);
         assert_eq!(p.streak, 2, "a reset streak counts its tasks afresh");
+    }
+
+    #[test]
+    fn a_placement_is_provisional_only_while_nothing_confirms_it() {
+        let placed = |level| with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), level);
+        assert!(
+            !replay(&[placed(0)]).provisional,
+            "level 0 has nothing to confirm"
+        );
+        assert!(replay(&[placed(2)]).provisional);
+
+        let q1 = passing(Kind::Practice, Some("q1"), false);
+        let q2 = passing(Kind::Practice, Some("q2"), false);
+        let lab = passing(Kind::Lab, None, false);
+        let p = replay(&[placed(2), q1.clone(), q2.clone()]);
+        assert!(p.provisional, "two tasks do not earn level 3");
+        for level in [0, 2, 3] {
+            let p = replay(&[placed(level), q1.clone(), q2.clone(), lab.clone()]);
+            assert_eq!(p.level, 3);
+            assert!(
+                !p.provisional,
+                "placed at {level}, then earned 3 by the streak"
+            );
+        }
+        let p = replay(&[placed(4), q1, q2, lab]);
+        assert_eq!(p.level, 4);
+        assert!(p.provisional, "a placement at 4 waits for an examiner");
     }
 
     fn practice(day: u32, grade: Grade) -> Record {

@@ -64,6 +64,7 @@ pub struct NodeView {
     pub gate_ready: bool,
     pub unlocked: bool,
     pub focus: bool,
+    pub annotation: Option<Annotation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,7 +90,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                     .format("%Y-%m-%d")
                     .to_string()
             });
-            nodes.push(NodeView {
+            let mut view = NodeView {
                 id: node.id.clone(),
                 title: node.title.clone(),
                 level: node_state.level,
@@ -101,7 +102,10 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                 gate_ready: node_state.gate_ready,
                 unlocked: node_state.unlocked,
                 focus: focus_key.as_deref() == Some(key.as_str()),
-            });
+                annotation: None,
+            };
+            view.annotation = annotation(&view);
+            nodes.push(view);
         }
         modules.push(ModuleView {
             id: module.id.clone(),
@@ -142,21 +146,47 @@ fn bar(filled: usize, width: usize) -> String {
     text
 }
 
-fn annotation(node: &NodeView) -> &'static str {
+/// The one note `opsi map` shows beside a node, and gives as `annotation` in its JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Annotation {
+    Focus,
+    GateReady,
+    ReviewDue,
+    Stale,
+    Provisional,
+    Locked,
+}
+
+impl Annotation {
+    fn text(self) -> &'static str {
+        match self {
+            Annotation::Focus => "<- focus",
+            Annotation::GateReady => "gate ready",
+            Annotation::ReviewDue => "review due",
+            Annotation::Stale => "stale",
+            Annotation::Provisional => "provisional",
+            Annotation::Locked => "locked",
+        }
+    }
+}
+
+/// The first of the node's flags in the order the map ranks them.
+fn annotation(node: &NodeView) -> Option<Annotation> {
     if node.focus {
-        "<- focus"
+        Some(Annotation::Focus)
     } else if node.gate_ready {
-        "gate ready"
+        Some(Annotation::GateReady)
     } else if node.review_due {
-        "review due"
+        Some(Annotation::ReviewDue)
     } else if node.stale {
-        "stale"
+        Some(Annotation::Stale)
     } else if node.provisional {
-        "provisional"
+        Some(Annotation::Provisional)
     } else if !node.unlocked {
-        "locked"
+        Some(Annotation::Locked)
     } else {
-        ""
+        None
     }
 }
 
@@ -191,7 +221,7 @@ pub fn map_text(view: &TopicView) -> String {
                 "  {label:<label_width$}[{}]  {}/5  {}",
                 bar(usize::from(node.level) * 2, 10),
                 node.level,
-                annotation(node)
+                annotation(node).map_or("", Annotation::text)
             );
             out.push_str(line.trim_end());
             out.push('\n');
@@ -551,6 +581,7 @@ mod tests {
             gate_ready: false,
             unlocked: true,
             focus: false,
+            annotation: None,
         }
     }
 
@@ -594,6 +625,53 @@ mod tests {
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
         assert_eq!(wrap("unbreakable", 4), ["unbreakable"]);
         assert!(wrap("  ", 4).is_empty());
+    }
+
+    #[test]
+    fn the_annotation_follows_one_order_and_names_itself_in_json() {
+        let mut every = node("r1.1", 3);
+        every.focus = true;
+        every.gate_ready = true;
+        every.review_due = true;
+        every.stale = true;
+        every.provisional = true;
+        every.unlocked = false;
+        let order = [
+            Annotation::Focus,
+            Annotation::GateReady,
+            Annotation::ReviewDue,
+            Annotation::Stale,
+            Annotation::Provisional,
+            Annotation::Locked,
+        ];
+        for expected in order {
+            assert_eq!(annotation(&every), Some(expected));
+            match expected {
+                Annotation::Focus => every.focus = false,
+                Annotation::GateReady => every.gate_ready = false,
+                Annotation::ReviewDue => every.review_due = false,
+                Annotation::Stale => every.stale = false,
+                Annotation::Provisional => every.provisional = false,
+                Annotation::Locked => every.unlocked = true,
+            }
+        }
+        assert_eq!(annotation(&every), None);
+
+        let names: Vec<String> = order
+            .iter()
+            .map(|a| serde_json::to_string(a).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "\"focus\"",
+                "\"gate_ready\"",
+                "\"review_due\"",
+                "\"stale\"",
+                "\"provisional\"",
+                "\"locked\""
+            ]
+        );
     }
 
     #[test]
