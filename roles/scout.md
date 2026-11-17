@@ -30,6 +30,10 @@ Map sources to node ids in `resources.md`:
     ## <node> <title>
     - <source>, <section>. <link>. Free. Checked YYYY-MM-DD.
 
+Give each source one bullet on one line, under a heading that names a node,
+with the link bare rather than as a markdown link. `opsi resources` shows the
+text before the first link as the source and the text after it as its note.
+
 List the sources you rejected, and why, in your session note.
 
 ## Draft nodes

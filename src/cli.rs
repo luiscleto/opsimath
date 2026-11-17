@@ -19,6 +19,7 @@ use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::registry::{self, Entry, Sessions};
 use crate::render;
+use crate::resources;
 use crate::session::{self, Decision};
 use crate::setup;
 use crate::state;
@@ -86,6 +87,13 @@ enum Command {
     },
     /// Show this week's study slots
     Week {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the sources in resources.md for one node or all
+    Resources {
+        topic: String,
+        node: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -254,6 +262,7 @@ pub fn run() -> Result<i32> {
         } => today(minutes, hours, json),
         Command::Week { json } => week(json),
         Command::Due { json } => due(json),
+        Command::Resources { topic, node, json } => resources(&topic, node.as_deref(), json),
         Command::Record(args) => record_command(args),
         Command::Check {
             topic,
@@ -520,6 +529,12 @@ fn lint(only: Option<&str>) -> Result<i32> {
                 "log.jsonl has records for {orphan}, which is not in the graph"
             ));
         }
+        let listed = resources::read(topic)?;
+        for heading in resources::unknown_headings(&topic.name, &topic.graph, &listed) {
+            result.warnings.push(format!(
+                "resources.md has a section for {heading}, which is not in the graph"
+            ));
+        }
         for error in &result.errors {
             println!("{}: error: {error}", topic.name);
         }
@@ -638,6 +653,24 @@ fn due(json: bool) -> Result<i32> {
         print_json(&items)?;
     } else {
         print!("{}", render::due_text(&items));
+    }
+    Ok(0)
+}
+
+fn resources(topic_name: &str, node: Option<&str>, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let topic = vault.load_topic(topic_name)?;
+    if let Some(node) = node
+        && topic.graph.node(node).is_none()
+    {
+        bail!("topic {topic_name} has no node {node:?}");
+    }
+    let listed = resources::read(&topic)?;
+    let sections = resources::sections(&topic.name, &topic.graph, &listed, node);
+    if json {
+        print_json(&sections)?;
+    } else {
+        print!("{}", resources::text(&sections));
     }
     Ok(0)
 }

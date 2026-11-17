@@ -11,6 +11,7 @@ pub mod plan;
 pub mod record;
 pub mod registry;
 pub mod render;
+pub mod resources;
 pub mod schedule;
 pub mod session;
 pub mod setup;

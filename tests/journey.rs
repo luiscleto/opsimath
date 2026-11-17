@@ -960,3 +960,64 @@ fn init_without_a_terminal_uses_the_only_installed_agent() {
     let text = std::fs::read_to_string(vault.join("opsimath.toml")).unwrap();
     assert!(text.ends_with("\n[agent]\ncommand = \"pi\"\n"), "{text}");
 }
+
+#[test]
+fn resources_lists_the_sources_for_a_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-02T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+    assert_eq!(
+        ok(vault, now, "setup", &["resources", "rust"]),
+        "No resources listed.\n"
+    );
+
+    let file = vault.join("rust").join("resources.md");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(
+        "\n## r1.2 Borrowing\n\
+         - Book, 4.2 References and Borrowing. https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html. Free. Checked 2026-11-01.\n\
+         \n## r9 Gone\n- Old notes.\n",
+    );
+    std::fs::write(&file, text).unwrap();
+    let json = ok(
+        vault,
+        now,
+        "setup",
+        &["resources", "rust", "r1.2", "--json"],
+    );
+    let sections: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        sections,
+        serde_json::json!([{
+            "node": "rust/r1.2",
+            "title": "Borrowing",
+            "items": [{
+                "text": "Book, 4.2 References and Borrowing",
+                "url": "https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html",
+                "note": "Free. Checked 2026-11-01."
+            }]
+        }])
+    );
+    assert_eq!(
+        ok(vault, now, "setup", &["resources", "rust", "r1.1"]),
+        "rust/r1.1 Moves and copies\n  no resources listed\n"
+    );
+    let lint = ok(vault, now, "setup", &["graph", "lint", "rust"]);
+    assert!(
+        lint.contains(
+            "rust: warning: resources.md has a section for r9, which is not in the graph"
+        ),
+        "{lint}"
+    );
+
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        ok(vault, now, "setup", &["resources", "rust", "--json"]),
+        "[]\n"
+    );
+    let error = refused(vault, now, "setup", &["resources", "rust", "r7"]);
+    assert!(error.contains("topic rust has no node \"r7\""), "{error}");
+}

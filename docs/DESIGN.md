@@ -112,7 +112,7 @@ They differ only in planning and display.
     <topic>/
       brief.md               goal, background, constraints, time pattern
       graph.toml             modules and nodes, in teaching order
-      resources.md           vetted sources mapped to node ids
+      resources.md           vetted sources per node, listed by `opsi resources`
       log.jsonl              evidence, append-only
       misconceptions.md      wrong models, in the learner's words
       resume.md              where the learner left off

@@ -92,6 +92,7 @@ opsimath up when you ask.
     opsi today [--minutes N | --hours H]  what to do now
     opsi week                             this week's slots (fixed profile)
     opsi due                              nodes due for review
+    opsi resources <topic> [node]         sources listed for each node
     opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
                 [--grader G] [--question TEXT] [--note TEXT]
     opsi check <topic> <node> [--assisted] [--no-record]
@@ -107,8 +108,8 @@ opsimath up when you ask.
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week`, `log`, `state` and `sessions` take `--json`. `--with`
-starts one session with another agent and changes no settings.
+`map`, `today`, `due`, `resources`, `week`, `log`, `state` and `sessions` take
+`--json`. `--with` starts one session with another agent and changes no settings.
 
 ## Environment variables
 
