@@ -24,6 +24,16 @@ pub struct Config {
     pub schedule: Schedule,
     pub agent: AgentConfig,
     pub roles: BTreeMap<String, RoleConfig>,
+    pub learner: Learner,
+}
+
+/// How sessions reach the learner.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Learner {
+    /// The learner reads sessions through a surface, not their terminals, so sessions talk
+    /// to them through `opsi say` and `opsi ask`.
+    pub channel: bool,
 }
 
 /// The agent CLI that starts sessions. Nothing is set by default.
@@ -79,6 +89,7 @@ impl Default for Config {
             schedule: Schedule::default(),
             agent: AgentConfig::default(),
             roles: BTreeMap::new(),
+            learner: Learner::default(),
         }
     }
 }

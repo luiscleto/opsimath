@@ -1,0 +1,551 @@
+//! The learner channel: what agent sessions tell and ask the learner, and the learner's
+//! replies, kept in `.opsimath/messages.jsonl`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Time;
+use crate::host::{self, Host};
+use crate::jsonl;
+use crate::registry::{self, Entry};
+use crate::vault;
+
+/// What `opsi poke` types into a session.
+pub const POKE: &str = "The learner cannot see this terminal. Tell them where things stand \
+with `opsi say`, or ask what you need from them with `opsi ask`.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Say,
+    Ask,
+    Reply,
+    Poke,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Say => "say",
+            Kind::Ask => "ask",
+            Kind::Reply => "reply",
+            Kind::Poke => "poke",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    /// `m` and a number, unique in the vault.
+    pub id: String,
+    pub ts: Time,
+    /// The agent session it came from, or went to for a reply or a poke.
+    pub session: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub kind: Kind,
+    pub text: String,
+    /// For a reply, the ask it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
+    /// For a reply, whether it reached the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// For a reply that did not reach the session, why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Message {
+    fn new(entry: &Entry, kind: Kind, text: &str, now: Time) -> Message {
+        Message {
+            id: String::new(),
+            ts: now,
+            session: entry.id.clone(),
+            role: entry.role.clone(),
+            topic: entry.topic.clone(),
+            node: entry.node.clone(),
+            kind,
+            text: text.to_string(),
+            answers: None,
+            delivered: None,
+            reason: None,
+        }
+    }
+}
+
+pub fn path(root: &Path) -> PathBuf {
+    root.join(".opsimath").join("messages.jsonl")
+}
+
+pub fn read(root: &Path) -> Result<Vec<Message>> {
+    jsonl::read(&path(root))
+}
+
+/// Appends the message with the next free id, under the log lock, and returns it as written.
+fn append(root: &Path, mut message: Message) -> Result<Message> {
+    let _lock = vault::lock(root, "messages")?;
+    let path = path(root);
+    let log: Vec<Message> = jsonl::read(&path)?;
+    message.id = next_id(&log);
+    if let Some(note) = jsonl::append(&path, &message)? {
+        eprintln!("warning: {note}");
+    }
+    Ok(message)
+}
+
+fn next_id(log: &[Message]) -> String {
+    let mut top = 0;
+    for message in log {
+        if let Some(number) = message.id.strip_prefix('m').and_then(|n| n.parse().ok()) {
+            top = top.max(number);
+        }
+    }
+    format!("m{}", top + 1)
+}
+
+/// Where a question stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AskState {
+    Open,
+    Answered { reply: String },
+    Superseded { by: String },
+}
+
+impl AskState {
+    pub fn name(&self) -> &'static str {
+        match self {
+            AskState::Open => "open",
+            AskState::Answered { .. } => "answered",
+            AskState::Superseded { .. } => "superseded",
+        }
+    }
+}
+
+/// The state of the ask at `index`: answered by the first delivered reply to it, or
+/// superseded by the session's next ask, whichever the log holds first.
+pub fn ask_state(log: &[Message], index: usize) -> AskState {
+    let ask = &log[index];
+    for later in &log[index + 1..] {
+        let answers = later.answers.as_deref() == Some(ask.id.as_str());
+        if later.kind == Kind::Reply && answers && later.delivered == Some(true) {
+            return AskState::Answered {
+                reply: later.id.clone(),
+            };
+        }
+        if later.kind == Kind::Ask && later.session == ask.session {
+            return AskState::Superseded {
+                by: later.id.clone(),
+            };
+        }
+    }
+    AskState::Open
+}
+
+/// The id of the session's open question, if it has one.
+pub fn open_question(log: &[Message], session: &str) -> Option<String> {
+    let index = log
+        .iter()
+        .rposition(|message| message.kind == Kind::Ask && message.session == session)?;
+    if ask_state(log, index) == AskState::Open {
+        Some(log[index].id.clone())
+    } else {
+        None
+    }
+}
+
+fn check_text(text: &str) -> Result<&str> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("the message is empty; give it as an argument or on stdin");
+    }
+    Ok(text)
+}
+
+/// Records what the session this process runs in tells (`say`) or asks (`ask`) the learner.
+/// A new ask supersedes the session's open one.
+pub fn post(
+    root: &Path,
+    host: Option<&dyn Host>,
+    kind: Kind,
+    text: &str,
+    now: Time,
+) -> Result<Message> {
+    let text = check_text(text)?;
+    let Some(host) = host else {
+        bail!(
+            "{}, so opsi cannot tell which session is speaking",
+            host::MISSING
+        );
+    };
+    let Some(entry) = registry::current(root, host)? else {
+        bail!(
+            "opsi {} is for the agent sessions of this vault, and this process is not one: \
+             sessions come from `opsi start`, or `opsi role claim dean`",
+            kind.name()
+        );
+    };
+    append(root, Message::new(&entry, kind, text, now))
+}
+
+/// What `opsi reply` did.
+#[derive(Debug, Serialize)]
+pub struct Delivery {
+    pub delivered: bool,
+    pub reason: Option<String>,
+}
+
+/// Delivers the learner's reply to the session that asked, if the question is still open and
+/// that session can take it. Every reply to a known question is logged, delivered or not.
+pub fn reply(
+    root: &Path,
+    host: Option<&dyn Host>,
+    ask_id: &str,
+    text: &str,
+    now: Time,
+) -> Result<Delivery> {
+    let text = check_text(text)?;
+    // Held through the send, so two replies to one question cannot both get through.
+    let _lock = vault::lock(root, "reply")?;
+    let log = read(root)?;
+    let Some(index) = log
+        .iter()
+        .position(|message| message.id == ask_id && message.kind == Kind::Ask)
+    else {
+        return Ok(Delivery {
+            delivered: false,
+            reason: Some(format!("no question {ask_id} in this vault")),
+        });
+    };
+    let ask = &log[index];
+    let refusal = match recipient(root, host, &log, index) {
+        Ok((host, entry)) => match host.send(&entry.id, text) {
+            Ok(()) => None,
+            Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
+        },
+        Err(reason) => Some(reason),
+    };
+    let reply = Message {
+        id: String::new(),
+        ts: now,
+        session: ask.session.clone(),
+        role: ask.role.clone(),
+        topic: ask.topic.clone(),
+        node: ask.node.clone(),
+        kind: Kind::Reply,
+        text: text.to_string(),
+        answers: Some(ask.id.clone()),
+        delivered: Some(refusal.is_none()),
+        reason: refusal.clone(),
+    };
+    append(root, reply)?;
+    Ok(Delivery {
+        delivered: refusal.is_none(),
+        reason: refusal,
+    })
+}
+
+/// The session that asked, if the ask is open and that session is registered, live and not
+/// blocked; otherwise why not.
+fn recipient<'h>(
+    root: &Path,
+    host: Option<&'h dyn Host>,
+    log: &[Message],
+    index: usize,
+) -> Result<(&'h dyn Host, Entry), String> {
+    let ask = &log[index];
+    match ask_state(log, index) {
+        AskState::Open => {}
+        AskState::Answered { reply } => {
+            return Err(format!("{} was already answered by {reply}", ask.id));
+        }
+        AskState::Superseded { by } => {
+            return Err(format!("{} was replaced by a later question, {by}", ask.id));
+        }
+    }
+    let Some(host) = host else {
+        return Err(format!("{}, so opsi cannot deliver replies", host::MISSING));
+    };
+    let entries = registry::read(root).map_err(|err| format!("{err:#}"))?;
+    // The same id with another role or a later start is a different session.
+    let Some(entry) = entries.into_iter().find(|entry| {
+        entry.host == host.name()
+            && entry.id == ask.session
+            && entry.role == ask.role
+            && entry.started <= ask.ts
+    }) else {
+        return Err(format!(
+            "the {} session that asked {} is no longer registered",
+            ask.role, ask.id
+        ));
+    };
+    let live = host
+        .live()
+        .map_err(|err| format!("could not list the live sessions: {err:#}"))?;
+    let Some(session) = live.iter().find(|session| session.id == entry.id) else {
+        return Err(format!("{} has ended", entry.name));
+    };
+    if session.status.as_deref() == Some("blocked") {
+        return Err(format!(
+            "{} is blocked on a prompt in its terminal; answer that there first",
+            entry.name
+        ));
+    }
+    Ok((host, entry))
+}
+
+/// Types the fixed `POKE` line into a session of this vault, by id or name, if the host
+/// reports it idle or done.
+pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Result<Message> {
+    let Some(host) = host else {
+        bail!("{}, so opsi cannot poke sessions", host::MISSING);
+    };
+    let mut entries = registry::read(root)?;
+    entries.retain(|entry| entry.host == host.name());
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.id == target)
+        .or_else(|| entries.iter().find(|entry| entry.name == target))
+    else {
+        bail!("no session {target:?} in this vault");
+    };
+    let live = host.live().context("listing the live sessions")?;
+    let Some(session) = live.iter().find(|session| session.id == entry.id) else {
+        bail!("{} is not live", entry.name);
+    };
+    match session.status.as_deref() {
+        Some("idle" | "done") => {}
+        Some(status) => bail!(
+            "{} is {status}; opsi pokes only an idle or finished session",
+            entry.name
+        ),
+        None => bail!(
+            "{} reports no status, so opsi cannot tell that it is idle",
+            entry.name
+        ),
+    }
+    host.send(&entry.id, POKE)
+        .with_context(|| format!("poking {}", entry.name))?;
+    append(root, Message::new(entry, Kind::Poke, POKE, now))
+}
+
+/// A message as `opsi messages` shows it, with the state of each ask.
+#[derive(Debug, Serialize)]
+pub struct MessageView<'a> {
+    #[serde(flatten)]
+    pub message: &'a Message,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'static str>,
+}
+
+/// The messages of one session or all, after the message `after` if given.
+pub fn select<'a>(
+    log: &'a [Message],
+    session: Option<&str>,
+    after: Option<&str>,
+) -> Result<Vec<MessageView<'a>>> {
+    let start = match after {
+        Some(after) => match log.iter().position(|message| message.id == after) {
+            Some(index) => index + 1,
+            None => bail!("no message {after} in this vault"),
+        },
+        None => 0,
+    };
+    let mut views = Vec::new();
+    for (index, message) in log.iter().enumerate().skip(start) {
+        if session.is_some_and(|session| session != message.session) {
+            continue;
+        }
+        let state = match message.kind {
+            Kind::Ask => Some(ask_state(log, index).name()),
+            _ => None,
+        };
+        views.push(MessageView { message, state });
+    }
+    Ok(views)
+}
+
+pub fn messages_text(views: &[MessageView]) -> String {
+    if views.is_empty() {
+        return "no messages\n".to_string();
+    }
+    let mut text = String::new();
+    for view in views {
+        let message = view.message;
+        let place = match (&message.topic, &message.node) {
+            (Some(topic), Some(node)) => format!("{topic}/{node}"),
+            (Some(topic), None) => topic.clone(),
+            _ => "-".to_string(),
+        };
+        let mut head = format!(
+            "{} {} {} {} {} {}",
+            message.id,
+            message.ts.format("%Y-%m-%d %H:%M"),
+            message.session,
+            message.role,
+            place,
+            message.kind.name()
+        );
+        if let Some(state) = view.state {
+            head.push_str(&format!(" ({state})"));
+        }
+        if let Some(answers) = &message.answers {
+            head.push_str(&format!(" to {answers}"));
+        }
+        if message.delivered == Some(false) {
+            let reason = message.reason.as_deref().unwrap_or("no reason given");
+            head.push_str(&format!(", not delivered: {reason}"));
+        }
+        text.push_str(&head);
+        text.push('\n');
+        for line in message.text.lines() {
+            let indented = format!("    {line}");
+            text.push_str(indented.trim_end());
+            text.push('\n');
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::fake::FakeHost;
+    use chrono::DateTime;
+
+    fn at(minute: u32) -> Time {
+        let text = format!("2026-11-14T19:{minute:02}:00+00:00");
+        DateTime::parse_from_rfc3339(&text).unwrap()
+    }
+
+    fn entry(id: &str, role: &str) -> Entry {
+        Entry {
+            id: id.to_string(),
+            host: "fake".to_string(),
+            name: format!("name-{id}"),
+            role: role.to_string(),
+            topic: Some("rust".to_string()),
+            node: Some("r1.2".to_string()),
+            started: at(0),
+        }
+    }
+
+    fn texts(host: &FakeHost) -> Vec<(String, String)> {
+        host.sent.borrow().clone()
+    }
+
+    #[test]
+    fn an_ask_is_open_until_a_delivered_reply_or_the_next_ask_of_its_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t2", "examiner")).unwrap();
+        let host = FakeHost::new(&["t1", "t2"], Some("t1"));
+        let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
+        assert_eq!(first.id, "m1");
+        let log = read(root).unwrap();
+        assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
+        assert_eq!(open_question(&log, "t2"), None);
+
+        let second = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap();
+        let log = read(root).unwrap();
+        assert_eq!(
+            ask_state(&log, 0),
+            AskState::Superseded {
+                by: second.id.clone()
+            }
+        );
+        assert_eq!(open_question(&log, "t1"), Some(second.id.clone()));
+
+        let refused = reply(root, Some(&host), "m1", "a String", at(3)).unwrap();
+        assert!(!refused.delivered);
+        assert!(texts(&host).is_empty());
+        let done = reply(root, Some(&host), &second.id, "  an i32\n", at(4)).unwrap();
+        assert!(done.delivered, "{done:?}");
+        assert_eq!(texts(&host), [("t1".to_string(), "an i32".to_string())]);
+        let log = read(root).unwrap();
+        assert_eq!(open_question(&log, "t1"), None);
+        let ids: Vec<&str> = log.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "m2", "m3", "m4"]);
+        assert_eq!(log[2].delivered, Some(false));
+        assert_eq!(log[3].answers.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn a_reply_reaches_only_the_session_that_asked_while_it_can_take_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        let host = FakeHost::new(&["t1"], Some("t1"));
+        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+
+        host.live.borrow_mut()[0].status = Some("blocked".to_string());
+        let blocked = reply(root, Some(&host), "m1", "yes", at(2)).unwrap();
+        assert!(blocked.reason.unwrap().contains("blocked"));
+        host.live.borrow_mut().clear();
+        let ended = reply(root, Some(&host), "m1", "yes", at(3)).unwrap();
+        assert_eq!(ended.reason.unwrap(), "name-t1 has ended");
+
+        // Another session with the same id, started after the ask, is not the one that asked.
+        let mut later = entry("t1", "tutor");
+        later.started = at(4);
+        registry::add(root, later).unwrap();
+        host.live.borrow_mut().push(crate::host::Live {
+            id: "t1".to_string(),
+            name: None,
+            status: Some("idle".to_string()),
+            place: None,
+        });
+        let other = reply(root, Some(&host), "m1", "yes", at(5)).unwrap();
+        assert!(other.reason.unwrap().contains("no longer registered"));
+        assert!(texts(&host).is_empty());
+
+        let unknown = reply(root, Some(&host), "m9", "yes", at(6)).unwrap();
+        assert_eq!(unknown.reason.unwrap(), "no question m9 in this vault");
+        assert_eq!(
+            read(root).unwrap().len(),
+            4,
+            "the unknown one is not logged"
+        );
+    }
+
+    #[test]
+    fn only_a_registered_session_speaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let host = FakeHost::new(&["t1"], Some("t1"));
+        let error = post(root, Some(&host), Kind::Say, "hi", at(1)).unwrap_err();
+        assert!(error.to_string().contains("not one"), "{error}");
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
+        assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
+        assert!(read(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ids_continue_after_the_highest_and_the_view_names_ask_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        let host = FakeHost::new(&["t1"], Some("t1"));
+        post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
+        post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();
+        let log = read(root).unwrap();
+        let views = select(&log, Some("t1"), Some("m1")).unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].state, Some("open"));
+        assert_eq!(
+            messages_text(&select(&log, None, None).unwrap()),
+            "m1 2026-11-14 19:01 t1 tutor rust/r1.2 say\n    Line one\n    line two\n\
+             m2 2026-11-14 19:02 t1 tutor rust/r1.2 ask (open)\n    Which?\n"
+        );
+        assert!(select(&log, None, Some("m7")).is_err());
+        assert!(select(&log, Some("t2"), None).unwrap().is_empty());
+    }
+}

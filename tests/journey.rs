@@ -418,7 +418,7 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 }
 
 /// Writes a stand-in `hc` that serves `hc ls` and `hc get` from files in
-/// `<vault>/fake-hc` and records `hc run` and `hc kill` there, and a
+/// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc send` there, and a
 /// stand-in `herdr-app` that records its calls and fails the first renames while
 /// `rename-fails` counts down.
 fn fake_tools(vault: &Path) {
@@ -437,6 +437,9 @@ run)
   printf '%s\n' "$@" > "$dir/run-args"; echo '{{"address":"t13z","labels":{{}},"state":"live"}}' ;;
 kill)
   echo "$2" >> "$dir/killed"; echo "$2 killed" ;;
+send)
+  if [ -f "$dir/refuse-$4" ]; then echo '{{"error":{{"kind":"blocked","message":"'"$4"' is blocked (waiting)"}}}}'; exit 9; fi
+  printf '%s %s\n%s\n--\n' "$4" "${{HC_TERMINAL_ID:-untagged}}" "$5" >> "$dir/sent"; echo '{{"started":true}}' ;;
 esac
 "#,
         dir.display()
@@ -497,7 +500,7 @@ fn read(path: &Path) -> String {
 
 /// Forgets what the stand-ins recorded so far.
 fn clear(fake: &Path) {
-    for name in ["run-args", "killed", "herdr-app"] {
+    for name in ["run-args", "killed", "herdr-app", "sent"] {
         let _ = std::fs::remove_file(fake.join(name));
     }
 }
@@ -1887,6 +1890,304 @@ fn a_topic_argument_cannot_leave_the_vault() {
         std::fs::read_dir(outside.join("sessions")).unwrap().count(),
         0
     );
+}
+
+/// The fake host's live list: these terminals, each with a status or none.
+fn set_live(fake: &Path, terminals: &[(&str, &str, Option<&str>)]) {
+    let mut items = Vec::new();
+    for (address, name, status) in terminals {
+        let mut item = serde_json::json!({"address": address, "name": name});
+        if let Some(status) = status {
+            item["status"] = (*status).into();
+        }
+        items.push(item);
+    }
+    let ls = serde_json::json!({ "terminals": items });
+    std::fs::write(fake.join("ls"), ls.to_string()).unwrap();
+}
+
+/// Turns on `[learner] channel` in the vault's settings.
+fn open_channel(vault: &Path) {
+    let path = vault.join("opsimath.toml");
+    let text = read(&path) + "\n[learner]\nchannel = true\n";
+    std::fs::write(path, text).unwrap();
+}
+
+/// What `opsi reply --json` answered, and whether it exited 0.
+fn reply_json(vault: &Path, ask: &str, text: &str) -> (bool, serde_json::Value) {
+    let output = fake_opsi(vault, "t4", &["reply", ask, text, "--json"]);
+    let answer = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.success(), answer)
+}
+
+fn refusal(vault: &Path, ask: &str) -> String {
+    let (delivered, answer) = reply_json(vault, ask, "an answer");
+    assert!(!delivered, "{answer}");
+    assert_eq!(answer["delivered"], false);
+    answer["reason"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_reply_reaches_the_session_that_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+
+    assert_eq!(
+        with_fake_hc(vault, "t1", &["ask", "What does a move copy?"]),
+        "m1\n"
+    );
+    let plain = with_fake_hc(vault, "t4", &["sessions", "--json"]);
+    assert!(!plain.contains("question"), "{plain}");
+    open_channel(vault);
+    let listed: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["sessions", "--json"])).unwrap();
+    let question = |id: &str| {
+        let sessions = listed.as_array().unwrap();
+        sessions.iter().find(|s| s["id"] == id).unwrap()["question"].clone()
+    };
+    assert_eq!(question("t1"), "m1");
+    assert_eq!(question("t5"), serde_json::Value::Null);
+
+    let answer = "the pointer, length and capacity,\nnot the heap data";
+    let (delivered, json) = reply_json(vault, "m1", answer);
+    assert!(delivered, "{json}");
+    assert_eq!(json, serde_json::json!({"delivered": true, "reason": null}));
+    assert_eq!(
+        read(&fake.join("sent")),
+        format!("t1 untagged\n{answer}\n--\n"),
+        "one send, to t1, as typed"
+    );
+    clear(&fake);
+
+    assert_eq!(refusal(vault, "m1"), "m1 was already answered by m2");
+    assert_eq!(refusal(vault, "m9"), "no question m9 in this vault");
+    let error = fake_refused(vault, "t4", &["reply", "m1", "again"]);
+    assert_eq!(error, "not delivered: m1 was already answered by m2\n");
+
+    with_fake_hc(vault, "t1", &["ask", "Which trait makes a copy?"]);
+    let newer = with_fake_hc(vault, "t1", &["ask", "Is String Copy?"]);
+    assert_eq!(
+        newer, "m6\n",
+        "a reply to an unknown question is not logged"
+    );
+    assert_eq!(
+        refusal(vault, "m5"),
+        "m5 was replaced by a later question, m6"
+    );
+
+    let log = with_fake_hc(
+        vault,
+        "t4",
+        &["messages", "--session", "t1", "--after", "m4"],
+    );
+    assert_eq!(
+        log,
+        "m5 2026-11-14 19:02 t1 tutor rust ask (superseded)\n    Which trait makes a copy?\n\
+         m6 2026-11-14 19:02 t1 tutor rust ask (open)\n    Is String Copy?\n\
+         m7 2026-11-14 19:02 t1 tutor rust reply to m5, not delivered: m5 was replaced by a later question, m6\n    an answer\n"
+    );
+    let all: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    let kinds: Vec<String> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| format!("{} {} {}", m["id"], m["kind"], m["delivered"]))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            r#""m1" "ask" null"#,
+            r#""m2" "reply" true"#,
+            r#""m3" "reply" false"#,
+            r#""m4" "reply" false"#,
+            r#""m5" "ask" null"#,
+            r#""m6" "ask" null"#,
+            r#""m7" "reply" false"#,
+        ]
+    );
+    assert_eq!(all[0]["state"], "answered");
+    assert_eq!(all[0]["role"], "tutor");
+    assert_eq!(all[0]["topic"], "rust");
+    assert!(!fake.join("sent").exists());
+}
+
+#[test]
+fn a_reply_waits_for_a_session_that_can_take_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["ask", "Ready for the lab?"]);
+    let caller = ("t4", "opsi-examiner-rust-3", None);
+
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("blocked")), caller]);
+    assert_eq!(
+        refusal(vault, "m1"),
+        "opsi-tutor-rust is blocked on a prompt in its terminal; answer that there first"
+    );
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("idle")), caller]);
+    std::fs::write(fake.join("refuse-t1"), "").unwrap();
+    assert_eq!(
+        refusal(vault, "m1"),
+        "could not deliver to opsi-tutor-rust: t1 is blocked (waiting)"
+    );
+    std::fs::remove_file(fake.join("refuse-t1")).unwrap();
+    set_live(&fake, &[caller]);
+    assert_eq!(refusal(vault, "m1"), "opsi-tutor-rust has ended");
+    assert!(!fake.join("sent").exists());
+
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("working")), caller]);
+    let (delivered, json) = reply_json(vault, "m1", "yes");
+    assert!(delivered, "{json}");
+}
+
+#[test]
+fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["ask", "Which line fails?"]);
+
+    // The tutor hands off: it starts the next tutor in its place, which closes it.
+    with_fake_hc(vault, "t1", &["start", "tutor", "rust", "r1.2"]);
+    assert_eq!(read(&fake.join("killed")), "t1\n");
+    set_live(
+        &fake,
+        &[
+            ("t13z", "opsi-tutor-rust", Some("idle")),
+            ("t4", "opsi-examiner-rust-3", None),
+        ],
+    );
+    let reason = refusal(vault, "m1");
+    assert!(
+        reason == "opsi-tutor-rust has ended" || reason.contains("no longer registered"),
+        "{reason}"
+    );
+    assert!(!fake.join("sent").exists(), "nothing reaches the new tutor");
+    open_channel(vault);
+    let listed = with_fake_hc(vault, "t4", &["sessions", "--json"]);
+    assert!(listed.contains(r#""question": null"#), "{listed}");
+}
+
+#[test]
+fn only_registered_sessions_speak_and_concurrent_says_keep_the_log_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let error = fake_refused(vault, "t4", &["say", "hello"]);
+    assert!(error.contains("this process is not one"), "{error}");
+    assert!(!vault.join(".opsimath").join("messages.jsonl").exists());
+
+    let mut children = Vec::new();
+    for n in 0..48 {
+        let child = Command::new(env!("CARGO_BIN_EXE_opsi"))
+            .args(["say", &format!("note {n}: {}", "x".repeat(2000))])
+            .env("OPSI_VAULT", vault)
+            .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
+            .env("HOME", vault)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", vault.join("fake-bin").display()),
+            )
+            .env("HC_TERMINAL_ID", "t1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+    let mut printed = Vec::new();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        printed.push(String::from_utf8(output.stdout).unwrap().trim().to_string());
+    }
+    let text = read(&vault.join(".opsimath").join("messages.jsonl"));
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        let message: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(message["kind"], "say");
+        ids.push(message["id"].as_str().unwrap().to_string());
+    }
+    let expected: Vec<String> = (1..=48).map(|n| format!("m{n}")).collect();
+    assert_eq!(ids, expected, "one line per say, ids in order");
+    printed.sort_by_key(|id| id[1..].parse::<u32>().unwrap());
+    assert_eq!(printed, expected, "each say printed its own id");
+}
+
+#[test]
+fn poke_reaches_only_an_idle_or_finished_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let cases = [
+        (
+            "opsi-dean",
+            "opsi-dean is working; opsi pokes only an idle or finished session",
+        ),
+        ("t2", "opsi-examiner-rust reports no status"),
+        ("t9", "opsi-tutor-go is not live"),
+        ("t3", "no session \"t3\" in this vault"),
+    ];
+    for (target, reason) in cases {
+        let error = fake_refused(vault, "t4", &["poke", target]);
+        assert!(error.contains(reason), "{target}: {error}");
+    }
+    assert!(!fake.join("sent").exists());
+
+    assert_eq!(
+        with_fake_hc(vault, "t4", &["poke", "opsi-tutor-rust"]),
+        "poked opsi-tutor-rust (m1)\n"
+    );
+    let sent = read(&fake.join("sent"));
+    assert!(
+        sent.starts_with("t1 untagged\nThe learner cannot see this terminal."),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("`opsi say`") && sent.contains("`opsi ask`"),
+        "{sent}"
+    );
+    let log = with_fake_hc(vault, "t4", &["messages"]);
+    assert!(
+        log.starts_with("m1 2026-11-14 19:02 t1 tutor rust poke\n"),
+        "{log}"
+    );
+}
+
+#[test]
+fn the_channel_setting_adds_one_section_to_the_learners_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let before: Vec<String> = ["dean", "tutor", "examiner", "builder"]
+        .iter()
+        .map(|role| with_fake_hc(vault, "t4", &["role", "show", role]))
+        .collect();
+    for text in &before {
+        assert!(!text.contains("opsi ask"), "{text}");
+    }
+    open_channel(vault);
+    for (index, role) in ["dean", "tutor", "examiner", "builder"].iter().enumerate() {
+        let after = with_fake_hc(vault, "t4", &["role", "show", role]);
+        if *role == "builder" {
+            assert_eq!(after, before[index]);
+            continue;
+        }
+        let added = after.strip_prefix(&before[index]).unwrap();
+        assert!(
+            added.starts_with("\n## Talking to the learner\n"),
+            "{added}"
+        );
+        assert!(
+            added.contains("opsi ask") && added.contains("opsi say"),
+            "{added}"
+        );
+    }
 }
 
 /// Makes the fake `hc get t1` report this process id for the terminal's program.

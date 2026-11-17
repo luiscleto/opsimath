@@ -10,6 +10,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::agent;
+use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
@@ -137,6 +138,38 @@ enum Command {
     /// Write the resume note, this session's note, or a misconception
     #[command(subcommand)]
     Note(NoteCommand),
+    /// Tell the learner something, from an agent session; prints the message id
+    Say {
+        /// The text; read from stdin when left out
+        text: Option<String>,
+    },
+    /// Ask the learner a question, from an agent session; prints the question's id
+    Ask {
+        /// The question; read from stdin when left out
+        text: Option<String>,
+    },
+    /// Deliver the learner's answer to the session that asked; for surfaces
+    Reply {
+        /// The id `opsi ask` printed
+        ask: String,
+        /// The answer; read from stdin when left out
+        text: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what sessions told and asked the learner, and the replies
+    Messages {
+        /// Only this session's messages, by id
+        #[arg(long)]
+        session: Option<String>,
+        /// Only messages after this one
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ask an idle session, by id or name, to report through say or ask
+    Poke { session: String },
     /// Write .opsimath/state.json
     State {
         #[arg(long)]
@@ -323,6 +356,15 @@ pub fn run() -> Result<i32> {
         } => override_level(topic, node, level, note),
         Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
         Command::Note(command) => note_command(command),
+        Command::Say { text } => post(channel::Kind::Say, text),
+        Command::Ask { text } => post(channel::Kind::Ask, text),
+        Command::Reply { ask, text, json } => reply(&ask, text, json),
+        Command::Messages {
+            session,
+            after,
+            json,
+        } => messages(session.as_deref(), after.as_deref(), json),
+        Command::Poke { session } => poke(&session),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -917,7 +959,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
         NoteCommand::Resume { topic } => {
             let topic = vault.load_topic(&topic)?;
             note::check_resume_role(source(&vault)?.role.as_deref(), &topic.name)?;
-            let text = note::resume_text(&read_stdin()?)?;
+            let text = note::resume_text(&read_stdin("note")?)?;
             vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
             println!("wrote {}/resume.md", topic.name);
         }
@@ -935,7 +977,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
                 &session,
                 now,
             )?;
-            let text = note::session_text(&read_stdin()?)?;
+            let text = note::session_text(&read_stdin("note")?)?;
             let file = writer.file_name();
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             println!("wrote {}/sessions/{file}", topic.name);
@@ -953,15 +995,67 @@ fn note_command(command: NoteCommand) -> Result<i32> {
     Ok(0)
 }
 
-fn read_stdin() -> Result<String> {
+/// The text given as an argument, else on stdin.
+fn text_or_stdin(text: Option<String>, what: &str) -> Result<String> {
+    match text {
+        Some(text) => Ok(text),
+        None => read_stdin(what),
+    }
+}
+
+fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
+    let vault = Vault::find()?;
+    let text = text_or_stdin(text, "message")?;
+    let host = host::find();
+    let message = channel::post(&vault.root, host.as_deref(), kind, &text, clock::now()?)?;
+    println!("{}", message.id);
+    Ok(0)
+}
+
+fn reply(ask: &str, text: Option<String>, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let text = text_or_stdin(text, "reply")?;
+    let host = host::find();
+    let delivery = channel::reply(&vault.root, host.as_deref(), ask, &text, clock::now()?)?;
+    if json {
+        print_json(&delivery)?;
+    } else if delivery.delivered {
+        println!("delivered");
+    } else if let Some(reason) = &delivery.reason {
+        eprintln!("not delivered: {reason}");
+    }
+    Ok(if delivery.delivered { 0 } else { 1 })
+}
+
+fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let log = channel::read(&vault.root)?;
+    let views = channel::select(&log, session, after)?;
+    if json {
+        print_json(&views)?;
+    } else {
+        print!("{}", channel::messages_text(&views));
+    }
+    Ok(0)
+}
+
+fn poke(target: &str) -> Result<i32> {
+    let vault = Vault::find()?;
+    let host = host::find();
+    let message = channel::poke(&vault.root, host.as_deref(), target, clock::now()?)?;
+    println!("poked {target} ({})", message.id);
+    Ok(0)
+}
+
+fn read_stdin(what: &str) -> Result<String> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
-        bail!("give the note on stdin, for example with a here-document");
+        bail!("give the {what} on stdin, for example with a here-document");
     }
     let mut text = String::new();
     stdin
         .read_to_string(&mut text)
-        .context("reading the note from stdin")?;
+        .with_context(|| format!("reading the {what} from stdin"))?;
     Ok(text)
 }
 
@@ -1001,6 +1095,10 @@ fn role_list() -> Result<i32> {
 
 fn role_show(role: &str) -> Result<i32> {
     print!("{}", session::role_text(role)?);
+    let channel = Vault::find().is_ok_and(|vault| vault.config.learner.channel);
+    if channel && note::RESUME_ROLES.contains(&role) {
+        print!("\n{}", session::CHANNEL_TEXT);
+    }
     Ok(0)
 }
 
@@ -1245,7 +1343,16 @@ fn sessions(json: bool) -> Result<i32> {
     };
     let sessions = Sessions::load(&vault.root, host.as_ref())?;
     let views = session::session_views(&sessions.entries, &sessions.live);
-    if json {
+    if json && vault.config.learner.channel {
+        let log = channel::read(&vault.root)?;
+        let mut listed = Vec::new();
+        for view in &views {
+            let mut value = serde_json::to_value(view)?;
+            value["question"] = channel::open_question(&log, &view.id).into();
+            listed.push(value);
+        }
+        print_json(&listed)?;
+    } else if json {
         print_json(&views)?;
     } else {
         print!("{}", session::sessions_text(&views));

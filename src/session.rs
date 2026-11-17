@@ -20,6 +20,9 @@ const ROLES: [(&str, &str); 5] = [
     ("scout", include_str!("../roles/scout.md")),
 ];
 
+/// The end of the dean's, tutors' and examiners' prompts when `[learner] channel` is on.
+pub const CHANNEL_TEXT: &str = include_str!("../roles/learner-channel.md");
+
 /// Session names keep to 1-32 of a-z 0-9 - _.
 const MAX_NAME: usize = 32;
 
