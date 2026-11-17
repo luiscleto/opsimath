@@ -195,11 +195,8 @@ pub fn today(
             due.push(key.clone());
         }
     }
-    let mut kept: Vec<ReviewItem> = Vec::new();
+    let mut ranked: Vec<ReviewItem> = Vec::new();
     for key in &due {
-        if covered_by_other(topics, key, &due) {
-            continue;
-        }
         let mut covers_due = 0;
         if let Some((topic, node)) = find_node(topics, key) {
             for covered in node.covers.keys() {
@@ -212,23 +209,37 @@ pub fn today(
             .node(key)
             .and_then(|n| n.retrievability)
             .unwrap_or(0.0);
-        kept.push(ReviewItem {
+        ranked.push(ReviewItem {
             node: key.clone(),
             retrievability,
             covers_due,
         });
     }
-    kept.sort_by(|a, b| {
+    ranked.sort_by(|a, b| {
         b.covers_due
             .cmp(&a.covers_due)
             .then(a.retrievability.total_cmp(&b.retrievability))
     });
     let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
     let fit = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
-    let take = fit.min(kept.len());
-    let reviews_left = kept.len() - take;
-    kept.truncate(take);
-    let review_minutes = take as u32 * config.schedule.review_minutes_each;
+    // A due node is left out only when a review that is kept covers it, so two nodes
+    // that cover each other cannot both drop out.
+    let mut kept: Vec<ReviewItem> = Vec::new();
+    let mut reviews_left = 0;
+    for item in ranked {
+        if kept
+            .iter()
+            .any(|review| covers(topics, &review.node, &item.node))
+        {
+            continue;
+        }
+        if kept.len() < fit {
+            kept.push(item);
+        } else {
+            reviews_left += 1;
+        }
+    }
+    let review_minutes = kept.len() as u32 * config.schedule.review_minutes_each;
 
     let mut gates = Vec::new();
     for (key, node_state) in &state.nodes {
@@ -306,18 +317,14 @@ pub fn today(
     })
 }
 
-fn covered_by_other(topics: &[Topic], key: &str, due: &[String]) -> bool {
-    for other in due {
-        if other == key {
-            continue;
-        }
-        let Some((topic, node)) = find_node(topics, other) else {
-            continue;
-        };
-        for (covered, weight) in &node.covers {
-            if *weight >= 0.5 && node_key(&topic.name, covered) == key {
-                return true;
-            }
+/// Whether a review of `reviewer` exercises `key` enough to stand in for its review.
+fn covers(topics: &[Topic], reviewer: &str, key: &str) -> bool {
+    let Some((topic, node)) = find_node(topics, reviewer) else {
+        return false;
+    };
+    for (covered, weight) in &node.covers {
+        if *weight >= 0.5 && node_key(&topic.name, covered) == key {
+            return true;
         }
     }
     false
@@ -637,6 +644,42 @@ module = "m"
         // c covers two due nodes; d is the least retrievable of the rest; a is dropped.
         assert_eq!(order, vec!["t/c", "t/d", "t/b"]);
         assert_eq!(today.reviews[0].covers_due, 2);
+    }
+
+    #[test]
+    fn nodes_that_cover_each_other_leave_one_review_or_defer_both() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+covers = { "b" = 0.5 }
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+covers = { "a" = 0.5 }
+"#;
+        let records = vec![placed_at_4("a", "01"), placed_at_4("b", "02")];
+        let topics = vec![topic(text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 200).unwrap();
+        let order: Vec<&str> = today
+            .reviews
+            .iter()
+            .map(|item| item.node.as_str())
+            .collect();
+        assert_eq!(order, vec!["t/a"]);
+        assert_eq!(today.reviews_left, 0);
+
+        let today = super::today(&topics, &state, &config, now, 10).unwrap();
+        assert!(today.reviews.is_empty());
+        assert_eq!(today.reviews_left, 2);
     }
 
     #[test]

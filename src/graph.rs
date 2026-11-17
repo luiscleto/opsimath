@@ -151,6 +151,21 @@ pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
         }
     }
 
+    for node in &graph.nodes {
+        for covered in node.covers.keys() {
+            let Some(other) = graph.node(covered) else {
+                continue;
+            };
+            if node.id < other.id && other.covers.contains_key(&node.id) {
+                lint.warnings.push(format!(
+                    "nodes {} and {} cover each other; a review of either can stand in for \
+                     both, so keep the cover one way",
+                    node.id, other.id
+                ));
+            }
+        }
+    }
+
     if let Some(cycle) = find_cycle(graph) {
         lint.errors
             .push(format!("cycle in requires: {}", cycle.join(" -> ")));
@@ -287,6 +302,24 @@ mod tests {
                 "node a.5 requires unknown node a.9",
                 "node a.5 requires unknown node other/nope",
                 "node a.5 covers unknown node a.8",
+            ]
+        );
+    }
+
+    #[test]
+    fn nodes_that_cover_each_other_are_a_warning() {
+        let mut text = module("a", 2);
+        text.push_str("[[node]]\nid = \"a.3\"\ntitle = \"T\"\nmodule = \"a\"\n");
+        text.push_str("covers = { \"a.4\" = 0.5, \"a.1\" = 0.2 }\n");
+        text.push_str("[[node]]\nid = \"a.4\"\ntitle = \"T\"\nmodule = \"a\"\n");
+        text.push_str("covers = { \"a.3\" = 0.3 }\n");
+        let lint = lint_text(&text);
+        assert!(lint.errors.is_empty(), "{:?}", lint.errors);
+        assert_eq!(
+            lint.warnings,
+            vec![
+                "nodes a.3 and a.4 cover each other; a review of either can stand in for both, so \
+                 keep the cover one way"
             ]
         );
     }

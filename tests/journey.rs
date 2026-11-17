@@ -803,8 +803,10 @@ fn skill_prints_the_agent_manual_outside_a_vault() {
         .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(
-        help.lines()
-            .any(|line| line.trim() == "--skill    Print the manual for agents"),
+        help.lines().any(|line| {
+            line.split_whitespace().collect::<Vec<_>>().join(" ")
+                == "--skill Print the manual for agents"
+        }),
         "{help}"
     );
 }
@@ -1151,14 +1153,32 @@ fn agents_write_notes_through_opsi_note() {
     assert!(error.contains("give --name"), "{error}");
     let args = ["session", "rust", "--name", "r1.2"];
     let wrote = noted(note(vault, Some("t1"), &[], &args, "Asked q1.\n"));
-    assert_eq!(wrote, "wrote rust/sessions/2026-11-14-tutor-r1.2.md\n");
+    assert_eq!(wrote, "wrote rust/sessions/2026-11-14-tutor-r1.2-t1.md\n");
     noted(note(vault, Some("t1"), &[], &args, "Asked q1 and q2.\n"));
     let sessions: Vec<_> = std::fs::read_dir(topic.join("sessions")).unwrap().collect();
     assert_eq!(sessions.len(), 1);
     assert_eq!(
-        read(&topic.join("sessions").join("2026-11-14-tutor-r1.2.md")),
+        read(&topic.join("sessions").join("2026-11-14-tutor-r1.2-t1.md")),
         "Asked q1 and q2.\n"
     );
+
+    // Two sessions on the same node and day keep a note each.
+    for session in ["tutor-a", "tutor-b"] {
+        let vars = [("OPSI_ROLE", "tutor"), ("OPSI_SESSION", session)];
+        let wrote = noted(note(
+            vault,
+            None,
+            &vars,
+            &args,
+            &format!("{session} asked.\n"),
+        ));
+        assert_eq!(
+            wrote,
+            format!("wrote rust/sessions/2026-11-16-tutor-r1.2-{session}.md\n")
+        );
+    }
+    let sessions: Vec<_> = std::fs::read_dir(topic.join("sessions")).unwrap().collect();
+    assert_eq!(sessions.len(), 3);
 
     let args = ["session", "rust", "--name", "r1"];
     let error = not_noted(note(vault, None, &[], &args, "Planned r1.\n"));
@@ -1170,7 +1190,7 @@ fn agents_write_notes_through_opsi_note() {
         &args,
         "Planned r1.\n",
     ));
-    assert_eq!(wrote, "wrote rust/sessions/2026-11-16-dean-r1.md\n");
+    assert_eq!(wrote, "wrote rust/sessions/2026-11-16-dean-r1-manual.md\n");
 
     let args = [
         "misconception",
@@ -1665,4 +1685,180 @@ fn practice_needs_its_question_text() {
         "{stderr}"
     );
     assert_eq!(log_lines(vault), 0);
+}
+
+#[test]
+fn the_vault_option_outranks_opsi_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("chosen");
+    let inherited = dir.path().join("inherited");
+    for vault in [&chosen, &inherited] {
+        std::fs::create_dir_all(vault).unwrap();
+        ok(
+            vault,
+            "2026-11-02T09:00:00+00:00",
+            "setup",
+            &["init", vault.to_str().unwrap()],
+        );
+    }
+    ok(
+        &chosen,
+        "2026-11-02T09:00:00+00:00",
+        "setup",
+        &["topic", "new", "picked"],
+    );
+    let now = "2026-11-02T09:00:00+00:00";
+    let map = |args: &[&str]| ok(&inherited, now, "setup", args);
+    let chosen_path = chosen.to_str().unwrap();
+    assert!(map(&["--vault", chosen_path, "map"]).contains("Topic: picked"));
+    assert!(map(&["map", "--vault", chosen_path]).contains("Topic: picked"));
+    assert!(map(&["map"]).contains("No topics yet"));
+    let error = refused(
+        &inherited,
+        now,
+        "setup",
+        &["--vault", dir.path().to_str().unwrap(), "map"],
+    );
+    assert!(error.contains("is not a vault"), "{error}");
+}
+
+#[test]
+fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+
+    assert_eq!(
+        with_fake_hc(vault, "t4", &["sessions", "focus", "t1"]),
+        "showed opsi-tutor-rust\n"
+    );
+    assert_eq!(read(&fake.join("herdr-app")), "do tab.select --id tb1\n");
+    clear(&fake);
+    let json = with_fake_hc(vault, "t4", &["sessions", "focus", "opsi-dean", "--json"]);
+    let shown: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(shown["shown"], true);
+    assert_eq!(shown["id"], "t5");
+    assert_eq!(read(&fake.join("herdr-app")), "do tab.select --id tbD\n");
+    clear(&fake);
+
+    let cases = [
+        ("t9", "opsi-tutor-go is not live"),
+        ("t3", "no session \"t3\" in this vault"),
+        ("t2", "could not show opsi-examiner-rust"),
+    ];
+    for (target, reason) in cases {
+        let error = fake_refused(vault, "t4", &["sessions", "focus", target]);
+        assert!(error.contains(reason), "{target}: {error}");
+        let output = fake_opsi(vault, "t4", &["sessions", "focus", target, "--json"]);
+        assert!(!output.status.success(), "{output:?}");
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["shown"], false);
+        assert!(
+            answer["reason"].as_str().unwrap().contains(reason),
+            "{answer}"
+        );
+    }
+    assert!(!fake.join("herdr-app").exists());
+}
+
+#[test]
+fn a_failed_gate_at_level_5_costs_the_long_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    let record = |now: &str, session: &str, args: &[&str]| {
+        let mut full = vec!["record", "rust", "r1.1"];
+        full.extend_from_slice(args);
+        ok(vault, now, session, &full);
+    };
+    for (hour, question) in [("09", "q1"), ("10", "q2"), ("11", "q3")] {
+        let now = format!("2026-11-02T{hour}:00:00+00:00");
+        record(
+            &now,
+            "tutor-1",
+            &["practice", "good", "--question", question],
+        );
+    }
+    record("2026-11-04T10:00:00+00:00", "exam-1", &["gate", "pass"]);
+    record("2026-11-04T10:30:00+00:00", "exam-1", &["teach", "pass"]);
+    let held = "2026-12-05T10:00:00+00:00";
+    record(held, "exam-2", &["review", "good"]);
+    assert_eq!(map_line(vault, held, "r1.1"), "[██████████]  5/5");
+
+    let lapse = "2026-12-06T10:00:00+00:00";
+    record(lapse, "exam-3", &["gate", "fail"]);
+    assert_eq!(map_line(vault, lapse, "r1.1"), "[████████░░]  4/5");
+    let again = "2026-12-08T10:00:00+00:00";
+    record(again, "exam-4", &["gate", "pass"]);
+    assert_eq!(map_line(vault, again, "r1.1"), "[████████░░]  4/5");
+}
+
+#[test]
+fn builders_and_scouts_leave_the_resume_note_to_the_learners_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    for role in ["builder", "scout"] {
+        let output = note(
+            vault,
+            None,
+            &[("OPSI_ROLE", role)],
+            &["resume", "rust"],
+            "Lab ready.\n",
+        );
+        let error = not_noted(output);
+        assert!(
+            error.contains(&format!("a {role} does not write the resume note")),
+            "{error}"
+        );
+        assert!(error.contains("opsi note session"), "{error}");
+    }
+    for role in ["dean", "tutor", "examiner"] {
+        noted(note(
+            vault,
+            None,
+            &[("OPSI_ROLE", role)],
+            &["resume", "rust"],
+            "Next: r1.2.\n",
+        ));
+    }
+    noted(note(vault, None, &[], &["resume", "rust"], "Next: r1.2.\n"));
+}
+
+#[test]
+fn a_topic_argument_cannot_leave_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    rust_vault(&vault);
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(outside.join("sessions")).unwrap();
+    std::fs::write(outside.join("graph.toml"), GRAPH).unwrap();
+    let now = "2026-11-02T10:00:00+00:00";
+    let attempts: [&[&str]; 4] = [
+        &["resources", "../outside"],
+        &["start", "tutor", "../outside", "--dry-run"],
+        &["record", "../outside", "r1.1", "lesson"],
+        &["map", "../outside"],
+    ];
+    for args in attempts {
+        let output = opsi(&vault, now, "s", args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+    }
+    let tries: [&[&str]; 3] = [
+        &["resume", "../outside"],
+        &["session", "../outside", "--name", "r1.1"],
+        &["misconception", "../outside", "r1.1", "w"],
+    ];
+    for args in tries {
+        let error = not_noted(note(&vault, None, &[("OPSI_ROLE", "tutor")], args, "x\n"));
+        assert!(error.contains("topic name \"../outside\""), "{error}");
+    }
+    assert!(!outside.join("resume.md").exists());
+    assert!(!outside.join("misconceptions.md").exists());
+    assert_eq!(
+        std::fs::read_dir(outside.join("sessions")).unwrap().count(),
+        0
+    );
 }

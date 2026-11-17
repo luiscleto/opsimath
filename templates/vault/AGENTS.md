@@ -36,3 +36,5 @@ exactly before doing anything else. Otherwise you are the dean: run
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
   edits clutter the learner's view, and `opsi` keeps the format `today` reads.
+  The resume note belongs to the dean, tutor and examiner, who talk to the
+  learner. Each session's note is its own file, named after the session.

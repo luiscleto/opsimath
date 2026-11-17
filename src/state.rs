@@ -65,8 +65,13 @@ impl Progress {
                     self.level = self.level.max(4);
                     self.provisional = false;
                 } else {
-                    self.level = self.level.saturating_sub(1).max(1);
-                    self.reset_streak();
+                    // A failed gate drops the shown level by one, so at level 5 it costs the
+                    // long hold. Either way the long hold earned before it no longer counts.
+                    if self.level() < 5 {
+                        self.level = self.level.saturating_sub(1).max(1);
+                        self.reset_streak();
+                    }
+                    self.long_hold = false;
                 }
             }
             Kind::Review => {
@@ -324,6 +329,40 @@ mod tests {
         record.question = question.map(str::to_string);
         record.assisted = assisted;
         record
+    }
+
+    #[test]
+    fn a_failed_gate_voids_an_earlier_long_hold() {
+        let gate = rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good));
+        let mut placed = rec(at(1, 9), "a", Kind::Diagnostic, None);
+        placed.level = Some(3);
+        let held = rec(at(5, 9), "a", Kind::Review, Some(Grade::Good));
+        let mut late = held.clone();
+        late.ts = gate.ts + Duration::days(31);
+        let failed = rec(
+            at(6, 9) + Duration::days(31),
+            "a",
+            Kind::Gate,
+            Some(Grade::Again),
+        );
+        let regate = rec(
+            at(8, 9) + Duration::days(31),
+            "a",
+            Kind::Gate,
+            Some(Grade::Good),
+        );
+        let teach = rec(
+            at(9, 9) + Duration::days(31),
+            "a",
+            Kind::Teach,
+            Some(Grade::Good),
+        );
+        let p = replay(&[placed, gate, late, failed, regate, teach]);
+        assert_eq!(
+            p.level(),
+            4,
+            "the long hold before the failed gate does not count"
+        );
     }
 
     #[test]

@@ -43,13 +43,14 @@ pub fn resume_text(note: &str) -> Result<String> {
     Ok(format!("{RESUME_HEADING}\n\n{}\n", lines.join("\n")))
 }
 
-/// Who writes a session note: the role, the day the session started, and the last part
-/// of the file name.
+/// Who writes a session note: the role, the day the session started, the node or module,
+/// and the session as it appears on records.
 #[derive(Debug)]
 pub struct Writer {
     pub role: String,
     pub started: Time,
     pub name: String,
+    pub session: String,
 }
 
 impl Writer {
@@ -59,6 +60,7 @@ impl Writer {
         entry: Option<&Entry>,
         opsi_role: Option<String>,
         name: Option<String>,
+        session: &str,
         now: Time,
     ) -> Result<Writer> {
         let Some(role) = opsi_role.or_else(|| entry.map(|entry| entry.role.clone())) else {
@@ -67,7 +69,8 @@ impl Writer {
         let Some(name) = name.or_else(|| entry.and_then(|entry| entry.node.clone())) else {
             bail!("this session has no node: give --name <node or module>");
         };
-        check_slug(&name)?;
+        check_slug("--name", &name)?;
+        check_slug("the session id", session)?;
         let started = match entry {
             Some(entry) => entry.started.with_timezone(now.offset()),
             None => now,
@@ -76,24 +79,42 @@ impl Writer {
             role,
             started,
             name,
+            session: session.to_string(),
         })
     }
 
-    /// `YYYY-MM-DD-<role>-<name>.md`.
+    /// `YYYY-MM-DD-<role>-<name>-<session>.md`, so each session keeps a note of its own.
     pub fn file_name(&self) -> String {
         format!(
-            "{}-{}-{}.md",
+            "{}-{}-{}-{}.md",
             self.started.format("%Y-%m-%d"),
             self.role,
-            self.name
+            self.name,
+            self.session
         )
     }
 }
 
-fn check_slug(name: &str) -> Result<()> {
+/// The roles that talk to the learner, and so own the resume note.
+pub const RESUME_ROLES: [&str; 3] = ["dean", "tutor", "examiner"];
+
+/// Refuses the resume note to a known role that works out of the learner's sight.
+pub fn check_resume_role(role: Option<&str>, topic: &str) -> Result<()> {
+    if let Some(role @ ("builder" | "scout")) = role {
+        bail!(
+            "a {role} does not write the resume note: the sessions that talk to the learner \
+             ({}) own it. Put what comes next in your session note: \
+             `opsi note session {topic} --name <node or module>`",
+            RESUME_ROLES.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn check_slug(what: &str, text: &str) -> Result<()> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
-    if name.is_empty() || name.starts_with('.') || !name.chars().all(allowed) {
-        bail!("--name {name:?} must be a node or module id: letters, digits, '.', '-' and '_'");
+    if text.is_empty() || text.starts_with('.') || !text.chars().all(allowed) {
+        bail!("{what} {text:?} cannot name a file: use letters, digits, '.', '-' and '_'");
     }
     Ok(())
 }
@@ -185,29 +206,49 @@ mod tests {
     fn a_session_note_is_named_from_the_registered_session() {
         let now = at("2026-11-16T10:00:00-05:00");
         let tutor = entry("tutor", Some("r1.2"));
-        let writer = Writer::resolve(Some(&tutor), None, None, now).unwrap();
-        assert_eq!(writer.file_name(), "2026-11-14-tutor-r1.2.md");
+        let writer = Writer::resolve(Some(&tutor), None, None, "t1", now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-14-tutor-r1.2-t1.md");
 
         let examiner = entry("examiner", None);
-        let error = Writer::resolve(Some(&examiner), None, None, now).unwrap_err();
+        let error = Writer::resolve(Some(&examiner), None, None, "t1", now).unwrap_err();
         assert!(error.to_string().contains("give --name"), "{error}");
         let name = Some("r1.1".to_string());
-        let writer = Writer::resolve(Some(&examiner), None, name, now).unwrap();
-        assert_eq!(writer.file_name(), "2026-11-14-examiner-r1.1.md");
+        let writer = Writer::resolve(Some(&examiner), None, name, "t1", now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-14-examiner-r1.1-t1.md");
     }
 
     #[test]
     fn outside_a_session_a_note_needs_opsi_role_and_a_name() {
         let now = at("2026-11-16T10:00:00+00:00");
+        let dean = Some("dean".to_string());
         let name = Some("r1".to_string());
-        let error = Writer::resolve(None, None, name.clone(), now).unwrap_err();
+        let error = Writer::resolve(None, None, name.clone(), "manual", now).unwrap_err();
         assert!(error.to_string().contains("set OPSI_ROLE"), "{error}");
-        let writer = Writer::resolve(None, Some("dean".to_string()), name, now).unwrap();
-        assert_eq!(writer.file_name(), "2026-11-16-dean-r1.md");
+        let writer = Writer::resolve(None, dean.clone(), name.clone(), "dean-1", now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-16-dean-r1-dean-1.md");
         for bad in ["../x", "", ".hidden", "a b"] {
-            let name = Some(bad.to_string());
-            assert!(Writer::resolve(None, Some("dean".to_string()), name, now).is_err());
+            let bad_name = Some(bad.to_string());
+            assert!(Writer::resolve(None, dean.clone(), bad_name, "s", now).is_err());
+            assert!(Writer::resolve(None, dean.clone(), name.clone(), bad, now).is_err());
         }
+    }
+
+    #[test]
+    fn only_the_learners_sessions_write_the_resume_note() {
+        for role in [
+            None,
+            Some("dean"),
+            Some("tutor"),
+            Some("examiner"),
+            Some("lead"),
+        ] {
+            assert!(check_resume_role(role, "rust").is_ok());
+        }
+        let error = check_resume_role(Some("scout"), "rust").unwrap_err();
+        assert!(
+            error.to_string().contains("`opsi note session rust --name"),
+            "{error}"
+        );
     }
 
     #[test]

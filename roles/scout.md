@@ -72,11 +72,8 @@ ability. If something they say shows a wrong model, record it with
 ## End the session
 
 Keep the session short. Close after about 45 minutes or once the draft lints.
-Give each note on stdin, and never edit `resume.md`, `misconceptions.md` or
-session notes directly.
-
-1. `opsi note resume <topic>`, at most 8 lines. Keep where the learner is and
-   the last misconception from the current note, and set the next step, for
-   example `graph for <module> drafted: review it with the dean`.
-2. `opsi note session <topic> --name <module>`: sources kept and
-   rejected, nodes drafted, and the open questions for the dean.
+Write your note on stdin with `opsi note session <topic> --name <module>`:
+sources kept and rejected, nodes drafted, and the open questions for the dean,
+who reads it next. The resume note belongs to the sessions that talk to the
+learner, so leave it to them, and never edit `resume.md`, `misconceptions.md`
+or session notes directly.

@@ -28,7 +28,8 @@ use crate::vault::{self, Scaffold, Topic, Vault};
 
 const ENVIRONMENT_HELP: &str = "\
 Environment:
-  OPSI_VAULT    the vault directory; otherwise the nearest opsimath.toml upward
+  OPSI_VAULT    the vault directory, unless --vault names one; otherwise the
+                nearest opsimath.toml upward
   OPSI_ROLE     the agent role recording evidence
   OPSI_SESSION  the session id on records; otherwise the id of the session
                 opsi runs in, else \"manual\"
@@ -42,13 +43,15 @@ Environment:
 )]
 #[command(
     after_help = ENVIRONMENT_HELP,
-    arg_required_else_help = true,
-    args_conflicts_with_subcommands = true
+    arg_required_else_help = true
 )]
 struct Cli {
     /// Print the manual for agents
-    #[arg(long)]
+    #[arg(long, exclusive = true)]
     skill: bool,
+    /// The vault to use, ahead of OPSI_VAULT and the working directory
+    #[arg(long, global = true, value_name = "DIR")]
+    vault: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -164,6 +167,18 @@ enum Command {
     },
     /// List the live agent sessions of this vault
     Sessions {
+        #[command(subcommand)]
+        command: Option<SessionsCommand>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCommand {
+    /// Bring a session of this vault to the front, by id or name
+    Focus {
+        session: String,
         #[arg(long)]
         json: bool,
     },
@@ -266,6 +281,12 @@ const SKILL: &str = include_str!("../skills/opsimath/SKILL.md");
 
 pub fn run() -> Result<i32> {
     let cli = Cli::parse();
+    if let Some(root) = cli.vault {
+        vault::choose(root);
+    }
+    if cli.skill && cli.command.is_some() {
+        bail!("--skill takes no command: run `opsi --skill` on its own");
+    }
     let Some(command) = cli.command else {
         if cli.skill {
             print!("{SKILL}");
@@ -333,7 +354,10 @@ pub fn run() -> Result<i32> {
                 default,
             }) => config_role(&role, command.as_deref(), default),
         },
-        Command::Sessions { json } => sessions(json),
+        Command::Sessions { command, json } => match command {
+            None => sessions(json),
+            Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
+        },
     }
 }
 
@@ -574,6 +598,9 @@ fn lint(only: Option<&str>) -> Result<i32> {
 }
 
 fn select<'a>(topics: &'a [Topic], only: Option<&str>) -> Result<Vec<&'a Topic>> {
+    if let Some(name) = only {
+        vault::check_topic_name(name)?;
+    }
     let mut selected = Vec::new();
     for topic in topics {
         if only.is_none_or(|name| name == topic.name) {
@@ -889,6 +916,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
     match command {
         NoteCommand::Resume { topic } => {
             let topic = vault.load_topic(&topic)?;
+            note::check_resume_role(source(&vault)?.role.as_deref(), &topic.name)?;
             let text = note::resume_text(&read_stdin()?)?;
             vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
             println!("wrote {}/resume.md", topic.name);
@@ -897,7 +925,8 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let topic = vault.load_topic(&topic)?;
             let entry = current_entry(&vault)?;
             let role = std::env::var("OPSI_ROLE").ok();
-            let writer = note::Writer::resolve(entry.as_ref(), role, name, now)?;
+            let session = source(&vault)?.session;
+            let writer = note::Writer::resolve(entry.as_ref(), role, name, &session, now)?;
             let text = note::session_text(&read_stdin()?)?;
             let file = writer.file_name();
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
@@ -1205,6 +1234,76 @@ fn sessions(json: bool) -> Result<i32> {
         print!("{}", session::sessions_text(&views));
     }
     Ok(0)
+}
+
+/// What `opsi sessions focus` did.
+#[derive(Serialize)]
+struct Focused {
+    shown: bool,
+    id: Option<String>,
+    name: Option<String>,
+    reason: Option<String>,
+}
+
+fn focus(target: &str, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let focused = match host::find() {
+        Some(host) => show_session(&vault, host.as_ref(), target)?,
+        None => Focused {
+            shown: false,
+            id: None,
+            name: None,
+            reason: Some(format!("{}, so opsi cannot show sessions", host::MISSING)),
+        },
+    };
+    if json {
+        print_json(&focused)?;
+    } else if focused.shown {
+        println!("showed {}", focused.name.as_deref().unwrap_or(target));
+    } else if let Some(reason) = &focused.reason {
+        eprintln!("{reason}");
+    }
+    Ok(if focused.shown { 0 } else { 1 })
+}
+
+/// Shows the vault's session with this id or name, or says why not.
+fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused> {
+    let sessions = Sessions::load(&vault.root, host)?;
+    let mut registered = registry::read(&vault.root)?;
+    registered.retain(|entry| entry.host == host.name());
+    let found = registered
+        .iter()
+        .find(|entry| entry.id == target)
+        .or_else(|| registered.iter().find(|entry| entry.name == target));
+    let Some(entry) = found else {
+        return Ok(Focused {
+            shown: false,
+            id: None,
+            name: None,
+            reason: Some(format!("no session {target:?} in this vault")),
+        });
+    };
+    let mut focused = Focused {
+        shown: false,
+        id: Some(entry.id.clone()),
+        name: Some(entry.name.clone()),
+        reason: None,
+    };
+    if sessions.live(&entry.id).is_none() {
+        focused.reason = Some(format!("{} is not live", entry.name));
+        return Ok(focused);
+    }
+    match host.show(&entry.id) {
+        Ok(true) => focused.shown = true,
+        Ok(false) => {
+            focused.reason = Some(format!(
+                "could not show {}: the host has no place to bring it to the front",
+                entry.name
+            ))
+        }
+        Err(err) => focused.reason = Some(format!("could not show {}: {err:#}", entry.name)),
+    }
+    Ok(focused)
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

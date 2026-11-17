@@ -38,12 +38,16 @@ next record removes it. A record counts once it is in the log, even if
 | 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
-A failed `review` or `gate` drops the level by one, never below 1. Assisted work
-never counts toward level 3, because work done with an AI present overstates
-what a learner can do alone. Nor does repeating a task: within a streak, the
-node's lab counts once however often its check passes, and practice counts once
-per question text. Reruns are still logged and still give feedback. Practice
-in older logs without question text counts as a task of its own.
+A failed `review` or `gate` drops the level shown by one, never below 1. At
+level 5 that costs the 30-day review, so the node shows 4 and needs a new
+30-day review after its next passing exam to show 5 again. A failed gate also
+voids a 30-day review earned before it, so a later passing gate gives 4.
+
+Assisted work never counts toward level 3, because work done with an AI present
+overstates what a learner can do alone. Nor does repeating a task: within a
+streak, the node's lab counts once however often its check passes, and practice
+counts once per question text. Reruns are still logged and still give feedback.
+Practice in older logs without question text counts as a task of its own.
 
 A `diagnostic` places a node at 0 to 4 and marks it provisional until its first
 review. The learner's `opsi override` sets any level, with a note, and is
@@ -102,9 +106,11 @@ an unassisted lab pass, pushes back the due date of each node it `covers`: to at
 least now plus the weight times that node's interval. One hop only. Review load
 stays flat as the graph grows.
 
-`opsi today` caps reviews at `review_share` of the session. A due node covered
-with weight 0.5 or more by another due node drops out. The rest wait for another
-day when they do not fit. A node with low recall shows as `stale`, but its level
+`opsi today` caps reviews at `review_share` of the session. It picks reviews in
+order, nodes that cover more due nodes first, and a due node drops out only when
+a review it has picked covers it with weight 0.5 or more. Two nodes that cover
+each other therefore leave one review, and `opsi graph lint` warns about them.
+The rest wait for another day when they do not fit. A node with low recall shows as `stale`, but its level
 drops only on a failed review. After `new_per_day` new nodes in one day, `today`
 suggests lab work, because one long day does not give several days of spacing.
 
@@ -132,7 +138,7 @@ They differ only in planning and display.
       misconceptions.md      wrong models, in the learner's words
       resume.md              where the learner left off
       labs/<node>/           task, scaffold, checker, the learner's work
-      sessions/              one short note per session
+      sessions/              one note per session, date-role-node-session.md
 
 ## Roles
 
@@ -167,7 +173,9 @@ Surfaces show what `opsi` computes and hold no rules. The terminal is the
 only surface today: `opsi` prints plain text, and `--json` for other programs.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
-focus), with one adapter per host. herdr-core is the only host today.
+focus), with one adapter per host. herdr-core is the only host today. A
+surface names its vault with `--vault`, so an inherited `OPSI_VAULT` cannot
+redirect it, and brings a session forward with `opsi sessions focus`.
 
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each session's role, topic, node, host and
@@ -179,7 +187,9 @@ opsi cannot trust, such as one that omits the session opsi runs in, is an
 error, never an empty list. A session that starts but cannot be registered is
 closed. Agent sessions call back into
 `opsi` with `record`, `check`, `note` and `start`, and write the resume note,
-session notes and misconceptions only through `note`. Messages from a session
+session notes and misconceptions only through `note`. Only the dean, tutor and
+examiner write the resume note, since they talk to the learner; builders and
+scouts leave theirs in their session note. Messages from a session
 to a surface, through `say`, and replies from a surface are planned. Replies
 add `send` to the interface.
 

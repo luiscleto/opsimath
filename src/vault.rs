@@ -1,6 +1,7 @@
 //! Finding a vault, loading its topics, and creating vaults and topics from templates.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 
@@ -40,6 +41,14 @@ pub const RESUME_TEMPLATE: &str = include_str!("../templates/topic/resume.md");
 
 const TOPIC_DIRS: [&str; 2] = ["labs", "sessions"];
 
+/// The vault `--vault` names, set once when the command line is read.
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+/// Makes `Vault::find` use `root`, ahead of `OPSI_VAULT` and the working directory.
+pub fn choose(root: PathBuf) {
+    let _ = CHOSEN.set(root);
+}
+
 pub struct Vault {
     pub root: PathBuf,
     pub config: Config,
@@ -59,8 +68,12 @@ pub struct Scaffold {
 }
 
 impl Vault {
-    /// `OPSI_VAULT` if set, else the nearest directory upward holding `opsimath.toml`.
+    /// The vault `--vault` names, else `OPSI_VAULT`, else the nearest directory upward
+    /// holding `opsimath.toml`.
     pub fn find() -> Result<Vault> {
+        if let Some(root) = CHOSEN.get() {
+            return Vault::open(root);
+        }
         if let Ok(root) = std::env::var("OPSI_VAULT") {
             return Vault::open(Path::new(&root));
         }
@@ -73,7 +86,7 @@ impl Vault {
             match dir.parent() {
                 Some(parent) => dir = parent,
                 None => bail!(
-                    "no {CONFIG_FILE} in {} or above; run `opsi init` or set OPSI_VAULT",
+                    "no {CONFIG_FILE} in {} or above; run `opsi init`, pass --vault or set OPSI_VAULT",
                     cwd.display()
                 ),
             }
@@ -114,12 +127,19 @@ impl Vault {
     pub fn load_topics(&self) -> Result<Vec<Topic>> {
         let mut topics = Vec::new();
         for name in self.topic_names()? {
-            topics.push(self.load_topic(&name)?);
+            topics.push(self.read_topic(&name)?);
         }
         Ok(topics)
     }
 
+    /// The topic a command names. The name follows the rule `topic new` applies, so it
+    /// cannot point outside the vault.
     pub fn load_topic(&self, name: &str) -> Result<Topic> {
+        check_topic_name(name)?;
+        self.read_topic(name)
+    }
+
+    fn read_topic(&self, name: &str) -> Result<Topic> {
         let dir = self.root.join(name);
         let graph_path = dir.join("graph.toml");
         if !graph_path.is_file() {
@@ -161,7 +181,7 @@ pub fn init(root: &Path) -> Result<Scaffold> {
     write_files(root, &VAULT_TEMPLATES)
 }
 
-fn check_topic_name(name: &str) -> Result<()> {
+pub fn check_topic_name(name: &str) -> Result<()> {
     let mut ok = !name.is_empty() && !name.starts_with('.') && !name.starts_with('-');
     for c in name.chars() {
         if !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {

@@ -54,7 +54,8 @@ instead of working around it.
 
 ## Work in an existing vault
 
-`opsi` uses the nearest `opsimath.toml` upward, or the vault in `OPSI_VAULT`.
+`opsi` uses the vault `--vault <dir>` names, else the one in `OPSI_VAULT`, else
+the nearest `opsimath.toml` upward.
 
 1. Read the vault's `AGENTS.md`. It says how to pick your role.
 2. `opsi role show <role>` is the manual for that role. Follow it exactly.
@@ -94,6 +95,8 @@ counts once, so a rerun gives feedback but adds nothing.
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
   edits clutter the learner's view, and `opsi` keeps the format `today` reads.
+  The resume note belongs to the dean, tutor and examiner, who talk to the
+  learner. Each session's note is its own file, named after the session.
 
 ## Commands
 
@@ -118,6 +121,7 @@ counts once, so a rerun gives feedback but adds nothing.
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
     opsi note resume <topic>              replace resume.md with stdin, 8 lines
+                                          (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
     opsi note misconception <topic> <node> <words>
                                           append the learner's words
@@ -130,6 +134,9 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi start dean [--dry-run]           open the dean, or show it if open
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
+    opsi sessions focus <id-or-name>      bring a session to the front
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state` and `sessions` take
-`--json`. `--with` starts one session with another agent and changes no settings.
+`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions` and
+`sessions focus` take `--json`. `--with` starts one session with another agent
+and changes no settings. `--vault <dir>`, before or after any command, names the
+vault and outranks `OPSI_VAULT`.

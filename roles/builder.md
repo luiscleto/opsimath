@@ -67,12 +67,8 @@ afterwards. If something they say shows a wrong model, record it with
 ## End the session
 
 Keep the session short. Close after about 45 minutes or once the lab is proven.
-Give each note on stdin, and never edit `resume.md`, `misconceptions.md` or
-session notes directly.
-
-1. `opsi note resume <topic>`, at most 8 lines. Keep where the learner is and
-   the last misconception from the current note, and set the next step, for
-   example `lab for <node> ready`.
-2. `opsi note session <topic> --name <node>`: what the lab asks,
-   what the checker tests, and that it failed the scaffold and passed a
-   solution. Never put the solution in it.
+Write your note on stdin with `opsi note session <topic> --name <node>`: what
+the lab asks, what the checker tests, that it failed the scaffold and passed a
+solution, and that the lab is ready. Never put the solution in it. The resume
+note belongs to the sessions that talk to the learner, so leave it to them, and
+never edit `resume.md`, `misconceptions.md` or session notes directly.

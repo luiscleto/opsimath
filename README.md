@@ -99,6 +99,7 @@ opsimath up when you ask.
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
     opsi note resume <topic>              replace resume.md with stdin, 8 lines
+                                          (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
     opsi note misconception <topic> <node> <words>
                                           append the learner's words
@@ -111,13 +112,17 @@ opsimath up when you ask.
     opsi start dean [--dry-run]           open the dean, or show it if open
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
+    opsi sessions focus <id-or-name>      bring a session to the front
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state` and `sessions` take
-`--json`. `--with` starts one session with another agent and changes no settings.
+`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions` and
+`sessions focus` take `--json`. `--with` starts one session with another agent
+and changes no settings. `--vault <dir>`, before or after any command, names the
+vault and outranks `OPSI_VAULT`.
 
 ## Environment variables
 
-    OPSI_VAULT    the vault; otherwise the nearest opsimath.toml upward
+    OPSI_VAULT    the vault, unless --vault names one; otherwise the nearest
+                  opsimath.toml upward
     OPSI_ROLE     the role recording evidence
     OPSI_SESSION  the session id on records; otherwise the session opsi runs in, else "manual"
     OPSI_NOW      an RFC 3339 time to use as now, for tests and demos
