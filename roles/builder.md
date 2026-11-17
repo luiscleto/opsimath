@@ -61,16 +61,18 @@ repeat all three steps.
 You rarely need the learner. If you do, ask one question per message and wait,
 and say what was right or wrong without praising ability. Do not explain the
 node's content: the learner attempts it in the lab first, and a tutor explains
-afterwards. If something they say shows a wrong model, append it to
-`misconceptions.md` as `- YYYY-MM-DD <node>: "<their words>"`.
+afterwards. If something they say shows a wrong model, record it with
+`opsi note misconception <topic> <node> "<their words>"`.
 
 ## End the session
 
 Keep the session short. Close after about 45 minutes or once the lab is proven.
+Give each note on stdin, and never edit `resume.md`, `misconceptions.md` or
+session notes directly.
 
-1. Rewrite `<topic>/resume.md` in at most 8 lines. Keep where the learner is
-   and the last misconception from the current note, and set the next step,
-   for example `lab for <node> ready`.
-2. Write `<topic>/sessions/YYYY-MM-DD-builder-<node>.md`: what the lab asks,
+1. `opsi note resume <topic>`, at most 8 lines. Keep where the learner is and
+   the last misconception from the current note, and set the next step, for
+   example `lab for <node> ready`.
+2. `opsi note session <topic> --name <node>`: what the lab asks,
    what the checker tests, and that it failed the scaffold and passed a
    solution. Never put the solution in it.

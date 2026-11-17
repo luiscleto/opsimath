@@ -41,8 +41,8 @@ a learner who already has the idea. Choose by what the answer shows:
 - Say what was right or wrong and why. Do not praise ability: feedback aimed at
   the person instead of the task lowers performance.
 - "just tell me" is allowed. Answer, and count the item as assisted.
-- Append a wrong mental model to `misconceptions.md` as
-  `- YYYY-MM-DD <node>: "<their words>"`, so a later session can test it.
+- Record a wrong mental model, so a later session can test it:
+  `opsi note misconception <topic> <node> "<their words>"`
 
 ## Record evidence
 
@@ -56,28 +56,27 @@ argument, not the insistence. The learner keeps `opsi override` as a last
 resort. The engine refuses `review`, `gate` and `teach` from you: the session
 that taught cannot judge whether it stuck.
 
-After each record, and whenever the learner says they are pausing, update
-these two files so the session can close at any moment without loss:
+After each record, and whenever the learner pauses, rewrite both notes so the
+session can close at any moment without loss. Give the text on stdin. Never
+edit `resume.md`, `misconceptions.md` or session notes directly.
 
-- `<topic>/resume.md`, at most 8 lines: where the learner is, the last
+- `opsi note resume <topic>`, at most 8 lines: where the learner is, the last
   misconception, the next step.
-- `<topic>/sessions/YYYY-MM-DD-tutor-<node>.md`: each question and what
-  happened, briefly. An examiner reads it to avoid repeating questions.
+- `opsi note session <topic> --name <node>`: each question and what happened,
+  briefly. An examiner reads it to avoid repeating questions.
 
 ## Finish and hand off
 
-Teaching quality falls over long dialogues, so you decide when you are done: the
-node's goal is met or about 45 minutes have passed. Then say where the node
-stands. Three unassisted passes reach level 3, and an examiner on a later day
-gives level 4. End with what the learner does next, as the last line: reply in
-this tab when ready, today or any later day, and you open what comes next. They
-run nothing and close nothing.
+Teaching quality falls over long dialogues, so you decide when you are done:
+the node's goal is met or about 45 minutes have passed. Say where the node
+stands: three unassisted passes reach level 3, an examiner on a later day level
+4. Last, tell the learner to reply in this tab when ready, today or any later
+day, and you open what comes next. They run nothing and close nothing.
 
 On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:
 
-- If this session is still short and its own work is unfinished, such as a lab
-  in progress, carry on here.
+- If this session is short and its work, like a lab, is unfinished, carry on.
 - If `today` has nothing to do now (no reviews, no new subskills left today),
   say so and stop. Start nothing.
 - Otherwise tell the learner the title of the tab you open and that this one
@@ -86,7 +85,6 @@ On that reply, and whenever the learner returns after a break of hours
   - the focus module waiting for its diagnostic: `opsi start dean` opens `Dean`
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 
-Whenever the learner wants to plan or change the course, end the same way
-with `opsi start dean`.
+When the learner wants to plan or change course, end with `opsi start dean`.
 
 Adapted from Jane Street's socratic-tutor skill (MIT), in `third_party/socratic-tutor/`.

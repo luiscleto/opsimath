@@ -98,6 +98,10 @@ opsimath up when you ask.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
+    opsi note resume <topic>              replace resume.md with stdin, 8 lines
+    opsi note session <topic> [--name N]  write this session's note from stdin
+    opsi note misconception <topic> <node> <words>
+                                          append the learner's words
     opsi log [topic] [-n N]               recent evidence
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts

@@ -1,7 +1,7 @@
 //! The `opsi` command line: argument parsing and one function per command.
 
 use std::collections::BTreeSet;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
@@ -15,6 +15,7 @@ use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
 use crate::graph::{self, node_key};
 use crate::host::{self, Host, NewSession, herdr};
+use crate::note;
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::registry::{self, Entry, Sessions};
@@ -130,6 +131,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Write the resume note, this session's note, or a misconception
+    #[command(subcommand)]
+    Note(NoteCommand),
     /// Write .opsimath/state.json
     State {
         #[arg(long)]
@@ -180,6 +184,26 @@ enum ConfigCommand {
         command: Option<String>,
         #[arg(long, conflicts_with = "command")]
         default: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum NoteCommand {
+    /// Replace <topic>/resume.md with the note on stdin, at most 8 lines
+    Resume { topic: String },
+    /// Write this session's note in <topic>/sessions/ from stdin, replacing its earlier version
+    Session {
+        topic: String,
+        /// The last part of the file name: a node or module id
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Append the learner's words to <topic>/misconceptions.md
+    Misconception {
+        topic: String,
+        node: String,
+        #[arg(required = true, num_args = 1..)]
+        words: Vec<String>,
     },
 }
 
@@ -277,6 +301,7 @@ pub fn run() -> Result<i32> {
             note,
         } => override_level(topic, node, level, note),
         Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
+        Command::Note(command) => note_command(command),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -832,6 +857,60 @@ fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
         print!("{}", render::log_text(&entries));
     }
     Ok(0)
+}
+
+fn note_command(command: NoteCommand) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    match command {
+        NoteCommand::Resume { topic } => {
+            let topic = vault.load_topic(&topic)?;
+            let text = note::resume_text(&read_stdin()?)?;
+            vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
+            println!("wrote {}/resume.md", topic.name);
+        }
+        NoteCommand::Session { topic, name } => {
+            let topic = vault.load_topic(&topic)?;
+            let entry = current_entry(&vault)?;
+            let role = std::env::var("OPSI_ROLE").ok();
+            let writer = note::Writer::resolve(entry.as_ref(), role, name, now)?;
+            let text = note::session_text(&read_stdin()?)?;
+            let file = writer.file_name();
+            vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
+            println!("wrote {}/sessions/{file}", topic.name);
+        }
+        NoteCommand::Misconception { topic, node, words } => {
+            let topic = vault.load_topic(&topic)?;
+            if topic.graph.node(&node).is_none() {
+                bail!("topic {} has no node {node:?}", topic.name);
+            }
+            let line = note::misconception_line(now, &node, &words.join(" "))?;
+            note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
+            println!("added a misconception for {}/{node}", topic.name);
+        }
+    }
+    Ok(0)
+}
+
+fn read_stdin() -> Result<String> {
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        bail!("give the note on stdin, for example with a here-document");
+    }
+    let mut text = String::new();
+    stdin
+        .read_to_string(&mut text)
+        .context("reading the note from stdin")?;
+    Ok(text)
+}
+
+/// The registry entry of the session opsi runs in, if opsi started it or it claimed a role.
+fn current_entry(vault: &Vault) -> Result<Option<Entry>> {
+    let Some(current) = host::find().and_then(|host| host.current()) else {
+        return Ok(None);
+    };
+    let entries = registry::read(&vault.root)?;
+    Ok(entries.into_iter().find(|entry| entry.id == current))
 }
 
 fn state_command(json: bool) -> Result<i32> {

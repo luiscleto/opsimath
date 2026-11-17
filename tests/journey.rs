@@ -1021,3 +1021,149 @@ fn resources_lists_the_sources_for_a_node() {
     let error = refused(vault, now, "setup", &["resources", "rust", "r7"]);
     assert!(error.contains("topic rust has no node \"r7\""), "{error}");
 }
+
+/// Runs `opsi note` with `stdin` as its input, from terminal `caller` of the stand-in
+/// tools when there is one, else with no `hc` on PATH.
+fn note(
+    vault: &Path,
+    caller: Option<&str>,
+    vars: &[(&str, &str)],
+    args: &[&str],
+    stdin: &str,
+) -> Output {
+    use std::io::Write;
+    let empty = vault.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    command
+        .arg("note")
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", "2026-11-16T10:00:00+00:00")
+        .env("HOME", vault)
+        .env_remove("OPSI_ROLE")
+        .env_remove("OPSI_SESSION")
+        .env_remove("HC_TERMINAL_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    match caller {
+        Some(caller) => command
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", vault.join("fake-bin").display()),
+            )
+            .env("HC_TERMINAL_ID", caller),
+        None => command.env("PATH", &empty),
+    };
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn noted(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn not_noted(output: Output) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn agents_write_notes_through_opsi_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let topic = vault.join("rust");
+
+    let resume = "Stopped at r1.2, lab half done.\nNext: finish the lab.\n";
+    let wrote = noted(note(vault, Some("t1"), &[], &["resume", "rust"], resume));
+    assert_eq!(wrote, "wrote rust/resume.md\n");
+    assert_eq!(
+        read(&topic.join("resume.md")),
+        format!("# Resume\n\n{resume}")
+    );
+    let today = without_hc(vault, &[], &["today"]);
+    assert!(
+        today.contains(
+            "Resume (rust)\n  Stopped at r1.2, lab half done.\n  Next: finish the lab.\n\n"
+        ),
+        "{today}"
+    );
+    let error = not_noted(note(
+        vault,
+        Some("t1"),
+        &[],
+        &["resume", "rust"],
+        &"line\n".repeat(9),
+    ));
+    assert!(
+        error.contains("the resume note has 9 lines; keep it to 8 or fewer"),
+        "{error}"
+    );
+    assert_eq!(
+        read(&topic.join("resume.md")),
+        format!("# Resume\n\n{resume}")
+    );
+
+    // t1 is the registered tutor for rust, started on 2026-11-14 with no node.
+    let error = not_noted(note(
+        vault,
+        Some("t1"),
+        &[],
+        &["session", "rust"],
+        "Asked q1.\n",
+    ));
+    assert!(error.contains("give --name"), "{error}");
+    let args = ["session", "rust", "--name", "r1.2"];
+    let wrote = noted(note(vault, Some("t1"), &[], &args, "Asked q1.\n"));
+    assert_eq!(wrote, "wrote rust/sessions/2026-11-14-tutor-r1.2.md\n");
+    noted(note(vault, Some("t1"), &[], &args, "Asked q1 and q2.\n"));
+    let sessions: Vec<_> = std::fs::read_dir(topic.join("sessions")).unwrap().collect();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        read(&topic.join("sessions").join("2026-11-14-tutor-r1.2.md")),
+        "Asked q1 and q2.\n"
+    );
+
+    let args = ["session", "rust", "--name", "r1"];
+    let error = not_noted(note(vault, None, &[], &args, "Planned r1.\n"));
+    assert!(error.contains("set OPSI_ROLE"), "{error}");
+    let wrote = noted(note(
+        vault,
+        None,
+        &[("OPSI_ROLE", "dean")],
+        &args,
+        "Planned r1.\n",
+    ));
+    assert_eq!(wrote, "wrote rust/sessions/2026-11-16-dean-r1.md\n");
+
+    let args = [
+        "misconception",
+        "rust",
+        "r1.1",
+        "a",
+        "move",
+        "copies",
+        "the",
+        "heap",
+    ];
+    let wrote = noted(note(vault, None, &[], &args, ""));
+    assert_eq!(wrote, "added a misconception for rust/r1.1\n");
+    assert!(
+        read(&topic.join("misconceptions.md"))
+            .ends_with("\n- 2026-11-16 r1.1: \"a move copies the heap\"\n")
+    );
+    let args = ["misconception", "rust", "r7", "words"];
+    assert!(not_noted(note(vault, None, &[], &args, "")).contains("topic rust has no node \"r7\""));
+}

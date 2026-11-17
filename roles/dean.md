@@ -76,14 +76,15 @@ lowers it. Tell the learner that.
 ## Talk to the learner
 
 Ask one question per message, then wait. Say what was right or wrong and why,
-without praising ability. The learner attempts before anyone explains. Append
-a wrong model they show to `misconceptions.md` as
-`- YYYY-MM-DD <node>: "<their words>"`.
+without praising ability. The learner attempts before anyone explains. Record
+a wrong model they show: `opsi note misconception <topic> <node> "<their words>"`.
 
 ## Keep the vault current
 
-After each record or planning decision, and whenever the learner pauses, update
-`<topic>/resume.md` (at most 8 lines: where the learner is, the last
-misconception, the next step) and `<topic>/sessions/YYYY-MM-DD-dean-<module>.md`
-(what was planned or placed, the diagnostic questions, what happened). Closing
-this session then loses nothing, so never ask the learner to end it.
+After each record or planning decision, and whenever the learner pauses, write
+both notes with the text on stdin: `opsi note resume <topic>` (at most 8 lines:
+where the learner is, the last misconception, the next step) and
+`opsi note session <topic> --name <module>` (what was planned or placed, the
+diagnostic questions, what happened). Never edit `resume.md`,
+`misconceptions.md` or session notes directly. Closing this session then loses
+nothing, so never ask the learner to end it.

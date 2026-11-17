@@ -157,9 +157,10 @@ focus), with one adapter per host. herdr-core is the only host today.
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each live session's role, topic, node and
 host id, so a host only has to run terminals. Agent sessions call back into
-`opsi` with `record`, `check` and `start`. Messages from a session to a
-surface, through `say` and `note`, and replies from a surface are planned.
-Replies add `send` to the interface.
+`opsi` with `record`, `check`, `note` and `start`, and write the resume note,
+session notes and misconceptions only through `note`. Messages from a session
+to a surface, through `say`, and replies from a surface are planned. Replies
+add `send` to the interface.
 
 ## Where the evidence is thin
 

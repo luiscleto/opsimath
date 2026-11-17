@@ -1,0 +1,236 @@
+//! `opsi note`: the resume note, session notes and misconceptions that agents write.
+
+use std::io::Write;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::clock::Time;
+use crate::registry::Entry;
+
+/// The most lines a resume note may hold, so `opsi today` shows all of it.
+pub const RESUME_LINES: usize = 8;
+
+const RESUME_HEADING: &str = "# Resume";
+
+/// The lines of a resume note, without the `# Resume` heading and the blank lines around it.
+pub fn resume_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    while lines
+        .first()
+        .is_some_and(|line| line.is_empty() || line.trim() == RESUME_HEADING)
+    {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+/// `resume.md` holding `note` under its heading. A heading already in the note is dropped.
+pub fn resume_text(note: &str) -> Result<String> {
+    let lines = resume_lines(note);
+    if lines.is_empty() {
+        bail!("the resume note is empty; give it on stdin");
+    }
+    if lines.len() > RESUME_LINES {
+        bail!(
+            "the resume note has {} lines; keep it to {RESUME_LINES} or fewer",
+            lines.len()
+        );
+    }
+    Ok(format!("{RESUME_HEADING}\n\n{}\n", lines.join("\n")))
+}
+
+/// Who writes a session note: the role, the day the session started, and the last part
+/// of the file name.
+#[derive(Debug)]
+pub struct Writer {
+    pub role: String,
+    pub started: Time,
+    pub name: String,
+}
+
+impl Writer {
+    /// From the registered session, else from `OPSI_ROLE` and now. `OPSI_ROLE` wins over the
+    /// registered role, as it does on records, and `--name` over the registered node.
+    pub fn resolve(
+        entry: Option<&Entry>,
+        opsi_role: Option<String>,
+        name: Option<String>,
+        now: Time,
+    ) -> Result<Writer> {
+        let Some(role) = opsi_role.or_else(|| entry.map(|entry| entry.role.clone())) else {
+            bail!("not in a session opsi started: set OPSI_ROLE and give --name <node or module>");
+        };
+        let Some(name) = name.or_else(|| entry.and_then(|entry| entry.node.clone())) else {
+            bail!("this session has no node: give --name <node or module>");
+        };
+        check_slug(&name)?;
+        let started = match entry {
+            Some(entry) => entry.started.with_timezone(now.offset()),
+            None => now,
+        };
+        Ok(Writer {
+            role,
+            started,
+            name,
+        })
+    }
+
+    /// `YYYY-MM-DD-<role>-<name>.md`.
+    pub fn file_name(&self) -> String {
+        format!(
+            "{}-{}-{}.md",
+            self.started.format("%Y-%m-%d"),
+            self.role,
+            self.name
+        )
+    }
+}
+
+fn check_slug(name: &str) -> Result<()> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
+    if name.is_empty() || name.starts_with('.') || !name.chars().all(allowed) {
+        bail!("--name {name:?} must be a node or module id: letters, digits, '.', '-' and '_'");
+    }
+    Ok(())
+}
+
+/// A session note as written, ending in one newline.
+pub fn session_text(note: &str) -> Result<String> {
+    let note = note.trim_end();
+    if note.trim().is_empty() {
+        bail!("the session note is empty; give it on stdin");
+    }
+    Ok(format!("{note}\n"))
+}
+
+/// `- YYYY-MM-DD <node>: "<words>"`.
+pub fn misconception_line(now: Time, node: &str, words: &str) -> Result<String> {
+    let words = words.trim();
+    if words.is_empty() {
+        bail!("give the learner's words");
+    }
+    if words.contains('\n') {
+        bail!("the learner's words must fit on one line");
+    }
+    Ok(format!(
+        "- {} {node}: \"{words}\"\n",
+        now.format("%Y-%m-%d")
+    ))
+}
+
+/// Appends one line, starting it on a line of its own.
+pub fn append_line(path: &Path, line: &str) -> Result<()> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut text = String::new();
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::DateTime;
+
+    fn at(text: &str) -> Time {
+        DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    fn entry(role: &str, node: Option<&str>) -> Entry {
+        Entry {
+            id: "t1".to_string(),
+            name: "opsi-tutor-rust".to_string(),
+            role: role.to_string(),
+            topic: Some("rust".to_string()),
+            node: node.map(str::to_string),
+            started: at("2026-11-14T23:30:00+00:00"),
+        }
+    }
+
+    #[test]
+    fn a_resume_note_goes_under_one_heading_and_holds_at_most_eight_lines() {
+        assert_eq!(
+            resume_text("Stopped at r1.3.\nNext: the lab.\n").unwrap(),
+            "# Resume\n\nStopped at r1.3.\nNext: the lab.\n"
+        );
+        assert_eq!(
+            resume_text("# Resume\n\nStopped at r1.3.  \n\n").unwrap(),
+            "# Resume\n\nStopped at r1.3.\n"
+        );
+        let nine = "line\n".repeat(9);
+        let error = resume_text(&nine).unwrap_err().to_string();
+        assert_eq!(error, "the resume note has 9 lines; keep it to 8 or fewer");
+        assert!(resume_text(&"line\n".repeat(8)).is_ok());
+        assert!(resume_text("\n# Resume\n").is_err());
+    }
+
+    #[test]
+    fn a_session_note_is_named_from_the_registered_session() {
+        let now = at("2026-11-16T10:00:00-05:00");
+        let tutor = entry("tutor", Some("r1.2"));
+        let writer = Writer::resolve(Some(&tutor), None, None, now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-14-tutor-r1.2.md");
+
+        let examiner = entry("examiner", None);
+        let error = Writer::resolve(Some(&examiner), None, None, now).unwrap_err();
+        assert!(error.to_string().contains("give --name"), "{error}");
+        let name = Some("r1.1".to_string());
+        let writer = Writer::resolve(Some(&examiner), None, name, now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-14-examiner-r1.1.md");
+    }
+
+    #[test]
+    fn outside_a_session_a_note_needs_opsi_role_and_a_name() {
+        let now = at("2026-11-16T10:00:00+00:00");
+        let name = Some("r1".to_string());
+        let error = Writer::resolve(None, None, name.clone(), now).unwrap_err();
+        assert!(error.to_string().contains("set OPSI_ROLE"), "{error}");
+        let writer = Writer::resolve(None, Some("dean".to_string()), name, now).unwrap();
+        assert_eq!(writer.file_name(), "2026-11-16-dean-r1.md");
+        for bad in ["../x", "", ".hidden", "a b"] {
+            let name = Some(bad.to_string());
+            assert!(Writer::resolve(None, Some("dean".to_string()), name, now).is_err());
+        }
+    }
+
+    #[test]
+    fn a_misconception_is_one_dated_line() {
+        let now = at("2026-11-16T10:00:00+00:00");
+        assert_eq!(
+            misconception_line(now, "r1.1", " a move copies the heap data ").unwrap(),
+            "- 2026-11-16 r1.1: \"a move copies the heap data\"\n"
+        );
+        assert!(misconception_line(now, "r1.1", "  ").is_err());
+    }
+
+    #[test]
+    fn appending_starts_a_new_line_and_session_notes_end_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("misconceptions.md");
+        std::fs::write(&path, "# Misconceptions").unwrap();
+        append_line(&path, "- one\n").unwrap();
+        append_line(&path, "- two\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Misconceptions\n- one\n- two\n"
+        );
+        assert_eq!(session_text("Asked q1.\n\n\n").unwrap(), "Asked q1.\n");
+        assert!(session_text(" \n").is_err());
+    }
+}

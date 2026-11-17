@@ -9,10 +9,9 @@ use serde::Serialize;
 use crate::clock::Time;
 use crate::config::{Config, Profile, Slot};
 use crate::graph::{Node, node_key};
+use crate::note;
 use crate::state::State;
 use crate::vault::{RESUME_TEMPLATE, Topic};
-
-const RESUME_LINES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -352,7 +351,7 @@ fn latest_resume(topics: &[Topic]) -> Result<Option<Resume>> {
         };
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        if text.trim().is_empty() || text.trim() == RESUME_TEMPLATE.trim() {
+        if note::resume_lines(&text).is_empty() || text.trim() == RESUME_TEMPLATE.trim() {
             continue;
         }
         let modified = metadata
@@ -367,7 +366,10 @@ fn latest_resume(topics: &[Topic]) -> Result<Option<Resume>> {
         return Ok(None);
     };
     let mut lines = Vec::new();
-    for line in text.lines().take(RESUME_LINES) {
+    for line in note::resume_lines(&text)
+        .into_iter()
+        .take(note::RESUME_LINES)
+    {
         lines.push(line.to_string());
     }
     Ok(Some(Resume { topic, lines }))
@@ -797,6 +799,26 @@ covers = { "a" = 1.0 }
             .unwrap();
         assert_eq!(resume.topic, "noted");
         assert_eq!(resume.lines, vec!["Stopped at r1.3, lab half done."]);
+
+        let note: Vec<String> = (1..=8).map(|n| format!("line {n}")).collect();
+        std::fs::write(
+            topics[0].dir.join("resume.md"),
+            format!("# Resume\n\n{}\n", note.join("\n")),
+        )
+        .unwrap();
+        let resume = today(&topics, &state, &config, now, 45)
+            .unwrap()
+            .resume
+            .unwrap();
+        assert_eq!(resume.lines, note);
+
+        std::fs::write(topics[0].dir.join("resume.md"), "# Resume\n\n").unwrap();
+        assert!(
+            today(&topics, &state, &config, now, 45)
+                .unwrap()
+                .resume
+                .is_none()
+        );
     }
 
     #[test]

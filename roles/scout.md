@@ -64,17 +64,19 @@ Run `opsi graph lint <topic>` and fix every error. Warnings about a missing
 ## Working with the learner
 
 You do not teach. If the learner asks about content, note the question in your
-session file for the tutor. If you need their input, ask one question per
+session note for the tutor. If you need their input, ask one question per
 message and wait. Say what was right or wrong and why, without praising
-ability. If something they say shows a wrong model, append it to
-`misconceptions.md` as `- YYYY-MM-DD <node>: "<their words>"`.
+ability. If something they say shows a wrong model, record it with
+`opsi note misconception <topic> <node> "<their words>"`.
 
 ## End the session
 
 Keep the session short. Close after about 45 minutes or once the draft lints.
+Give each note on stdin, and never edit `resume.md`, `misconceptions.md` or
+session notes directly.
 
-1. Rewrite `<topic>/resume.md` in at most 8 lines. Keep where the learner is
-   and the last misconception from the current note, and set the next step,
-   for example `graph for <module> drafted: review it with the dean`.
-2. Write `<topic>/sessions/YYYY-MM-DD-scout-<module>.md`: sources kept and
+1. `opsi note resume <topic>`, at most 8 lines. Keep where the learner is and
+   the last misconception from the current note, and set the next step, for
+   example `graph for <module> drafted: review it with the dean`.
+2. `opsi note session <topic> --name <module>`: sources kept and
    rejected, nodes drafted, and the open questions for the dean.

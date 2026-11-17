@@ -86,6 +86,9 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
   theirs. Scaffolds, tests, checkers and criticism are fine.
 - The session that taught a node does not grade it. Reviews, gates and teach
   checks come from an examiner in a separate session.
+- `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
+  through `opsi note`, with the text on stdin. Never edit them directly: file
+  edits clutter the learner's view, and `opsi` keeps the format `today` reads.
 
 ## Commands
 
@@ -109,6 +112,10 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
+    opsi note resume <topic>              replace resume.md with stdin, 8 lines
+    opsi note session <topic> [--name N]  write this session's note from stdin
+    opsi note misconception <topic> <node> <words>
+                                          append the learner's words
     opsi log [topic] [-n N]               recent evidence
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts

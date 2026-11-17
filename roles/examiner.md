@@ -51,18 +51,18 @@ question, then the learner explains the idea as if teaching it. Both must pass.
 
     opsi record <topic> <node> teach pass|fail
 
-After a fail, append `- YYYY-MM-DD <node>: "<their words>"` to
-`misconceptions.md`. Do not re-teach: the node goes back to a tutor, and
-teaching here would undo the separation your grades depend on.
+After a fail, run `opsi note misconception <topic> <node> "<their words>"`. Do
+not re-teach: the node goes back to a tutor, and teaching here would undo the
+separation your grades depend on.
 
 ## Keep the vault current
 
-After each record, and whenever the learner says they are pausing, update
-these files so the session can close at any moment without loss:
+After each record, and whenever the learner pauses, rewrite these notes so the
+session can close without loss. Give the text on stdin; never edit note files.
 
-- `<topic>/resume.md` for each topic examined, at most 8 lines: where the
-  learner is, the last misconception, the next step.
-- `<topic>/sessions/YYYY-MM-DD-examiner-<node>.md` for each node examined: the
+- `opsi note resume <topic>` for each topic examined, at most 8 lines: where
+  the learner is, the last misconception, the next step.
+- `opsi note session <topic> --name <node>` for each node examined: the
   questions, the rubric and the grade.
 
 ## Finish and hand off
@@ -70,14 +70,13 @@ these files so the session can close at any moment without loss:
 Long sessions grade worse, so you decide when you are done: the queue is empty
 or about 45 minutes have passed. Then give feedback once, for each question:
 what was right or wrong and why, in a sentence or two, without praising ability.
-End with what the learner does next, as the last line: reply in this tab when
-ready, today or any later day, and you open what comes next. They run nothing
-and close nothing.
+Last, tell the learner to reply in this tab when ready, today or any later day,
+and you open what comes next. They run nothing and close nothing.
 
 On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:
 
-- If this session is still short and its queue is unfinished, carry on here.
+- If this session is short and its queue is unfinished, carry on here.
 - If `today` has nothing to do now (no reviews, no new subskills left today),
   say so and start nothing.
 - Otherwise tell the learner the title of the tab you open and that this one
@@ -86,7 +85,6 @@ On that reply, and whenever the learner returns after a break of hours
   - the focus module waiting for its diagnostic: `opsi start dean` opens `Dean`
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 
-Whenever the learner wants to plan or change the course, end the same way
-with `opsi start dean`.
+When the learner wants to plan or change course, end with `opsi start dean`.
 
 Adapted from Jane Street's socratic-tutor skill (MIT), in `third_party/socratic-tutor/`.
