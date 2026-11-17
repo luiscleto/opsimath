@@ -344,7 +344,7 @@ pub fn due_items(topics: &[Topic], state: &State, now: Time) -> Vec<DueItem> {
             let Some(node_state) = state.node(&key) else {
                 continue;
             };
-            if !node_state.due {
+            if !node_state.review_due() {
                 continue;
             }
             items.push(DueItem {

@@ -192,8 +192,7 @@ pub fn today(
 
     let mut due: Vec<String> = Vec::new();
     for (key, node_state) in &state.nodes {
-        // A gate-ready node's gate is its review.
-        if node_state.due && !node_state.gate_ready {
+        if node_state.review_due() {
             due.push(key.clone());
         }
     }
@@ -757,6 +756,11 @@ covers = { "a" = 1.0 }
         // b is gate ready, so it neither appears nor stands in for a.
         assert_eq!(reviews, vec!["t/a"]);
         assert_eq!(today.gates, vec!["t/b"]);
+        let mut due = Vec::new();
+        for item in crate::render::due_items(&topics, &state, now) {
+            due.push(item.node);
+        }
+        assert_eq!(due, vec!["t/a"]);
     }
 
     #[test]

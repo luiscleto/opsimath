@@ -123,6 +123,13 @@ pub struct NodeState {
     pub unlocked: bool,
 }
 
+impl NodeState {
+    /// Due for a review of its own. A gate-ready node's gate is its review.
+    pub fn review_due(&self) -> bool {
+        self.due && !self.gate_ready
+    }
+}
+
 /// Every node in the vault, keyed `topic/id`.
 pub struct State {
     pub nodes: BTreeMap<String, NodeState>,
