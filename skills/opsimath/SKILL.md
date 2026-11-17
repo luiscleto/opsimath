@@ -118,5 +118,5 @@ needs level 4, a passed teach check, and a review held 30 or more days later.
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. `--with`
+`map`, `today`, `due`, `week`, `log`, `state` and `sessions` take `--json`. `--with`
 starts one session with another agent and changes no settings.

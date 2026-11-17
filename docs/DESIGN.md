@@ -105,18 +105,19 @@ They differ only in planning and display.
 
 ## What is stored
 
-    opsimath.toml          settings
-    AGENTS.md, CLAUDE.md   instructions for any agent that opens the vault
-    .opsimath/state.json   derived, rewritten on every change, git-ignored
+    opsimath.toml            settings
+    AGENTS.md, CLAUDE.md     instructions for any agent that opens the vault
+    .opsimath/state.json     derived, rewritten on every change, git-ignored
+    .opsimath/sessions.json  live sessions: role, topic, node, host id
     <topic>/
-      brief.md             goal, background, constraints, time pattern
-      graph.toml           modules and nodes, in teaching order
-      resources.md         vetted sources mapped to node ids
-      log.jsonl            evidence, append-only
-      misconceptions.md    wrong models, in the learner's words
-      resume.md            where the learner left off
-      labs/<node>/         task, scaffold, checker, the learner's work
-      sessions/            one short note per session
+      brief.md               goal, background, constraints, time pattern
+      graph.toml             modules and nodes, in teaching order
+      resources.md           vetted sources mapped to node ids
+      log.jsonl              evidence, append-only
+      misconceptions.md      wrong models, in the learner's words
+      resume.md              where the learner left off
+      labs/<node>/           task, scaffold, checker, the learner's work
+      sessions/              one short note per session
 
 ## Roles
 
@@ -128,11 +129,11 @@ They differ only in planning and display.
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
 
-`opsi start <role> <topic> [node]` opens a session through herdr-core (`hc`) in
-a herdr-app tab, such as `Tutor rust/r1.3`, or prints an `hc attach <name>`
-line. It closes any other live session of that role and topic, and a calling
-tutor or examiner, so each session hands off to the next. `opsi start dean`
-opens or shows the vault's one dean, for planning.
+`opsi start <role> <topic> [node]` opens a session through the session host,
+herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
+`hc attach <name>` line. It closes any other live session of that role and
+topic, and a calling tutor or examiner, so each session hands off to the next.
+`opsi start dean` opens or shows the vault's one dean, for planning.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
 can also give a role its own command. opsimath names no model, so the CLI's
@@ -141,12 +142,24 @@ the examiner a different model from the tutor keeps grading independent: with
 one model, its gaps in the subject shape both what is taught and what is
 marked correct.
 
-## Interface
+## Layers
 
-The interface is the plain-text output of `opsi` and the files. Two displays
-could read `.opsimath/state.json` without holding logic. A read-only herdr app
-panel renders markdown, PNG, SVG, tables and progress bars, but no web view or
-typeset maths. A local web page adds typeset maths and live simulators.
+![Surfaces talk to the opsi engine, which keeps the vault and starts agent sessions through one session host interface](img/layers.svg)
+
+*Parts marked next and later are planned and do not exist yet.*
+
+Surfaces show what `opsi` computes and hold no rules. The terminal is the
+only surface today: `opsi` prints plain text, and `--json` for other programs.
+The engine owns levels, the schedule, roles and the list of live sessions. It
+reaches sessions only through the session host interface (start, list, close,
+focus), with one adapter per host. herdr-core is the only host today.
+
+Session bookkeeping lives in the vault, not in the host.
+`.opsimath/sessions.json` records each live session's role, topic, node and
+host id, so a host only has to run terminals. Agent sessions call back into
+`opsi` with `record`, `check` and `start`. Messages from a session to a
+surface, through `say` and `note`, and replies from a surface are planned.
+Replies add `send` to the interface.
 
 ## Where the evidence is thin
 

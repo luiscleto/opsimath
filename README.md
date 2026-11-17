@@ -1,11 +1,48 @@
 # opsimath
 
-A local tool for learning a technical subject with LLM agents as tutor and
-examiner. The `opsi` binary keeps the learner's state in plain files: a
-prerequisite graph per topic, an append-only log of evidence, and the levels
-and review dates derived from it.
+Learn a technical subject properly, over weeks, with AI agents as your tutor
+and examiner, and a record of what you can do on your own.
 
-## The idea
+![opsi map: levels per subskill in a Rust topic, with a review due, a gate ready and the focus node](docs/img/map.png)
+
+## Prerequisites
+
+- A [Rust toolchain](https://rustup.rs), to install `opsi`
+- One agent CLI you are logged in to, such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex)
+- [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), which runs each agent session
+
+## Install
+
+    cargo install --git https://github.com/luiscleto/opsimath
+
+## Start
+
+    opsi init ~/learning
+
+Pick the agent CLI that runs your sessions, and say yes when it offers to start
+the dean. Then tell the dean what you want to learn.
+
+The dean asks about your goal and background, has a scout draft a graph of
+subskills, and runs a short diagnostic. From then on each session teaches or
+tests one thing, keeps notes, and opens the next one when you reply. You only
+talk: you never type an `opsi` command or close a session.
+
+## What a day looks like
+
+![opsi today: a resume note, one review due, one gate ready and the focus node](docs/img/today.png)
+
+*`opsi` plans each day from your evidence: reviews and gates first, then one
+subskill to learn. Sessions work through this list as you reply.*
+
+## How it works
+
+![Surfaces talk to the opsi engine, which keeps the vault and starts agent sessions through one session host interface](docs/img/layers.svg)
+
+You talk to agent sessions, and they report what you did to `opsi`. The engine
+keeps the vault, a folder of plain files, and derives levels and review dates
+from its log. It starts and closes sessions through one session host interface,
+which herdr-core implements today. The only surface today is the terminal,
+where `opsi` prints plain text. Parts marked next and later do not exist yet.
 
 - Agents teach and examine. The engine decides what the evidence adds up to.
 - A level comes from logged evidence by fixed rules. No agent can set one.
@@ -13,58 +50,31 @@ and review dates derived from it.
 - A test rules on answers where one exists. Otherwise a fresh examiner does.
 - Reviews are spaced with FSRS and sized to the time you have today.
 
-![Learner, agent roles, the opsi engine and the files each one reads and writes](docs/img/architecture.svg)
+[How opsimath works](docs/DESIGN.md) gives the rules and the reasons for them.
 
-*Agents talk to the learner and report evidence to `opsi`.*
+## Agents and models
 
-[How opsimath works](docs/DESIGN.md) explains the rules and the reasons for them.
+`opsi init` asks which agent CLI runs the sessions, and `opsi config` changes
+it later. opsi knows Claude Code (`claude`), Codex (`codex`), Gemini CLI
+(`gemini`), pi (`pi`), OpenCode (`opencode`) and Cursor Agent (`cursor-agent`).
+For any other CLI, give its command, with `{message}` where the first message
+goes if the CLI takes it through a flag.
 
-## Install
-
-    cargo install --path .
-
-Sessions run through herdr-core (`hc`), each in its own herdr-app tab. Outside
-herdr-app you get an `hc attach <name>` line, and without `hc` a first message
-to paste into any agent.
-
-`opsi --skill` prints the manual for agents. Save it as an Agent Skill
-([`skills/opsimath/SKILL.md`](skills/opsimath/SKILL.md)), and an agent can set
-opsimath up when you ask it to.
-
-## A first session
-
-    opsi init ~/learning          # a vault: opsimath.toml, AGENTS.md, CLAUDE.md
-
-It asks which agent CLI runs the sessions. Answer yes when it offers to start
-the dean, and setup is done. The dean asks what you want to learn, creates the
-topic, interviews you for `brief.md`, has a scout draft the graph, runs a short
-diagnostic, and opens the first tutor or examiner session.
-
-After that you only talk. Each session keeps the vault current, so you can
-stop at any point, and decides for itself when it is finished. Your next
-message then opens what comes next in a new tab. Sessions bring the dean back
-when you want to plan or change the course.
-
-## Agents
-
-Sessions run in the agent CLI you choose. `opsi init` asks which one, and
-`opsi config` changes it later. opsi knows how to start Claude Code (`claude`),
-Codex (`codex`), Gemini CLI (`gemini`), pi (`pi`), OpenCode (`opencode`) and
-Cursor Agent (`cursor-agent`). For any other CLI, give its command. If it takes
-the first message through a flag, put `{message}` where the message goes.
-
-No model is named by default, so each CLI uses its own. To pin one for a role,
-give that role its own command:
+No model is named, so each CLI uses its own default. To pin one, give a role
+its own command. A different model for the examiner keeps grading independent.
 
     opsi config role examiner "claude --model opus"
     opsi config role examiner --default     # back to the shared command
-
-`opsi config show` prints the exact command each role starts with.
+    opsi config show                        # the exact command per role
 
 Builder and scout work without you. With Claude Code they start with
-`--permission-mode auto`. With other CLIs they use the same command as the
-other roles, so they may stop at a permission prompt until you answer it.
-`[agent] unattended` in `opsimath.toml` gives them a command of their own.
+`--permission-mode auto`. With other CLIs they may stop at a permission prompt,
+unless `[agent] unattended` in `opsimath.toml` gives them their own command.
+
+Without `hc`, `opsi start` prints a first message to paste into a new agent
+session. `opsi --skill` prints a manual for agents. Saved as an Agent Skill
+([`skills/opsimath/SKILL.md`](skills/opsimath/SKILL.md)), it lets an agent set
+opsimath up when you ask.
 
 ## Commands
 
@@ -97,21 +107,26 @@ other roles, so they may stop at a permission prompt until you answer it.
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
 
-`map`, `today`, `due`, `week`, `state` and `sessions` take `--json`. `--with`
+`map`, `today`, `due`, `week`, `log`, `state` and `sessions` take `--json`. `--with`
 starts one session with another agent and changes no settings.
 
-## Status
+## Environment variables
 
-Early. One person uses it, and the rules and file formats still change.
+    OPSI_VAULT    the vault; otherwise the nearest opsimath.toml upward
+    OPSI_ROLE     the role recording evidence
+    OPSI_SESSION  the session id on records; otherwise the session opsi runs in, else "manual"
+    OPSI_NOW      an RFC 3339 time to use as now, for tests and demos
+
+## Roadmap
+
+- Today: plain-text output in a terminal, and sessions run by herdr-core.
+- Next: a herdr-app panel that shows `opsi`'s views.
+- Later: a standalone app with a chat view, and Rex as a second session host.
 
 ## Licence
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT](LICENSE-MIT), at your option.
-
-## Credit
-
-The tutor and examiner prompts adapt Jane Street's
-[socratic-tutor skill](https://github.com/janestreet/agent_skills), MIT
-licensed. An unmodified copy with its licence is in
+[MIT](LICENSE-MIT), at your option. The tutor and examiner prompts adapt Jane
+Street's [socratic-tutor skill](https://github.com/janestreet/agent_skills)
+(MIT). An unmodified copy with its licence is in
 [`third_party/socratic-tutor/`](third_party/socratic-tutor/).
