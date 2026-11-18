@@ -418,7 +418,9 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 }
 
 /// Writes a stand-in `hc` that serves `hc ls` and `hc get` from files in
-/// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc send` there, and a
+/// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc send` there (a send to a
+/// terminal with a `hold-<id>` file waits that many seconds first, as hc does for a
+/// draft), and a
 /// stand-in `herdr-app` that records its calls, fails the first renames while
 /// `rename-fails` counts down, finds no pane for a terminal with a `no-pane-<id>` file, and
 /// answers `status` from the file `status`.
@@ -443,6 +445,7 @@ send)
   while [ "$1" != "--" ]; do if [ "$1" = "--if" ]; then guard="$2"; fi; shift; done
   shift
   if [ -f "$dir/refuse-$1" ]; then echo '{{"error":{{"kind":"blocked","message":"'"$1"' is blocked (waiting)"}}}}'; exit 9; fi
+  if [ -f "$dir/hold-$1" ]; then sleep "$(cat "$dir/hold-$1")"; fi
   printf '%s %s if=%s\n%s\n--\n' "$1" "${{HC_TERMINAL_ID:-untagged}}" "$guard" "$2" >> "$dir/sent"; echo '{{"started":true}}' ;;
 esac
 "#,
@@ -2461,6 +2464,173 @@ fn a_reply_waits_for_a_working_session_without_holding_up_others() {
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         "not delivered: opsi-tutor-rust was still working after 1 s; send the reply again shortly\n"
+    );
+}
+
+/// The lines of the message log, as written.
+fn message_lines(vault: &Path) -> Vec<serde_json::Value> {
+    read(&vault.join(".opsimath").join("messages.jsonl"))
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_topic_shows_under_its_title_and_commands_take_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    without_hc(
+        vault,
+        &[],
+        &["topic", "new", "rust", "--title", "Rust programming"],
+    );
+    without_hc(vault, &[], &["topic", "new", "go"]);
+    let graph = vault.join("rust").join("graph.toml");
+    assert!(read(&graph).contains("title = \"Rust programming\""));
+    std::fs::write(&graph, read(&graph) + GRAPH).unwrap();
+    std::fs::write(
+        vault.join("rust").join("resume.md"),
+        "# Resume\n\nStopped at r1.2.\n",
+    )
+    .unwrap();
+
+    let map: serde_json::Value =
+        serde_json::from_str(&without_hc(vault, &[], &["map", "--json"])).unwrap();
+    let titles: Vec<String> = map
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|topic| format!("{} {}", topic["name"], topic["title"]))
+        .collect();
+    assert_eq!(titles, [r#""go" "go""#, r#""rust" "Rust programming""#]);
+    let text = without_hc(vault, &[], &["map", "rust"]);
+    assert!(
+        text.starts_with("Topic: Rust programming (rust) "),
+        "{text}"
+    );
+    assert!(without_hc(vault, &[], &["map", "go"]).starts_with("Topic: go "));
+
+    let today: serde_json::Value =
+        serde_json::from_str(&without_hc(vault, &[], &["today", "--json"])).unwrap();
+    assert_eq!(
+        today["topic_titles"],
+        serde_json::json!({"go": "go", "rust": "Rust programming"})
+    );
+    assert_eq!(
+        today["resumes"],
+        serde_json::json!([{"topic": "rust", "title": "Rust programming", "lines": ["Stopped at r1.2."]}])
+    );
+    assert_eq!(today.get("resume"), None);
+    let text = without_hc(vault, &[], &["today"]);
+    assert!(text.contains("\nResume (Rust programming)\n"), "{text}");
+
+    without_hc(vault, &[], &["topic", "new", "rust", "--title", "Rust"]);
+    let map: serde_json::Value =
+        serde_json::from_str(&without_hc(vault, &[], &["map", "rust", "--json"])).unwrap();
+    assert_eq!(map[0]["title"], "Rust", "topic new retitles a topic");
+    assert_eq!(map[0]["modules"][0]["id"], "r1", "and keeps its graph");
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["topic", "new", "go", "--title", " "])
+        .env("OPSI_VAULT", vault)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("the title is empty"));
+}
+
+#[test]
+fn a_send_held_past_the_budget_is_called_off_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    open_channel(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["ask", "What moves?"]);
+    std::fs::write(fake.join("hold-t1"), "6").unwrap();
+
+    let begun = std::time::Instant::now();
+    let (delivered, answer) = reply_json(vault, "m1", "the value");
+    let took = begun.elapsed();
+    assert!(!delivered, "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap()
+            .contains("there is unsent text in opsi-tutor-rust's terminal"),
+        "{answer}"
+    );
+    assert!(took < std::time::Duration::from_secs(7), "{took:?}");
+    std::thread::sleep(std::time::Duration::from_secs(7).saturating_sub(begun.elapsed()));
+    assert!(
+        !fake.join("sent").exists(),
+        "the held send was called off, so nothing arrives later"
+    );
+    let lines = message_lines(vault);
+    assert_eq!(lines.len(), 3, "the ask, the attempt and its outcome");
+    assert_eq!(lines[1]["id"], "m2");
+    assert_eq!(lines[1]["pending"], true);
+    assert_eq!(lines[2]["id"], "m2");
+    assert_eq!(lines[2]["delivered"], false);
+    let view: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    assert_eq!(view.as_array().unwrap().len(), 2, "{view}");
+    assert_eq!(view[1]["delivered"], false);
+    assert_eq!(view[1].get("pending"), None);
+    assert_eq!(view[0]["state"], "open");
+
+    let begun = std::time::Instant::now();
+    let output = fake_opsi(vault, "t4", &["reply", "m1", "again", "--wait", "1"]);
+    assert!(!output.status.success());
+    assert!(begun.elapsed() < std::time::Duration::from_secs(8));
+}
+
+#[test]
+fn opsi_stopped_mid_send_leaves_the_reply_unconfirmed_and_unsent() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    open_channel(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["ask", "What moves?"]);
+    std::fs::write(fake.join("hold-t1"), "3").unwrap();
+
+    let mut reply = fake_command(vault, "t4", &["reply", "m1", "the value", "--wait", "20"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let log = vault.join(".opsimath").join("messages.jsonl");
+    let begun = std::time::Instant::now();
+    while !read(&log).contains("\"pending\":true") {
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(5),
+            "no attempt logged"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    reply.kill().unwrap();
+    reply.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(
+        !fake.join("sent").exists(),
+        "the send dies with opsi, so it cannot arrive later"
+    );
+
+    let view: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    assert_eq!(view[1]["id"], "m2");
+    assert_eq!(view[1]["kind"], "reply");
+    assert_eq!(
+        view[1].get("delivered"),
+        Some(&serde_json::Value::Null),
+        "unknown, never shown as not sent: {view}"
+    );
+    let text = with_fake_hc(vault, "t4", &["messages"]);
+    assert!(
+        text.contains(" reply to m1, not confirmed: opsi stopped while sending it\n"),
+        "{text}"
     );
 }
 

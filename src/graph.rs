@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
+    /// What to call the topic, where its folder name would read badly.
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default, rename = "module")]
     pub modules: Vec<Module>,
     /// In teaching order.

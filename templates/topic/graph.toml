@@ -1,5 +1,7 @@
 # The prerequisite graph for this topic. Node order is teaching order.
 #
+# title = "Rust programming"    # optional: shown instead of the folder name
+#
 # [[module]]
 # id = "m1"
 # title = "First module"

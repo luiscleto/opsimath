@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -59,6 +60,16 @@ pub struct Topic {
     pub dir: PathBuf,
     pub graph: Graph,
     pub records: Vec<Record>,
+}
+
+impl Topic {
+    /// What to call the topic: the title in its graph, else its name.
+    pub fn title(&self) -> &str {
+        match self.graph.title.as_deref().map(str::trim) {
+            Some(title) if !title.is_empty() => title,
+            _ => &self.name,
+        }
+    }
 }
 
 /// What `init` and `topic new` did with each file.
@@ -159,10 +170,19 @@ impl Vault {
         self.root.join(".opsimath").join("state.json")
     }
 
-    pub fn create_topic(&self, name: &str) -> Result<Scaffold> {
+    /// Creates the topic's files that are missing, and sets its title when given.
+    pub fn create_topic(&self, name: &str, title: Option<&str>) -> Result<Scaffold> {
         check_topic_name(name)?;
+        let title = match title.map(str::trim) {
+            Some("") => bail!("the title is empty; leave it out to show the topic as {name}"),
+            Some(title) if title.contains('\n') => bail!("the title must be one line"),
+            other => other,
+        };
         let dir = self.root.join(name);
         let mut scaffold = write_files(&dir, &TOPIC_TEMPLATES)?;
+        if let Some(title) = title {
+            set_title(&dir.join("graph.toml"), title)?;
+        }
         for sub in TOPIC_DIRS {
             let path = dir.join(sub);
             if path.is_dir() {
@@ -175,6 +195,19 @@ impl Vault {
         }
         Ok(scaffold)
     }
+}
+
+/// Sets `title` at the top of a graph file, keeping the rest of it as written.
+fn set_title(path: &Path, title: &str) -> Result<()> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))?;
+    doc["title"] = toml_edit::value(title);
+    std::fs::write(path, doc.to_string()).with_context(|| format!("writing {}", path.display()))?;
+    Graph::load(path)?;
+    Ok(())
 }
 
 pub fn init(root: &Path) -> Result<Scaffold> {
@@ -226,6 +259,27 @@ pub fn lock(root: &Path, name: &str) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// Like `lock`, but gives up at the deadline and then gives None.
+pub fn lock_by(root: &Path, name: &str, deadline: Instant) -> Result<Option<std::fs::File>> {
+    let dir = root.join(".opsimath");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join(format!("{name}.lock"));
+    let file =
+        std::fs::File::create(&path).with_context(|| format!("opening {}", path.display()))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(err).with_context(|| format!("locking {}", path.display()));
+            }
+        }
+    }
+}
+
 /// Writes each file that does not exist yet. Existing files are never touched.
 fn write_files(dir: &Path, files: &[(&str, &str)]) -> Result<Scaffold> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -266,13 +320,13 @@ mod tests {
         );
 
         let vault = Vault::open(dir.path()).unwrap();
-        let scaffold = vault.create_topic("rust").unwrap();
+        let scaffold = vault.create_topic("rust", None).unwrap();
         assert_eq!(scaffold.created.len(), 8);
-        let again = vault.create_topic("rust").unwrap();
+        let again = vault.create_topic("rust", None).unwrap();
         assert!(again.created.is_empty());
         assert_eq!(vault.topic_names().unwrap(), vec!["rust"]);
         let topic = vault.load_topic("rust").unwrap();
         assert!(topic.graph.nodes.is_empty());
-        assert!(vault.create_topic("../x").is_err());
+        assert!(vault.create_topic("../x", None).is_err());
     }
 }

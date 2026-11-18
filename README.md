@@ -87,7 +87,7 @@ opsimath up when you ask.
     opsi config agent <name-or-command>   set the agent for every role
     opsi config role <role> <command> | --default
                                           a role's own command, or remove it
-    opsi topic new <name>                 create a topic folder
+    opsi topic new <name> [--title T]     create a topic folder, or retitle one
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
     opsi today [--minutes N | --hours H]  what to do now

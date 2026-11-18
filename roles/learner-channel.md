@@ -16,6 +16,9 @@ there.
 - Send everything else for them, such as an explanation, feedback or what
   comes next, with `opsi say "<text>"`, and follow it with an `opsi ask` if
   you then wait for them.
+- Write as in a chat: short messages, a blank line between paragraphs, a list
+  when there are several points, and one question, at the end. Give longer
+  text on stdin, as `opsi say` and `opsi ask` read it when given none.
 - Where this prompt says to tell the learner to reply here when they are
   ready, ask instead, for example
   `opsi ask "Ready for the review of r1.3?"`. Their answer is the reply that
@@ -30,6 +33,3 @@ there.
 - A session you start with `opsi start` opens behind the learner's window,
   and they meet it through its first question. Where this prompt says to tell
   them a tab's title, tell them what comes next instead.
-
-Both read the text from stdin when you give none, which suits text over
-several lines.

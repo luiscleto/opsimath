@@ -39,6 +39,7 @@ pub struct TodaySummary {
 #[derive(Debug, Serialize)]
 pub struct TopicView {
     pub name: String,
+    pub title: String,
     pub percent: u32,
     pub modules: Vec<ModuleView>,
 }
@@ -116,6 +117,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
     }
     TopicView {
         name: topic.name.clone(),
+        title: topic.title().to_string(),
         percent: percent(topic, state),
         modules,
     }
@@ -192,7 +194,11 @@ fn annotation(node: &NodeView) -> Option<Annotation> {
 
 pub fn map_text(view: &TopicView) -> String {
     let mut out = String::new();
-    let header = format!("Topic: {}", view.name);
+    let header = if view.title == view.name {
+        format!("Topic: {}", view.name)
+    } else {
+        format!("Topic: {} ({})", view.title, view.name)
+    };
     let filled = (view.percent as usize + 5) / 10;
     out.push_str(&format!(
         "{header:<HEADER_WIDTH$}overall: {} {}%\n",
@@ -238,8 +244,8 @@ pub fn map_text(view: &TopicView) -> String {
 pub fn today_text(today: &Today) -> String {
     let mut out = format!("Today: {} minutes\n", today.budget_minutes);
 
-    if let Some(resume) = &today.resume {
-        out.push_str(&format!("\nResume ({})\n", resume.topic));
+    if let Some(resume) = today.resumes.first() {
+        out.push_str(&format!("\nResume ({})\n", resume.title));
         for line in &resume.lines {
             let indented = format!("  {line}");
             out.push_str(indented.trim_end());
@@ -685,6 +691,7 @@ mod tests {
         locked.unlocked = false;
         let view = TopicView {
             name: "rust".to_string(),
+            title: "rust".to_string(),
             percent: 28,
             modules: vec![ModuleView {
                 id: "r1".to_string(),
@@ -723,6 +730,7 @@ mod tests {
     fn an_empty_topic_is_not_planned_yet() {
         let view = TopicView {
             name: "go".to_string(),
+            title: "go".to_string(),
             percent: 0,
             modules: Vec::new(),
         };

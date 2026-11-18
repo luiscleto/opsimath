@@ -136,7 +136,7 @@ They differ only in planning and display.
     .opsimath/messages.jsonl what sessions told and asked the learner, and replies
     <topic>/
       brief.md               goal, background, constraints, time pattern
-      graph.toml             modules and nodes, in teaching order
+      graph.toml             title, modules and nodes, in teaching order
       resources.md           vetted sources per node, listed by `opsi resources`
       log.jsonl              evidence, append-only
       misconceptions.md      wrong models, in the learner's words
@@ -225,6 +225,15 @@ is logged as a `tell`, delivered or not, and works only with the channel on.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer.
+A reply, tell or poke returns within its `--wait` plus 5 seconds, whatever the
+session does. hc holds a send while the session's terminal has unsent text,
+for as long as the `hc send` that asked runs. opsi ends that `hc send` at its
+deadline, and also when opsi itself dies, so a held send is called off and
+never typed later; the reason then says there is unsent text in the session's
+terminal. Each send is logged just before it starts and again, under the same
+id, with how it went. One with no second line was cut short when opsi
+stopped, so `opsi messages --json` shows it with `"delivered": null`, never
+as not sent.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin

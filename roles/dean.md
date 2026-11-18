@@ -26,7 +26,9 @@ needs its diagnostic or the learner wants to plan or change the course.
 ## Plan a topic
 
 1. When the learner names something to learn, pick a short lowercase topic
-   name and run `opsi topic new <name>` yourself.
+   name and run `opsi topic new <name> --title "<title>"` yourself. The name
+   goes in commands; the title, in the learner's words such as
+   `Rust programming`, is what they see.
 2. Interview the learner, one question per message, to fill `brief.md`: the
    goal as something they want to be able to do, their background, their
    constraints (time, money, equipment), and their time pattern.

@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use super::{Host, Live, NewSession, Opened, Started};
+use super::{Host, Live, NewSession, Opened, Sent, Started};
 use crate::config::Config;
 use crate::session;
 
@@ -22,6 +23,20 @@ const SPACE_LABEL: &str = "herdr.space";
 const TAB_LABEL: &str = "herdr.tab";
 /// Where herdr-app shows a terminal, like `learning / 2`.
 const PLACE_LABEL: &str = "where";
+/// How long `hc ls` may take before opsi gives up on it.
+const LIST_LIMIT: Duration = Duration::from_secs(3);
+/// Runs a command under `sh` and kills it once the shell's stdin closes: when opsi lets go
+/// at a deadline, or when opsi dies. hc holds a send for a draft only while the `hc send`
+/// that asked lives, so a send called off this way is never typed later.
+const UNTIL_STDIN_CLOSES: &str = "exec 3<&0
+\"$@\" </dev/null &
+child=$!
+{ read -r _ <&3; kill -9 \"$child\" 2>/dev/null; } &
+watcher=$!
+wait \"$child\"
+status=$?
+kill \"$watcher\" 2>/dev/null
+exit \"$status\"";
 
 pub struct Herdr;
 
@@ -68,9 +83,16 @@ impl Host for Herdr {
     }
 
     fn live(&self) -> Result<Vec<Live>> {
-        let Some(json) = hc_output(&["ls", "--json"]) else {
-            bail!("hc ls failed");
+        let mut command = Command::new(PROGRAM);
+        command.args(["ls", "--json"]).stdin(Stdio::null());
+        let (status, json) = output_by(command, Instant::now() + LIST_LIMIT)?;
+        let Some(status) = status else {
+            bail!("hc ls did not answer within {} s", LIST_LIMIT.as_secs());
         };
+        if !status.success() {
+            bail!("hc ls failed");
+        }
+        let json = String::from_utf8_lossy(&json);
         let terminals = parse_ls(&json)?;
         if let Some(current) = terminal_id()
             && !terminals.iter().any(|terminal| terminal.address == current)
@@ -109,31 +131,37 @@ impl Host for Herdr {
         Ok(true)
     }
 
-    fn send(&self, id: &str, text: &str, seen: &str) -> Result<()> {
+    fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
         let mut args = vec!["send", "--json"];
         // `hc send --if` guards only `idle`; for `done` the caller's check has to do.
         if seen == "idle" {
             args.extend(["--if", "idle"]);
         }
         args.extend(["--", id, text]);
-        // From inside an hc terminal, hc wraps the text in a tag naming the sender. Without
-        // the caller's terminal id it arrives as typed, which is what a reply should be.
-        let output = Command::new(PROGRAM)
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", UNTIL_STDIN_CLOSES, "sh", PROGRAM])
             .args(&args)
+            // From inside an hc terminal, hc wraps the text in a tag naming the sender.
+            // Without the caller's terminal id it arrives as typed, which is what a reply
+            // should be.
             .env_remove("HC_TERMINAL_ID")
-            .stdin(Stdio::null())
-            .output()
-            .context("running hc send")?;
-        if output.status.success() {
-            return Ok(());
+            .stdin(Stdio::piped());
+        let (status, printed) = output_by(command, deadline)?;
+        let printed: Option<serde_json::Value> = serde_json::from_slice(&printed).ok();
+        // A send that went in just as the deadline passed has printed its turn.
+        let typed = printed
+            .as_ref()
+            .is_some_and(|value| value.get("turn").is_some());
+        let Some(status) = status else {
+            return Ok(if typed { Sent::Delivered } else { Sent::Held });
+        };
+        if status.success() {
+            return Ok(Sent::Delivered);
         }
-        let printed = String::from_utf8_lossy(&output.stdout);
-        let message = serde_json::from_str::<serde_json::Value>(&printed)
-            .ok()
-            .and_then(|value| value["error"]["message"].as_str().map(str::to_string));
-        match message {
+        match printed.and_then(|value| value["error"]["message"].as_str().map(str::to_string)) {
             Some(message) => bail!("{message}"),
-            None => bail!("hc send failed ({})", output.status),
+            None => bail!("hc send failed ({status})"),
         }
     }
 
@@ -376,6 +404,36 @@ fn parse_ls(json: &str) -> Result<Vec<Terminal>> {
         terminals.push(terminal);
     }
     Ok(terminals)
+}
+
+/// Runs the command until it exits, or until the deadline, when its stdin is closed and it
+/// is killed. Gives its exit status, None when it ran out of time, and its stdout.
+fn output_by(mut command: Command, deadline: Instant) -> Result<(Option<ExitStatus>, Vec<u8>)> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("running hc")?;
+    let stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().context("reading hc's output")?;
+    let reader = thread::spawn(move || {
+        let mut printed = Vec::new();
+        let _ = stdout.read_to_end(&mut printed);
+        printed
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().context("waiting for hc")? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            drop(stdin);
+            let _ = child.kill();
+            child.wait().context("waiting for hc")?;
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    Ok((status, reader.join().unwrap_or_default()))
 }
 
 /// What `hc` prints with these arguments, or None if it fails.

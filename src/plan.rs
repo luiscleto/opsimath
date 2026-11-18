@@ -34,7 +34,8 @@ impl Focus {
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub budget_minutes: u32,
-    pub resume: Option<Resume>,
+    /// One per topic with a resume note, the most recently written first.
+    pub resumes: Vec<Resume>,
     pub reviews: Vec<ReviewItem>,
     pub review_minutes: u32,
     pub reviews_left: usize,
@@ -48,6 +49,8 @@ pub struct Today {
     pub warnings: Vec<String>,
     /// The title of each node named above.
     pub titles: BTreeMap<String, String>,
+    /// What to call each topic, by the name in node keys and commands.
+    pub topic_titles: BTreeMap<String, String>,
     /// `[learner] channel` is on: the learner talks to sessions through a surface.
     pub channel: bool,
 }
@@ -55,6 +58,7 @@ pub struct Today {
 #[derive(Debug, Serialize)]
 pub struct Resume {
     pub topic: String,
+    pub title: String,
     pub lines: Vec<String>,
 }
 
@@ -189,7 +193,7 @@ pub fn today(
     now: Time,
     budget_minutes: u32,
 ) -> Result<Today> {
-    let resume = latest_resume(topics)?;
+    let resumes = resumes(topics)?;
 
     let mut due: Vec<String> = Vec::new();
     for (key, node_state) in &state.nodes {
@@ -305,7 +309,7 @@ pub fn today(
     }
     Ok(Today {
         budget_minutes,
-        resume,
+        resumes,
         reviews: kept,
         review_minutes,
         reviews_left,
@@ -316,6 +320,10 @@ pub fn today(
         new_per_day: config.schedule.new_per_day,
         warnings,
         titles,
+        topic_titles: topics
+            .iter()
+            .map(|topic| (topic.name.clone(), topic.title().to_string()))
+            .collect(),
         channel: config.learner.channel,
     })
 }
@@ -351,9 +359,10 @@ fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
 }
 
 /// The most recently modified `resume.md` that holds a real note.
-fn latest_resume(topics: &[Topic]) -> Result<Option<Resume>> {
-    let mut latest = None;
-    let mut latest_time = None;
+/// The resume note of each topic that has one, the most recently written first. An
+/// untouched template or a note with no lines is none.
+fn resumes(topics: &[Topic]) -> Result<Vec<Resume>> {
+    let mut found = Vec::new();
     for topic in topics {
         let path = topic.dir.join("resume.md");
         let Ok(metadata) = std::fs::metadata(&path) else {
@@ -367,22 +376,20 @@ fn latest_resume(topics: &[Topic]) -> Result<Option<Resume>> {
         let modified = metadata
             .modified()
             .with_context(|| format!("reading the time of {}", path.display()))?;
-        if latest_time.is_none_or(|time| modified > time) {
-            latest_time = Some(modified);
-            latest = Some((topic.name.clone(), text));
-        }
+        let lines = note::resume_lines(&text)
+            .into_iter()
+            .take(note::RESUME_LINES)
+            .map(str::to_string)
+            .collect();
+        let resume = Resume {
+            topic: topic.name.clone(),
+            title: topic.title().to_string(),
+            lines,
+        };
+        found.push((modified, resume));
     }
-    let Some((topic, text)) = latest else {
-        return Ok(None);
-    };
-    let mut lines = Vec::new();
-    for line in note::resume_lines(&text)
-        .into_iter()
-        .take(note::RESUME_LINES)
-    {
-        lines.push(line.to_string());
-    }
-    Ok(Some(Resume { topic, lines }))
+    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    Ok(found.into_iter().map(|(_, resume)| resume).collect())
 }
 
 #[derive(Debug, Serialize)]
@@ -812,11 +819,11 @@ covers = { "a" = 1.0 }
     }
 
     #[test]
-    fn the_resume_skips_untouched_templates() {
+    fn each_topic_with_a_note_has_its_resume_most_recent_first() {
         let dir = tempfile::tempdir().unwrap();
         let text = graph(&[("m", &["a"])]);
         let mut topics = Vec::new();
-        for name in ["noted", "fresh"] {
+        for name in ["noted", "fresh", "other"] {
             let mut topic = named_topic(name, &text, Vec::new());
             topic.dir = dir.path().join(name);
             std::fs::create_dir_all(&topic.dir).unwrap();
@@ -826,45 +833,47 @@ covers = { "a" = 1.0 }
         let config = Config::default();
         let now = at("2026-11-10T12:00:00+00:00");
         let state = derive(&topics, &config, now);
+        let resumes = |topics: &[Topic]| today(topics, &state, &config, now, 45).unwrap().resumes;
         assert!(
-            today(&topics, &state, &config, now, 45)
-                .unwrap()
-                .resume
-                .is_none()
+            resumes(&topics).is_empty(),
+            "an untouched template is no note"
         );
 
-        std::fs::write(
-            topics[0].dir.join("resume.md"),
-            "Stopped at r1.3, lab half done.\n",
-        )
-        .unwrap();
-        std::fs::write(topics[1].dir.join("resume.md"), RESUME_TEMPLATE).unwrap();
-        let resume = today(&topics, &state, &config, now, 45)
-            .unwrap()
-            .resume
-            .unwrap();
-        assert_eq!(resume.topic, "noted");
-        assert_eq!(resume.lines, vec!["Stopped at r1.3, lab half done."]);
+        let write = |topic: &Topic, text: &str, seconds: u64| {
+            let path = topic.dir.join("resume.md");
+            std::fs::write(&path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        write(&topics[0], "Stopped at r1.3, lab half done.\n", 1_000);
+        write(&topics[2], "# Resume\n\nRead chapter 2.\n", 2_000);
+        let found = resumes(&topics);
+        let named: Vec<(&str, &str)> = found
+            .iter()
+            .map(|resume| (resume.topic.as_str(), resume.title.as_str()))
+            .collect();
+        assert_eq!(named, [("other", "other"), ("noted", "noted")]);
+        assert_eq!(found[0].lines, vec!["Read chapter 2."]);
+        assert_eq!(found[1].lines, vec!["Stopped at r1.3, lab half done."]);
 
         let note: Vec<String> = (1..=8).map(|n| format!("line {n}")).collect();
-        std::fs::write(
-            topics[0].dir.join("resume.md"),
-            format!("# Resume\n\n{}\n", note.join("\n")),
-        )
-        .unwrap();
-        let resume = today(&topics, &state, &config, now, 45)
-            .unwrap()
-            .resume
-            .unwrap();
-        assert_eq!(resume.lines, note);
-
-        std::fs::write(topics[0].dir.join("resume.md"), "# Resume\n\n").unwrap();
-        assert!(
-            today(&topics, &state, &config, now, 45)
-                .unwrap()
-                .resume
-                .is_none()
+        write(
+            &topics[0],
+            &format!("# Resume\n\n{}\n", note.join("\n")),
+            3_000,
         );
+        let found = resumes(&topics);
+        assert_eq!(found[0].topic, "noted");
+        assert_eq!(found[0].lines, note);
+
+        write(&topics[0], "# Resume\n\n", 4_000);
+        let found = resumes(&topics);
+        assert_eq!(found.len(), 1, "a note with no lines is no note");
     }
 
     #[test]

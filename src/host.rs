@@ -3,6 +3,7 @@
 pub mod herdr;
 
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::Result;
 
@@ -43,6 +44,15 @@ pub enum Opened {
     Background,
 }
 
+/// How a send ended, when nothing went wrong.
+#[derive(Debug, PartialEq)]
+pub enum Sent {
+    Delivered,
+    /// The host still held it at the deadline, as hc does while the session's terminal has
+    /// unsent text. It was called off, and nothing was typed.
+    Held,
+}
+
 pub struct Started {
     pub id: String,
     pub opened: Opened,
@@ -73,10 +83,11 @@ pub trait Host {
     /// Brings the session to the front, with the keyboard in it, even when it shares the
     /// learner's tab. False when the host has no place to show it.
     fn show(&self, id: &str) -> Result<bool>;
-    /// Types the text into the session as one message and submits it. `seen` is the status
-    /// the caller saw; where the host can, it types nothing if the session has left it since.
-    /// An error means nothing was typed.
-    fn send(&self, id: &str, text: &str, seen: &str) -> Result<()>;
+    /// Types the text into the session as one message and submits it, by the deadline or not
+    /// at all, even if this process dies first. `seen` is the status the caller saw; where
+    /// the host can, it types nothing if the session has left it since. An error means
+    /// nothing was typed.
+    fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent>;
     /// The session this process runs in. An error when the host's word for it is plainly
     /// wrong, so no command acts as another session.
     fn current(&self) -> Result<Option<String>>;
@@ -93,10 +104,11 @@ pub fn find() -> Option<Box<dyn Host>> {
 #[cfg(test)]
 pub mod fake {
     use std::cell::RefCell;
+    use std::time::Instant;
 
     use anyhow::{Result, bail};
 
-    use super::{Host, Live, NewSession, Opened, Started};
+    use super::{Host, Live, NewSession, Opened, Sent, Started};
 
     /// A host that keeps its sessions in memory.
     pub struct FakeHost {
@@ -108,6 +120,8 @@ pub mod fake {
         pub shows: bool,
         /// What `send` delivered, as (id, text).
         pub sent: RefCell<Vec<(String, String)>>,
+        /// `send` holds every text until the deadline, as for a draft.
+        pub holds: bool,
     }
 
     impl FakeHost {
@@ -127,6 +141,7 @@ pub mod fake {
                 down: false,
                 shows: true,
                 sent: RefCell::new(Vec::new()),
+                holds: false,
             }
         }
     }
@@ -172,7 +187,7 @@ pub mod fake {
             Ok(self.shows)
         }
 
-        fn send(&self, id: &str, text: &str, seen: &str) -> Result<()> {
+        fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
             let live = self.live.borrow();
             let Some(session) = live.iter().find(|live| live.id == id) else {
                 bail!("no session {id}");
@@ -180,10 +195,14 @@ pub mod fake {
             if session.status.as_deref() != Some(seen) {
                 bail!("{id} is no longer {seen}");
             }
+            if self.holds {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                return Ok(Sent::Held);
+            }
             self.sent
                 .borrow_mut()
                 .push((id.to_string(), text.to_string()));
-            Ok(())
+            Ok(Sent::Delivered)
         }
 
         fn current(&self) -> Result<Option<String>> {

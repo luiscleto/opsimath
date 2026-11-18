@@ -157,7 +157,8 @@ enum Command {
         /// The answer; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
-        /// While the session is still working, wait up to this long for it to stop
+        /// While the session is still working, wait up to this long for it to stop. opsi
+        /// answers within this plus 5 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
         wait: u64,
         #[arg(long)]
@@ -174,7 +175,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Ask an idle session, by id or name, to report through say or ask
+    /// Ask an idle session, by id or name, to report through say or ask; answers within
+    /// 5 seconds
     Poke { session: String },
     /// Deliver what the learner says unasked to a session, by id or name; for surfaces
     Tell {
@@ -182,7 +184,8 @@ enum Command {
         /// The message; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
-        /// While the session is still working, wait up to this long for it to stop
+        /// While the session is still working, wait up to this long for it to stop. opsi
+        /// answers within this plus 5 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
         wait: u64,
         #[arg(long)]
@@ -279,7 +282,13 @@ enum NoteCommand {
 #[derive(Subcommand)]
 enum TopicCommand {
     /// Create a topic from the templates
-    New { name: String },
+    New {
+        name: String,
+        /// What to show the topic as, where its name would read badly; sets it on an
+        /// existing topic too
+        #[arg(long)]
+        title: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -351,7 +360,7 @@ pub fn run() -> Result<i32> {
     };
     match command {
         Command::Init { dir, start, agent } => init(dir, start, agent.as_deref()),
-        Command::Topic(TopicCommand::New { name }) => topic_new(&name),
+        Command::Topic(TopicCommand::New { name, title }) => topic_new(&name, title.as_deref()),
         Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),
         Command::Map { topic, json } => map(topic.as_deref(), json),
         Command::Today {
@@ -644,9 +653,12 @@ fn ask(question: &str) -> Result<bool> {
     Ok(answer.is_empty() || answer == "y" || answer == "yes")
 }
 
-fn topic_new(name: &str) -> Result<i32> {
+fn topic_new(name: &str, title: Option<&str>) -> Result<i32> {
     let vault = Vault::find()?;
-    print_scaffold(&vault.create_topic(name)?);
+    print_scaffold(&vault.create_topic(name, title)?);
+    if let Some(title) = title {
+        println!("{name} shows as {}", title.trim());
+    }
     Ok(0)
 }
 

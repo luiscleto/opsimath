@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
-use crate::host::{self, Host};
+use crate::host::{self, Host, Sent};
 use crate::jsonl;
 use crate::note;
 use crate::registry::{self, Entry};
@@ -25,6 +25,14 @@ Tell them where things stand with `opsi say`, and if you need an answer, end wit
 
 /// How often `opsi reply --wait` asks the host whether the session has stopped working.
 const WAIT_STEP: Duration = Duration::from_millis(250);
+
+/// What a send may take beyond `--wait`: `reply`, `tell` and `poke` return within their
+/// wait plus this, whatever the host does.
+pub const MARGIN: Duration = Duration::from_secs(5);
+
+/// hc holds a send for about this long until the terminal is quiet; a send held longer is
+/// held by unsent text in the terminal.
+const QUIET: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +80,14 @@ pub struct Message {
     /// For a reply or a tell that did not reach the session, why not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Logged just before a send. The next line with the same id says how the send went;
+    /// with none, opsi stopped while sending, so nobody knows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Message {
@@ -88,6 +104,7 @@ impl Message {
             answers: None,
             delivered: None,
             reason: None,
+            pending: false,
         }
     }
 }
@@ -100,12 +117,15 @@ pub fn read(root: &Path) -> Result<Vec<Message>> {
     jsonl::read(&path(root))
 }
 
-/// Appends the message with the next free id, under the log lock, and returns it as written.
+/// Appends the message under the log lock, with the next free id unless it has one, and
+/// returns it as written.
 fn append(root: &Path, mut message: Message) -> Result<Message> {
     let _lock = vault::lock(root, "messages")?;
     let path = path(root);
     let log: Vec<Message> = jsonl::read(&path)?;
-    message.id = next_id(&log);
+    if message.id.is_empty() {
+        message.id = next_id(&log);
+    }
     if let Some(note) = jsonl::append(&path, &message)? {
         eprintln!("warning: {note}");
     }
@@ -226,7 +246,8 @@ pub struct Delivery {
 
 /// Delivers the learner's reply to the session that asked, if the question is still open and
 /// that session can take it. While the session is working, waits up to `wait` for it to
-/// stop. Every reply to a known question is logged, delivered or not.
+/// stop, and returns within `wait` and `MARGIN`. Every reply to a known question is logged,
+/// delivered or not.
 pub fn reply(
     root: &Path,
     host: Option<&dyn Host>,
@@ -236,11 +257,12 @@ pub fn reply(
     now: Time,
 ) -> Result<Delivery> {
     let text = check_text(text)?;
-    let deadline = Instant::now() + wait;
+    let begun = Instant::now();
+    let deadline = begun + wait + MARGIN;
     loop {
         // Held from the check through the send, so two replies to one question cannot both
         // get through, and let go while waiting, so replies to other sessions go on.
-        let lock = vault::lock(root, "reply")?;
+        let lock = vault::lock_by(root, "reply", deadline)?;
         let log = read(root)?;
         let Some(index) = log
             .iter()
@@ -252,14 +274,17 @@ pub fn reply(
             });
         };
         let ask = &log[index];
+        if lock.is_none() {
+            return log_reply(root, ask, text, Some(busy("reply")), now);
+        }
         let refusal = match recipient(root, host, &log, index) {
             Ok((host, entry, seen)) => {
-                match host.send(&entry.id, &delivered_text(ask, text), &seen) {
-                    Ok(()) => None,
-                    Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
-                }
+                let reply = reply_message(ask, text, now);
+                let typed = delivered_text(ask, text);
+                let reply = deliver(root, host, &entry, reply, &typed, &seen, deadline)?;
+                return Ok(delivery(&reply));
             }
-            Err(Refusal::Working(_)) if Instant::now() < deadline => {
+            Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
                 drop(lock);
                 std::thread::sleep(WAIT_STEP);
                 continue;
@@ -269,6 +294,57 @@ pub fn reply(
         };
         return log_reply(root, ask, text, refusal, now);
     }
+}
+
+/// Logs `message` as pending, types `typed` into the session by the deadline or not at
+/// all, and logs under the same id how it went. If opsi dies between the two, the send dies
+/// with it and the message reads as unconfirmed, never as not sent.
+fn deliver(
+    root: &Path,
+    host: &dyn Host,
+    entry: &Entry,
+    mut message: Message,
+    typed: &str,
+    seen: &str,
+    deadline: Instant,
+) -> Result<Message> {
+    let what = match message.kind {
+        Kind::Reply => "reply",
+        Kind::Poke => "poke",
+        _ => "message",
+    };
+    message.pending = true;
+    let mut message = append(root, message)?;
+    let begun = Instant::now();
+    let refusal = match host.send(&entry.id, typed, seen, deadline) {
+        Ok(Sent::Delivered) => None,
+        Ok(Sent::Held) if begun.elapsed() >= QUIET => Some(format!(
+            "there is unsent text in {}'s terminal; send or clear it there, then send the \
+             {what} again",
+            entry.name
+        )),
+        Ok(Sent::Held) => Some(format!(
+            "{} did not take the {what} in the time left; send it again",
+            entry.name
+        )),
+        Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
+    };
+    message.pending = false;
+    message.delivered = Some(refusal.is_none());
+    message.reason = refusal;
+    append(root, message)
+}
+
+fn delivery(message: &Message) -> Delivery {
+    Delivery {
+        delivered: message.delivered == Some(true),
+        reason: message.reason.clone(),
+    }
+}
+
+/// Why a `what` did not get its turn to be sent.
+fn busy(what: &str) -> String {
+    format!("another message to a session was still being sent; send the {what} again shortly")
 }
 
 /// Delivers what the learner says unasked to a session of this vault, by id or name, if it
@@ -298,10 +374,13 @@ pub fn tell(
             reason: Some(format!("no session {target:?} in this vault")),
         });
     };
-    let deadline = Instant::now() + wait;
+    let begun = Instant::now();
+    let deadline = begun + wait + MARGIN;
     loop {
-        let lock = vault::lock(root, "reply")?;
-        let status = if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
+        let lock = vault::lock_by(root, "reply", deadline)?;
+        let status = if lock.is_none() {
+            Err(Refusal::Other(busy("message")))
+        } else if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
             ready(host, &entry, "message")
         } else {
             Err(Refusal::Other(format!(
@@ -310,11 +389,13 @@ pub fn tell(
             )))
         };
         let refusal = match status {
-            Ok(seen) => match host.send(&entry.id, &format!("[tell] {text}"), &seen) {
-                Ok(()) => None,
-                Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
-            },
-            Err(Refusal::Working(_)) if Instant::now() < deadline => {
+            Ok(seen) => {
+                let message = Message::new(&entry, Kind::Tell, text, now);
+                let typed = format!("[tell] {text}");
+                let told = deliver(root, host, &entry, message, &typed, &seen, deadline)?;
+                return Ok(delivery(&told));
+            }
+            Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
                 drop(lock);
                 std::thread::sleep(WAIT_STEP);
                 continue;
@@ -353,7 +434,19 @@ fn log_reply(
     refusal: Option<String>,
     now: Time,
 ) -> Result<Delivery> {
-    let reply = Message {
+    let mut reply = reply_message(ask, text, now);
+    reply.delivered = Some(refusal.is_none());
+    reply.reason = refusal.clone();
+    append(root, reply)?;
+    Ok(Delivery {
+        delivered: refusal.is_none(),
+        reason: refusal,
+    })
+}
+
+/// A reply to `ask`, not yet sent.
+fn reply_message(ask: &Message, text: &str, now: Time) -> Message {
+    Message {
         id: String::new(),
         ts: now,
         session: ask.session.clone(),
@@ -363,14 +456,10 @@ fn log_reply(
         kind: Kind::Reply,
         text: text.to_string(),
         answers: Some(ask.id.clone()),
-        delivered: Some(refusal.is_none()),
-        reason: refusal.clone(),
-    };
-    append(root, reply)?;
-    Ok(Delivery {
-        delivered: refusal.is_none(),
-        reason: refusal,
-    })
+        delivered: None,
+        reason: None,
+        pending: false,
+    }
 }
 
 /// Why a message from the learner cannot go to a session, now.
@@ -507,28 +596,36 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         Some(_) => POKE_ASKED,
         None => POKE_UNASKED,
     };
-    host.send(&entry.id, text, seen)
-        .with_context(|| format!("poking {}", entry.name))?;
-    append(root, Message::new(&entry, Kind::Poke, text, now))
+    let message = Message::new(&entry, Kind::Poke, text, now);
+    let deadline = Instant::now() + MARGIN;
+    let poke = deliver(root, host, &entry, message, text, seen, deadline)?;
+    if let Some(reason) = &poke.reason {
+        bail!("poking {}: {reason}", entry.name);
+    }
+    Ok(poke)
 }
 
-/// A message as `opsi messages` shows it, with the state of each ask.
+/// A message as `opsi messages` shows it: as its last line in the log, where it first
+/// appears, with the state of each ask.
 #[derive(Debug, Serialize)]
-pub struct MessageView<'a> {
+pub struct MessageView {
     #[serde(flatten)]
-    pub message: &'a Message,
+    pub message: Message,
+    /// `"delivered": null` for a send nobody saw end.
+    #[serde(rename = "delivered", skip_serializing_if = "Option::is_none")]
+    pub unconfirmed: Option<Option<bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
 }
 
 /// The messages of one session or all, after the message `after` if given. An open ask
 /// whose session is not among `reachable` shows as closed.
-pub fn select<'a>(
-    log: &'a [Message],
+pub fn select(
+    log: &[Message],
     session: Option<&str>,
     after: Option<&str>,
     reachable: Option<&[Entry]>,
-) -> Result<Vec<MessageView<'a>>> {
+) -> Result<Vec<MessageView>> {
     let start = match after {
         Some(after) => match log.iter().position(|message| message.id == after) {
             Some(index) => index + 1,
@@ -537,10 +634,14 @@ pub fn select<'a>(
         None => 0,
     };
     let mut views = Vec::new();
-    for (index, message) in log.iter().enumerate().skip(start) {
-        if session.is_some_and(|session| session != message.session) {
+    for (index, first) in log.iter().enumerate().skip(start) {
+        let earlier = log[..index].iter().any(|line| line.id == first.id);
+        if earlier || session.is_some_and(|session| session != first.session) {
             continue;
         }
+        let Some(message) = log[index..].iter().rfind(|line| line.id == first.id) else {
+            continue;
+        };
         let state = match message.kind {
             Kind::Ask => {
                 let state = ask_state(log, index);
@@ -554,7 +655,14 @@ pub fn select<'a>(
             }
             _ => None,
         };
-        views.push(MessageView { message, state });
+        let mut message = message.clone();
+        let unconfirmed = message.pending.then_some(None);
+        message.pending = false;
+        views.push(MessageView {
+            message,
+            unconfirmed,
+            state,
+        });
     }
     Ok(views)
 }
@@ -565,7 +673,7 @@ pub fn messages_text(views: &[MessageView]) -> String {
     }
     let mut text = String::new();
     for view in views {
-        let message = view.message;
+        let message = &view.message;
         let place = match (&message.topic, &message.node) {
             (Some(topic), Some(node)) => format!("{topic}/{node}"),
             (Some(topic), None) => topic.clone(),
@@ -589,6 +697,9 @@ pub fn messages_text(views: &[MessageView]) -> String {
         if message.delivered == Some(false) {
             let reason = message.reason.as_deref().unwrap_or("no reason given");
             head.push_str(&format!(", not delivered: {reason}"));
+        }
+        if view.unconfirmed.is_some() {
+            head.push_str(", not confirmed: opsi stopped while sending it");
         }
         text.push_str(&head);
         text.push('\n');
@@ -688,10 +799,16 @@ mod tests {
         let log = read(root).unwrap();
         assert_eq!(open_question(&log, "t1"), None);
         let ids: Vec<&str> = log.iter().map(|message| message.id.as_str()).collect();
-        assert_eq!(ids, ["m1", "m2", "m3", "m4"]);
+        assert_eq!(
+            ids,
+            ["m1", "m2", "m3", "m4", "m4"],
+            "a send is logged before and after"
+        );
         assert_eq!(log[2].delivered, Some(false));
-        assert_eq!(log[3].answers.as_deref(), Some("m2"));
-        assert_eq!(log[3].text, "an i32", "the log keeps the learner's words");
+        assert!(log[3].pending);
+        assert_eq!(log[4].delivered, Some(true));
+        assert_eq!(log[4].answers.as_deref(), Some("m2"));
+        assert_eq!(log[4].text, "an i32", "the log keeps the learner's words");
     }
 
     #[test]
@@ -803,9 +920,10 @@ mod tests {
             "a tell is marked so it is not taken for an answer"
         );
         let log = read(root).unwrap();
-        assert_eq!(log[1].kind, Kind::Tell);
-        assert_eq!(log[1].session, "t1");
-        assert_eq!(log[1].delivered, Some(true));
+        assert_eq!(log[2].id, "m2");
+        assert_eq!(log[2].kind, Kind::Tell);
+        assert_eq!(log[2].session, "t1");
+        assert_eq!(log[2].delivered, Some(true));
         assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
 
         set_status(&host, Some("working"));
@@ -822,18 +940,67 @@ mod tests {
         let log = read(root).unwrap();
         assert_eq!(
             log.len(),
-            4,
+            5,
             "every tell to a session of the vault is logged"
         );
-        assert_eq!(log[2].delivered, Some(false));
+        assert_eq!(log[3].delivered, Some(false));
 
         let unknown = tell(root, Some(&host), "t9", "hello", Duration::ZERO, at(5)).unwrap();
         assert_eq!(
             unknown.reason.as_deref(),
             Some("no session \"t9\" in this vault")
         );
-        assert_eq!(read(root).unwrap().len(), 4);
+        assert_eq!(read(root).unwrap().len(), 5);
         assert_eq!(texts(&host).len(), 1);
+    }
+
+    #[test]
+    fn a_held_send_is_called_off_at_the_deadline_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        let mut host = host_with(&["t1"], Some("idle"));
+        host.holds = true;
+        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+
+        assert_eq!(
+            MARGIN,
+            Duration::from_secs(5),
+            "the --help of reply, tell and poke says 5 s"
+        );
+        let begun = Instant::now();
+        let held = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(2)).unwrap();
+        assert!(begun.elapsed() < MARGIN + Duration::from_secs(1));
+        assert_eq!(
+            held.reason.as_deref(),
+            Some(
+                "there is unsent text in name-t1's terminal; send or clear it there, then send \
+                 the reply again"
+            )
+        );
+        let log = read(root).unwrap();
+        let views = select(&log, None, None, None).unwrap();
+        assert_eq!(
+            views.len(),
+            2,
+            "the attempt and its outcome show as one message"
+        );
+        assert_eq!(views[1].message.delivered, Some(false));
+        assert_eq!(views[0].state, Some("open"));
+    }
+
+    #[test]
+    fn a_send_with_no_outcome_reads_as_unconfirmed() {
+        let mut attempt = Message::new(&entry("t1", "tutor"), Kind::Tell, "lost", at(1));
+        attempt.id = "m1".to_string();
+        attempt.pending = true;
+        let log = vec![attempt];
+        let views = select(&log, None, None, None).unwrap();
+        assert_eq!(views[0].unconfirmed, Some(None));
+        let json = serde_json::to_value(&views[0]).unwrap();
+        assert_eq!(json["delivered"], serde_json::Value::Null);
+        assert_eq!(json.get("pending"), None);
+        assert!(messages_text(&views).contains(", not confirmed: opsi stopped while sending it"));
     }
 
     #[test]
