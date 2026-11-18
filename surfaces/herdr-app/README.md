@@ -19,7 +19,7 @@ From the top:
   starts the examiner. It is not shown when nothing is ready.
 - **Subjects** has one row per subject with its progress and next lesson.
   A row opens to that subject's next lesson, every lesson with a bar for its
-  level, and the notes the last session left.
+  level, and the notes the last session of that subject left.
 - **Who is here** lists the open dean, tutor and examiner sessions with a Show
   button each. Sessions preparing material are counted in one line.
 - **Lost, or want to change the plan?** stays at the bottom with Ask the
@@ -29,30 +29,38 @@ The buttons run `opsi start`, which shows work that is already open instead of
 starting it again. If it fails, opsi's reason shows under the button. Rows
 start collapsed, and the panel remembers which ones the learner opened.
 
-When the vault has `[learner] channel = true` and a dean, tutor or examiner is
-open, the panel opens with the conversation: what the sessions said and asked
-through `opsi say` and `opsi ask`, and what the learner wrote, oldest first. A
-line marks each change of session. Text is shown as plain text. Fenced code,
-code indented by four spaces, and backtick spans use the terminal font. The
-learner's messages show as typed.
+When the vault has `[learner] channel = true`, the panel has two tabs.
+Conversation is the default while a dean, tutor or examiner is open; Plan holds
+everything above. A dot on Conversation means a question is open or a message
+arrived since the learner last looked. A start button or Ask the dean switches
+to Conversation.
 
-Under the messages, a state line says whether the session is waiting, working,
-asked a question, or blocked on a prompt in its terminal, which has a Show
-terminal button. The box below it says who it writes to, such as "To the
-tutor". When several sessions are open, a row of names switches between them.
-An open question is answered with `opsi reply`; anything else goes through
-`opsi tell`. Enter sends and Shift+Enter starts a new line. A message waits up
-to 30 seconds for a working session. If opsi refuses it, the text stays in the
-box with opsi's reason. If opsi gives no answer, the panel reads the
-conversation to see whether the text arrived, and otherwise says it could not
-confirm it. New messages appear within about a second.
+Conversation reads like a chat. The open session's messages fill the pane,
+newest at the bottom; each earlier session is one row (who, lesson, date,
+message count) that opens on click. A long session shows its last 60 messages
+and a row that adds 60 more. Each run of messages starts with the speaker and
+the time; the learner's are "You", on the right. Sessions' text keeps its
+paragraphs, lists, bold, italics and headings; code blocks and backtick spans
+use the terminal font. The learner's messages show as typed. The open question
+has an accent edge and "Waiting for your answer". New messages scroll into view
+only while the learner is at the end; otherwise a "New messages" button jumps
+there.
+
+Under the messages, one line says who the box writes to and what that session
+is doing; when several sessions are open, their names switch between them. An
+open question is answered with `opsi reply`; anything else goes through
+`opsi tell`. The box grows as the learner types. Enter or Send sends;
+Shift+Enter starts a new line. A message waits up to 30 seconds for a working
+session. If opsi refuses it, the text stays in the box with opsi's reason. If
+opsi gives no answer, the panel reads the conversation to see whether the text
+arrived, and otherwise says it could not confirm it. A session blocked on a
+prompt in its terminal has a Show terminal button.
 
 With the channel on, the start buttons and Ask the dean point the box at the
 session they start or find open, and its tab stays behind. With the channel
-off, they bring its terminal forward. With nobody open, the last conversation
-is one collapsed row at the bottom.
+off there are no tabs, and they bring the session's terminal forward.
 
-<img src="panel.png" alt="The panel: the next lesson with its reading, exams and teach-backs ready, one subject, and Ask the dean" width="304"> <img src="conversation.png" alt="The panel with the channel on: a tutor's question with a code block, the box that writes to the tutor, and the next lesson below" width="304">
+<img src="panel.png" alt="The panel: the next lesson with its reading, exams and teach-backs ready, one subject, and Ask the dean" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with a list, an open question with a code block, and the box that writes to the tutor" width="304">
 
 ## Install
 

@@ -7,7 +7,6 @@ const REFRESH_MS = 60000;
 // opsi writes its own bookkeeping under .opsimath on every read, so changes there must not trigger one.
 const BOOKKEEPING = /[\\/]\.opsimath([\\/]|$)/;
 const MESSAGES = /[\\/]messages\.jsonl$/;
-const SHOWN_MESSAGES = 100;
 const REPLY_WAIT_SECONDS = 30;
 // exec stops a program after its timeout, 30 s unless given. opsi bounds a send by --wait
 // itself, so the panel waits well past that and opsi always answers first.
@@ -156,30 +155,71 @@ function sessionStatus(status, t) {
 
 const mono = () => settings().font_family ?? "monospace";
 
-function textLines(text) {
-  return text.split("\n").map((row) => div().whitespace_normal().child(row || "\u00a0"));
+const LINE = "21px";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// A chat session shows this many messages at first, and this many more on each request.
+const PAGE = 60;
+
+function clock(ts) {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-// A line with backtick spans wraps word by word, and a span keeps the punctuation it touches.
-function proseLine(row, t) {
-  if (!/`[^`]+`/.test(row)) return div().whitespace_normal().child(row || "\u00a0");
+function day(ts) {
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString() ? "today" : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+const stamp = (ts) => (day(ts) === "today" ? clock(ts) : `${day(ts)} ${clock(ts)}`);
+
+function textLines(text) {
+  return text.split("\n").map((row) => div().whitespace_normal().child(row || " "));
+}
+
+// Code spans, bold and italics, as agents write them. Everything else is text.
+function inline(row) {
+  const pieces = [];
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
+  let at = 0;
+  for (const match of row.matchAll(pattern)) {
+    if (match.index > at) pieces.push({ text: row.slice(at, match.index) });
+    const [, code, bold, bold2, italic, italic2] = match;
+    if (code) pieces.push({ text: code, code: true });
+    else if (bold || bold2) pieces.push({ text: bold || bold2, bold: true });
+    else pieces.push({ text: italic || italic2, italic: true });
+    at = match.index + match[0].length;
+  }
+  if (at < row.length) pieces.push({ text: row.slice(at) });
+  return pieces;
+}
+
+// A line with marked spans wraps word by word, and a span keeps the punctuation it touches.
+function proseLine(row, t, strong = false) {
+  const pieces = inline(row);
+  if (pieces.every((piece) => !piece.code && !piece.bold && !piece.italic)) {
+    return div().whitespace_normal().when(strong, (el) => el.font_bold().text_size(15.5)).child(row || " ");
+  }
   const words = [[]];
-  row.split(/(`[^`]+`)/).forEach((piece, i) => {
-    if (i % 2) {
-      words.at(-1).push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(t.raised).font_family(mono()).text_size(12)
-        .child(piece.slice(1, -1)));
-      return;
+  for (const piece of pieces) {
+    if (piece.code) {
+      words.at(-1).push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(t.background + "99").font_family(mono()).text_size(12.5)
+        .child(piece.text));
+      continue;
     }
-    piece.split(" ").forEach((word, j) => {
+    piece.text.split(" ").forEach((word, j) => {
       if (j > 0) words.push([]);
-      if (word) words.at(-1).push(div().child(word));
+      if (word) {
+        words.at(-1).push(div().child(word)
+          .when(Boolean(piece.bold) || strong, (el) => el.font_bold())
+          .when(Boolean(piece.italic), (el) => el.italic()));
+      }
     });
-  });
+  }
   return h_flex().flex_wrap().gap_x(3.5).children(words.filter((parts) => parts.length).map((parts) => h_flex().items_end().max_w_full().children(parts)));
 }
 
 // Fenced blocks and blocks indented by four spaces after a blank line are code, as in Markdown.
-// Only session text is read this way: the learner's replies show as typed.
+// Only session text is read this way: the learner's messages show as typed.
 function blocks(text) {
   const found = [];
   const add = (kind, rows) => {
@@ -208,19 +248,25 @@ function blocks(text) {
   return found;
 }
 
-function messageText(message, t) {
-  return v_flex().gap(8).children(blocks(message.text).map(({ kind, body }) => kind === "prose"
-    ? v_flex().children(body.replace(/\n{3,}/g, "\n\n").split("\n").map((row) => proseLine(row, t)))
-    : v_flex().px(10).py(8).rounded(6).bg(t.raised).font_family(mono()).text_size(12).children(textLines(body))));
+// One paragraph's lines: list items hang under their marker, and a heading is a bold line.
+function paragraph(body, t) {
+  return v_flex().gap(2).children(body.split("\n").map((row) => {
+    const item = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(row);
+    if (item) {
+      const marker = /\d/.test(item[2]) ? item[2] : "•";
+      return h_flex().items_start().gap(8).pl(Math.min(item[1].length, 8) * 4)
+        .child(div().flex_none().min_w(14).text_color(t.muted).child(marker))
+        .child(div().flex_1().min_w(0).child(proseLine(item[3], t)));
+    }
+    const head = /^#{1,6}\s+(.*)$/.exec(row);
+    return head ? proseLine(head[1].replace(/#+\s*$/, ""), t, true) : proseLine(row, t);
+  }));
 }
 
-function divider(message, title, t) {
-  const work = message.node ? title(`${message.topic}/${message.node}`) : message.topic;
-  const place = [ROLES[message.role] ?? message.role, work].filter(Boolean).join(" · ");
-  return h_flex().gap(8).items_center()
-    .child(div().flex_1().h(1).bg(t.border))
-    .child(div().flex_none().max_w("70%").truncate().text_size(11).text_color(t.dim).child(place))
-    .child(div().flex_1().h(1).bg(t.border));
+function messageText(message, t) {
+  return v_flex().gap(10).children(blocks(message.text).flatMap(({ kind, body }) => kind === "prose"
+    ? body.split(/\n\s*\n/).filter((part) => part.trim()).map((part) => paragraph(part.replace(/^\n+|\n+$/g, ""), t))
+    : [v_flex().px(10).py(8).rounded(8).bg(t.background + "99").font_family(mono()).text_size(12.5).line_height("19px").children(textLines(body))]));
 }
 
 function action(id, label, t, onClick) {
@@ -265,8 +311,13 @@ export default class Opsimath extends View {
     this.failed = {};
     this.open = this.vault ? remembered(this.vault) : new Set();
     this.scroll = ScrollHandle.new();
-    this.box = TextareaState.new({ placeholder: "Write here" });
-    this.box.set_auto_grow(3, 10);
+    this.chat = ScrollHandle.new();
+    // How far the chat is scrolled up from its end, from the bounds wheel events report.
+    this.away = 0;
+    this.shown = {};
+    this.box = TextareaState.new({ placeholder: "Write a message" });
+    this.box.set_auto_grow(1, 8);
+    this.box.on("change", (_e, cx) => cx.notify());
     this.box.on("submit", (event, cx) => {
       if (!event.shift) this.send(cx);
     });
@@ -361,7 +412,10 @@ export default class Opsimath extends View {
           .findLast((m) => (m.kind === "reply" || m.kind === "tell") && m.session === session.id && m.text === text);
         answer = typeof logged?.delivered === "boolean" ? logged : null;
       }
-      if (answer?.delivered) this.box.set_value("");
+      if (answer?.delivered) {
+        this.box.set_value("");
+        this.toEnd();
+      }
       else if (answer) this.refused = answer.reason;
       else this.unconfirmed = session.role;
       this.sending = null;
@@ -390,100 +444,222 @@ export default class Opsimath extends View {
     })[0] ?? null;
   }
 
-  // Points the box at a session and brings the box into view.
+  // Points the box at a session and shows the conversation.
   write(id, cx) {
     this.to = id;
     this.refused = null;
     this.unconfirmed = null;
-    this.scroll.scroll_to_item(1);
+    this.choose("conversation");
+    this.toEnd();
     this.box.focus();
     cx.notify();
   }
 
-  conversation(messages, t, titled = true) {
-    const shown = messages.slice(-SHOWN_MESSAGES);
-    const hidden = messages.length - shown.length;
+  // Conversation while someone is open to talk to, else the plan. The learner's choice holds
+  // until that changes.
+  tab() {
+    if (!this.views.today.value?.channel) return "plan";
+    const fallback = this.speakers().length ? "conversation" : "plan";
+    return this.chosen?.basis === fallback ? this.chosen.tab : fallback;
+  }
+
+  choose(tab) {
+    if (!this.views.today.value?.channel) return;
+    this.chosen = { tab, basis: this.speakers().length ? "conversation" : "plan" };
+  }
+
+  tabs(t) {
+    const current = this.tab();
+    const count = this.views.messages.value?.length ?? 0;
+    const mark = current === "plan" && (this.speakers().some((s) => s.question) || count > (this.seen ?? count));
+    const tab = (id, label, extra) => h_flex().id(`tab-${id}`).h_full().px(4).gap(6).items_center().border_b(2)
+      .border_color(current === id ? t.accent : t.background)
+      .text_size(13).text_color(current === id ? t.foreground : t.muted).when(current === id, (el) => el.font_medium())
+      .when(current !== id, (el) => el.cursor_pointer().hover((h) => h.text_color(t.foreground))
+        .on_click((_e, cx) => { this.choose(id); if (id === "conversation") this.toEnd(); cx.notify(); }))
+      .child(label).when(Boolean(extra), (el) => el.child(extra));
+    return h_flex().flex_none().h(38).px(16).gap(18).items_end().border_b_1().border_color(t.border)
+      .child(tab("conversation", "Conversation", mark ? div().size(7).rounded(4).bg(t.accent) : null))
+      .child(tab("plan", "Plan"));
+  }
+
+  // Messages by session, in the order the sessions first spoke.
+  sessionsOf(messages) {
+    const groups = new Map();
+    for (const message of messages) {
+      if (!groups.has(message.session)) groups.set(message.session, { id: message.session, first: message, messages: [] });
+      groups.get(message.session).messages.push(message);
+    }
+    return [...groups.values()];
+  }
+
+  // The session the box writes to, in full, under one collapsed row per earlier session.
+  conversation(messages, t) {
     const { title } = this.index();
-    return v_flex().gap(12)
-      .when(titled, (el) => el.child(heading("Conversation", t)))
-      .when(hidden > 0, (el) => el.child(line(`${hidden} earlier messages are in \`opsi messages\`.`, t.dim)))
-      .when(!messages.length, (el) => el.child(line(titled && this.target()
-        ? `Nothing said yet. Write to the ${this.target().role} below; it answers here.`
-        : "No messages yet.", t.dim)))
-      .children(shown.flatMap((message, i) => [
-        message.session !== shown[i - 1]?.session ? divider(message, title, t) : null,
-        this.message(message, t),
-      ].filter(Boolean)));
+    const groups = this.sessionsOf(messages);
+    const target = this.target();
+    const current = target ? groups.find((g) => g.id === target.id) : groups.at(-1);
+    const { subject } = this.index();
+    const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
+    const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
+    const items = [];
+    for (const group of groups.filter((g) => g !== current)) {
+      const key = `session:${group.id}:${group.first.id}`;
+      const open = this.open.has(key);
+      items.push(h_flex().id(key).min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
+        .child(chevron(open, t))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(who(group.first)))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim)
+          .child(`${day(group.first.ts)} · ${plural(group.messages.length, "message", "messages")}`)));
+      if (open) items.push(this.thread(group, t, key));
+    }
+    if (current) {
+      items.push(h_flex().gap(8).items_center().pt(items.length ? 6 : 0)
+        .child(div().flex_1().h(1).bg(t.border))
+        .child(div().flex_none().max_w("80%").truncate().text_size(11.5).text_color(t.dim)
+          .child(`${who(current.first)} · ${day(current.first.ts)}`))
+        .child(div().flex_1().h(1).bg(t.border)));
+      items.push(this.thread(current, t, `current:${current.id}`));
+    } else if (target) {
+      items.push(div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
+        .child(`Nothing said yet. Write to the ${target.role} below; it answers here.`));
+    } else if (!groups.length) {
+      items.push(div().py(24).text_size(12.5).text_color(t.dim).text_center().child("No messages yet."));
+    }
+    return items;
   }
 
-  message(message, t) {
-    if (message.kind === "poke") return line(`You asked the ${message.role} how it is going.`, t.dim);
-    if (message.kind === "reply" || message.kind === "tell") {
-      return v_flex().gap(4).ml(24).px(10).py(8).rounded(8).bg(t.raised)
-        .text_color(message.delivered ? t.foreground : t.muted)
-        .child(v_flex().children(textLines(message.text.replace(/\n{3,}/g, "\n\n"))))
-        .when(message.delivered === false, (el) => el.child(line(`Not delivered: ${message.reason}`, t.dim)))
-        .when(message.delivered === null, (el) => el.child(line("Could not confirm that it arrived.", t.dim)));
-    }
-    if (message.kind === "ask") {
-      const note = { superseded: "Replaced by a later question.", closed: "Closed: the session ended." }[message.state];
-      return v_flex().gap(4).pl(10).border_l(2).border_color(message.state === "open" ? t.accent : t.border)
-        .child(messageText(message, t))
-        .when(Boolean(note), (el) => el.child(line(note, t.dim)));
-    }
-    return messageText(message, t);
+  // One session's messages in runs by speaker. A long session shows its last messages and
+  // a row that adds more, so a long history never renders all at once.
+  thread(group, t, key) {
+    const limit = this.shown[key] ?? PAGE;
+    const shown = group.messages.slice(-limit);
+    const hidden = group.messages.length - shown.length;
+    const speaker = (m) => (m.kind === "reply" || m.kind === "tell" ? "you" : m.kind === "poke" ? "event" : "session");
+    return v_flex().gap(4)
+      .when(hidden > 0, (el) => el.child(h_flex().id(`more-${key}`).h(28).justify_center().items_center().rounded(8)
+        .text_size(12).text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover))
+        .on_click((_e, cx) => { this.shown[key] = limit + PAGE; cx.notify(); })
+        .child(`Show ${Math.min(hidden, PAGE)} earlier ${Math.min(hidden, PAGE) === 1 ? "message" : "messages"}`)))
+      .children(shown.map((m, i) => {
+        const prev = shown[i - 1];
+        const starts = !prev || speaker(prev) !== speaker(m) || Date.parse(m.ts) - Date.parse(prev.ts) > 10 * 60000;
+        return this.message(m, t, starts && speaker(m) !== "event");
+      }));
   }
 
-  // Who the box writes to, that session's state, and the box.
-  answer(t) {
+  message(m, t, header) {
+    if (m.kind === "poke") {
+      const missed = m.delivered === false ? " · not delivered" : "";
+      return div().py(6).text_center().text_size(11.5).text_color(t.dim).whitespace_normal()
+        .child(`You asked the ${m.role} how it is going · ${stamp(m.ts)}${missed}`);
+    }
+    const mine = m.kind === "reply" || m.kind === "tell";
+    const name = mine ? "You" : ROLES[m.role] ?? m.role;
+    const open = m.kind === "ask" && m.state === "open";
+    // Long messages take the width up to about 65 characters a line; short ones fit their text.
+    const bubble = v_flex().min_w(0).max_w(mine ? 440 : 520).px(14).py(10).rounded(14).line_height(LINE).text_size(13.5)
+      .when(m.text.length > 50 || m.text.includes("\n"), (el) => el.w_full());
+    const note = mine && m.delivered === false ? `Not delivered: ${m.reason}` : mine && m.delivered === null ? "Could not confirm that it arrived." : null;
+    return v_flex().gap(4).pt(header ? 12 : 0).when(mine, (el) => el.items_end().pl(36)).when(!mine, (el) => el.items_start().pr(20))
+      .when(header, (el) => el.child(h_flex().gap(6).px(4).items_center().text_size(11.5)
+        .child(div().font_semibold().text_color(t.muted).child(name))
+        .child(div().text_color(t.dim).child(stamp(m.ts)))))
+      .child(mine
+        ? bubble.bg(t.accent + "2e").when(m.delivered === false, (el) => el.text_color(t.muted))
+          .children(textLines(m.text.replace(/\n{3,}/g, "\n\n")))
+        : bubble.bg(t.raised).when(open, (el) => el.border_1().border_color(t.accent)).child(messageText(m, t)))
+      .when(open, (el) => el.child(div().px(4).text_size(11.5).text_color(t.accent).child("Waiting for your answer")))
+      .when(Boolean(note), (el) => el.child(div().px(4).max_w(520).whitespace_normal().text_size(11.5).text_color(t.dim).child(note)));
+  }
+
+  // One quiet line that says who the box writes to and what that session is doing, then the box.
+  composer(t) {
     const { title } = this.index();
     const session = this.target();
     const sessions = this.speakers();
     const status = session && (new Map(terminals().map((term) => [term.address, term.status])).get(session.id) ?? session.status);
-    const stateLine = (...children) => h_flex().min_h(24).gap(8).items_center().text_size(12).text_color(t.muted).children(children);
-    const text = (value) => div().flex_1().min_w(0).whitespace_normal().child(value);
-    const who = session && `the ${session.role}`;
-    let state;
+    const { subject } = this.index();
+    const label = (s) => (s.role === "dean" ? "Dean" : [ROLES[s.role], s.node ? title(`${s.topic}/${s.node}`) : s.topic && subject(s.topic)].filter(Boolean).join(" · "));
+    let doing;
     let closed = null;
     if (!session) {
-      state = stateLine(text("No tutor, examiner or dean is open."));
-      closed = "There is nobody to write to.";
+      closed = "Nobody is open. Ask the dean, or start a lesson from the plan.";
     } else if (this.sending) {
-      state = stateLine(sessionStatus("working", t), text(`Sending to the ${this.sending}; waiting up to ${REPLY_WAIT_SECONDS} s while it works.`));
+      doing = "sending, waiting while it works";
     } else if (status === "blocked") {
-      state = stateLine(sessionStatus("blocked", t), text("in its terminal"),
-        action("show-terminal", "Show terminal", t, () => showSession(this.vault, session.id)));
-      closed = `The ${session.role} is waiting on a prompt in its terminal.`;
+      closed = `The ${session.role} needs you in its terminal.`;
     } else if (session.question) {
-      state = stateLine(...(status === "working" ? [sessionStatus("working", t)] : []),
-        text(`The ${session.role} asked you a question${status === "working" ? " and is still working" : ""}.`));
+      doing = status === "working" ? "asked you a question, still working" : "asked you a question";
     } else if (status === "working") {
-      state = stateLine(sessionStatus("working", t), text(`The ${session.role} is working. What you write waits for it.`));
+      doing = "working; your message waits for it";
     } else {
-      state = stateLine(sessionStatus(status, t), text(`The ${session.role} is waiting for you.`));
+      doing = "waiting for you";
     }
-    const label = (s) => s.role === "dean" ? "Dean" : [ROLES[s.role], s.node ? title(`${s.topic}/${s.node}`) : s.topic].filter(Boolean).join(" · ");
-    const frame = div().id("answer").min_h(68).px(10).py(8).rounded(8).border_1();
-    const chip = (s) => div().id(`to-${s.id}`).flex_none().max_w_full().h(24).px(10).flex().items_center().rounded(12).text_size(12).truncate()
+    const chip = (s) => div().id(`to-${s.id}`).flex_none().max_w(220).h(22).px(8).flex().items_center().rounded(11).text_size(12).truncate()
       .when(s.id === session?.id, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
-      .when(s.id !== session?.id, (el) => el.text_color(t.muted).border_1().border_color(t.border).cursor_pointer()
-        .hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.write(s.id, cx)))
+      .when(s.id !== session?.id, (el) => el.text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.write(s.id, cx)))
       .child(s.question && s.id !== session?.id ? `${label(s)} · asked you` : label(s));
-    return v_flex().gap(8)
-      .child(state)
-      .when(sessions.length > 1, (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
-        .child(div().flex_none().text_size(12).text_color(t.muted).child("To"))
-        .children(sessions.map(chip))))
-      .when(sessions.length === 1, (el) => el.child(div().text_size(12).font_medium().child(`To ${who}`)))
-      .child(closed
-        ? frame.border_color(t.border).text_size(12.5).text_color(t.dim).child(closed)
-        : frame.border_color(this.typing ? t.accent : t.border).cursor_text()
-          .when(Boolean(this.sending), (el) => el.text_color(t.muted))
-          .child(Textarea.new(this.box).w_full().text_size(13).text_color(t.foreground)))
-      .when(!closed && !this.sending, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Enter sends. Shift+Enter starts a new line.")))
-      .when(Boolean(this.refused) && !closed, (el) => el.child(line(`Not delivered: ${this.refused}`, t.blocked)))
-      .when(Boolean(this.unconfirmed) && !this.sending, (el) => el.child(line(
-        `Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`, t.blocked)));
+    const quiet = h_flex().flex_wrap().min_h(22).gap_x(6).gap_y(4).items_center().text_size(12).text_color(t.muted);
+    const top = closed
+      ? quiet.child(div().flex_1().min_w(0).whitespace_normal().child(closed))
+        .when(Boolean(session), (el) => el.child(action("show-terminal", "Show terminal", t, () => showSession(this.vault, session.id))))
+      : quiet
+        .when(this.sending || status === "working", (el) => el.child(sessionStatus("working", t)))
+        .child("To")
+        .when(sessions.length > 1, (el) => el.children(sessions.map(chip)))
+        .when(sessions.length <= 1, (el) => el.child(div().font_medium().text_color(t.foreground).child(`the ${session.role}`)))
+        .child(div().text_color(t.dim).child(`· ${doing}`));
+    const empty = !this.box.value().trim();
+    return v_flex().flex_none().w_full().max_w(720).mx_auto().px(12).pt(8).pb(10).gap(6)
+      .child(div().px(4).child(top))
+      .when(!closed, (el) => el.child(h_flex().gap(8).items_end()
+        .child(div().id("answer").flex_1().min_w(0).px(12).py(7).rounded(10).border_1()
+          .border_color(this.typing ? t.accent : t.border).bg(t.raised).cursor_text()
+          .child(Textarea.new(this.box).w_full().text_size(13.5).text_color(t.foreground)))
+        .child(empty || this.sending
+          ? div().flex_none().h(36).px(14).flex().items_center().rounded(10).bg(t.raised).text_size(13).text_color(t.dim).child("Send")
+          : button("send", "Send", t, (cx) => this.send(cx)).h(36).rounded(10))))
+      .when(this.typing && !closed, (el) => el.child(div().px(4).text_size(11).text_color(t.dim).child("Enter sends. Shift+Enter starts a new line.")))
+      .when(Boolean(this.refused) && !closed, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked).child(`Not delivered: ${this.refused}`)))
+      .when(Boolean(this.unconfirmed) && !this.sending, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
+        .child(`Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`)));
+  }
+
+  // The chat fills the pane: messages scroll above, the composer stays below.
+  chatView(t) {
+    const { messages } = this.views;
+    const items = messages.value === undefined
+      ? [line(messages.error ? `The conversation could not load: ${messages.error}` : "Loading…", t.dim)]
+      : this.conversation(messages.value, t);
+    const stale = messages.value !== undefined && messages.error
+      ? line(`The conversation could not refresh: ${messages.error}`, t.blocked) : null;
+    // Wheel events carry the bounds of the element they reach: the viewport and the content.
+    const measure = (which) => (event) => {
+      this[which] = event.bounds;
+      if (!this.viewport || !this.content) return;
+      const gap = this.content.y + this.content.height - (this.viewport.y + this.viewport.height);
+      this.away = Math.max(0, gap + (event.delta?.y ?? 0));
+      if (this.away < 40) this.fresh = false;
+    };
+    return v_flex().flex_1().min_h(0)
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("chat").size_full().overflow_y_scrollbar().track_scroll(this.chat).on_scroll_wheel(measure("viewport"))
+          .child(v_flex().w_full().max_w(720).mx_auto().px(16).pt(14).pb(8).gap(6).on_scroll_wheel(measure("content"))
+            .when(Boolean(stale), (el) => el.child(stale)).children(items))
+          .child(div().h(1)))
+        .when(Boolean(this.fresh), (el) => el.child(h_flex().absolute().bottom(10).left(0).right(0).justify_center()
+          .child(h_flex().id("new-messages").h(28).px(12).gap(6).items_center().rounded(14).bg(t.solid).text_color(t.solid_foreground)
+            .text_size(12).font_medium().cursor_pointer().on_click((_e, cx) => this.toEnd(cx)).child("New messages ↓")))))
+      .child(div().flex_none().border_t_1().border_color(t.border).child(this.composer(t)));
+  }
+
+  toEnd(cx) {
+    this.fresh = false;
+    this.away = 0;
+    this.chat.scroll_to_item(1);
+    cx?.notify();
   }
 
   // A section that has never loaded says so in one line; one that failed to refresh keeps its last result.
@@ -504,8 +680,10 @@ export default class Opsimath extends View {
   // Titles of lessons and course parts by "subject/id", and each lesson's level.
   index() {
     const titles = new Map(Object.entries(this.views.today.value?.titles ?? {}));
+    const subjects = new Map(Object.entries(this.views.today.value?.topic_titles ?? {}));
     const levels = new Map();
     for (const topic of this.views.map.value ?? []) {
+      if (topic.title) subjects.set(topic.name, topic.title);
       for (const module of topic.modules) {
         titles.set(`${topic.name}/${module.id}`, module.title);
         for (const node of module.nodes) {
@@ -514,7 +692,7 @@ export default class Opsimath extends View {
         }
       }
     }
-    return { title: (key) => titles.get(key) ?? key, level: (key) => levels.get(key) };
+    return { title: (key) => titles.get(key) ?? key, level: (key) => levels.get(key), subject: (name) => subjects.get(name) ?? name };
   }
 
   live(role, topic) {
@@ -561,12 +739,12 @@ export default class Opsimath extends View {
 
   // A lesson or placement check: what it is, what to read first, and how to start it.
   lesson(today, focus, t) {
-    const { title, level } = this.index();
+    const { title, level, subject: named } = this.index();
     const subject = subjectOf(focus.node);
     if (focus.kind === "diagnostic") {
       return v_flex().gap(10)
         .child(v_flex().gap(2)
-          .child(kicker(`Placement check · ${subject}`, t))
+          .child(kicker(`Placement check · ${named(subject)}`, t))
           .child(div().text_size(15).font_semibold().whitespace_normal().child(title(focus.module))))
         .child(line(SAY.placement, t.muted))
         .child(this.work(t, { key: "dean", role: "dean", start: "Start placement check", go: "Go to the dean" }));
@@ -577,7 +755,7 @@ export default class Opsimath extends View {
     const waits = level(focus.node) === 0 && today.new_today >= today.new_per_day;
     return v_flex().gap(10)
       .child(v_flex().gap(2)
-        .child(kicker(`Lesson · ${subject}`, t))
+        .child(kicker(`Lesson · ${named(subject)}`, t))
         .child(div().text_size(15).font_semibold().whitespace_normal().child(title(focus.node))))
       .when(Boolean(reading), (el) => el.child(reading))
       .child(waits
@@ -586,19 +764,20 @@ export default class Opsimath extends View {
   }
 
   review(today, t) {
+    const { subject: named } = this.index();
     const counts = new Map();
     today.reviews.forEach((r) => counts.set(subjectOf(r.node), (counts.get(subjectOf(r.node)) ?? 0) + 1));
     const [first] = counts.keys();
     const minutes = today.review_minutes ? ` · about ${today.review_minutes} minutes` : "";
     return v_flex().gap(10)
       .child(v_flex().gap(2)
-        .child(kicker(`Review · ${[...counts.keys()].join(", ")}`, t))
+        .child(kicker(`Review · ${[...counts.keys()].map(named).join(", ")}`, t))
         .child(div().text_size(15).font_semibold().child("Review session")))
       .child(v_flex().gap(2)
         .child(line(`${plural(today.reviews.length, "lesson", "lessons")} to look at again${minutes}`, t.foreground))
         .child(line(SAY.review, t.muted))
         .when(counts.size > 1, (el) => el.child(line(
-          `${[...counts].map(([subject, count]) => `${count} in ${subject}`).join(", ")}. This one starts with ${first}.`, t.muted)))
+          `${[...counts].map(([subject, count]) => `${count} in ${named(subject)}`).join(", ")}. This one starts with ${named(first)}.`, t.muted)))
         .when(today.reviews_left > 0, (el) => el.child(line(`${today.reviews_left} more can wait for another day.`, t.dim))))
       .child(this.work(t, { key: `examiner:${first}`, role: "examiner", topic: first, start: "Start review", go: "Go to review" }));
   }
@@ -633,6 +812,7 @@ export default class Opsimath extends View {
     const m = marks(t);
     const items = [...today.gates.map((node) => [node, m.gate_ready]), ...today.teach_checks.map((node) => [node, m.teach])];
     if (!items.length) return null;
+    const { subject: named } = this.index();
     const subjects = [...new Set(items.map(([node]) => subjectOf(node)))];
     const label = today.gates.length && today.teach_checks.length ? "Start the examiner" : today.gates.length ? "Start exam" : "Start teach-back";
     return v_flex().gap(8)
@@ -645,8 +825,8 @@ export default class Opsimath extends View {
         .when(today.teach_checks.length > 0, (el) => el.child(line(SAY.teach, t.muted))))
       .child(h_flex().flex_wrap().gap(8).children(subjects.map((subject) => this.work(t, {
         key: `examiner:${subject}`, role: "examiner", topic: subject,
-        start: subjects.length > 1 ? `${label} · ${subject}` : label,
-        go: subjects.length > 1 ? `Go to the examiner · ${subject}` : "Go to the examiner",
+        start: subjects.length > 1 ? `${label} · ${named(subject)}` : label,
+        go: subjects.length > 1 ? `Go to the examiner · ${named(subject)}` : "Go to the examiner",
       }))));
   }
 
@@ -666,14 +846,15 @@ export default class Opsimath extends View {
     const next = !focus ? "Nothing new open" : focus.kind === "diagnostic" ? `Next: placement check, ${title(focus.module)}` : `Next: ${title(focus.node)}`;
     // The lesson in the Next card is not shown twice.
     const inCard = today && !today.reviews.length && today.focus[0] === focus;
-    const resume = today?.resume?.topic === topic.name ? today.resume.lines.filter((text) => text.trim() && !text.startsWith("#")) : [];
+    const notes = today?.resumes?.find((r) => r.topic === topic.name)?.lines ?? [];
+    const resume = notes.filter((text) => text.trim() && !text.startsWith("#"));
     const pale = topic.modules.some((module) => module.nodes.some((node) => node.provisional));
     return v_flex().rounded(8).border_1().border_color(open ? t.border : t.background)
       .child(v_flex().id(key).px(10).py(8).gap(5).rounded(8).cursor_pointer().hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.toggle(key, cx))
         .child(h_flex().gap(8).items_center()
           .child(chevron(open, t))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().child(topic.name))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().child(topic.title ?? topic.name))
           .child(div().flex_none().text_size(12).text_color(t.muted).child(`${topic.percent}%`)))
         .child(div().ml(20).h(4).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(t.accent).w(`${topic.percent}%`)))
         .child(div().ml(20).text_size(12).text_color(t.muted).truncate().child(next)))
@@ -720,7 +901,8 @@ export default class Opsimath extends View {
     const live = new Map(terminals().map((term) => [term.address, term.status]));
     const front = running.filter((s) => ROLES[s.role]);
     const back = running.length - front.length;
-    const on = (s) => (s.role === "dean" ? "your whole plan" : s.node ? title(`${s.topic}/${s.node}`) : s.topic ?? "");
+    const { subject } = this.index();
+    const on = (s) => (s.role === "dean" ? "your whole plan" : s.node ? title(`${s.topic}/${s.node}`) : s.topic ? subject(s.topic) : "");
     return v_flex().gap(2)
       .child(heading("Who is here", t))
       .children(front.map((s) => h_flex().h(32).gap(8).items_center()
@@ -732,18 +914,6 @@ export default class Opsimath extends View {
   }
 
   // With the channel on and nobody live, the last conversation stays one click away.
-  history(messages, t) {
-    if (!messages.length) return null;
-    const open = this.open.has("history");
-    return v_flex().gap(12)
-      .child(h_flex().id("history").h(28).mx(-6).px(6).gap(8).items_center().rounded(7).cursor_pointer().hover((el) => el.bg(t.hover))
-        .on_click((_e, cx) => this.toggle("history", cx))
-        .child(chevron(open, t))
-        .child(div().flex_1().text_size(12.5).text_color(t.muted).child("Earlier conversation"))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(plural(messages.length, "message", "messages"))))
-      .when(open, (el) => el.child(this.conversation(messages, t, false)));
-  }
-
   footer(t) {
     if (!this.views.today.value) return null;
     return v_flex().flex_none().px(16).py(10).gap(6).border_t_1().border_color(t.border).bg(t.background)
@@ -752,25 +922,22 @@ export default class Opsimath extends View {
         .child(this.work(t, { key: "ask-dean", role: "dean", start: "Ask the dean", go: "Ask the dean", always: true })));
   }
 
-  body(t) {
-    if (!this.vault) return [line("No vault. Open this panel with props.vault set to a vault folder.", t.dim)];
-    const views = Object.values(this.views);
-    if (views.every((view) => view.value === undefined)) {
-      const error = views.find((view) => view.error)?.error;
-      return [line(error ?? "Loading…", t.dim)];
-    }
-    const { today, map, sessions, messages } = this.views;
-    const channel = Boolean(today.value?.channel);
-    const talking = channel && this.target();
+  plan(t) {
+    const { today, map, sessions } = this.views;
     return [
-      talking ? this.section(messages, "The conversation", (value) => this.conversation(value, t), t) : null,
-      talking ? this.answer(t) : null,
       this.section(today, "The plan", (value) => this.next(value, t), t),
       today.value ? this.ready(today.value, t) : null,
       this.section(map, "Subjects", (value) => this.subjects(value, t), t),
       this.section(sessions, "Who is here", (value) => this.people(value, t), t),
-      channel && !talking ? this.section(messages, "The conversation", (value) => this.history(value, t), t) : null,
     ].filter(Boolean);
+  }
+
+  // Before anything has loaded, one line says why.
+  waiting(t) {
+    if (!this.vault) return line("No vault. Open this panel with props.vault set to a vault folder.", t.dim);
+    const views = Object.values(this.views);
+    if (!views.every((view) => view.value === undefined)) return null;
+    return line(views.find((view) => view.error)?.error ?? "Loading…", t.dim);
   }
 
   render(cx) {
@@ -780,17 +947,29 @@ export default class Opsimath extends View {
       this.refresh(cx);
     }
     const t = theme();
-    const body = this.body(t);
-    const footer = this.footer(t);
-    // The newest message and the box stay in view as messages arrive.
+    const root = v_flex().id("opsimath").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
+    const waiting = this.waiting(t);
+    if (waiting) return root.child(div().px(16).py(14).child(waiting));
+    const channel = Boolean(this.views.today.value?.channel);
+    const tab = this.tab();
     const count = this.views.messages.value?.length;
-    if (this.views.today.value?.channel && this.target() && count !== this.shownCount) {
-      this.shownCount = count;
-      this.scroll.scroll_to_item(1);
+    if (count !== undefined && this.seen === undefined) this.seen = count;
+    if (tab === "conversation" && count !== undefined) {
+      // New messages pull the view down only when the learner is at the end.
+      if (count !== this.counted) {
+        if (this.counted === undefined || this.away < 40) this.toEnd();
+        else this.fresh = true;
+      }
+      this.seen = count;
     }
-    return v_flex().id("opsimath").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
-      .child(v_flex().id("opsimath-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
-        .px(16).py(14).gap(24).children(body))
+    this.counted = count;
+    const footer = this.footer(t);
+    return root
+      .when(channel, (el) => el.child(this.tabs(t)))
+      .child(tab === "conversation"
+        ? this.chatView(t)
+        : v_flex().id("opsimath-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
+          .px(16).py(14).gap(24).children(this.plan(t)))
       .when(Boolean(footer), (el) => el.child(footer));
   }
 }
