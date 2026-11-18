@@ -23,6 +23,9 @@ pub struct NewSession<'a> {
     /// through a surface, which a new session must not take them away from.
     pub to_front: bool,
     pub title: &'a str,
+    /// The vault's live sessions, newest first. Started from outside any session, as from a
+    /// surface, the new session goes where these are.
+    pub beside: &'a [String],
 }
 
 /// Where a started session went, for the line that says so.
@@ -32,6 +35,8 @@ pub enum Opened {
     Tab,
     /// In a new tab of the learner's window, left behind the one they are in.
     TabBehind,
+    /// In a new tab of the learner's window, which could not be brought to the front.
+    TabUnshown,
     /// Running unseen; this command opens it.
     Attach(String),
     /// Running unseen, with nobody to open it.
@@ -65,7 +70,8 @@ pub trait Host {
     /// empty list.
     fn live(&self) -> Result<Vec<Live>>;
     fn close(&self, id: &str) -> Result<()>;
-    /// Brings the session to the front. False when the host could not show it.
+    /// Brings the session to the front, with the keyboard in it, even when it shares the
+    /// learner's tab. False when the host has no place to show it.
     fn show(&self, id: &str) -> Result<bool>;
     /// Types the text into the session as one message and submits it. `seen` is the status
     /// the caller saw; where the host can, it types nothing if the session has left it since.

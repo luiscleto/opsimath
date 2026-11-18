@@ -162,6 +162,12 @@ learner's, since they talk to sessions through a surface, and
 that role and topic, and a calling tutor or examiner, so each session hands off
 to the next.
 `opsi start dean` opens or shows the vault's one dean, for planning.
+Run from outside any session, as a surface runs it, `opsi start` closes no
+caller and shows a tutor or examiner already open for the same work instead of
+starting another. The new tab opens in the herdr-app space of the vault's live
+sessions, or with none live, in the space the window shows, where the learner
+is. `--json` prints the session and whether it was started or shown, or why
+not.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
 can also give a role its own command. opsimath names no model, so the CLI's
@@ -184,7 +190,8 @@ The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
 focus, send), with one adapter per host. herdr-core is the only host today. A
 surface names its vault with `--vault`, so an inherited `OPSI_VAULT` cannot
-redirect it, and brings a session forward with `opsi sessions focus`.
+redirect it, and brings a session forward with `opsi sessions focus`, which
+also puts the keyboard in the session's pane, even one in the learner's own tab.
 
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each session's role, topic, node, host and
@@ -210,8 +217,13 @@ and reported idle or done. Otherwise nothing is sent, and the reason is logged
 with the reply: the question was answered or replaced, or the session has
 ended, is working, is blocked on a prompt or reports no status. `--wait` waits
 for a working session to stop. A session's status comes from the agent CLI
-through the host, so a CLI that reports none can take no replies. `opsi poke`
-reminds an idle session that the learner can only answer an ask.
+through the host, so a CLI that reports none can take no replies. The learner
+can also speak first: `opsi tell` sends their words to the dean, tutor or
+examiner as `[tell] <text>`, under the same conditions and with the same
+`--wait`, except that no question is needed, and an open one stays open. It
+is logged as a `tell`, delivered or not, and works only with the channel on.
+`opsi poke` reminds an idle session that the learner cannot see its terminal
+and needs an ask to answer.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::Time;
 use crate::host::{self, Host};
 use crate::jsonl;
+use crate::note;
 use crate::registry::{self, Entry};
 use crate::vault;
 
@@ -19,8 +20,8 @@ with `opsi say`, or ask what you need from them with `opsi ask`.";
 
 /// What `opsi poke` types into a session with no open question, which leaves the learner
 /// nothing to answer.
-const POKE_UNASKED: &str = "The learner cannot see this terminal and can only answer an \
-`opsi ask`. If you are waiting for them, ask with `opsi ask`.";
+const POKE_UNASKED: &str = "The learner cannot see this terminal, and with no `opsi ask` open \
+they have no question to answer. If you are waiting for them, ask with `opsi ask`.";
 
 /// How often `opsi reply --wait` asks the host whether the session has stopped working.
 const WAIT_STEP: Duration = Duration::from_millis(250);
@@ -32,6 +33,7 @@ pub enum Kind {
     Ask,
     Reply,
     Poke,
+    Tell,
 }
 
 impl Kind {
@@ -41,6 +43,7 @@ impl Kind {
             Kind::Ask => "ask",
             Kind::Reply => "reply",
             Kind::Poke => "poke",
+            Kind::Tell => "tell",
         }
     }
 }
@@ -51,7 +54,7 @@ pub struct Message {
     /// `m` and a number, unique in the vault.
     pub id: String,
     pub ts: Time,
-    /// The agent session it came from, or went to for a reply or a poke.
+    /// The agent session it came from, or went to for a reply, a poke or a tell.
     pub session: String,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,10 +66,10 @@ pub struct Message {
     /// For a reply, the ask it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<String>,
-    /// For a reply, whether it reached the session.
+    /// For a reply or a tell, whether it reached the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered: Option<bool>,
-    /// For a reply that did not reach the session, why not.
+    /// For a reply or a tell that did not reach the session, why not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -261,16 +264,84 @@ pub fn reply(
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
-            Err(Refusal::Working(name)) if wait.is_zero() => Some(format!(
-                "{name} is still working; send the reply again shortly"
-            )),
-            Err(Refusal::Working(name)) => Some(format!(
-                "{name} was still working after {} s; send the reply again shortly",
-                wait.as_secs()
-            )),
+            Err(Refusal::Working(name)) => Some(still_working(&name, wait, "reply")),
             Err(Refusal::Other(reason)) => Some(reason),
         };
         return log_reply(root, ask, text, refusal, now);
+    }
+}
+
+/// Delivers what the learner says unasked to a session of this vault, by id or name, if it
+/// talks to the learner and can take it now, as `reply` does. A tell to a session of the
+/// vault is logged, delivered or not, and leaves its open question open.
+pub fn tell(
+    root: &Path,
+    host: Option<&dyn Host>,
+    target: &str,
+    text: &str,
+    wait: Duration,
+    now: Time,
+) -> Result<Delivery> {
+    let text = check_text(text)?;
+    let Some(host) = host else {
+        return Ok(Delivery {
+            delivered: false,
+            reason: Some(format!(
+                "{}, so opsi cannot deliver messages",
+                host::MISSING
+            )),
+        });
+    };
+    let Some(entry) = registry::find(root, host, target)? else {
+        return Ok(Delivery {
+            delivered: false,
+            reason: Some(format!("no session {target:?} in this vault")),
+        });
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        let lock = vault::lock(root, "reply")?;
+        let status = if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
+            ready(host, &entry, "message")
+        } else {
+            Err(Refusal::Other(format!(
+                "{} is a {}, which does not talk to the learner",
+                entry.name, entry.role
+            )))
+        };
+        let refusal = match status {
+            Ok(seen) => match host.send(&entry.id, &format!("[tell] {text}"), &seen) {
+                Ok(()) => None,
+                Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
+            },
+            Err(Refusal::Working(_)) if Instant::now() < deadline => {
+                drop(lock);
+                std::thread::sleep(WAIT_STEP);
+                continue;
+            }
+            Err(Refusal::Working(name)) => Some(still_working(&name, wait, "message")),
+            Err(Refusal::Other(reason)) => Some(reason),
+        };
+        let mut message = Message::new(&entry, Kind::Tell, text, now);
+        message.delivered = Some(refusal.is_none());
+        message.reason = refusal.clone();
+        append(root, message)?;
+        return Ok(Delivery {
+            delivered: refusal.is_none(),
+            reason: refusal,
+        });
+    }
+}
+
+/// Why a `what` did not reach a session that kept working.
+fn still_working(name: &str, wait: Duration, what: &str) -> String {
+    if wait.is_zero() {
+        format!("{name} is still working; send the {what} again shortly")
+    } else {
+        format!(
+            "{name} was still working after {} s; send the {what} again shortly",
+            wait.as_secs()
+        )
     }
 }
 
@@ -302,7 +373,7 @@ fn log_reply(
     })
 }
 
-/// Why a reply cannot go to the session that asked, now.
+/// Why a message from the learner cannot go to a session, now.
 enum Refusal {
     /// The session, by name, is working and may take the reply once it stops.
     Working(String),
@@ -361,35 +432,35 @@ fn recipient<'h>(
             ask.role, ask.id
         )));
     };
+    let seen = ready(host, &entry, "reply")?;
+    Ok((host, entry, seen))
+}
+
+/// The status a live session waits in, if it is idle or done and so can take the learner's
+/// `what`; otherwise why not.
+fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> {
     let live = host
         .live()
         .map_err(|err| Refusal::Other(format!("could not list the live sessions: {err:#}")))?;
     let Some(session) = live.iter().find(|session| session.id == entry.id) else {
         return Err(Refusal::Other(format!("{} has ended", entry.name)));
     };
-    let seen = match session.status.as_deref() {
-        Some(status @ ("idle" | "done")) => status.to_string(),
-        Some("blocked") => {
-            return Err(Refusal::Other(format!(
-                "{} is blocked on a prompt in its terminal; answer that there first",
-                entry.name
-            )));
-        }
-        Some("working") => return Err(Refusal::Working(entry.name)),
-        Some(status) => {
-            return Err(Refusal::Other(format!(
-                "{} is {status}, not waiting for an answer; send the reply again shortly",
-                entry.name
-            )));
-        }
-        None => {
-            return Err(Refusal::Other(format!(
-                "{} reports no status, so opsi cannot tell that it is waiting for an answer",
-                entry.name
-            )));
-        }
-    };
-    Ok((host, entry, seen))
+    match session.status.as_deref() {
+        Some(status @ ("idle" | "done")) => Ok(status.to_string()),
+        Some("blocked") => Err(Refusal::Other(format!(
+            "{} is blocked on a prompt in its terminal; answer that there first",
+            entry.name
+        ))),
+        Some("working") => Err(Refusal::Working(entry.name.clone())),
+        Some(status) => Err(Refusal::Other(format!(
+            "{} is {status}, not waiting for the learner; send the {what} again shortly",
+            entry.name
+        ))),
+        None => Err(Refusal::Other(format!(
+            "{} reports no status, so opsi cannot tell that it is waiting for the learner",
+            entry.name
+        ))),
+    }
 }
 
 /// This host's registered sessions that are live, for `select` to tell which open asks are
@@ -642,11 +713,11 @@ mod tests {
             ),
             (
                 Some("error"),
-                "name-t1 is error, not waiting for an answer; send the reply again shortly",
+                "name-t1 is error, not waiting for the learner; send the reply again shortly",
             ),
             (
                 None,
-                "name-t1 reports no status, so opsi cannot tell that it is waiting for an answer",
+                "name-t1 reports no status, so opsi cannot tell that it is waiting for the learner",
             ),
         ];
         for (status, reason) in refusals {
@@ -705,6 +776,64 @@ mod tests {
         assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
         assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
         assert!(read(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_learner_can_speak_first_and_the_open_question_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t2", "builder")).unwrap();
+        let host = host_with(&["t1", "t2"], Some("idle"));
+        post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
+
+        let told = tell(
+            root,
+            Some(&host),
+            "name-t1",
+            "I am lost",
+            Duration::ZERO,
+            at(2),
+        )
+        .unwrap();
+        assert!(told.delivered, "{told:?}");
+        assert_eq!(
+            texts(&host),
+            [("t1".to_string(), "[tell] I am lost".to_string())],
+            "a tell is marked so it is not taken for an answer"
+        );
+        let log = read(root).unwrap();
+        assert_eq!(log[1].kind, Kind::Tell);
+        assert_eq!(log[1].session, "t1");
+        assert_eq!(log[1].delivered, Some(true));
+        assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
+
+        set_status(&host, Some("working"));
+        let busy = tell(root, Some(&host), "t1", "slower", Duration::ZERO, at(3)).unwrap();
+        assert_eq!(
+            busy.reason.as_deref(),
+            Some("name-t1 is still working; send the message again shortly")
+        );
+        let builder = tell(root, Some(&host), "t2", "hello", Duration::ZERO, at(4)).unwrap();
+        assert_eq!(
+            builder.reason.as_deref(),
+            Some("name-t2 is a builder, which does not talk to the learner")
+        );
+        let log = read(root).unwrap();
+        assert_eq!(
+            log.len(),
+            4,
+            "every tell to a session of the vault is logged"
+        );
+        assert_eq!(log[2].delivered, Some(false));
+
+        let unknown = tell(root, Some(&host), "t9", "hello", Duration::ZERO, at(5)).unwrap();
+        assert_eq!(
+            unknown.reason.as_deref(),
+            Some("no session \"t9\" in this vault")
+        );
+        assert_eq!(read(root).unwrap().len(), 4);
+        assert_eq!(texts(&host).len(), 1);
     }
 
     #[test]

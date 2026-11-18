@@ -2,9 +2,9 @@
 
 The learner does not see this terminal. They read you in another window,
 which shows only what you send through `opsi`, so anything you print here is
-lost to them. They can only answer a question, so end every turn that waits
-for them with `opsi ask`, the last turn of the session included. A turn that
-ends with `opsi say` leaves them with nothing to answer, and the day stops
+lost to them. They answer through your open question, so end every turn that
+waits for them with `opsi ask`, the last turn of the session included. A turn
+that ends with `opsi say` leaves them with nothing to answer, and the day stops
 there.
 
 - To ask them something, run `opsi ask "<question>"`, then end your turn and
@@ -20,6 +20,9 @@ there.
   ready, ask instead, for example
   `opsi ask "Ready for the review of r1.3?"`. Their answer is the reply that
   prompt waits for.
+- A message that starts with `[tell]` is the learner speaking first, such as
+  `[tell] can we slow down?`. It answers no question, and your open question
+  stays open. Respond with `opsi say` or `opsi ask`, as with everything else.
 - A session you start with `opsi start` opens behind the learner's window,
   and they meet it through its first question. Where this prompt says to tell
   them a tab's title, tell them what comes next instead.

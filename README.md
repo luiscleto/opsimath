@@ -113,23 +113,27 @@ opsimath up when you ask.
     opsi start dean [--dry-run]           open the dean, or show it if open
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
-    opsi sessions focus <id-or-name>      bring a session to the front
+    opsi sessions focus <id-or-name>      show a session and focus its pane
     opsi say [text]                       tell the learner something, from a session
     opsi ask [text]                       ask the learner, from a session
     opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
+    opsi tell <id-or-name> [text] [--wait S]
+                                          deliver what the learner says unasked
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 `map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
-`sessions focus`, `reply` and `messages` take `--json`. `--with` starts one
-session with another agent and changes no settings. `--vault <dir>`, before or
-after any command, names the vault and outranks `OPSI_VAULT`.
+`start`, `sessions focus`, `reply`, `tell` and `messages` take `--json`.
+`--with` starts one session with another agent and changes no settings.
+`--vault <dir>`, before or after any command, names the vault and outranks
+`OPSI_VAULT`.
 
 `[learner] channel = true` in `opsimath.toml` has the dean, tutor and examiner
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
-the conversation instead of their terminals. New sessions then open their tabs
-in the background. It is off by default.
+the conversation instead of their terminals. The surface sends your answers
+with `opsi reply`, and anything you say first with `opsi tell`. New sessions
+then open their tabs in the background. It is off by default.
 
 ## Environment variables
 

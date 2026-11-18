@@ -46,16 +46,16 @@ impl Host for Herdr {
         };
         let opened = match &tab {
             Some(tab) => {
-                if session::on_path(APP) {
+                let app = session::on_path(APP);
+                if app {
                     name_tab(&tab.id, session.title);
-                    if session.to_front {
-                        herdr_app_do(&["tab.select", "--id", &tab.id]);
-                    }
                 }
-                if session.to_front {
+                if !session.to_front {
+                    Opened::TabBehind
+                } else if app && herdr_app_do(&["tab.select", "--id", &tab.id]) {
                     Opened::Tab
                 } else {
-                    Opened::TabBehind
+                    Opened::TabUnshown
                 }
             }
             None if session.learner_facing => Opened::Attach(format!("hc attach {}", session.name)),
@@ -97,16 +97,14 @@ impl Host for Herdr {
     }
 
     fn show(&self, id: &str) -> Result<bool> {
-        let Some(tab) =
-            hc_get(id).and_then(|terminal| terminal.label(TAB_LABEL).map(str::to_string))
-        else {
-            return Ok(false);
-        };
-        if !session::on_path(APP) {
+        let in_app = hc_get(id).is_some_and(|terminal| terminal.label(SPACE_LABEL).is_some());
+        if !in_app || !session::on_path(APP) {
             return Ok(false);
         }
-        if !herdr_app_do(&["tab.select", "--id", &tab]) {
-            bail!("herdr-app could not select tab {tab}");
+        // Focusing the pane also shows its space and tab, and puts the keyboard there even
+        // when the session shares the tab the learner is in.
+        if let Err(reason) = herdr_app_run(&["pane.focus", "--terminal", id]) {
+            bail!("herdr-app could not focus it: {reason}");
         }
         Ok(true)
     }
@@ -206,17 +204,54 @@ struct Tab {
     id: String,
 }
 
-/// A new tab in the caller's herdr-app space, for sessions the learner works in.
+/// A new herdr-app tab for a session the learner works in: in the caller's space, or with
+/// no caller, in the space of the vault's sessions, else the space the window shows.
 fn learner_tab(session: &NewSession) -> Option<Tab> {
     if !session.learner_facing {
         return None;
     }
-    let caller = hc_get(&Herdr.current().ok().flatten()?)?;
-    let space = caller.label(SPACE_LABEL)?;
+    let space = match Herdr.current().ok().flatten() {
+        Some(caller) => hc_get(&caller)?.label(SPACE_LABEL)?.to_string(),
+        None => vault_space(session.beside).or_else(shown_space)?,
+    };
     Some(Tab {
-        space: space.to_string(),
+        space,
         id: new_tab_id(),
     })
+}
+
+/// The herdr-app space of the first of these sessions that has one.
+fn vault_space(ids: &[String]) -> Option<String> {
+    for id in ids {
+        if let Some(space) =
+            hc_get(id).and_then(|terminal| terminal.label(SPACE_LABEL).map(str::to_string))
+        {
+            return Some(space);
+        }
+    }
+    None
+}
+
+/// The space the herdr-app window shows, when it is open.
+fn shown_space() -> Option<String> {
+    if !session::on_path(APP) {
+        return None;
+    }
+    let output = Command::new(APP)
+        .arg("status")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let space = status.get("space")?.as_str()?.trim();
+    if space.is_empty() {
+        return None;
+    }
+    Some(space.to_string())
 }
 
 /// herdr-app opens a tab id it does not know as a new tab in that space.
@@ -364,17 +399,27 @@ fn hc_get(terminal: &str) -> Option<Terminal> {
 
 /// Runs `herdr-app do <command> <args>`. Returns whether it succeeded.
 fn herdr_app_do(args: &[&str]) -> bool {
-    let status = Command::new(APP)
+    herdr_app_run(args).is_ok()
+}
+
+/// Runs `herdr-app do <command> <args>`, or gives what herdr-app said went wrong.
+fn herdr_app_run(args: &[&str]) -> Result<(), String> {
+    let output = Command::new(APP)
         .arg("do")
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    match status {
-        Ok(status) => status.success(),
-        Err(_) => false,
+        .output()
+        .map_err(|err| err.to_string())?;
+    if output.status.success() {
+        return Ok(());
     }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let reason = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|answer| answer.get("error")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| text.trim().to_string());
+    Err(reason)
 }
 
 /// Names a new tab. herdr-app learns of the tab only once it sees the new terminal, so the
@@ -503,6 +548,7 @@ mod tests {
             argv,
             learner_facing,
             to_front: true,
+            beside: &[],
             title: "Examiner",
         }
     }

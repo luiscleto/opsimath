@@ -176,18 +176,21 @@ pub struct Retire {
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     Start(Retire),
-    /// A dean is already open: show it rather than start a second.
-    ShowDean {
-        dean: Entry,
+    /// The work is open already: show that session rather than start a second.
+    Show {
+        open: Entry,
         caller: Option<Entry>,
     },
 }
 
 /// `sessions` are the vault's registry entries whose session is live, and `caller` is
-/// the host's id for the session opsi runs in.
+/// the host's id for the session opsi runs in. A vault has one dean. Without a caller, as
+/// from a surface, a tutor or examiner already open for the same work is shown; a caller
+/// that hands off gets a fresh session instead.
 pub fn decide(
     role: &str,
     topic: Option<&str>,
+    node: Option<&str>,
     sessions: &[Entry],
     caller: Option<&str>,
 ) -> Decision {
@@ -199,8 +202,8 @@ pub fn decide(
         retire.caller = caller_in(sessions, caller, &[DEAN, "tutor", "examiner"]);
         for session in sessions {
             if Some(session.id.as_str()) != caller && session.role == DEAN {
-                return Decision::ShowDean {
-                    dean: session.clone(),
+                return Decision::Show {
+                    open: session.clone(),
                     caller: retire.caller,
                 };
             }
@@ -212,6 +215,12 @@ pub fn decide(
                 && session.role == role
                 && session.topic.as_deref() == topic
             {
+                if caller.is_none() && session.node.as_deref() == node {
+                    return Decision::Show {
+                        open: session.clone(),
+                        caller: None,
+                    };
+                }
                 retire.replaced.push(session.clone());
             }
         }
@@ -341,6 +350,10 @@ pub fn started_line(title: &str, name: &str, opened: &Opened) -> String {
         Opened::TabBehind => format!(
             "{title} started in a new tab behind the learner's; they reach it through \
              the channel, or with `opsi sessions focus {name}`"
+        ),
+        Opened::TabUnshown => format!(
+            "{title} started in a new tab that could not be brought to the front; \
+             `opsi sessions focus {name}` tries again"
         ),
         Opened::Attach(command) => format!("{title} started. Open it with: {command}"),
         Opened::Background => format!("{name} started"),
@@ -507,7 +520,7 @@ mod tests {
     fn started(decision: Decision) -> Retire {
         match decision {
             Decision::Start(retire) => retire,
-            Decision::ShowDean { dean, .. } => panic!("showed {}", dean.id),
+            Decision::Show { open, .. } => panic!("showed {}", open.id),
         }
     }
 
@@ -524,12 +537,39 @@ mod tests {
             entry("t6", "tutor", "rust"),
             entry("t7", "dean", ""),
         ];
-        let retire = started(decide("tutor", Some("rust"), &sessions, None));
+        let retire = started(decide("tutor", Some("rust"), Some("r1"), &sessions, None));
         assert_eq!(ids(&retire.replaced), vec!["t1", "t6"]);
         assert_eq!(retire.caller, None);
 
-        let builder = started(decide("builder", Some("rust"), &sessions, None));
+        let builder = started(decide("builder", Some("rust"), None, &sessions, None));
         assert!(builder.replaced.is_empty());
+    }
+
+    #[test]
+    fn work_already_open_is_shown_unless_a_caller_hands_off() {
+        let mut lesson = entry("t1", "tutor", "rust");
+        lesson.node = Some("r1".to_string());
+        let examiner = entry("t3", "examiner", "rust");
+        let sessions = vec![lesson.clone(), examiner.clone()];
+        let rust = Some("rust");
+        let show = |open: &Entry| Decision::Show {
+            open: open.clone(),
+            caller: None,
+        };
+
+        assert_eq!(
+            decide("tutor", rust, Some("r1"), &sessions, None),
+            show(&lesson)
+        );
+        assert_eq!(
+            decide("examiner", rust, None, &sessions, None),
+            show(&examiner)
+        );
+        let next = started(decide("tutor", rust, Some("r2"), &sessions, None));
+        assert_eq!(ids(&next.replaced), vec!["t1"]);
+        let fresh = started(decide("examiner", rust, None, &sessions, Some("t1")));
+        assert_eq!(ids(&fresh.replaced), vec!["t3"]);
+        assert_eq!(fresh.caller, Some(lesson));
     }
 
     #[test]
@@ -539,17 +579,17 @@ mod tests {
         let sessions = vec![tutor.clone(), dean.clone()];
         let rust = Some("rust");
 
-        let retire = started(decide("tutor", rust, &sessions, Some("t1")));
+        let retire = started(decide("tutor", rust, None, &sessions, Some("t1")));
         assert!(retire.replaced.is_empty());
         assert_eq!(retire.caller, Some(tutor.clone()));
-        let retire = started(decide("examiner", rust, &sessions, Some("t1")));
+        let retire = started(decide("examiner", rust, None, &sessions, Some("t1")));
         assert_eq!(retire.caller, Some(tutor.clone()));
 
-        let builder = started(decide("builder", rust, &sessions, Some("t1")));
+        let builder = started(decide("builder", rust, None, &sessions, Some("t1")));
         assert_eq!(builder.caller, None);
-        let from_dean = started(decide("tutor", rust, &sessions, Some("t9")));
+        let from_dean = started(decide("tutor", rust, None, &sessions, Some("t9")));
         assert_eq!(from_dean.caller, None);
-        let unregistered = started(decide("tutor", rust, &sessions, Some("t8")));
+        let unregistered = started(decide("tutor", rust, None, &sessions, Some("t8")));
         assert_eq!(unregistered.caller, None);
     }
 
@@ -560,25 +600,31 @@ mod tests {
         let sessions = vec![tutor.clone(), dean.clone()];
 
         assert_eq!(
-            decide("dean", None, &sessions, Some("t4")),
-            Decision::ShowDean {
-                dean: dean.clone(),
+            decide("dean", None, None, &sessions, Some("t4")),
+            Decision::Show {
+                open: dean.clone(),
                 caller: None
             }
         );
         assert_eq!(
-            decide("dean", None, &sessions, Some("t1")),
-            Decision::ShowDean {
-                dean: dean.clone(),
+            decide("dean", None, None, &sessions, Some("t1")),
+            Decision::Show {
+                open: dean.clone(),
                 caller: Some(tutor.clone())
             }
         );
 
-        let handoff = started(decide("dean", None, &sessions, Some("t5")));
+        let handoff = started(decide("dean", None, None, &sessions, Some("t5")));
         assert!(handoff.replaced.is_empty());
         assert_eq!(handoff.caller, Some(dean.clone()));
 
-        let first = started(decide("dean", None, std::slice::from_ref(&tutor), None));
+        let first = started(decide(
+            "dean",
+            None,
+            None,
+            std::slice::from_ref(&tutor),
+            None,
+        ));
         assert_eq!(first.caller, None);
         let others: Vec<&str> = other_deans(&sessions, "t4")
             .iter()

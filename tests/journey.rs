@@ -419,8 +419,9 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 
 /// Writes a stand-in `hc` that serves `hc ls` and `hc get` from files in
 /// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc send` there, and a
-/// stand-in `herdr-app` that records its calls and fails the first renames while
-/// `rename-fails` counts down.
+/// stand-in `herdr-app` that records its calls, fails the first renames while
+/// `rename-fails` counts down, finds no pane for a terminal with a `no-pane-<id>` file, and
+/// answers `status` from the file `status`.
 fn fake_tools(vault: &Path) {
     let dir = vault.join("fake-hc");
     let bin = vault.join("fake-bin");
@@ -450,7 +451,9 @@ esac
     let herdr_app = format!(
         r#"#!/bin/sh
 dir='{}'
+if [ "$1" = status ]; then if [ -f "$dir/status" ]; then cat "$dir/status"; exit 0; fi; exit 1; fi
 echo "$*" >> "$dir/herdr-app"
+if [ "$2" = pane.focus ] && [ -f "$dir/no-pane-$4" ]; then echo '{{"error": "no such pane"}}'; exit 1; fi
 if [ "$2" = tab.rename ] && [ -f "$dir/rename-fails" ]; then
   n=$(cat "$dir/rename-fails")
   if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$dir/rename-fails"; echo '{{"error": "no tab"}}'; exit 1; fi
@@ -673,6 +676,98 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
 }
 
 #[test]
+fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let json = |args: &[&str]| -> serde_json::Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let output = fake_opsi(vault, "", &args);
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let lesson = with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.2"]);
+    assert_eq!(
+        lesson,
+        "Tutor rust/r1.2 started in a new tab\nclosed opsi-tutor-rust (replaced)\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t1\n", "no caller to close");
+    assert!(read(&fake.join("run-args")).contains("\nherdr.space=sp7\n"));
+    let tab = new_tab(&fake);
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        format!("do tab.rename --id {tab} --name Tutor rust/r1.2\ndo tab.select --id {tab}\n")
+    );
+    clear(&fake);
+
+    let started = json(&["start", "tutor", "rust", "r1.3"]);
+    assert_eq!(started["id"], "t13z");
+    assert_eq!(started["role"], "tutor");
+    assert_eq!(started["title"], "Tutor rust/r1.3");
+    assert_eq!(started["started"], true);
+    assert_eq!(started["shown"], true);
+    assert_eq!(started["closed"], serde_json::json!(["opsi-tutor-rust"]));
+    assert!(
+        started["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("opsi-tutor-rust-")
+    );
+    clear(&fake);
+
+    let examiner = with_fake_hc(vault, "", &["start", "examiner", "rust"]);
+    assert_eq!(
+        examiner,
+        "examiner is already open: opsi-examiner-rust\n\
+         could not bring opsi-examiner-rust to the front; open it from there\n"
+    );
+    let open = json(&["start", "examiner", "rust"]);
+    assert_eq!(open["id"], "t2");
+    assert_eq!(open["name"], "opsi-examiner-rust");
+    assert_eq!(open["title"], "Examiner");
+    assert_eq!(open["started"], false);
+    assert_eq!(open["shown"], false);
+    let dean = json(&["start", "dean"]);
+    assert_eq!(dean["id"], "t5");
+    assert_eq!(dean["started"], false);
+    assert_eq!(dean["shown"], true);
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        "do pane.focus --terminal t5\n"
+    );
+    assert!(!fake.join("run-args").exists(), "nothing new was started");
+    assert!(!fake.join("killed").exists(), "nothing was closed");
+    clear(&fake);
+
+    let output = fake_opsi(vault, "", &["start", "tutor", "rust", "r9", "--json"]);
+    assert!(!output.status.success(), "{output:?}");
+    let failed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failed["started"], false);
+    assert!(
+        failed["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no node \"r9\""),
+        "{failed}"
+    );
+
+    std::fs::remove_file(fake.join("get-t1")).unwrap();
+    std::fs::remove_file(fake.join("get-t5")).unwrap();
+    std::fs::write(fake.join("status"), r#"{"space":"spS","tab":"tbS"}"#).unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.4"]);
+    assert!(
+        read(&fake.join("run-args")).contains("\nherdr.space=spS\n"),
+        "with no session of the vault in a space, the space the window shows"
+    );
+    clear(&fake);
+    std::fs::remove_file(fake.join("status")).unwrap();
+    let unseen = with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.1"]);
+    assert!(unseen.contains("Open it with: hc attach"), "{unseen}");
+}
+
+#[test]
 fn the_dean_is_one_per_vault_and_hands_off() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
@@ -681,7 +776,10 @@ fn the_dean_is_one_per_vault_and_hands_off() {
 
     let shown = with_fake_hc(vault, "t4", &["start", "dean"]);
     assert_eq!(shown, "dean is already open: opsi-dean\n");
-    assert_eq!(read(&fake.join("herdr-app")), "do tab.select --id tbD\n");
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        "do pane.focus --terminal t5\n"
+    );
     assert!(!fake.join("run-args").exists());
     assert!(!fake.join("killed").exists());
     clear(&fake);
@@ -1770,13 +1868,19 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
         with_fake_hc(vault, "t4", &["sessions", "focus", "t1"]),
         "showed opsi-tutor-rust\n"
     );
-    assert_eq!(read(&fake.join("herdr-app")), "do tab.select --id tb1\n");
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        "do pane.focus --terminal t1\n"
+    );
     clear(&fake);
     let json = with_fake_hc(vault, "t4", &["sessions", "focus", "opsi-dean", "--json"]);
     let shown: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(shown["shown"], true);
     assert_eq!(shown["id"], "t5");
-    assert_eq!(read(&fake.join("herdr-app")), "do tab.select --id tbD\n");
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        "do pane.focus --terminal t5\n"
+    );
     clear(&fake);
 
     let cases = [
@@ -1797,6 +1901,16 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
         );
     }
     assert!(!fake.join("herdr-app").exists());
+
+    std::fs::write(fake.join("no-pane-t1"), "").unwrap();
+    let output = fake_opsi(vault, "t4", &["sessions", "focus", "t1", "--json"]);
+    assert!(!output.status.success(), "{output:?}");
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["shown"], false);
+    assert!(
+        answer["reason"].as_str().unwrap().contains("no such pane"),
+        "{answer}"
+    );
 }
 
 #[test]
@@ -2052,7 +2166,7 @@ fn a_reply_waits_for_a_session_that_can_take_it() {
     set_live(&fake, &[("t1", "opsi-tutor-rust", None), caller]);
     assert_eq!(
         refusal(vault, "m1"),
-        "opsi-tutor-rust reports no status, so opsi cannot tell that it is waiting for an answer"
+        "opsi-tutor-rust reports no status, so opsi cannot tell that it is waiting for the learner"
     );
     assert!(!fake.join("sent").exists());
 
@@ -2178,9 +2292,10 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     );
     assert_eq!(
         read(&fake.join("sent")),
-        "t1 untagged if=idle\nThe learner cannot see this terminal and can only answer an \
-         `opsi ask`. If you are waiting for them, ask with `opsi ask`.\n--\n",
-        "with no open question, the poke says the learner can only answer one"
+        "t1 untagged if=idle\nThe learner cannot see this terminal, and with no `opsi ask` \
+         open they have no question to answer. If you are waiting for them, ask with \
+         `opsi ask`.\n--\n",
+        "with no open question, the poke says the learner has nothing to answer"
     );
     let log = with_fake_hc(vault, "t4", &["messages"]);
     assert!(
@@ -2227,7 +2342,7 @@ fn the_channel_setting_adds_one_section_to_the_learners_sessions() {
             "{added}"
         );
         assert!(
-            added.contains("end every turn that waits\nfor them with `opsi ask`"),
+            added.contains("end every turn that\nwaits for them with `opsi ask`"),
             "{added}"
         );
     }
@@ -2374,6 +2489,81 @@ fn a_text_may_start_with_a_hyphen() {
         .map(|message| message["text"].as_str().unwrap())
         .collect();
     assert_eq!(texts, ["-1 is an i32", "-> what goes here?", "-> &str"]);
+}
+
+#[test]
+fn the_learner_tells_a_session_something_unasked() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let tell = |args: &[&str]| -> (bool, serde_json::Value) {
+        let mut args = [&["tell"][..], args, &["--json"]].concat();
+        args.retain(|arg| !arg.is_empty());
+        let output = fake_opsi(vault, "", &args);
+        (
+            output.status.success(),
+            serde_json::from_slice(&output.stdout).unwrap(),
+        )
+    };
+
+    let (delivered, off) = tell(&["opsi-tutor-rust", "I am lost"]);
+    assert!(!delivered);
+    assert!(
+        off["reason"]
+            .as_str()
+            .unwrap()
+            .contains("the learner channel is off"),
+        "{off}"
+    );
+    assert!(!fake.join("sent").exists());
+
+    open_channel(vault);
+    with_fake_hc(vault, "t1", &["ask", "What does a move do?"]);
+    let (delivered, answer) = tell(&["opsi-tutor-rust", "-can we slow down?"]);
+    assert!(delivered, "{answer}");
+    assert_eq!(answer["reason"], serde_json::Value::Null);
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t1 untagged if=idle\n[tell] -can we slow down?\n--\n"
+    );
+    let (delivered, working) = tell(&["t5", "hello"]);
+    assert!(!delivered);
+    assert!(
+        working["reason"]
+            .as_str()
+            .unwrap()
+            .contains("opsi-dean is still working"),
+        "{working}"
+    );
+
+    let log: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    let rows: Vec<String> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| {
+            format!(
+                "{} {} {} {}",
+                message["id"], message["kind"], message["session"], message["delivered"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            r#""m1" "ask" "t1" null"#,
+            r#""m2" "tell" "t1" true"#,
+            r#""m3" "tell" "t5" false"#,
+        ]
+    );
+    assert_eq!(log[0]["state"], "open", "a tell leaves the question open");
+    let text = with_fake_hc(vault, "t4", &["messages"]);
+    assert!(
+        text.contains(" tell, not delivered: opsi-dean is still working"),
+        "{text}"
+    );
 }
 
 #[test]

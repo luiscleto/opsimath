@@ -15,7 +15,7 @@ use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
 use crate::graph::{self, node_key};
-use crate::host::{self, Host, NewSession, herdr};
+use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
@@ -176,6 +176,18 @@ enum Command {
     },
     /// Ask an idle session, by id or name, to report through say or ask
     Poke { session: String },
+    /// Deliver what the learner says unasked to a session, by id or name; for surfaces
+    Tell {
+        session: String,
+        /// The message; read from stdin when left out
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+        /// While the session is still working, wait up to this long for it to stop
+        #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+        wait: u64,
+        #[arg(long)]
+        json: bool,
+    },
     /// Write .opsimath/state.json
     State {
         #[arg(long)]
@@ -197,6 +209,9 @@ enum Command {
         /// Start this one session with another agent: a known name or a command
         #[arg(long)]
         with: Option<String>,
+        /// Print the session and whether it was started or shown, or why not
+        #[arg(long, conflicts_with = "dry_run")]
+        json: bool,
     },
     /// Choose the agent CLIs that start sessions; without a terminal, show them
     #[command(name = "config")]
@@ -376,6 +391,12 @@ pub fn run() -> Result<i32> {
             json,
         } => messages(session.as_deref(), after.as_deref(), json),
         Command::Poke { session } => poke(&session),
+        Command::Tell {
+            session,
+            text,
+            wait,
+            json,
+        } => tell(&session, text, wait, json),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -389,14 +410,29 @@ pub fn run() -> Result<i32> {
             node,
             dry_run,
             with,
-        } => start(
-            &Vault::find()?,
-            &role,
-            topic.as_deref(),
-            node.as_deref(),
-            dry_run,
-            with.as_deref(),
-        ),
+            json,
+        } => {
+            let started = Vault::find().and_then(|vault| {
+                start(
+                    &vault,
+                    &role,
+                    topic.as_deref(),
+                    node.as_deref(),
+                    dry_run,
+                    with.as_deref(),
+                    json,
+                )
+            });
+            match started {
+                Err(err) if json => {
+                    let mut view = StartView::new(&role, topic.as_deref(), node.as_deref());
+                    view.reason = Some(format!("{err:#}"));
+                    print_json(&view)?;
+                    Ok(1)
+                }
+                other => other,
+            }
+        }
         Command::Settings { command } => match command {
             None => config_wizard(),
             Some(ConfigCommand::Show { json }) => config_show(&Vault::find()?.config, json),
@@ -465,7 +501,15 @@ fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> R
         false
     };
     if start_now {
-        return start(&Vault::open(&dir)?, session::DEAN, None, None, false, None);
+        return start(
+            &Vault::open(&dir)?,
+            session::DEAN,
+            None,
+            None,
+            false,
+            None,
+            false,
+        );
     }
     println!(
         "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.",
@@ -1030,8 +1074,33 @@ fn reply(ask: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> 
     let wait = std::time::Duration::from_secs(wait);
     let now = clock::now()?;
     let delivery = channel::reply(&vault.root, host.as_deref(), ask, &text, wait, now)?;
+    print_delivery(&delivery, json)
+}
+
+fn tell(target: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let delivery = if vault.config.learner.channel {
+        let text = text_or_stdin(text, "message")?;
+        let host = host::find();
+        let wait = std::time::Duration::from_secs(wait);
+        let now = clock::now()?;
+        channel::tell(&vault.root, host.as_deref(), target, &text, wait, now)?
+    } else {
+        channel::Delivery {
+            delivered: false,
+            reason: Some(
+                "the learner channel is off, so sessions talk to the learner in their own \
+                 terminals; `[learner] channel = true` in opsimath.toml turns it on"
+                    .to_string(),
+            ),
+        }
+    };
+    print_delivery(&delivery, json)
+}
+
+fn print_delivery(delivery: &channel::Delivery, json: bool) -> Result<i32> {
     if json {
-        print_json(&delivery)?;
+        print_json(delivery)?;
     } else if delivery.delivered {
         println!("delivered");
     } else if let Some(reason) = &delivery.reason {
@@ -1200,6 +1269,37 @@ fn role_claim(role: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// What `opsi start --json` prints.
+#[derive(Serialize)]
+struct StartView {
+    id: Option<String>,
+    name: Option<String>,
+    role: String,
+    title: String,
+    /// A new session, rather than one already open.
+    started: bool,
+    /// It came to the front.
+    shown: bool,
+    /// Sessions the new one replaced.
+    closed: Vec<String>,
+    reason: Option<String>,
+}
+
+impl StartView {
+    fn new(role: &str, topic: Option<&str>, node: Option<&str>) -> StartView {
+        StartView {
+            id: None,
+            name: None,
+            role: role.to_string(),
+            title: session::tab_title(role, topic, node),
+            started: false,
+            shown: false,
+            closed: Vec::new(),
+            reason: None,
+        }
+    }
+}
+
 fn start(
     vault: &Vault,
     role: &str,
@@ -1207,6 +1307,7 @@ fn start(
     node: Option<&str>,
     dry_run: bool,
     with: Option<&str>,
+    json: bool,
 ) -> Result<i32> {
     session::role_text(role)?;
     let mut config = vault.config.clone();
@@ -1244,6 +1345,9 @@ fn start(
     let argv = session::argv(&config, role, topic, node)?;
 
     let Some(host) = host::find() else {
+        if json {
+            bail!("{}, so opsi cannot start sessions", host::MISSING);
+        }
         println!(
             "{}. Start the agent by hand with this first message:\n",
             host::MISSING
@@ -1262,22 +1366,27 @@ fn start(
     if !dry_run {
         sessions.drop_gone(&vault.root)?;
     }
-    let retire = match session::decide(role, topic, &sessions.entries, caller.as_deref()) {
+    let to_front = !vault.config.learner.channel;
+    let decision = session::decide(role, topic, node, &sessions.entries, caller.as_deref());
+    let retire = match decision {
         Decision::Start(retire) => retire,
-        Decision::ShowDean { dean, caller } => {
-            let to_front = !vault.config.learner.channel;
-            return show_dean(host, &dean, caller.as_ref(), to_front, dry_run);
+        Decision::Show { open, caller } => {
+            return show_open(host, &open, caller.as_ref(), to_front, dry_run, json);
         }
     };
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
     let title = session::tab_title(role, topic, node);
+    let mut newest = sessions.entries.clone();
+    newest.sort_by_key(|entry| std::cmp::Reverse(entry.started));
+    let beside: Vec<String> = newest.into_iter().map(|entry| entry.id).collect();
     let new = NewSession {
         name: &name,
         cwd: &root,
         argv: &argv,
         learner_facing: session::talks_to_learner(role),
-        to_front: !vault.config.learner.channel,
+        to_front,
         title: &title,
+        beside: &beside,
     };
 
     if dry_run {
@@ -1303,58 +1412,95 @@ fn start(
         }
         return Err(err.context(format!("registering {name}, so it was closed")));
     }
-    println!("{}", session::started_line(&title, &name, &started.opened));
+    let mut view = StartView::new(role, topic, node);
+    view.id = Some(started.id.clone());
+    view.name = Some(name.clone());
+    view.started = true;
+    view.shown = started.opened == Opened::Tab;
+    say(json, &session::started_line(&title, &name, &started.opened));
     for entry in &retire.replaced {
         match host.close(&entry.id) {
-            Ok(()) => println!("closed {} (replaced)", entry.name),
+            Ok(()) => {
+                say(json, &format!("closed {} (replaced)", entry.name));
+                view.closed.push(entry.name.clone());
+            }
             Err(err) => eprintln!("could not close {}: {err:#}", entry.name),
         }
     }
-    close_caller(host, retire.caller.as_ref())?;
+    if json {
+        print_json(&view)?;
+    }
+    close_caller(host, retire.caller.as_ref(), json)?;
     Ok(0)
 }
 
-/// The dean is open already: brings it to the front, unless the learner talks to sessions
-/// through a surface, and hands off to it.
-fn show_dean(
+/// Prints a line of plain output, which `--json` replaces.
+fn say(json: bool, line: &str) {
+    if !json {
+        println!("{line}");
+    }
+}
+
+/// The work is open already: brings its session to the front, unless the learner talks
+/// to sessions through a surface, and hands off to it.
+fn show_open(
     host: &dyn Host,
-    dean: &Entry,
+    open: &Entry,
     caller: Option<&Entry>,
     to_front: bool,
     dry_run: bool,
+    json: bool,
 ) -> Result<i32> {
-    println!("dean is already open: {}", dean.name);
+    say(
+        json,
+        &format!("{} is already open: {}", open.role, open.name),
+    );
     if dry_run {
         if let Some(caller) = caller {
             println!("would close {}", caller.name);
         }
         return Ok(0);
     }
-    if !to_front {
-        println!(
-            "it stays behind the learner's tab; they reach it through the channel, or with \
-             `opsi sessions focus {}`",
-            dean.name
+    let mut view = StartView::new(&open.role, open.topic.as_deref(), open.node.as_deref());
+    view.id = Some(open.id.clone());
+    view.name = Some(open.name.clone());
+    if to_front {
+        match host.show(&open.id) {
+            Ok(true) => view.shown = true,
+            Ok(false) => say(
+                json,
+                &format!(
+                    "could not bring {} to the front; open it from there",
+                    open.name
+                ),
+            ),
+            Err(err) => eprintln!("could not show {}: {err:#}", open.name),
+        }
+    } else {
+        say(
+            json,
+            &format!(
+                "it stays behind the learner's tab; they reach it through the channel, or with \
+                 `opsi sessions focus {}`",
+                open.name
+            ),
         );
-        return close_caller(host, caller).map(|()| 0);
     }
-    match host.show(&dean.id) {
-        Ok(true) => close_caller(host, caller)?,
-        Ok(false) => println!(
-            "could not bring {} to the front; open it from there",
-            dean.name
-        ),
-        Err(err) => eprintln!("could not show {}: {err:#}", dean.name),
+    if json {
+        print_json(&view)?;
+    }
+    if view.shown || !to_front {
+        close_caller(host, caller, json)?;
     }
     Ok(0)
 }
 
 /// Closes the session opsi runs in, so it goes last, after all output.
-fn close_caller(host: &dyn Host, caller: Option<&Entry>) -> Result<()> {
+fn close_caller(host: &dyn Host, caller: Option<&Entry>, json: bool) -> Result<()> {
     let Some(caller) = caller else {
         return Ok(());
     };
-    println!("this session closes now");
+    say(json, "this session closes now");
     std::io::stdout().flush().context("writing to stdout")?;
     if let Err(err) = host.close(&caller.id) {
         eprintln!("could not close {}: {err:#}", caller.name);
