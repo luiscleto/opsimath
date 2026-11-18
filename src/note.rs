@@ -107,7 +107,7 @@ impl Writer {
 }
 
 /// The roles that talk to the learner, and so own the resume note.
-pub const RESUME_ROLES: [&str; 3] = ["dean", "tutor", "examiner"];
+pub const LEARNER_ROLES: [&str; 3] = ["dean", "tutor", "examiner"];
 
 /// Refuses the resume note to a known role that works out of the learner's sight.
 pub fn check_resume_role(role: Option<&str>, topic: &str) -> Result<()> {
@@ -116,7 +116,7 @@ pub fn check_resume_role(role: Option<&str>, topic: &str) -> Result<()> {
             "a {role} does not write the resume note: the sessions that talk to the learner \
              ({}) own it. Put what comes next in your session note: \
              `opsi note session {topic} --name <node or module>`",
-            RESUME_ROLES.join(", ")
+            LEARNER_ROLES.join(", ")
         );
     }
     Ok(())

@@ -114,11 +114,21 @@ opsimath up when you ask.
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
     opsi sessions focus <id-or-name>      bring a session to the front
+    opsi say [text]                       tell the learner something, from a session
+    opsi ask [text]                       ask the learner, from a session
+    opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
+    opsi messages [--session ID] [--after ID]
+                                          what sessions said and asked, and replies
+    opsi poke <id-or-name>                remind an idle session to say or ask
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions` and
-`sessions focus` take `--json`. `--with` starts one session with another agent
-and changes no settings. `--vault <dir>`, before or after any command, names the
-vault and outranks `OPSI_VAULT`.
+`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
+`sessions focus`, `reply` and `messages` take `--json`. `--with` starts one
+session with another agent and changes no settings. `--vault <dir>`, before or
+after any command, names the vault and outranks `OPSI_VAULT`.
+
+`[learner] channel = true` in `opsimath.toml` has the dean, tutor and examiner
+talk to you only through `opsi say` and `opsi ask`, for a surface that shows
+the conversation instead of their terminals. It is off by default.
 
 ## Environment variables
 
@@ -130,10 +140,10 @@ vault and outranks `OPSI_VAULT`.
 
 ## Roadmap
 
-- Today: plain-text output in a terminal, a read-only herdr-app panel, and
-  sessions run by herdr-core.
-- Next: messages between agents and the learner through `opsi`, so a surface
-  can show a conversation.
+- Today: plain-text output in a terminal, a read-only herdr-app panel,
+  sessions run by herdr-core, and messages between sessions and the learner
+  through `opsi`.
+- Next: a conversation view in the herdr-app panel.
 - Later: a standalone app with a chat view, and Rex as a second session host.
 
 ## Licence

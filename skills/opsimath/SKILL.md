@@ -135,8 +135,14 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi start <role> <topic> [node] [--dry-run] [--with A]
     opsi sessions                         live sessions in this vault
     opsi sessions focus <id-or-name>      bring a session to the front
+    opsi say [text]                       tell the learner something, from a session
+    opsi ask [text]                       ask the learner, from a session
+    opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
+    opsi messages [--session ID] [--after ID]
+                                          what sessions said and asked, and replies
+    opsi poke <id-or-name>                remind an idle session to say or ask
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions` and
-`sessions focus` take `--json`. `--with` starts one session with another agent
-and changes no settings. `--vault <dir>`, before or after any command, names the
-vault and outranks `OPSI_VAULT`.
+`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
+`sessions focus`, `reply` and `messages` take `--json`. `--with` starts one
+session with another agent and changes no settings. `--vault <dir>`, before or
+after any command, names the vault and outranks `OPSI_VAULT`.

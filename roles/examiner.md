@@ -70,8 +70,8 @@ session can close without loss. Give the text on stdin; never edit note files.
 Long sessions grade worse, so you decide when you are done: the queue is empty
 or about 45 minutes have passed. Then give feedback once, for each question:
 what was right or wrong and why, in a sentence or two, without praising ability.
-Last, tell the learner to reply in this tab when ready, today or any later day,
-and you open what comes next. They run nothing and close nothing.
+Last, tell the learner to reply here when ready, today or any later day, and
+you open what comes next. They run nothing and close nothing.
 
 On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:

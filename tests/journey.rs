@@ -1946,9 +1946,6 @@ fn a_reply_reaches_the_session_that_asked_once() {
         with_fake_hc(vault, "t1", &["ask", "What does a move copy?"]),
         "m1\n"
     );
-    let plain = with_fake_hc(vault, "t4", &["sessions", "--json"]);
-    assert!(!plain.contains("question"), "{plain}");
-    open_channel(vault);
     let listed: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "t4", &["sessions", "--json"])).unwrap();
     let question = |id: &str| {
@@ -2102,7 +2099,6 @@ fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
         unseen[0]["state"], "open",
         "without the host nothing is called closed"
     );
-    open_channel(vault);
     let listed = with_fake_hc(vault, "t4", &["sessions", "--json"]);
     assert!(listed.contains(r#""question": null"#), "{listed}");
 }
@@ -2350,4 +2346,32 @@ fn a_reply_waits_for_a_working_session_without_holding_up_others() {
         String::from_utf8(output.stderr).unwrap(),
         "not delivered: opsi-tutor-rust was still working after 1 s; send the reply again shortly\n"
     );
+}
+
+#[test]
+fn a_text_may_start_with_a_hyphen() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    assert_eq!(with_fake_hc(vault, "t1", &["say", "-1 is an i32"]), "m1\n");
+    assert_eq!(
+        with_fake_hc(vault, "t1", &["ask", "-> what goes here?"]),
+        "m2\n"
+    );
+    let output = fake_opsi(vault, "t4", &["reply", "m2", "-> &str", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t1 untagged if=idle\n[m2] -> &str\n--\n"
+    );
+    let log: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    let texts: Vec<&str> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["-1 is an i32", "-> what goes here?", "-> &str"]);
 }

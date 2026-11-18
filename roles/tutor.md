@@ -70,8 +70,8 @@ edit `resume.md`, `misconceptions.md` or session notes directly.
 Teaching quality falls over long dialogues, so you decide when you are done:
 the node's goal is met or about 45 minutes have passed. Say where the node
 stands: three different tasks passed unassisted reach level 3, an examiner on a
-later day level 4. Last, tell the learner to reply in this tab when ready, today
-or any later day, and you open what comes next. They run nothing, close nothing.
+later day level 4. Last, tell the learner to reply here when ready, today or
+any later day, and you open what comes next. They run nothing, close nothing.
 
 On that reply, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today`:

@@ -66,6 +66,17 @@ pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// This host's entry with the id `target`, else with the name `target`.
+pub fn find(root: &Path, host: &dyn Host, target: &str) -> Result<Option<Entry>> {
+    let mut entries = read(root)?;
+    entries.retain(|entry| entry.host == host.name());
+    let index = entries
+        .iter()
+        .position(|entry| entry.id == target)
+        .or_else(|| entries.iter().position(|entry| entry.name == target));
+    Ok(index.map(|index| entries.swap_remove(index)))
+}
+
 /// The entry of the session this process runs in, if it has one.
 pub fn current(root: &Path, host: &dyn Host) -> Result<Option<Entry>> {
     let Some(id) = host.current()? else {

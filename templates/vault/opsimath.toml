@@ -8,6 +8,9 @@
 # retention = 0.9              # FSRS desired retention
 # stale_below = 0.7            # retrievability under this shows as "stale"
 
+# [learner]
+# channel = false              # sessions talk to the learner only through `opsi say` and `opsi ask`
+
 # [schedule]
 # profile = "bursty"           # "bursty" or "fixed"
 # default_minutes = 45         # session length when no slot or flag gives one

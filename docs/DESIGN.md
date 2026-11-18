@@ -133,6 +133,7 @@ They differ only in planning and display.
     AGENTS.md, CLAUDE.md     instructions for any agent that opens the vault
     .opsimath/state.json     derived, rewritten on every change, git-ignored
     .opsimath/sessions.json  sessions: role, topic, node, host, host id
+    .opsimath/messages.jsonl what sessions told and asked the learner, and replies
     <topic>/
       brief.md               goal, background, constraints, time pattern
       graph.toml             modules and nodes, in teaching order
@@ -177,7 +178,7 @@ the terminal, where `opsi` prints plain text, and a read-only herdr-app panel
 in `surfaces/herdr-app/`, which draws the `--json` views.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
-focus), with one adapter per host. herdr-core is the only host today. A
+focus, send), with one adapter per host. herdr-core is the only host today. A
 surface names its vault with `--vault`, so an inherited `OPSI_VAULT` cannot
 redirect it, and brings a session forward with `opsi sessions focus`.
 
@@ -193,9 +194,20 @@ closed. Agent sessions call back into
 `opsi` with `record`, `check`, `note` and `start`, and write the resume note,
 session notes and misconceptions only through `note`. Only the dean, tutor and
 examiner write the resume note, since they talk to the learner; builders and
-scouts leave theirs in their session note. Messages from a session
-to a surface, through `say`, and replies from a surface are planned. Replies
-add `send` to the interface.
+scouts leave theirs in their session note.
+
+With `[learner] channel` on, the dean, tutor and examiner talk to the learner
+only through `opsi say` and `opsi ask`, and a surface answers a question with
+`opsi reply`. `.opsimath/messages.jsonl` keeps every message, append-only. A
+session has at most one open question, and a new ask replaces it. A reply goes
+only to the session that asked, through `send`, as `[<ask id>] <text>`. opsi
+sends it only while the question is open and the session is registered, live,
+and reported idle or done. Otherwise nothing is sent, and the reason is logged
+with the reply: the question was answered or replaced, or the session has
+ended, is working, is blocked on a prompt or reports no status. `--wait` waits
+for a working session to stop. A session's status comes from the agent CLI
+through the host, so a CLI that reports none can take no replies. `opsi poke`
+reminds an idle session that the learner can only answer an ask.
 
 ## Where the evidence is thin
 

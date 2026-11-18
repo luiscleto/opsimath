@@ -251,6 +251,8 @@ pub struct SessionView {
     pub status: Option<String>,
     #[serde(rename = "where")]
     pub place: Option<String>,
+    /// The id of its open question to the learner, if it has one.
+    pub question: Option<String>,
 }
 
 /// The live sessions of this vault, dean first, then by role, topic and name.
@@ -267,6 +269,7 @@ pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
             started: entry.started,
             status: live.and_then(|live| live.status.clone()),
             place: live.and_then(|live| live.place.clone()),
+            question: None,
         });
     }
     views.sort_by_key(|view| {
@@ -610,7 +613,7 @@ mod tests {
         let json = serde_json::to_string(&views[2]).unwrap();
         assert_eq!(
             json,
-            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3"}"#
+            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3","question":null}"#
         );
         assert_eq!(sessions_text(&[]), "no live sessions in this vault\n");
     }

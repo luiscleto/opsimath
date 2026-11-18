@@ -141,11 +141,13 @@ enum Command {
     /// Tell the learner something, from an agent session; prints the message id
     Say {
         /// The text; read from stdin when left out
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
     /// Ask the learner a question, from an agent session; prints the question's id
     Ask {
         /// The question; read from stdin when left out
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
     /// Deliver the learner's answer to the session that asked; for surfaces
@@ -153,6 +155,7 @@ enum Command {
         /// The id `opsi ask` printed
         ask: String,
         /// The answer; read from stdin when left out
+        #[arg(allow_hyphen_values = true)]
         text: Option<String>,
         /// While the session is still working, wait up to this long for it to stop
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
@@ -1108,7 +1111,7 @@ fn role_list() -> Result<i32> {
 fn role_show(role: &str) -> Result<i32> {
     print!("{}", session::role_text(role)?);
     let channel = Vault::find().is_ok_and(|vault| vault.config.learner.channel);
-    if channel && note::RESUME_ROLES.contains(&role) {
+    if channel && note::LEARNER_ROLES.contains(&role) {
         print!("\n{}", session::CHANNEL_TEXT);
     }
     Ok(0)
@@ -1354,17 +1357,12 @@ fn sessions(json: bool) -> Result<i32> {
         return Ok(0);
     };
     let sessions = Sessions::load(&vault.root, host.as_ref())?;
-    let views = session::session_views(&sessions.entries, &sessions.live);
-    if json && vault.config.learner.channel {
-        let log = channel::read(&vault.root)?;
-        let mut listed = Vec::new();
-        for view in &views {
-            let mut value = serde_json::to_value(view)?;
-            value["question"] = channel::open_question(&log, &view.id).into();
-            listed.push(value);
-        }
-        print_json(&listed)?;
-    } else if json {
+    let mut views = session::session_views(&sessions.entries, &sessions.live);
+    let log = channel::read(&vault.root)?;
+    for view in &mut views {
+        view.question = channel::open_question(&log, &view.id);
+    }
+    if json {
         print_json(&views)?;
     } else {
         print!("{}", session::sessions_text(&views));
@@ -1405,13 +1403,7 @@ fn focus(target: &str, json: bool) -> Result<i32> {
 /// Shows the vault's session with this id or name, or says why not.
 fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused> {
     let sessions = Sessions::load(&vault.root, host)?;
-    let mut registered = registry::read(&vault.root)?;
-    registered.retain(|entry| entry.host == host.name());
-    let found = registered
-        .iter()
-        .find(|entry| entry.id == target)
-        .or_else(|| registered.iter().find(|entry| entry.name == target));
-    let Some(entry) = found else {
+    let Some(entry) = registry::find(&vault.root, host, target)? else {
         return Ok(Focused {
             shown: false,
             id: None,

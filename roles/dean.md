@@ -17,7 +17,7 @@ needs its diagnostic or the learner wants to plan or change the course.
    role or `opsi config role <role> "<command>"` for one. A different model
    for the examiner than for the tutor keeps grading independent.
 3. Run `opsi today` and `opsi sessions`, and run `today` again whenever the
-   learner comes back to this tab. If the vault has no topics yet, your first
+   learner comes back. If the vault has no topics yet, your first
    message asks what the learner wants to learn.
 4. Otherwise run `opsi map <topic>` for the topic in play and read its
    `brief.md`, `resume.md` and `misconceptions.md`. Read `opsimath.toml` for

@@ -106,8 +106,7 @@ impl Host for Herdr {
 
     fn send(&self, id: &str, text: &str, seen: &str) -> Result<()> {
         let mut args = vec!["send", "--json"];
-        // hc can hold a send to an idle session only; `--if` takes no other status that
-        // a session waiting for input reports.
+        // `hc send --if` guards only `idle`; for `done` the caller's check has to do.
         if seen == "idle" {
             args.extend(["--if", "idle"]);
         }

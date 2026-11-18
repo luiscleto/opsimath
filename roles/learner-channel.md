@@ -16,8 +16,8 @@ there.
 - Send everything else for them, such as an explanation, feedback or what
   comes next, with `opsi say "<text>"`, and follow it with an `opsi ask` if
   you then wait for them.
-- Where this prompt says to tell the learner to reply in this tab when they
-  are ready, ask instead, for example
+- Where this prompt says to tell the learner to reply here when they are
+  ready, ask instead, for example
   `opsi ask "Ready for the review of r1.3?"`. Their answer is the reply that
   prompt waits for.
 

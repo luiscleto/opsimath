@@ -14,7 +14,7 @@ use crate::registry::{self, Entry};
 use crate::vault;
 
 /// What `opsi poke` types into a session with an open question.
-const POKE: &str = "The learner cannot see this terminal. Tell them where things stand \
+const POKE_ASKED: &str = "The learner cannot see this terminal. Tell them where things stand \
 with `opsi say`, or ask what you need from them with `opsi ask`.";
 
 /// What `opsi poke` types into a session with no open question, which leaves the learner
@@ -89,7 +89,7 @@ impl Message {
     }
 }
 
-pub fn path(root: &Path) -> PathBuf {
+fn path(root: &Path) -> PathBuf {
     root.join(".opsimath").join("messages.jsonl")
 }
 
@@ -121,14 +121,14 @@ fn next_id(log: &[Message]) -> String {
 
 /// Where a question stands.
 #[derive(Debug, Clone, PartialEq)]
-pub enum AskState {
+enum AskState {
     Open,
     Answered { reply: String },
     Superseded { by: String },
 }
 
 impl AskState {
-    pub fn name(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             AskState::Open => "open",
             AskState::Answered { .. } => "answered",
@@ -139,7 +139,7 @@ impl AskState {
 
 /// The state of the ask at `index`: answered by the first delivered reply to it, or
 /// superseded by the session's next ask, whichever the log holds first.
-pub fn ask_state(log: &[Message], index: usize) -> AskState {
+fn ask_state(log: &[Message], index: usize) -> AskState {
     let ask = &log[index];
     for later in &log[index + 1..] {
         let answers = later.answers.as_deref() == Some(ask.id.as_str());
@@ -392,8 +392,8 @@ fn recipient<'h>(
     Ok((host, entry, seen))
 }
 
-/// The sessions that asked questions and can still be answered: registered for this host and
-/// live. None when the host cannot say, so no question is called closed on a guess.
+/// This host's registered sessions that are live, for `select` to tell which open asks are
+/// closed. None when the host cannot say, so no ask is called closed on a guess.
 pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entry>>> {
     let Some(host) = host else {
         return Ok(None);
@@ -409,26 +409,20 @@ pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entr
 }
 
 /// Types a fixed line into a session of this vault, by id or name, if the host reports it
-/// idle or done: `POKE_UNASKED` when it has no open question, else `POKE`.
+/// idle or done: `POKE_UNASKED` when it has no open question, else `POKE_ASKED`.
 pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Result<Message> {
     let Some(host) = host else {
         bail!("{}, so opsi cannot poke sessions", host::MISSING);
     };
-    let mut entries = registry::read(root)?;
-    entries.retain(|entry| entry.host == host.name());
-    let Some(entry) = entries
-        .iter()
-        .find(|entry| entry.id == target)
-        .or_else(|| entries.iter().find(|entry| entry.name == target))
-    else {
+    let Some(entry) = registry::find(root, host, target)? else {
         bail!("no session {target:?} in this vault");
     };
     let live = host.live().context("listing the live sessions")?;
     let Some(session) = live.iter().find(|session| session.id == entry.id) else {
         bail!("{} is not live", entry.name);
     };
-    match session.status.as_deref() {
-        Some("idle" | "done") => {}
+    let seen = match session.status.as_deref() {
+        Some(status @ ("idle" | "done")) => status,
         Some(status) => bail!(
             "{} is {status}; opsi pokes only an idle or finished session",
             entry.name
@@ -437,15 +431,14 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
             "{} reports no status, so opsi cannot tell that it is idle",
             entry.name
         ),
-    }
-    let seen = session.status.clone().unwrap_or_default();
+    };
     let text = match open_question(&read(root)?, &entry.id) {
-        Some(_) => POKE,
+        Some(_) => POKE_ASKED,
         None => POKE_UNASKED,
     };
-    host.send(&entry.id, text, &seen)
+    host.send(&entry.id, text, seen)
         .with_context(|| format!("poking {}", entry.name))?;
-    append(root, Message::new(entry, Kind::Poke, text, now))
+    append(root, Message::new(&entry, Kind::Poke, text, now))
 }
 
 /// A message as `opsi messages` shows it, with the state of each ask.
