@@ -1888,3 +1888,58 @@ fn a_topic_argument_cannot_leave_the_vault() {
         0
     );
 }
+
+/// Makes the fake `hc get t1` report this process id for the terminal's program.
+fn tutor_runs_in(fake: &Path, pid: u32) {
+    let get = format!(
+        r#"{{"address":"t1","name":"opsi-tutor-rust","labels":{{}},"state":"live","pid":{pid}}}"#
+    );
+    std::fs::write(fake.join("get-t1"), get).unwrap();
+}
+
+#[test]
+fn a_process_cannot_act_as_a_terminal_it_does_not_run_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let log = vault.join("rust").join("log.jsonl");
+
+    // t1's program is a process opsi does not run under, as when a background process
+    // shared by an agent CLI's sessions hands on the environment of the session that
+    // started it.
+    let mut elsewhere = Command::new("sleep").arg("30").spawn().unwrap();
+    tutor_runs_in(&fake, elsewhere.id());
+    let commands: [&[&str]; 4] = [
+        &["record", "rust", "r1.1", "lesson"],
+        &["start", "examiner", "rust", "--dry-run"],
+        &["note", "session", "rust", "--name", "r1.1"],
+        &["role", "claim", "dean"],
+    ];
+    for args in commands {
+        let error = fake_refused(vault, "t1", args);
+        assert!(
+            error.contains(
+                "HC_TERMINAL_ID is t1, but this process does not run in that terminal: \
+                 a background process that the agent CLI shares between its sessions"
+            ),
+            "{args:?}: {error}"
+        );
+    }
+    assert_eq!(read(&log), "", "nothing was recorded");
+    assert!(read(&fake.join("run-args")).is_empty());
+    elsewhere.kill().unwrap();
+    elsewhere.wait().unwrap();
+
+    // The test process started this opsi, so opsi runs under it.
+    tutor_runs_in(&fake, std::process::id());
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    assert!(read(&log).contains(r#""session":"t1","role":"tutor""#));
+
+    // Without a pid from the host, opsi takes the terminal id on trust, as before.
+    let error = fake_refused(vault, "t4", &["note", "session", "rust", "--name", "r1.1"]);
+    assert!(
+        error.contains("this session (t4) is not a session of this vault"),
+        "{error}"
+    );
+}

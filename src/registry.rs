@@ -68,7 +68,7 @@ pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
 
 /// The entry of the session this process runs in, if it has one.
 pub fn current(root: &Path, host: &dyn Host) -> Result<Option<Entry>> {
-    let Some(id) = host.current() else {
+    let Some(id) = host.current()? else {
         return Ok(None);
     };
     let entries = read(root)?;

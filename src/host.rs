@@ -62,8 +62,9 @@ pub trait Host {
     fn close(&self, id: &str) -> Result<()>;
     /// Brings the session to the front. False when the host could not show it.
     fn show(&self, id: &str) -> Result<bool>;
-    /// The session this process runs in.
-    fn current(&self) -> Option<String>;
+    /// The session this process runs in. An error when the host's word for it is plainly
+    /// wrong, so no command acts as another session.
+    fn current(&self) -> Result<Option<String>>;
 }
 
 /// The host on this machine, if there is one.
@@ -153,8 +154,8 @@ pub mod fake {
             Ok(self.shows)
         }
 
-        fn current(&self) -> Option<String> {
-            self.current.clone()
+        fn current(&self) -> Result<Option<String>> {
+            Ok(self.current.clone())
         }
     }
 }

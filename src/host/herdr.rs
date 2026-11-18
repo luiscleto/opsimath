@@ -65,7 +65,7 @@ impl Host for Herdr {
             bail!("hc ls failed");
         };
         let terminals = parse_ls(&json)?;
-        if let Some(current) = self.current()
+        if let Some(current) = terminal_id()
             && !terminals.iter().any(|terminal| terminal.address == current)
         {
             bail!("hc ls does not list this session ({current}), so its list cannot be trusted");
@@ -104,13 +104,65 @@ impl Host for Herdr {
         Ok(true)
     }
 
-    fn current(&self) -> Option<String> {
-        let id = std::env::var("HC_TERMINAL_ID").ok()?;
-        if id.trim().is_empty() {
-            return None;
+    fn current(&self) -> Result<Option<String>> {
+        let Some(id) = terminal_id() else {
+            return Ok(None);
+        };
+        let pid = hc_get(&id).and_then(|terminal| terminal.pid);
+        if let Some(pid) = pid
+            && runs_under(pid) == Some(false)
+        {
+            bail!(
+                "HC_TERMINAL_ID is {id}, but this process does not run in that terminal: \
+                 a background process that the agent CLI shares between its sessions \
+                 likely passed it on"
+            );
         }
-        Some(id)
+        Ok(Some(id))
     }
+}
+
+/// The terminal hc says this process runs in, unchecked.
+fn terminal_id() -> Option<String> {
+    let id = std::env::var("HC_TERMINAL_ID").ok()?;
+    if id.trim().is_empty() {
+        return None;
+    }
+    Some(id)
+}
+
+/// Whether this process is `pid` or runs under it, from /proc. None when that cannot be told:
+/// no /proc, or `pid` is not a process in this one's pid namespace, as inside a sandbox that
+/// has a pid namespace of its own.
+fn runs_under(pid: u32) -> Option<bool> {
+    let own = std::fs::read_link("/proc/self/ns/pid").ok()?;
+    let theirs = std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()?;
+    if own != theirs {
+        return None;
+    }
+    let mut process = std::process::id();
+    loop {
+        if process == pid {
+            return Some(true);
+        }
+        if process == 0 {
+            return Some(false);
+        }
+        process = parent_of(process)?;
+    }
+}
+
+/// The parent process id from `/proc/<pid>/stat`.
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parent_in_stat(&stat)
+}
+
+/// The command name in parentheses may hold spaces and parentheses, so the fields after it
+/// are counted from its last `)`: state, then the parent's id.
+fn parent_in_stat(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// A herdr-app tab to open the session in.
@@ -124,7 +176,7 @@ fn learner_tab(session: &NewSession) -> Option<Tab> {
     if !session.learner_facing {
         return None;
     }
-    let caller = hc_get(&Herdr.current()?)?;
+    let caller = hc_get(&Herdr.current().ok().flatten()?)?;
     let space = caller.label(SPACE_LABEL)?;
     Some(Tab {
         space: space.to_string(),
@@ -172,6 +224,8 @@ struct Terminal {
     labels: BTreeMap<String, String>,
     status: Option<String>,
     place: Option<String>,
+    /// The process hc started in the terminal, when it says.
+    pid: Option<u32>,
 }
 
 impl Terminal {
@@ -216,12 +270,17 @@ fn terminal_from(value: &serde_json::Value) -> Option<Terminal> {
             .and_then(|place| place.as_str())
             .map(str::to_string),
     };
+    let pid = value
+        .get("pid")
+        .and_then(|pid| pid.as_u64())
+        .and_then(|pid| u32::try_from(pid).ok());
     Some(Terminal {
         address,
         name,
         labels,
         status,
         place,
+        pid,
     })
 }
 
@@ -446,6 +505,29 @@ mod tests {
     }
 
     #[test]
+    fn the_parent_comes_after_the_last_parenthesis_of_the_command_name() {
+        assert_eq!(parent_in_stat("812 (claude) S 640 812 640 0"), Some(640));
+        assert_eq!(parent_in_stat("9 (a) b (c)) R 7 9 9"), Some(7));
+        assert_eq!(parent_in_stat("garbled"), None);
+    }
+
+    #[test]
+    fn a_process_runs_under_its_ancestors_only() {
+        assert_eq!(runs_under(std::process::id()), Some(true));
+        let parent = parent_of(std::process::id()).unwrap();
+        assert_eq!(runs_under(parent), Some(true));
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        assert_eq!(
+            runs_under(child.id()),
+            Some(false),
+            "a child is not an ancestor"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(runs_under(u32::MAX), None, "no such process");
+    }
+
+    #[test]
     fn hc_get_gives_a_terminal_with_labels() {
         let shown = r#"{"address":"t133","argv":["claude"],"labels":{"herdr.space":"sp7","herdr.tab":"tb1","where":"learning / 2","n":3},"name":"opsi-examiner-rust","state":"live","status":{"app":"claude-code","state":"working"}}"#;
         let terminal = parse_get(shown).unwrap();
@@ -455,6 +537,9 @@ mod tests {
         assert_eq!(terminal.label("n"), None);
         assert_eq!(terminal.status.as_deref(), Some("working"));
         assert_eq!(terminal.place.as_deref(), Some("learning / 2"));
+        assert_eq!(terminal.pid, None);
+        let started = parse_get(r#"{"address":"t15w","pid":3472300}"#).unwrap();
+        assert_eq!(started.pid, Some(3472300));
 
         let unlabelled = parse_get(r#"{"address":"t12x","labels":{"herdr.seen":"0"}}"#).unwrap();
         assert_eq!(unlabelled.name, None);

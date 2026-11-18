@@ -56,15 +56,26 @@ pub struct Writer {
 impl Writer {
     /// From the registered session, else from `OPSI_ROLE` and now. `OPSI_ROLE` wins over the
     /// registered role, as it does on records, and `--name` over the registered node.
+    /// `current` is the host's id for the session this process runs in, looked up in the
+    /// registry for `entry`.
     pub fn resolve(
         entry: Option<&Entry>,
+        current: Option<&str>,
         opsi_role: Option<String>,
         name: Option<String>,
         session: &str,
         now: Time,
     ) -> Result<Writer> {
         let Some(role) = opsi_role.or_else(|| entry.map(|entry| entry.role.clone())) else {
-            bail!("not in a session opsi started: set OPSI_ROLE and give --name <node or module>");
+            match current {
+                Some(id) => bail!(
+                    "this session ({id}) is not a session of this vault: \
+                     set OPSI_ROLE and give --name <node or module>"
+                ),
+                None => bail!(
+                    "not in a session opsi started: set OPSI_ROLE and give --name <node or module>"
+                ),
+            }
         };
         let Some(name) = name.or_else(|| entry.and_then(|entry| entry.node.clone())) else {
             bail!("this session has no node: give --name <node or module>");
@@ -206,14 +217,15 @@ mod tests {
     fn a_session_note_is_named_from_the_registered_session() {
         let now = at("2026-11-16T10:00:00-05:00");
         let tutor = entry("tutor", Some("r1.2"));
-        let writer = Writer::resolve(Some(&tutor), None, None, "t1", now).unwrap();
+        let writer = Writer::resolve(Some(&tutor), Some("t1"), None, None, "t1", now).unwrap();
         assert_eq!(writer.file_name(), "2026-11-14-tutor-r1.2-t1.md");
 
         let examiner = entry("examiner", None);
-        let error = Writer::resolve(Some(&examiner), None, None, "t1", now).unwrap_err();
+        let error =
+            Writer::resolve(Some(&examiner), Some("t1"), None, None, "t1", now).unwrap_err();
         assert!(error.to_string().contains("give --name"), "{error}");
         let name = Some("r1.1".to_string());
-        let writer = Writer::resolve(Some(&examiner), None, name, "t1", now).unwrap();
+        let writer = Writer::resolve(Some(&examiner), Some("t1"), None, name, "t1", now).unwrap();
         assert_eq!(writer.file_name(), "2026-11-14-examiner-r1.1-t1.md");
     }
 
@@ -222,14 +234,22 @@ mod tests {
         let now = at("2026-11-16T10:00:00+00:00");
         let dean = Some("dean".to_string());
         let name = Some("r1".to_string());
-        let error = Writer::resolve(None, None, name.clone(), "manual", now).unwrap_err();
+        let error = Writer::resolve(None, None, None, name.clone(), "manual", now).unwrap_err();
         assert!(error.to_string().contains("set OPSI_ROLE"), "{error}");
-        let writer = Writer::resolve(None, dean.clone(), name.clone(), "dean-1", now).unwrap();
+        let error = Writer::resolve(None, Some("t14z"), None, name.clone(), "t14z", now)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("this session (t14z) is not a session of this vault"),
+            "{error}"
+        );
+        let writer =
+            Writer::resolve(None, None, dean.clone(), name.clone(), "dean-1", now).unwrap();
         assert_eq!(writer.file_name(), "2026-11-16-dean-r1-dean-1.md");
         for bad in ["../x", "", ".hidden", "a b"] {
             let bad_name = Some(bad.to_string());
-            assert!(Writer::resolve(None, dean.clone(), bad_name, "s", now).is_err());
-            assert!(Writer::resolve(None, dean.clone(), name.clone(), bad, now).is_err());
+            assert!(Writer::resolve(None, None, dean.clone(), bad_name, "s", now).is_err());
+            assert!(Writer::resolve(None, None, dean.clone(), name.clone(), bad, now).is_err());
         }
     }
 

@@ -924,9 +924,17 @@ fn note_command(command: NoteCommand) -> Result<i32> {
         NoteCommand::Session { topic, name } => {
             let topic = vault.load_topic(&topic)?;
             let entry = current_entry(&vault)?;
+            let current = current_id(host::find().as_deref())?;
             let role = std::env::var("OPSI_ROLE").ok();
             let session = source(&vault)?.session;
-            let writer = note::Writer::resolve(entry.as_ref(), role, name, &session, now)?;
+            let writer = note::Writer::resolve(
+                entry.as_ref(),
+                current.as_deref(),
+                role,
+                name,
+                &session,
+                now,
+            )?;
             let text = note::session_text(&read_stdin()?)?;
             let file = writer.file_name();
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
@@ -955,6 +963,14 @@ fn read_stdin() -> Result<String> {
         .read_to_string(&mut text)
         .context("reading the note from stdin")?;
     Ok(text)
+}
+
+/// The id of the session opsi runs in, as the host gives it.
+fn current_id(host: Option<&dyn Host>) -> Result<Option<String>> {
+    match host {
+        Some(host) => host.current(),
+        None => Ok(None),
+    }
 }
 
 /// The registry entry of the session opsi runs in, if opsi started it or it claimed a role.
@@ -1010,7 +1026,7 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
 /// Who is recording evidence.
 fn source(vault: &Vault) -> Result<Source> {
     let host = host::find();
-    let current = host.as_ref().and_then(|host| host.current());
+    let current = current_id(host.as_deref())?;
     let role = std::env::var("OPSI_ROLE").ok();
     let registered = match &host {
         Some(host) if role.is_none() => registry::current(&vault.root, host.as_ref())?,
@@ -1034,9 +1050,10 @@ fn role_claim(role: &str) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
     let host = host::find();
-    let current = host
-        .as_deref()
-        .and_then(|host| Some((host, host.current()?)));
+    let current = match host.as_deref() {
+        Some(host) => host.current()?.map(|id| (host, id)),
+        None => None,
+    };
     let Some((host, id)) = current else {
         println!(
             "Not in a session opsi can see. Put this before opsi commands that record evidence:"
@@ -1127,7 +1144,7 @@ fn start(
         return Ok(0);
     };
     let host = host.as_ref();
-    let caller = host.current();
+    let caller = host.current()?;
     let sessions = Sessions::load(&vault.root, host)?;
     if !dry_run {
         sessions.drop_gone(&vault.root)?;
