@@ -141,10 +141,9 @@ in the background. It is off by default.
 
 ## Roadmap
 
-- Today: plain-text output in a terminal, a read-only herdr-app panel,
-  sessions run by herdr-core, and messages between sessions and the learner
-  through `opsi`.
-- Next: a conversation view in the herdr-app panel.
+- Today: plain-text output in a terminal, sessions run by herdr-core, and a
+  herdr-app panel that shows the plan and the map and, with the channel on,
+  the conversation with a reply box.
 - Later: a standalone app with a chat view, and Rex as a second session host.
 
 ## Licence

@@ -177,8 +177,9 @@ marked correct.
 *Parts marked later are planned and do not exist yet.*
 
 Surfaces show what `opsi` computes and hold no rules. There are two today:
-the terminal, where `opsi` prints plain text, and a read-only herdr-app panel
-in `surfaces/herdr-app/`, which draws the `--json` views.
+the terminal, where `opsi` prints plain text, and a herdr-app panel in
+`surfaces/herdr-app/`, which draws the `--json` views and, with the channel
+on, the conversation with a reply box.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
 focus, send), with one adapter per host. herdr-core is the only host today. A
