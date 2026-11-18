@@ -2292,10 +2292,9 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     );
     assert_eq!(
         read(&fake.join("sent")),
-        "t1 untagged if=idle\nThe learner cannot see this terminal, and with no `opsi ask` \
-         open they have no question to answer. If you are waiting for them, ask with \
-         `opsi ask`.\n--\n",
-        "with no open question, the poke says the learner has nothing to answer"
+        "t1 untagged if=idle\n[poke] The learner pressed poke because they see nothing from \
+         you. Tell them where things stand with `opsi say`, and if you need an answer, end \
+         with `opsi ask`.\n--\n"
     );
     let log = with_fake_hc(vault, "t4", &["messages"]);
     assert!(
@@ -2306,10 +2305,12 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     clear(&fake);
     with_fake_hc(vault, "t1", &["ask", "Ready?"]);
     with_fake_hc(vault, "t4", &["poke", "t1"]);
-    let sent = read(&fake.join("sent"));
-    assert!(
-        sent.contains("Tell them where things stand with `opsi say`"),
-        "{sent}"
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t1 untagged if=idle\n[poke] The learner pressed poke because they see nothing from \
+         you. Tell them where things stand with `opsi say`, and that your question is still \
+         open, without asking it again.\n--\n",
+        "with a question open, the poke says it is still open"
     );
 }
 

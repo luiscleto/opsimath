@@ -15,13 +15,13 @@ use crate::registry::{self, Entry};
 use crate::vault;
 
 /// What `opsi poke` types into a session with an open question.
-const POKE_ASKED: &str = "The learner cannot see this terminal. Tell them where things stand \
-with `opsi say`, or ask what you need from them with `opsi ask`.";
+const POKE_ASKED: &str = "[poke] The learner pressed poke because they see nothing from you. \
+Tell them where things stand with `opsi say`, and that your question is still open, without \
+asking it again.";
 
-/// What `opsi poke` types into a session with no open question, which leaves the learner
-/// nothing to answer.
-const POKE_UNASKED: &str = "The learner cannot see this terminal, and with no `opsi ask` open \
-they have no question to answer. If you are waiting for them, ask with `opsi ask`.";
+/// What `opsi poke` types into a session with no open question.
+const POKE_UNASKED: &str = "[poke] The learner pressed poke because they see nothing from you. \
+Tell them where things stand with `opsi say`, and if you need an answer, end with `opsi ask`.";
 
 /// How often `opsi reply --wait` asks the host whether the session has stopped working.
 const WAIT_STEP: Duration = Duration::from_millis(250);

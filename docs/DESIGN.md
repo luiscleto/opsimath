@@ -222,8 +222,9 @@ can also speak first: `opsi tell` sends their words to the dean, tutor or
 examiner as `[tell] <text>`, under the same conditions and with the same
 `--wait`, except that no question is needed, and an open one stays open. It
 is logged as a `tell`, delivered or not, and works only with the channel on.
-`opsi poke` reminds an idle session that the learner cannot see its terminal
-and needs an ask to answer.
+`opsi poke`, the learner's button for a session they hear nothing from, types
+a `[poke]` line into it when it is idle, asking it to say where things stand
+and to end with an ask if it needs an answer.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin

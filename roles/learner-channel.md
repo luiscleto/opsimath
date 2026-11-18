@@ -23,6 +23,10 @@ there.
 - A message that starts with `[tell]` is the learner speaking first, such as
   `[tell] can we slow down?`. It answers no question, and your open question
   stays open. Respond with `opsi say` or `opsi ask`, as with everything else.
+- A message that starts with `[poke]` means the learner pressed a button
+  because they see nothing from you. Tell them where things stand with
+  `opsi say`, and end with `opsi ask` if you need an answer. If your question
+  is still open, say so rather than ask it again.
 - A session you start with `opsi start` opens behind the learner's window,
   and they meet it through its first question. Where this prompt says to tell
   them a tab's title, tell them what comes next instead.
