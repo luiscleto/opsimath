@@ -1101,8 +1101,8 @@ fn tell(target: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32
         channel::Delivery {
             delivered: false,
             reason: Some(
-                "the learner channel is off, so sessions talk to the learner in their own \
-                 terminals; `[learner] channel = true` in opsimath.toml turns it on"
+                "the learner channel is off, so sessions talk to you in their own terminals; \
+                 `[learner] channel = true` in opsimath.toml turns it on"
                     .to_string(),
             ),
         }

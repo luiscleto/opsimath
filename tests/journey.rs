@@ -2083,10 +2083,10 @@ fn a_reply_reaches_the_session_that_asked_once() {
     );
     clear(&fake);
 
-    assert_eq!(refusal(vault, "m1"), "m1 was already answered by m2");
-    assert_eq!(refusal(vault, "m9"), "no question m9 in this vault");
+    assert_eq!(refusal(vault, "m1"), "that question was already answered");
+    assert_eq!(refusal(vault, "m9"), "there is no such question");
     let error = fake_refused(vault, "t4", &["reply", "m1", "again"]);
-    assert_eq!(error, "not delivered: m1 was already answered by m2\n");
+    assert_eq!(error, "not delivered: that question was already answered\n");
 
     with_fake_hc(vault, "t1", &["ask", "Which trait makes a copy?"]);
     let newer = with_fake_hc(vault, "t1", &["ask", "Is String Copy?"]);
@@ -2096,7 +2096,7 @@ fn a_reply_reaches_the_session_that_asked_once() {
     );
     assert_eq!(
         refusal(vault, "m5"),
-        "m5 was replaced by a later question, m6"
+        "the tutor has asked a newer question since; answer that one"
     );
 
     let log = with_fake_hc(
@@ -2108,7 +2108,7 @@ fn a_reply_reaches_the_session_that_asked_once() {
         log,
         "m5 2026-11-14 19:02 t1 tutor rust ask (superseded)\n    Which trait makes a copy?\n\
          m6 2026-11-14 19:02 t1 tutor rust ask (open)\n    Is String Copy?\n\
-         m7 2026-11-14 19:02 t1 tutor rust reply to m5, not delivered: m5 was replaced by a later question, m6\n    an answer\n"
+         m7 2026-11-14 19:02 t1 tutor rust reply to m5, not delivered: the tutor has asked a newer question since; answer that one\n    an answer\n"
     );
     let all: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
@@ -2148,28 +2148,28 @@ fn a_reply_waits_for_a_session_that_can_take_it() {
     set_live(&fake, &[("t1", "opsi-tutor-rust", Some("blocked")), caller]);
     assert_eq!(
         refusal(vault, "m1"),
-        "opsi-tutor-rust is blocked on a prompt in its terminal; answer that there first"
+        "the tutor is waiting on a prompt in its own terminal; answer that there first"
     );
     set_live(&fake, &[("t1", "opsi-tutor-rust", Some("idle")), caller]);
     std::fs::write(fake.join("refuse-t1"), "").unwrap();
     assert_eq!(
         refusal(vault, "m1"),
-        "could not deliver to opsi-tutor-rust: t1 is blocked (waiting)"
+        "the tutor could not be reached; send your answer again shortly"
     );
     std::fs::remove_file(fake.join("refuse-t1")).unwrap();
     set_live(&fake, &[caller]);
-    assert_eq!(refusal(vault, "m1"), "opsi-tutor-rust has ended");
+    assert_eq!(refusal(vault, "m1"), "the tutor has closed");
     assert!(!fake.join("sent").exists());
 
     set_live(&fake, &[("t1", "opsi-tutor-rust", Some("working")), caller]);
     assert_eq!(
         refusal(vault, "m1"),
-        "opsi-tutor-rust is still working; send the reply again shortly"
+        "the tutor is still working; send your answer again shortly"
     );
     set_live(&fake, &[("t1", "opsi-tutor-rust", None), caller]);
     assert_eq!(
         refusal(vault, "m1"),
-        "opsi-tutor-rust reports no status, so opsi cannot tell that it is waiting for the learner"
+        "the tutor does not say when it is waiting, so it cannot take messages from you"
     );
     assert!(!fake.join("sent").exists());
 
@@ -2203,7 +2203,7 @@ fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
     );
     let reason = refusal(vault, "m1");
     assert!(
-        reason == "opsi-tutor-rust has ended" || reason.contains("no longer registered"),
+        reason == "the tutor has closed" || reason == "the tutor that asked has closed",
         "{reason}"
     );
     assert!(!fake.join("sent").exists(), "nothing reaches the new tutor");
@@ -2463,7 +2463,7 @@ fn a_reply_waits_for_a_working_session_without_holding_up_others() {
     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "not delivered: opsi-tutor-rust was still working after 1 s; send the reply again shortly\n"
+        "not delivered: the tutor was still working after 1 s; send your answer again shortly\n"
     );
 }
 
@@ -2557,7 +2557,7 @@ fn a_send_held_past_the_budget_is_called_off_and_says_why() {
         answer["reason"]
             .as_str()
             .unwrap()
-            .contains("there is unsent text in opsi-tutor-rust's terminal"),
+            .contains("there is unsent text in the tutor's terminal"),
         "{answer}"
     );
     assert!(took < std::time::Duration::from_secs(7), "{took:?}");
@@ -2704,7 +2704,7 @@ fn the_learner_tells_a_session_something_unasked() {
         working["reason"]
             .as_str()
             .unwrap()
-            .contains("opsi-dean is still working"),
+            .contains("the dean is still working"),
         "{working}"
     );
 
@@ -2732,7 +2732,7 @@ fn the_learner_tells_a_session_something_unasked() {
     assert_eq!(log[0]["state"], "open", "a tell leaves the question open");
     let text = with_fake_hc(vault, "t4", &["messages"]);
     assert!(
-        text.contains(" tell, not delivered: opsi-dean is still working"),
+        text.contains(" tell, not delivered: the dean is still working"),
         "{text}"
     );
 }

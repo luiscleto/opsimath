@@ -270,12 +270,12 @@ pub fn reply(
         else {
             return Ok(Delivery {
                 delivered: false,
-                reason: Some(format!("no question {ask_id} in this vault")),
+                reason: Some("there is no such question".to_string()),
             });
         };
         let ask = &log[index];
         if lock.is_none() {
-            return log_reply(root, ask, text, Some(busy("reply")), now);
+            return log_reply(root, ask, text, Some(busy("answer")), now);
         }
         let refusal = match recipient(root, host, &log, index) {
             Ok((host, entry, seen)) => {
@@ -289,7 +289,7 @@ pub fn reply(
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
-            Err(Refusal::Working(name)) => Some(still_working(&name, wait, "reply")),
+            Err(Refusal::Working(who)) => Some(still_working(&who, wait, "answer")),
             Err(Refusal::Other(reason)) => Some(reason),
         };
         return log_reply(root, ask, text, refusal, now);
@@ -309,25 +309,26 @@ fn deliver(
     deadline: Instant,
 ) -> Result<Message> {
     let what = match message.kind {
-        Kind::Reply => "reply",
+        Kind::Reply => "answer",
         Kind::Poke => "poke",
         _ => "message",
     };
+    let who = who(&entry.role);
     message.pending = true;
     let mut message = append(root, message)?;
     let begun = Instant::now();
     let refusal = match host.send(&entry.id, typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
         Ok(Sent::Held) if begun.elapsed() >= QUIET => Some(format!(
-            "there is unsent text in {}'s terminal; send or clear it there, then send the \
-             {what} again",
-            entry.name
+            "there is unsent text in {who}'s terminal; send or clear it there, then send your \
+             {what} again"
         )),
         Ok(Sent::Held) => Some(format!(
-            "{} did not take the {what} in the time left; send it again",
-            entry.name
+            "{who} did not take your {what} in time; send it again"
         )),
-        Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
+        Err(_) => Some(format!(
+            "{who} could not be reached; send your {what} again shortly"
+        )),
     };
     message.pending = false;
     message.delivered = Some(refusal.is_none());
@@ -344,7 +345,12 @@ fn delivery(message: &Message) -> Delivery {
 
 /// Why a `what` did not get its turn to be sent.
 fn busy(what: &str) -> String {
-    format!("another message to a session was still being sent; send the {what} again shortly")
+    format!("another message was still being sent; send your {what} again shortly")
+}
+
+/// A session as the learner knows it: by its role, such as "the tutor".
+fn who(role: &str) -> String {
+    format!("the {role}")
 }
 
 /// Delivers what the learner says unasked to a session of this vault, by id or name, if it
@@ -362,16 +368,13 @@ pub fn tell(
     let Some(host) = host else {
         return Ok(Delivery {
             delivered: false,
-            reason: Some(format!(
-                "{}, so opsi cannot deliver messages",
-                host::MISSING
-            )),
+            reason: Some(format!("no session can be reached here: {}", host::MISSING)),
         });
     };
     let Some(entry) = registry::find(root, host, target)? else {
         return Ok(Delivery {
             delivered: false,
-            reason: Some(format!("no session {target:?} in this vault")),
+            reason: Some("there is no such session".to_string()),
         });
     };
     let begun = Instant::now();
@@ -384,8 +387,8 @@ pub fn tell(
             ready(host, &entry, "message")
         } else {
             Err(Refusal::Other(format!(
-                "{} is a {}, which does not talk to the learner",
-                entry.name, entry.role
+                "{} does not take messages from you",
+                who(&entry.role)
             )))
         };
         let refusal = match status {
@@ -400,7 +403,7 @@ pub fn tell(
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
-            Err(Refusal::Working(name)) => Some(still_working(&name, wait, "message")),
+            Err(Refusal::Working(who)) => Some(still_working(&who, wait, "message")),
             Err(Refusal::Other(reason)) => Some(reason),
         };
         let mut message = Message::new(&entry, Kind::Tell, text, now);
@@ -415,12 +418,12 @@ pub fn tell(
 }
 
 /// Why a `what` did not reach a session that kept working.
-fn still_working(name: &str, wait: Duration, what: &str) -> String {
+fn still_working(who: &str, wait: Duration, what: &str) -> String {
     if wait.is_zero() {
-        format!("{name} is still working; send the {what} again shortly")
+        format!("{who} is still working; send your {what} again shortly")
     } else {
         format!(
-            "{name} was still working after {} s; send the {what} again shortly",
+            "{who} was still working after {} s; send your {what} again shortly",
             wait.as_secs()
         )
     }
@@ -464,7 +467,8 @@ fn reply_message(ask: &Message, text: &str, now: Time) -> Message {
 
 /// Why a message from the learner cannot go to a session, now.
 enum Refusal {
-    /// The session, by name, is working and may take the reply once it stops.
+    /// The session, as the learner knows it, is working and may take the reply once it
+    /// stops.
     Working(String),
     Other(String),
 }
@@ -492,62 +496,65 @@ fn recipient<'h>(
     let ask = &log[index];
     match ask_state(log, index) {
         AskState::Open => {}
-        AskState::Answered { reply } => {
-            return Err(Refusal::Other(format!(
-                "{} was already answered by {reply}",
-                ask.id
-            )));
+        AskState::Answered { .. } => {
+            return Err(Refusal::Other(
+                "that question was already answered".to_string(),
+            ));
         }
-        AskState::Superseded { by } => {
+        AskState::Superseded { .. } => {
             return Err(Refusal::Other(format!(
-                "{} was replaced by a later question, {by}",
-                ask.id
+                "{} has asked a newer question since; answer that one",
+                who(&ask.role)
             )));
         }
     }
     let Some(host) = host else {
         return Err(Refusal::Other(format!(
-            "{}, so opsi cannot deliver replies",
+            "no session can be reached here: {}",
             host::MISSING
         )));
     };
-    let entries = registry::read(root).map_err(|err| Refusal::Other(format!("{err:#}")))?;
+    let entries = registry::read(root).map_err(|_| {
+        Refusal::Other(
+            "the list of sessions could not be read; send your answer again shortly".to_string(),
+        )
+    })?;
     let Some(entry) = entries
         .into_iter()
         .find(|entry| entry.host == host.name() && asked_by(entry, ask))
     else {
         return Err(Refusal::Other(format!(
-            "the {} session that asked {} is no longer registered",
-            ask.role, ask.id
+            "{} that asked has closed",
+            who(&ask.role)
         )));
     };
-    let seen = ready(host, &entry, "reply")?;
+    let seen = ready(host, &entry, "answer")?;
     Ok((host, entry, seen))
 }
 
 /// The status a live session waits in, if it is idle or done and so can take the learner's
 /// `what`; otherwise why not.
 fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> {
-    let live = host
-        .live()
-        .map_err(|err| Refusal::Other(format!("could not list the live sessions: {err:#}")))?;
+    let who = who(&entry.role);
+    let live = host.live().map_err(|_| {
+        Refusal::Other(format!(
+            "{who} could not be checked on; send your {what} again shortly"
+        ))
+    })?;
     let Some(session) = live.iter().find(|session| session.id == entry.id) else {
-        return Err(Refusal::Other(format!("{} has ended", entry.name)));
+        return Err(Refusal::Other(format!("{who} has closed")));
     };
     match session.status.as_deref() {
         Some(status @ ("idle" | "done")) => Ok(status.to_string()),
         Some("blocked") => Err(Refusal::Other(format!(
-            "{} is blocked on a prompt in its terminal; answer that there first",
-            entry.name
+            "{who} is waiting on a prompt in its own terminal; answer that there first"
         ))),
-        Some("working") => Err(Refusal::Working(entry.name.clone())),
+        Some("working") => Err(Refusal::Working(who)),
         Some(status) => Err(Refusal::Other(format!(
-            "{} is {status}, not waiting for the learner; send the {what} again shortly",
-            entry.name
+            "{who} is not waiting for you right now ({status}); send your {what} again shortly"
         ))),
         None => Err(Refusal::Other(format!(
-            "{} reports no status, so opsi cannot tell that it is waiting for the learner",
-            entry.name
+            "{who} does not say when it is waiting, so it cannot take messages from you"
         ))),
     }
 }
@@ -822,19 +829,19 @@ mod tests {
         let refusals = [
             (
                 Some("blocked"),
-                "name-t1 is blocked on a prompt in its terminal; answer that there first",
+                "the tutor is waiting on a prompt in its own terminal; answer that there first",
             ),
             (
                 Some("working"),
-                "name-t1 is still working; send the reply again shortly",
+                "the tutor is still working; send your answer again shortly",
             ),
             (
                 Some("error"),
-                "name-t1 is error, not waiting for the learner; send the reply again shortly",
+                "the tutor is not waiting for you right now (error); send your answer again shortly",
             ),
             (
                 None,
-                "name-t1 reports no status, so opsi cannot tell that it is waiting for the learner",
+                "the tutor does not say when it is waiting, so it cannot take messages from you",
             ),
         ];
         for (status, reason) in refusals {
@@ -844,7 +851,7 @@ mod tests {
         }
         host.live.borrow_mut().clear();
         let ended = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(3)).unwrap();
-        assert_eq!(ended.reason.unwrap(), "name-t1 has ended");
+        assert_eq!(ended.reason.unwrap(), "the tutor has closed");
 
         // Another session with the same id, started after the ask, is not the one that asked.
         let mut later = entry("t1", "tutor");
@@ -857,11 +864,11 @@ mod tests {
             place: None,
         });
         let other = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(5)).unwrap();
-        assert!(other.reason.unwrap().contains("no longer registered"));
+        assert_eq!(other.reason.unwrap(), "the tutor that asked has closed");
         assert!(texts(&host).is_empty());
 
         let unknown = reply(root, Some(&host), "m9", "yes", Duration::ZERO, at(6)).unwrap();
-        assert_eq!(unknown.reason.unwrap(), "no question m9 in this vault");
+        assert_eq!(unknown.reason.unwrap(), "there is no such question");
         assert_eq!(
             read(root).unwrap().len(),
             7,
@@ -930,12 +937,12 @@ mod tests {
         let busy = tell(root, Some(&host), "t1", "slower", Duration::ZERO, at(3)).unwrap();
         assert_eq!(
             busy.reason.as_deref(),
-            Some("name-t1 is still working; send the message again shortly")
+            Some("the tutor is still working; send your message again shortly")
         );
         let builder = tell(root, Some(&host), "t2", "hello", Duration::ZERO, at(4)).unwrap();
         assert_eq!(
             builder.reason.as_deref(),
-            Some("name-t2 is a builder, which does not talk to the learner")
+            Some("the builder does not take messages from you")
         );
         let log = read(root).unwrap();
         assert_eq!(
@@ -946,10 +953,7 @@ mod tests {
         assert_eq!(log[3].delivered, Some(false));
 
         let unknown = tell(root, Some(&host), "t9", "hello", Duration::ZERO, at(5)).unwrap();
-        assert_eq!(
-            unknown.reason.as_deref(),
-            Some("no session \"t9\" in this vault")
-        );
+        assert_eq!(unknown.reason.as_deref(), Some("there is no such session"));
         assert_eq!(read(root).unwrap().len(), 5);
         assert_eq!(texts(&host).len(), 1);
     }
@@ -974,8 +978,8 @@ mod tests {
         assert_eq!(
             held.reason.as_deref(),
             Some(
-                "there is unsent text in name-t1's terminal; send or clear it there, then send \
-                 the reply again"
+                "there is unsent text in the tutor's terminal; send or clear it there, then send \
+                 your answer again"
             )
         );
         let log = read(root).unwrap();
