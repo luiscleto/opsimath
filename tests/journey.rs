@@ -2375,3 +2375,52 @@ fn a_text_may_start_with_a_hyphen() {
         .collect();
     assert_eq!(texts, ["-1 is an i32", "-> what goes here?", "-> &str"]);
 }
+
+#[test]
+fn with_the_channel_on_a_new_session_stays_behind_and_still_takes_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let channel = |vault: &Path| {
+        let today: serde_json::Value =
+            serde_json::from_str(&with_fake_hc(vault, "t4", &["today", "--json"])).unwrap();
+        today["channel"].clone()
+    };
+    assert_eq!(channel(vault), false);
+    open_channel(vault);
+    assert_eq!(channel(vault), true);
+
+    let handoff = with_fake_hc(vault, "t1", &["start", "examiner", "rust"]);
+    assert_eq!(
+        handoff,
+        "Examiner started in a new tab behind the learner's; they reach it through the \
+         channel, or with `opsi sessions focus opsi-examiner-rust-4`\n\
+         closed opsi-examiner-rust (replaced)\nthis session closes now\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t2\nt1\n");
+    assert!(read(&fake.join("run-args")).contains("\nherdr.space=sp7\n"));
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        format!("do tab.rename --id {} --name Examiner\n", new_tab(&fake)),
+        "the tab is named but not selected"
+    );
+    clear(&fake);
+
+    let shown = with_fake_hc(vault, "t4", &["start", "dean"]);
+    assert_eq!(
+        shown,
+        "dean is already open: opsi-dean\nit stays behind the learner's tab; they reach it \
+         through the channel, or with `opsi sessions focus opsi-dean`\n"
+    );
+    let from_tutor = with_fake_hc(vault, "t1", &["start", "dean"]);
+    assert!(
+        from_tutor.ends_with("`opsi sessions focus opsi-dean`\nthis session closes now\n"),
+        "{from_tutor}"
+    );
+    assert_eq!(read(&fake.join("killed")), "t1\n");
+    assert!(
+        !fake.join("herdr-app").exists(),
+        "nothing was brought to the front"
+    );
+}

@@ -128,7 +128,8 @@ after any command, names the vault and outranks `OPSI_VAULT`.
 
 `[learner] channel = true` in `opsimath.toml` has the dean, tutor and examiner
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
-the conversation instead of their terminals. It is off by default.
+the conversation instead of their terminals. New sessions then open their tabs
+in the background. It is off by default.
 
 ## Environment variables
 

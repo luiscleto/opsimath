@@ -17,16 +17,21 @@ pub struct NewSession<'a> {
     pub name: &'a str,
     pub cwd: &'a Path,
     pub argv: &'a [String],
-    /// The learner works in it, so the host shows it where they can see it.
+    /// The learner works with it, so the host puts it where they can reach it.
     pub learner_facing: bool,
+    /// Bring it to the front once it starts. False when the learner talks to sessions
+    /// through a surface, which a new session must not take them away from.
+    pub to_front: bool,
     pub title: &'a str,
 }
 
 /// Where a started session went, for the line that says so.
 #[derive(Debug, PartialEq)]
 pub enum Opened {
-    /// In a new tab of the learner's window.
+    /// In a new tab of the learner's window, brought to the front.
     Tab,
+    /// In a new tab of the learner's window, left behind the one they are in.
+    TabBehind,
     /// Running unseen; this command opens it.
     Attach(String),
     /// Running unseen, with nobody to open it.

@@ -338,6 +338,10 @@ pub fn run_quiet(argv: &[String]) -> Result<(i32, String)> {
 pub fn started_line(title: &str, name: &str, opened: &Opened) -> String {
     match opened {
         Opened::Tab => format!("{title} started in a new tab"),
+        Opened::TabBehind => format!(
+            "{title} started in a new tab behind the learner's; they reach it through \
+             the channel, or with `opsi sessions focus {name}`"
+        ),
         Opened::Attach(command) => format!("{title} started. Open it with: {command}"),
         Opened::Background => format!("{name} started"),
     }

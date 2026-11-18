@@ -1265,7 +1265,8 @@ fn start(
     let retire = match session::decide(role, topic, &sessions.entries, caller.as_deref()) {
         Decision::Start(retire) => retire,
         Decision::ShowDean { dean, caller } => {
-            return show_dean(host, &dean, caller.as_ref(), dry_run);
+            let to_front = !vault.config.learner.channel;
+            return show_dean(host, &dean, caller.as_ref(), to_front, dry_run);
         }
     };
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
@@ -1275,6 +1276,7 @@ fn start(
         cwd: &root,
         argv: &argv,
         learner_facing: session::talks_to_learner(role),
+        to_front: !vault.config.learner.channel,
         title: &title,
     };
 
@@ -1312,13 +1314,29 @@ fn start(
     Ok(0)
 }
 
-fn show_dean(host: &dyn Host, dean: &Entry, caller: Option<&Entry>, dry_run: bool) -> Result<i32> {
+/// The dean is open already: brings it to the front, unless the learner talks to sessions
+/// through a surface, and hands off to it.
+fn show_dean(
+    host: &dyn Host,
+    dean: &Entry,
+    caller: Option<&Entry>,
+    to_front: bool,
+    dry_run: bool,
+) -> Result<i32> {
     println!("dean is already open: {}", dean.name);
     if dry_run {
         if let Some(caller) = caller {
             println!("would close {}", caller.name);
         }
         return Ok(0);
+    }
+    if !to_front {
+        println!(
+            "it stays behind the learner's tab; they reach it through the channel, or with \
+             `opsi sessions focus {}`",
+            dean.name
+        );
+        return close_caller(host, caller).map(|()| 0);
     }
     match host.show(&dean.id) {
         Ok(true) => close_caller(host, caller)?,

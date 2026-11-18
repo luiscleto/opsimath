@@ -156,8 +156,11 @@ They differ only in planning and display.
 
 `opsi start <role> <topic> [node]` opens a session through the session host,
 herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
-`hc attach <name>` line. It closes any other live session of that role and
-topic, and a calling tutor or examiner, so each session hands off to the next.
+`hc attach <name>` line. With `[learner] channel` on, the tab opens behind the
+learner's, since they talk to sessions through a surface, and
+`opsi sessions focus` brings it forward. It closes any other live session of
+that role and topic, and a calling tutor or examiner, so each session hands off
+to the next.
 `opsi start dean` opens or shows the vault's one dean, for planning.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
@@ -208,6 +211,7 @@ ended, is working, is blocked on a prompt or reports no status. `--wait` waits
 for a working session to stop. A session's status comes from the agent CLI
 through the host, so a CLI that reports none can take no replies. `opsi poke`
 reminds an idle session that the learner can only answer an ask.
+`opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin
 

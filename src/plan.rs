@@ -48,6 +48,8 @@ pub struct Today {
     pub warnings: Vec<String>,
     /// The title of each node named above.
     pub titles: BTreeMap<String, String>,
+    /// `[learner] channel` is on: the learner talks to sessions through a surface.
+    pub channel: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -314,6 +316,7 @@ pub fn today(
         new_per_day: config.schedule.new_per_day,
         warnings,
         titles,
+        channel: config.learner.channel,
     })
 }
 

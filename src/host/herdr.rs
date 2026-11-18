@@ -47,9 +47,16 @@ impl Host for Herdr {
         let opened = match &tab {
             Some(tab) => {
                 if session::on_path(APP) {
-                    name_and_show_tab(&tab.id, session.title);
+                    name_tab(&tab.id, session.title);
+                    if session.to_front {
+                        herdr_app_do(&["tab.select", "--id", &tab.id]);
+                    }
                 }
-                Opened::Tab
+                if session.to_front {
+                    Opened::Tab
+                } else {
+                    Opened::TabBehind
+                }
             }
             None if session.learner_facing => Opened::Attach(format!("hc attach {}", session.name)),
             None => Opened::Background,
@@ -370,9 +377,9 @@ fn herdr_app_do(args: &[&str]) -> bool {
     }
 }
 
-/// Names a new tab and brings it forward. herdr-app learns of the tab only once it sees
-/// the new terminal, so the rename is retried for a short while.
-fn name_and_show_tab(tab: &str, title: &str) {
+/// Names a new tab. herdr-app learns of the tab only once it sees the new terminal, so the
+/// rename is retried for a short while.
+fn name_tab(tab: &str, title: &str) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while !herdr_app_do(&["tab.rename", "--id", tab, "--name", title]) {
         if Instant::now() >= deadline {
@@ -380,7 +387,6 @@ fn name_and_show_tab(tab: &str, title: &str) {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    herdr_app_do(&["tab.select", "--id", tab]);
 }
 
 pub fn templates_dir() -> Result<PathBuf> {
@@ -496,6 +502,7 @@ mod tests {
             cwd: Path::new("/v"),
             argv,
             learner_facing,
+            to_front: true,
             title: "Examiner",
         }
     }
