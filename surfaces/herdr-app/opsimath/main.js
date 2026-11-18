@@ -9,12 +9,24 @@ const BOOKKEEPING = /[\\/]\.opsimath([\\/]|$)/;
 const MESSAGES = /[\\/]messages\.jsonl$/;
 const SHOWN_MESSAGES = 100;
 const REPLY_WAIT_SECONDS = 30;
+// exec stops a program after its timeout, 30 s unless given. opsi bounds a send by --wait
+// itself, so the panel waits well past that and opsi always answers first.
+const SEND_TIMEOUT_MS = (REPLY_WAIT_SECONDS + 30) * 1000;
+const START_TIMEOUT_MS = 60000;
 
-async function call(vault, args) {
+// A failure in the learner's words, without the host's wrapping such as "Error: `herdr.exec`:".
+function plainError(e) {
+  const text = String(e?.message ?? e).replace(/^(\s*(error|uncaught)\s*:\s*|\s*`[^`]+`\s*:\s*)+/i, "").trim();
+  if (/program not found/i.test(text)) return INSTALL;
+  if (/timed? ?out/i.test(text)) return "opsi did not answer in time.";
+  return text || "opsi could not be run.";
+}
+
+async function call(vault, args, timeout) {
   try {
-    return await exec("opsi", ["--vault", vault, ...args]);
+    return await exec("opsi", ["--vault", vault, ...args], timeout ? { timeout } : undefined);
   } catch (e) {
-    throw new Error(String(e).includes("program not found") ? INSTALL : String(e));
+    throw new Error(plainError(e));
   }
 }
 
@@ -36,7 +48,7 @@ async function settle(view, load) {
   try {
     Object.assign(view, { value: await load(), at: Date.now(), error: null });
   } catch (e) {
-    view.error = e.message;
+    view.error = plainError(e);
   }
 }
 
@@ -50,7 +62,7 @@ function age(ms) {
 function openUrl(url) {
   const platform = window()?.platform;
   const opener = platform === "macos" ? "open" : platform === "windows" ? "explorer" : "xdg-open";
-  exec(opener, [url]).catch((e) => notify({ title: "Could not open the link", body: String(e), level: "error" }));
+  exec(opener, [url]).catch((e) => notify({ title: "Could not open the link", body: plainError(e), level: "error" }));
 }
 
 // `sessions focus` exits 1 when it cannot show the session, and still prints why on stdout.
@@ -61,7 +73,7 @@ async function showSession(vault, id) {
     const answer = JSON.parse(result.stdout);
     if (!answer.shown) notify({ title: `Could not show ${answer.name ?? id}`, body: answer.reason, level: "warning" });
   } catch (e) {
-    notify({ title: "Could not show the session", body: e.message, level: "error" });
+    notify({ title: "Could not show the session", body: plainError(e), level: "error" });
   }
 }
 
@@ -323,23 +335,35 @@ export default class Opsimath extends View {
   }
 
   // An open question gets a reply; anything else is told to the session the box names.
+  // When opsi gives no answer, the messages it logged decide what happened to the text.
   send(cx) {
     const session = this.target();
     const text = this.box.value();
     if (this.sending || !session || !text.trim()) return;
     this.sending = session.role;
     this.refused = null;
+    this.unconfirmed = null;
     cx.notify();
+    const before = this.views.messages.value?.length ?? 0;
     cx.spawn(async (cx) => {
+      const how = session.question ? ["reply", session.question] : ["tell", session.id];
+      let answer = null;
       try {
-        const how = session.question ? ["reply", session.question] : ["tell", session.id];
-        const result = await call(this.vault, [...how, "--wait", String(REPLY_WAIT_SECONDS), "--json", "--", text]);
-        const answer = result.stdout.trim() ? JSON.parse(result.stdout) : { reason: firstLine(result.stderr) };
-        if (answer.delivered) this.box.set_value("");
-        else this.refused = answer.reason;
-      } catch (e) {
-        this.refused = e.message;
+        const result = await call(this.vault, [...how, "--wait", String(REPLY_WAIT_SECONDS), "--json", "--", text], SEND_TIMEOUT_MS);
+        if (result.stdout.trim()) answer = JSON.parse(result.stdout);
+        else if (result.code !== 0 && result.stderr.trim()) answer = { delivered: false, reason: firstLine(result.stderr) };
+      } catch {
+        // Stopped or never answered: the log below says whether the text went.
       }
+      if (!answer || typeof answer.delivered !== "boolean") {
+        await settle(this.views.messages, () => opsi(this.vault, ["messages"]));
+        const logged = (this.views.messages.value ?? []).slice(before)
+          .findLast((m) => (m.kind === "reply" || m.kind === "tell") && m.session === session.id && m.text === text);
+        answer = typeof logged?.delivered === "boolean" ? logged : null;
+      }
+      if (answer?.delivered) this.box.set_value("");
+      else if (answer) this.refused = answer.reason;
+      else this.unconfirmed = session.role;
       this.sending = null;
       cx.notify();
       this.follow(cx);
@@ -370,6 +394,7 @@ export default class Opsimath extends View {
   write(id, cx) {
     this.to = id;
     this.refused = null;
+    this.unconfirmed = null;
     this.scroll.scroll_to_item(1);
     this.box.focus();
     cx.notify();
@@ -397,7 +422,8 @@ export default class Opsimath extends View {
       return v_flex().gap(4).ml(24).px(10).py(8).rounded(8).bg(t.raised)
         .text_color(message.delivered ? t.foreground : t.muted)
         .child(v_flex().children(textLines(message.text.replace(/\n{3,}/g, "\n\n"))))
-        .when(message.delivered === false, (el) => el.child(line(`Not delivered: ${message.reason}`, t.dim)));
+        .when(message.delivered === false, (el) => el.child(line(`Not delivered: ${message.reason}`, t.dim)))
+        .when(message.delivered === null, (el) => el.child(line("Could not confirm that it arrived.", t.dim)));
     }
     if (message.kind === "ask") {
       const note = { superseded: "Replaced by a later question.", closed: "Closed: the session ended." }[message.state];
@@ -455,7 +481,9 @@ export default class Opsimath extends View {
           .when(Boolean(this.sending), (el) => el.text_color(t.muted))
           .child(Textarea.new(this.box).w_full().text_size(13).text_color(t.foreground)))
       .when(!closed && !this.sending, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Enter sends. Shift+Enter starts a new line.")))
-      .when(Boolean(this.refused) && !closed, (el) => el.child(line(`Not delivered: ${this.refused}`, t.blocked)));
+      .when(Boolean(this.refused) && !closed, (el) => el.child(line(`Not delivered: ${this.refused}`, t.blocked)))
+      .when(Boolean(this.unconfirmed) && !this.sending, (el) => el.child(line(
+        `Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`, t.blocked)));
   }
 
   // A section that has never loaded says so in one line; one that failed to refresh keeps its last result.
@@ -518,12 +546,12 @@ export default class Opsimath extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const result = await call(this.vault, ["start", ...args, "--json"]);
+        const result = await call(this.vault, ["start", ...args, "--json"], START_TIMEOUT_MS);
         const answer = result.stdout.trim() ? JSON.parse(result.stdout) : { reason: firstLine(result.stderr) };
         if (result.code !== 0 || !answer.id) this.failed[key] = answer.reason ?? firstLine(result.stderr);
         else if (this.views.today.value?.channel) this.write(answer.id, cx);
       } catch (e) {
-        this.failed[key] = e.message;
+        this.failed[key] = plainError(e);
       }
       delete this.starting[key];
       cx.notify();

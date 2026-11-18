@@ -43,7 +43,9 @@ tutor". When several sessions are open, a row of names switches between them.
 An open question is answered with `opsi reply`; anything else goes through
 `opsi tell`. Enter sends and Shift+Enter starts a new line. A message waits up
 to 30 seconds for a working session. If opsi refuses it, the text stays in the
-box with opsi's reason. New messages appear within about a second.
+box with opsi's reason. If opsi gives no answer, the panel reads the
+conversation to see whether the text arrived, and otherwise says it could not
+confirm it. New messages appear within about a second.
 
 With the channel on, the start buttons and Ask the dean point the box at the
 session they start or find open, and its tab stays behind. With the channel
