@@ -2,6 +2,7 @@
 //! replies, kept in `.opsimath/messages.jsonl`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -12,9 +13,17 @@ use crate::jsonl;
 use crate::registry::{self, Entry};
 use crate::vault;
 
-/// What `opsi poke` types into a session.
-pub const POKE: &str = "The learner cannot see this terminal. Tell them where things stand \
+/// What `opsi poke` types into a session with an open question.
+const POKE: &str = "The learner cannot see this terminal. Tell them where things stand \
 with `opsi say`, or ask what you need from them with `opsi ask`.";
+
+/// What `opsi poke` types into a session with no open question, which leaves the learner
+/// nothing to answer.
+const POKE_UNASKED: &str = "The learner cannot see this terminal and can only answer an \
+`opsi ask`. If you are waiting for them, ask with `opsi ask`.";
+
+/// How often `opsi reply --wait` asks the host whether the session has stopped working.
+const WAIT_STEP: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -184,14 +193,25 @@ pub fn post(
             host::MISSING
         );
     };
-    let Some(entry) = registry::current(root, host)? else {
+    let Some(id) = host.current()? else {
         bail!(
-            "opsi {} is for the agent sessions of this vault, and this process is not one: \
-             sessions come from `opsi start`, or `opsi role claim dean`",
+            "this process does not run in a session opsi can see: opsi {} is for the \
+             sessions of this vault, which come from `opsi start` or `opsi role claim dean`",
             kind.name()
         );
     };
-    append(root, Message::new(&entry, kind, text, now))
+    let entries = registry::read(root)?;
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.id == id && entry.host == host.name())
+    else {
+        bail!(
+            "this session ({id}) is not a session of this vault: opsi {} is for the \
+             sessions that come from `opsi start` or `opsi role claim dean`",
+            kind.name()
+        );
+    };
+    append(root, Message::new(entry, kind, text, now))
 }
 
 /// What `opsi reply` did.
@@ -202,35 +222,66 @@ pub struct Delivery {
 }
 
 /// Delivers the learner's reply to the session that asked, if the question is still open and
-/// that session can take it. Every reply to a known question is logged, delivered or not.
+/// that session can take it. While the session is working, waits up to `wait` for it to
+/// stop. Every reply to a known question is logged, delivered or not.
 pub fn reply(
     root: &Path,
     host: Option<&dyn Host>,
     ask_id: &str,
     text: &str,
+    wait: Duration,
     now: Time,
 ) -> Result<Delivery> {
     let text = check_text(text)?;
-    // Held through the send, so two replies to one question cannot both get through.
-    let _lock = vault::lock(root, "reply")?;
-    let log = read(root)?;
-    let Some(index) = log
-        .iter()
-        .position(|message| message.id == ask_id && message.kind == Kind::Ask)
-    else {
-        return Ok(Delivery {
-            delivered: false,
-            reason: Some(format!("no question {ask_id} in this vault")),
-        });
-    };
-    let ask = &log[index];
-    let refusal = match recipient(root, host, &log, index) {
-        Ok((host, entry, seen)) => match host.send(&entry.id, &delivered_text(ask, text), &seen) {
-            Ok(()) => None,
-            Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
-        },
-        Err(reason) => Some(reason),
-    };
+    let deadline = Instant::now() + wait;
+    loop {
+        // Held from the check through the send, so two replies to one question cannot both
+        // get through, and let go while waiting, so replies to other sessions go on.
+        let lock = vault::lock(root, "reply")?;
+        let log = read(root)?;
+        let Some(index) = log
+            .iter()
+            .position(|message| message.id == ask_id && message.kind == Kind::Ask)
+        else {
+            return Ok(Delivery {
+                delivered: false,
+                reason: Some(format!("no question {ask_id} in this vault")),
+            });
+        };
+        let ask = &log[index];
+        let refusal = match recipient(root, host, &log, index) {
+            Ok((host, entry, seen)) => {
+                match host.send(&entry.id, &delivered_text(ask, text), &seen) {
+                    Ok(()) => None,
+                    Err(err) => Some(format!("could not deliver to {}: {err:#}", entry.name)),
+                }
+            }
+            Err(Refusal::Working(_)) if Instant::now() < deadline => {
+                drop(lock);
+                std::thread::sleep(WAIT_STEP);
+                continue;
+            }
+            Err(Refusal::Working(name)) if wait.is_zero() => Some(format!(
+                "{name} is still working; send the reply again shortly"
+            )),
+            Err(Refusal::Working(name)) => Some(format!(
+                "{name} was still working after {} s; send the reply again shortly",
+                wait.as_secs()
+            )),
+            Err(Refusal::Other(reason)) => Some(reason),
+        };
+        return log_reply(root, ask, text, refusal, now);
+    }
+}
+
+/// Logs a reply to `ask`, delivered unless there is a refusal, and says what happened.
+fn log_reply(
+    root: &Path,
+    ask: &Message,
+    text: &str,
+    refusal: Option<String>,
+    now: Time,
+) -> Result<Delivery> {
     let reply = Message {
         id: String::new(),
         ts: now,
@@ -249,6 +300,13 @@ pub fn reply(
         delivered: refusal.is_none(),
         reason: refusal,
     })
+}
+
+/// Why a reply cannot go to the session that asked, now.
+enum Refusal {
+    /// The session, by name, is working and may take the reply once it stops.
+    Working(String),
+    Other(String),
 }
 
 /// What the asking session receives: the learner's text after the question's id, so it can
@@ -270,61 +328,65 @@ fn recipient<'h>(
     host: Option<&'h dyn Host>,
     log: &[Message],
     index: usize,
-) -> Result<(&'h dyn Host, Entry, String), String> {
+) -> Result<(&'h dyn Host, Entry, String), Refusal> {
     let ask = &log[index];
     match ask_state(log, index) {
         AskState::Open => {}
         AskState::Answered { reply } => {
-            return Err(format!("{} was already answered by {reply}", ask.id));
+            return Err(Refusal::Other(format!(
+                "{} was already answered by {reply}",
+                ask.id
+            )));
         }
         AskState::Superseded { by } => {
-            return Err(format!("{} was replaced by a later question, {by}", ask.id));
+            return Err(Refusal::Other(format!(
+                "{} was replaced by a later question, {by}",
+                ask.id
+            )));
         }
     }
     let Some(host) = host else {
-        return Err(format!("{}, so opsi cannot deliver replies", host::MISSING));
+        return Err(Refusal::Other(format!(
+            "{}, so opsi cannot deliver replies",
+            host::MISSING
+        )));
     };
-    let entries = registry::read(root).map_err(|err| format!("{err:#}"))?;
+    let entries = registry::read(root).map_err(|err| Refusal::Other(format!("{err:#}")))?;
     let Some(entry) = entries
         .into_iter()
         .find(|entry| entry.host == host.name() && asked_by(entry, ask))
     else {
-        return Err(format!(
+        return Err(Refusal::Other(format!(
             "the {} session that asked {} is no longer registered",
             ask.role, ask.id
-        ));
+        )));
     };
     let live = host
         .live()
-        .map_err(|err| format!("could not list the live sessions: {err:#}"))?;
+        .map_err(|err| Refusal::Other(format!("could not list the live sessions: {err:#}")))?;
     let Some(session) = live.iter().find(|session| session.id == entry.id) else {
-        return Err(format!("{} has ended", entry.name));
+        return Err(Refusal::Other(format!("{} has ended", entry.name)));
     };
     let seen = match session.status.as_deref() {
         Some(status @ ("idle" | "done")) => status.to_string(),
         Some("blocked") => {
-            return Err(format!(
+            return Err(Refusal::Other(format!(
                 "{} is blocked on a prompt in its terminal; answer that there first",
                 entry.name
-            ));
+            )));
         }
-        Some("working") => {
-            return Err(format!(
-                "{} is still working; send the reply again shortly",
-                entry.name
-            ));
-        }
+        Some("working") => return Err(Refusal::Working(entry.name)),
         Some(status) => {
-            return Err(format!(
+            return Err(Refusal::Other(format!(
                 "{} is {status}, not waiting for an answer; send the reply again shortly",
                 entry.name
-            ));
+            )));
         }
         None => {
-            return Err(format!(
+            return Err(Refusal::Other(format!(
                 "{} reports no status, so opsi cannot tell that it is waiting for an answer",
                 entry.name
-            ));
+            )));
         }
     };
     Ok((host, entry, seen))
@@ -346,8 +408,8 @@ pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entr
     Ok(Some(entries))
 }
 
-/// Types the fixed `POKE` line into a session of this vault, by id or name, if the host
-/// reports it idle or done.
+/// Types a fixed line into a session of this vault, by id or name, if the host reports it
+/// idle or done: `POKE_UNASKED` when it has no open question, else `POKE`.
 pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Result<Message> {
     let Some(host) = host else {
         bail!("{}, so opsi cannot poke sessions", host::MISSING);
@@ -377,9 +439,13 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         ),
     }
     let seen = session.status.clone().unwrap_or_default();
-    host.send(&entry.id, POKE, &seen)
+    let text = match open_question(&read(root)?, &entry.id) {
+        Some(_) => POKE,
+        None => POKE_UNASKED,
+    };
+    host.send(&entry.id, text, &seen)
         .with_context(|| format!("poking {}", entry.name))?;
-    append(root, Message::new(entry, Kind::Poke, POKE, now))
+    append(root, Message::new(entry, Kind::Poke, text, now))
 }
 
 /// A message as `opsi messages` shows it, with the state of each ask.
@@ -537,10 +603,18 @@ mod tests {
         );
         assert_eq!(open_question(&log, "t1"), Some(second.id.clone()));
 
-        let refused = reply(root, Some(&host), "m1", "a String", at(3)).unwrap();
+        let refused = reply(root, Some(&host), "m1", "a String", Duration::ZERO, at(3)).unwrap();
         assert!(!refused.delivered);
         assert!(texts(&host).is_empty());
-        let done = reply(root, Some(&host), &second.id, "  an i32\n", at(4)).unwrap();
+        let done = reply(
+            root,
+            Some(&host),
+            &second.id,
+            "  an i32\n",
+            Duration::ZERO,
+            at(4),
+        )
+        .unwrap();
         assert!(done.delivered, "{done:?}");
         assert_eq!(
             texts(&host),
@@ -584,11 +658,11 @@ mod tests {
         ];
         for (status, reason) in refusals {
             set_status(&host, status);
-            let refused = reply(root, Some(&host), "m1", "yes", at(2)).unwrap();
+            let refused = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(2)).unwrap();
             assert_eq!(refused.reason.as_deref(), Some(reason));
         }
         host.live.borrow_mut().clear();
-        let ended = reply(root, Some(&host), "m1", "yes", at(3)).unwrap();
+        let ended = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(3)).unwrap();
         assert_eq!(ended.reason.unwrap(), "name-t1 has ended");
 
         // Another session with the same id, started after the ask, is not the one that asked.
@@ -601,11 +675,11 @@ mod tests {
             status: Some("idle".to_string()),
             place: None,
         });
-        let other = reply(root, Some(&host), "m1", "yes", at(5)).unwrap();
+        let other = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(5)).unwrap();
         assert!(other.reason.unwrap().contains("no longer registered"));
         assert!(texts(&host).is_empty());
 
-        let unknown = reply(root, Some(&host), "m9", "yes", at(6)).unwrap();
+        let unknown = reply(root, Some(&host), "m9", "yes", Duration::ZERO, at(6)).unwrap();
         assert_eq!(unknown.reason.unwrap(), "no question m9 in this vault");
         assert_eq!(
             read(root).unwrap().len(),
@@ -620,7 +694,20 @@ mod tests {
         let root = dir.path();
         let host = FakeHost::new(&["t1"], Some("t1"));
         let error = post(root, Some(&host), Kind::Say, "hi", at(1)).unwrap_err();
-        assert!(error.to_string().contains("not one"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("this session (t1) is not a session of this vault: opsi say"),
+            "{error}"
+        );
+        let outside = FakeHost::new(&["t1"], None);
+        let error = post(root, Some(&outside), Kind::Ask, "hi", at(1)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("this process does not run in a session"),
+            "{error}"
+        );
         registry::add(root, entry("t1", "tutor")).unwrap();
         assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
         assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());

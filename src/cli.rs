@@ -154,6 +154,9 @@ enum Command {
         ask: String,
         /// The answer; read from stdin when left out
         text: Option<String>,
+        /// While the session is still working, wait up to this long for it to stop
+        #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+        wait: u64,
         #[arg(long)]
         json: bool,
     },
@@ -358,7 +361,12 @@ pub fn run() -> Result<i32> {
         Command::Note(command) => note_command(command),
         Command::Say { text } => post(channel::Kind::Say, text),
         Command::Ask { text } => post(channel::Kind::Ask, text),
-        Command::Reply { ask, text, json } => reply(&ask, text, json),
+        Command::Reply {
+            ask,
+            text,
+            wait,
+            json,
+        } => reply(&ask, text, wait, json),
         Command::Messages {
             session,
             after,
@@ -1012,11 +1020,13 @@ fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
     Ok(0)
 }
 
-fn reply(ask: &str, text: Option<String>, json: bool) -> Result<i32> {
+fn reply(ask: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
     let text = text_or_stdin(text, "reply")?;
     let host = host::find();
-    let delivery = channel::reply(&vault.root, host.as_deref(), ask, &text, clock::now()?)?;
+    let wait = std::time::Duration::from_secs(wait);
+    let now = clock::now()?;
+    let delivery = channel::reply(&vault.root, host.as_deref(), ask, &text, wait, now)?;
     if json {
         print_json(&delivery)?;
     } else if delivery.delivered {

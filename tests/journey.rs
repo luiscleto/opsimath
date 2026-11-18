@@ -469,7 +469,13 @@ echo '{{"ok": true}}'
 
 /// Runs opsi from terminal `caller` with the stand-in tools first on PATH.
 fn fake_opsi(vault: &Path, caller: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_opsi"))
+    fake_command(vault, caller, args).output().unwrap()
+}
+
+/// The command `fake_opsi` runs, to start it in the background.
+fn fake_command(vault: &Path, caller: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    command
         .args(args)
         .env("OPSI_VAULT", vault)
         .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
@@ -480,9 +486,8 @@ fn fake_opsi(vault: &Path, caller: &str, args: &[&str]) -> Output {
         )
         .env("HC_TERMINAL_ID", caller)
         .env_remove("OPSI_ROLE")
-        .env_remove("OPSI_SESSION")
-        .output()
-        .unwrap()
+        .env_remove("OPSI_SESSION");
+    command
 }
 
 fn with_fake_hc(vault: &Path, caller: &str, args: &[&str]) -> String {
@@ -2108,7 +2113,10 @@ fn only_registered_sessions_speak_and_concurrent_says_keep_the_log_whole() {
     let vault = dir.path();
     fake_world(vault);
     let error = fake_refused(vault, "t4", &["say", "hello"]);
-    assert!(error.contains("this process is not one"), "{error}");
+    assert!(
+        error.contains("this session (t4) is not a session of this vault: opsi say"),
+        "{error}"
+    );
     assert!(!vault.join(".opsimath").join("messages.jsonl").exists());
 
     let mut children = Vec::new();
@@ -2172,19 +2180,25 @@ fn poke_reaches_only_an_idle_or_finished_session() {
         with_fake_hc(vault, "t4", &["poke", "opsi-tutor-rust"]),
         "poked opsi-tutor-rust (m1)\n"
     );
-    let sent = read(&fake.join("sent"));
-    assert!(
-        sent.starts_with("t1 untagged if=idle\nThe learner cannot see this terminal."),
-        "{sent}"
-    );
-    assert!(
-        sent.contains("`opsi say`") && sent.contains("`opsi ask`"),
-        "{sent}"
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t1 untagged if=idle\nThe learner cannot see this terminal and can only answer an \
+         `opsi ask`. If you are waiting for them, ask with `opsi ask`.\n--\n",
+        "with no open question, the poke says the learner can only answer one"
     );
     let log = with_fake_hc(vault, "t4", &["messages"]);
     assert!(
         log.starts_with("m1 2026-11-14 19:02 t1 tutor rust poke\n"),
         "{log}"
+    );
+
+    clear(&fake);
+    with_fake_hc(vault, "t1", &["ask", "Ready?"]);
+    with_fake_hc(vault, "t4", &["poke", "t1"]);
+    let sent = read(&fake.join("sent"));
+    assert!(
+        sent.contains("Tell them where things stand with `opsi say`"),
+        "{sent}"
     );
 }
 
@@ -2214,6 +2228,10 @@ fn the_channel_setting_adds_one_section_to_the_learners_sessions() {
         );
         assert!(
             added.contains("opsi ask") && added.contains("opsi say"),
+            "{added}"
+        );
+        assert!(
+            added.contains("end every turn that waits\nfor them with `opsi ask`"),
             "{added}"
         );
     }
@@ -2271,5 +2289,65 @@ fn a_process_cannot_act_as_a_terminal_it_does_not_run_in() {
     assert!(
         error.contains("this session (t4) is not a session of this vault"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_reply_waits_for_a_working_session_without_holding_up_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let caller = ("t4", "opsi-examiner-rust-3", None);
+    with_fake_hc(vault, "t1", &["ask", "Which line fails?"]);
+    with_fake_hc(vault, "t5", &["ask", "Which topic next?"]);
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("working")),
+            ("t5", "opsi-dean", Some("idle")),
+            caller,
+        ],
+    );
+
+    let waiting = fake_command(vault, "t4", &["reply", "m1", "line 4", "--wait", "20"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let started = std::time::Instant::now();
+    let (delivered, json) = reply_json(vault, "m2", "rust");
+    assert!(delivered, "{json}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "a reply to another session does not wait behind it"
+    );
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t5 untagged if=idle\n[m2] rust\n--\n"
+    );
+
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("done")),
+            ("t5", "opsi-dean", Some("idle")),
+            caller,
+        ],
+    );
+    let output = waiting.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "delivered\n");
+    assert!(read(&fake.join("sent")).ends_with("t1 untagged if=none\n[m1] line 4\n--\n"));
+
+    with_fake_hc(vault, "t1", &["ask", "And then?"]);
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("working")), caller]);
+    let started = std::time::Instant::now();
+    let output = fake_opsi(vault, "t4", &["reply", "m5", "no idea", "--wait", "1"]);
+    assert!(!output.status.success());
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "not delivered: opsi-tutor-rust was still working after 1 s; send the reply again shortly\n"
     );
 }
