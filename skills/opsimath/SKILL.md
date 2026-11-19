@@ -1,11 +1,11 @@
 ---
 name: opsimath
-description: Set up and run opsimath, a local tool in which LLM agents tutor and examine a person in a technical subject over weeks while the `opsi` command tracks their progress from logged evidence. Use when someone wants to learn a technical subject properly over time with tracked progress, or mentions opsimath, `opsi`, or an opsimath vault.
+description: Set up and run opsimath, a local tool in which LLM agents tutor and examine a person in a subject over weeks while the `opsi` command tracks their progress from logged evidence. Use when someone wants to learn a subject properly over time with tracked progress, or mentions opsimath, `opsi`, or an opsimath vault.
 ---
 
-# opsimath: learn a technical subject with agents, tracked by evidence
+# opsimath: learn a subject with agents, tracked by evidence
 
-opsimath helps a person learn a technical subject over days and weeks. The
+opsimath helps a person learn a subject over days and weeks. The
 `opsi` command keeps their state in a folder of plain files, the vault: a
 prerequisite graph per topic, an append-only log of evidence, and levels and
 review dates derived from that log. Agents in fixed roles teach, examine,

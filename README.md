@@ -1,7 +1,17 @@
 # opsimath
 
-Learn a technical subject properly, over weeks, with AI agents as your tutor
-and examiner, and a record of what you can do on your own.
+AI made execution fast, but neural implants aren't here to speed up
+understanding yet.
+
+Until then, opsimath gives you what used to take a household of private
+tutors. AI agents take on several roles: they chat with you to chart your
+curriculum, then teach it and examine your progress. You learn a subject
+properly, the tool keeps it organized, and your AI subscriptions drive the
+work.
+
+The teaching method builds on Jane Street's
+[socratic-tutor skill](https://github.com/janestreet/agent_skills): the tutor
+asks before it tells, and you do the work.
 
 ![opsi map: levels per subskill in a Rust topic, with a review due, a gate ready and the focus node](docs/img/map.png)
 
