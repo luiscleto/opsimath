@@ -15,15 +15,14 @@ From the top:
   bar show how much is done. Steps done today come first, ticked and quiet;
   more than three fold into one row. Today's open steps are numbered, and
   steps beyond the day's time follow under "If you have more time", still
-  startable. Each open step is a row with a small Start and, for a lesson,
-  how many sources there are to read; it opens into a card with its length,
-  an explainer, what to read first as links, and its Start button. The first
-  step of today starts open, and the panel remembers which ones the learner
-  opened. A step that the session of the step above also takes says so and
+  startable. Each open step is a row with a small Start that opens into a
+  card with its length, an explainer, what to read first as links, and its
+  Start button; today's steps keep their number in the left column, and the
+  others a chevron. The first step of today starts open, and the panel
+  remembers which ones the learner opened. A step that the session of the step above also takes says so and
   has no button, and a new lesson past the daily limit says it waits for
-  tomorrow. When nothing is left for today, a card says the day is done, and
-  under it the next lesson stays open "For next time", to read ahead or to
-  start now. Warnings, and the subjects on hold, follow in one line each.
+  tomorrow. When nothing is left for today, a card says the day is done.
+  Warnings, and the subjects on hold, follow in one line each.
 - **Coming up** lists the reviews and exams that open in the next two weeks,
   earliest first: a review by its day, an exam by its day and time, in local
   time, with the subject when there are several. Five show, and the rest
@@ -92,7 +91,7 @@ With the channel on, the start buttons and Ask the dean point the box at the
 session they start or find open, and its tab stays behind. With the channel
 off there are no tabs, and they bring the session's terminal forward.
 
-<img src="panel.png" alt="The panel: the next lesson with its reading, exams and teach-backs ready, one subject, and Ask the dean" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with a list, an open question with a code block, and the box that writes to the tutor" width="304">
+<img src="panel.png" alt="The Plan tab: today's agenda with three steps done, a teach-back open, two placement checks and lessons for if there is more time, and the subjects" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with a list, an open question with a code block, and the box that writes to the tutor" width="304">
 
 ## Install
 

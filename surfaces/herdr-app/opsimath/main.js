@@ -1114,7 +1114,7 @@ export default class Opsimath extends View {
       .child(v_flex().gap(2)
         .child(fold
           ? h_flex().id(`fold-${fold.key}`).gap(8).items_center().cursor_pointer().on_click((_e, cx) => fold.flip(cx))
-            .child(div().flex_1().min_w(0).child(head)).child(chevron(true, t))
+            .child(div().flex_1().min_w(0).child(head)).when(fold.side, (el) => el.child(chevron(true, t)))
           : head)
         .child(div().text_size(15).font_semibold().whitespace_normal().child(title)))
       .when(Boolean(say) && !brief, (el) => el.child(line(say, t.muted)))
@@ -1139,22 +1139,26 @@ export default class Opsimath extends View {
     const key = `step:${step.kind}:${step.nodes.join(",")}`;
     const open = first ? !this.open.has(`fold:${key}`) : this.open.has(key);
     const flip = (cx) => this.toggle(first ? `fold:${key}` : key, cx);
-    const number = div().flex_none().w(18).text_size(12).text_color(first ? t.foreground : t.dim).when(first, (el) => el.font_medium()).child(mark);
-    if (open) return h_flex().gap(10).items_start().child(number.pt(15)).child(this.framed(step, t, { key, flip }));
+    // A numbered step keeps its number in the left column; a step beyond today puts its chevron
+    // there, as the Subjects rows do.
+    const beyond = step.status === "beyond";
+    const left = beyond
+      ? div().id(`open-${key}`).flex_none().w(18).h(18).flex().items_center().cursor_pointer().on_click((_e, cx) => flip(cx)).child(chevron(open, t))
+      : div().flex_none().w(18).text_size(12).text_color(first ? t.foreground : t.dim).when(first, (el) => el.font_medium()).child(mark);
+    if (open) return h_flex().gap(10).items_start().child(left.mt(beyond ? 14 : 0).when(!beyond, (el) => el.pt(15))).child(this.framed(step, t, { key, flip, side: !beyond }));
     const { what, title } = this.describe(step);
-    const read = step.kind === "lesson" ? this.reading[step.nodes[0]]?.value?.length ?? 0 : 0;
     const shared = !step.start || this.waits(step);
     return h_flex().gap(10).items_start()
-      .child(number.pt(1))
+      .child(beyond ? left : left.pt(1))
       .child(v_flex().id(`row-${key}`).flex_1().min_w(0).gap(1).cursor_pointer().on_click((_e, cx) => flip(cx))
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate()
-            .child(`${what} · ${duration(step.minutes)}${read ? ` · ${read} to read` : ""}`))
-          .child(chevron(false, t)))
+          .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate().child(`${what} · ${duration(step.minutes)}`))
+          .when(!beyond, (el) => el.child(chevron(false, t))))
         .child(div().whitespace_normal().child(title))
         .when(shared, (el) => el.child(this.control(step, t, { small: true }))))
       .when(!shared, (el) => el.child(div().flex_none().pt(6).child(this.control(step, t, { small: true }))));
   }
+
 
   // A step done today: one quiet, ticked line.
   doneRow(step, t) {
@@ -1219,10 +1223,7 @@ export default class Opsimath extends View {
     const progress = !spent ? `${duration(budget)} planned today`
       : spent < budget ? `${duration(spent)} of ${duration(budget)} done` : `${duration(spent)} done, all of today's ${duration(budget)}`;
     const showDone = done.length <= 3 || this.open.has("done-today");
-    // A day with nothing left for today shows its next lesson open, as preparation for next time.
-    const ahead = due.length ? null : beyond.find((step) => step.kind === "lesson") ?? beyond[0] ?? null;
-    const later = beyond.filter((step) => step !== ahead);
-    const showBeyond = this.open.has("beyond") ? later : later.slice(0, 3);
+    const showBeyond = this.open.has("beyond") ? beyond : beyond.slice(0, 3);
     const more = (key, open, label) => h_flex().id(key).h(24).mx(-6).px(6).gap(8).items_center().rounded(7)
       .cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
       .child(chevron(open, t)).child(div().text_size(12.5).text_color(t.muted).child(label));
@@ -1251,17 +1252,12 @@ export default class Opsimath extends View {
         .when(showDone, (list) => list.children(done.map((step) => this.doneRow(step, t)))
           .when(done.length > 3, (l) => l.child(more("done-today", true, "Fold the steps done today"))))))
       .when(Boolean(finished), (el) => el.child(finished))
-      .when(Boolean(ahead), (el) => el.child(v_flex().gap(8)
-        .child(v_flex().gap(2)
-          .child(div().text_size(12).font_medium().text_color(t.muted).child("For next time"))
-          .child(line("Read ahead before your next session, or start it now if you have the time.", t.dim)))
-        .child(this.framed(ahead, t))))
       .when(due.length > 0, (el) => el.child(v_flex().gap(12).children(due.map((step, i) => this.stepItem(step, String(i + 1), t, i === 0)))))
-      .when(later.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
+      .when(beyond.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
         .child(div().text_size(12).font_medium().text_color(t.muted).child("If you have more time"))
         .children(showBeyond.map((step) => this.stepItem(step, "", t)))
-        .when(later.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
-          this.open.has("beyond") ? "Show fewer" : `Show ${later.length - 3} more`)))))
+        .when(beyond.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
+          this.open.has("beyond") ? "Show fewer" : `Show ${beyond.length - 3} more`)))))
       .children(today.warnings.map((w) => line(plain(w, subject), t.muted)))
       .when((today.held ?? []).length > 0, (el) => el.child(line(`On hold: ${today.held.map((h) => (h.until
         ? `${subject(h.topic)} until ${calendarDay(localDay(h.until)).replace(/^Tomorrow/, "tomorrow")}` : subject(h.topic))).join(", ")}.`, t.dim)));
