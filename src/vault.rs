@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use crate::config::Config;
 use crate::evidence::{self, Record};
 use crate::graph::Graph;
+use crate::plan::Day;
 
 pub const CONFIG_FILE: &str = "opsimath.toml";
 
@@ -168,6 +169,28 @@ impl Vault {
 
     pub fn state_path(&self) -> PathBuf {
         self.root.join(".opsimath").join("state.json")
+    }
+
+    fn day_path(&self) -> PathBuf {
+        self.root.join(".opsimath").join("day.json")
+    }
+
+    /// The minutes the learner last gave for a day, if any.
+    pub fn day(&self) -> Result<Option<Day>> {
+        let path = self.day_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
+        let day =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        Ok(Some(day))
+    }
+
+    pub fn set_day(&self, day: &Day) -> Result<()> {
+        let text = serde_json::to_string(day)?;
+        write_atomic(&self.day_path(), &(text + "\n"))
     }
 
     /// Creates the topic's files that are missing, and sets its title when given.

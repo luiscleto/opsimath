@@ -141,6 +141,31 @@ graph grows, and a pass that credits a node can still push later dates out.
 to a node with a review of its own; a node whose gate stands in for its review
 has `gate_ready` instead.
 
+## The day's agenda
+
+`opsi today` orders the day across topics, as `agenda` in its JSON. The
+examiner's work comes first, because one examiner session takes the whole
+queue: one step for the reviews, then a step per gate and per teach check.
+Then one lesson or diagnostic per topic that has one open, in turn: the topic
+whose last lesson, practice or lab is oldest goes first, and a topic never
+taught goes before all of them. Several subjects then move together instead of
+one at a time.
+
+Each step has an estimate in minutes: `review_minutes_each` per review,
+`gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
+which a node's own `minutes` in `graph.toml` overrides. Today's records count
+as steps done, by the same estimates, and use up the day. The open steps then
+fill what is left in order: a step that fits is for today, one that does not is
+beyond today's time and uses nothing, so a shorter step after it can still fit.
+The agenda lists done steps, then today's, then the rest. Only the first open
+examiner step carries the `opsi start` arguments, since the same session takes
+the others.
+
+The minutes the learner gives with `--minutes` or `--hours` hold for the rest
+of that day, for every session and surface; they are kept in
+`.opsimath/day.json`, which is not evidence. `max_active_modules` holds per
+topic, so parallel subjects do not trip it.
+
 ## Schedule profiles
 
 Both profiles run the same rules, and under both a gap costs nothing extra.
@@ -148,8 +173,8 @@ They differ only in planning and display.
 
 | `profile` | `opsi today` budget | `opsi week` | streaks |
 |---|---|---|---|
-| `bursty` (default) | `--minutes`, `--hours` or `default_minutes` | no slots | never shown |
-| `fixed` | the slot that covers now or comes later today | slots, `done` or `missed` | with `show_streak` |
+| `bursty` (default) | the minutes given today, or `default_minutes` | no slots | never shown |
+| `fixed` | the minutes given today, or the slot that covers now or comes later today | slots, `done` or `missed` | with `show_streak` |
 
 ## What is stored
 
@@ -158,6 +183,7 @@ They differ only in planning and display.
     .opsimath/state.json     derived, rewritten on every change, git-ignored
     .opsimath/sessions.json  sessions: role, topic, node, host, host id
     .opsimath/messages.jsonl what sessions told and asked the learner, and replies
+    .opsimath/day.json       the minutes the learner gave for today
     <topic>/
       brief.md               goal, background, constraints, time pattern
       graph.toml             title, modules and nodes, in teaching order

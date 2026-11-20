@@ -41,8 +41,9 @@ talk: you never type an `opsi` command or close a session.
 
 ![opsi today: notes from the last session, one review due, one exam ready and the next lesson](docs/img/today.png)
 
-*`opsi` plans each day from your evidence: reviews and exams first, then one
-lesson to learn. Sessions work through this list as you reply.*
+*`opsi` plans each day from your evidence: reviews and exams first, then a
+lesson from each subject in turn, as many as fit the time you have. Sessions
+work through this list as you reply.*
 
 ## How it works
 
@@ -100,7 +101,8 @@ opsimath up when you ask.
     opsi topic new <name> [--title T]     create a subject, or retitle one
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per lesson
-    opsi today [--minutes N | --hours H]  what to do now, and what opens in the next 14 days
+    opsi today [--minutes N | --hours H]  the day in order, sized to the minutes given
+                                          for it, and what opens in the next 14 days
     opsi week                             this week's slots (fixed profile)
     opsi due                              lessons due for review
     opsi resources <topic> [node]         sources listed for each lesson

@@ -40,6 +40,8 @@ pub struct Node {
     pub check: Check,
     pub check_cmd: Option<String>,
     pub source: Option<String>,
+    /// How long a lesson on it takes, where `lesson_minutes` would be wrong.
+    pub minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]

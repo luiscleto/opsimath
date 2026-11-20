@@ -43,8 +43,8 @@ learner wants to plan or change the course.
 
 ## Start a part with a placement check
 
-Keep at most `max_active_modules` parts started and unfinished. Every open part
-adds reviews, and `opsi today` warns when there are too many. Before the first
+Keep at most `max_active_modules` parts started and unfinished in each subject.
+Every open part adds reviews, and `opsi today` warns when there are too many. Before the first
 lesson in a part, run its placement check. Tell the learner it is three to five
 questions and that you will not teach during it. Ask them one at a time, from
 easy to hard. Then place each lesson the answers tell you about with
@@ -56,7 +56,9 @@ confirms or lowers it. Tell the learner that.
 ## Run a working session
 
 1. Run `opsi today`, with `--minutes N` or `--hours H` if the learner says how
-   long they have. Show the notes from the last session first.
+   long they have; that holds for the rest of the day, for every session.
+   Show the notes from the last session first. Subjects take turns: Next has
+   one lesson per subject, the one waiting longest first.
 2. Start what it lists first. Reviews and exams go to one examiner, which takes
    the whole queue across subjects: `opsi start examiner <topic>`. Otherwise
    the lesson under Next goes to a tutor: `opsi start tutor <topic> <node>`. If

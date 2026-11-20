@@ -76,8 +76,11 @@ Then run `opsi today` and tell the learner what it lists first, so they know
 what they are choosing: its title, whether it is a lesson, a review, an exam
 or a placement check, what to read beforehand (`opsi resources <topic> <node>`),
 and about how long it takes. Last, ask whether to start it now or stop for
-today. If it lists nothing to do now, skip the question and end as for
-stopping, below. They run nothing, close nothing.
+today. If nothing fits today's time, ask instead whether they have more time,
+naming what `today` lists under "If you have more time"; if they give
+minutes, run `opsi today --minutes N` and offer what it lists first. If it
+lists nothing at all, skip the question and end as for stopping, below. They
+run nothing, close nothing.
 
 On their answer, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today` again. If this

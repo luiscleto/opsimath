@@ -7,7 +7,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{Grader, Kind, Record};
 use crate::graph::node_key;
-use crate::plan::{self, Focus, SlotStatus, Today, UpcomingKind, Week};
+use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
 use crate::vault::{self, Topic, Vault};
 
@@ -245,7 +245,11 @@ pub fn map_text(view: &TopicView) -> String {
 }
 
 pub fn today_text(today: &Today) -> String {
-    let mut out = format!("Today: {} minutes\n", today.budget_minutes);
+    let mut out = format!("Today: {} minutes", today.budget_minutes);
+    if today.minutes_done > 0 {
+        out.push_str(&format!(", {} done", today.minutes_done));
+    }
+    out.push('\n');
 
     if let Some(resume) = today.resumes.first() {
         out.push_str(&format!(
@@ -259,60 +263,93 @@ pub fn today_text(today: &Today) -> String {
         }
     }
 
-    out.push_str(&format!(
-        "\nReviews: {} ({} minutes)",
-        today.reviews.len(),
-        today.review_minutes
-    ));
+    let open = |kind: StepKind| {
+        today
+            .agenda
+            .iter()
+            .filter(move |step| step.kind == kind && step.status == StepStatus::Today)
+    };
+    let reviews_fit = open(StepKind::Reviews).next().is_some();
+    let (count, minutes) = if reviews_fit {
+        (today.reviews.len(), today.review_minutes)
+    } else {
+        (0, 0)
+    };
+    out.push_str(&format!("\nReviews: {count} ({minutes} minutes)"));
     if today.reviews_left > 0 {
         out.push_str(&format!(", {} left for another day", today.reviews_left));
     }
     out.push('\n');
-    if today.reviews.is_empty() && today.reviews_left == 0 {
+    if !reviews_fit && today.reviews.is_empty() && today.reviews_left == 0 {
         out.push_str("  none due\n");
+    } else if !reviews_fit && !today.reviews.is_empty() {
+        out.push_str("  none fit today's time\n");
     }
-    for item in &today.reviews {
-        let mut line = format!(
-            "  {}  recall {}",
-            labelled(today, &item.node),
-            percent_text(item.retrievability)
-        );
-        if item.covers_due > 0 {
-            line.push_str(&format!(", stands in for {} more", item.covers_due));
+    if reviews_fit {
+        for item in &today.reviews {
+            let mut line = format!(
+                "  {}  recall {}",
+                labelled(today, &item.node),
+                percent_text(item.retrievability)
+            );
+            if item.covers_due > 0 {
+                line.push_str(&format!(", stands in for {} more", item.covers_due));
+            }
+            out.push_str(&line);
+            out.push('\n');
         }
-        out.push_str(&line);
-        out.push('\n');
     }
 
-    if !today.gates.is_empty() {
+    let gates: Vec<&Step> = open(StepKind::Gate).collect();
+    if !gates.is_empty() {
         out.push_str("\nExams ready\n");
-        for key in &today.gates {
-            out.push_str(&format!("  {}\n", labelled(today, key)));
+        for step in gates {
+            out.push_str(&format!(
+                "  {}  {} min\n",
+                step_label(today, step),
+                step.minutes
+            ));
         }
     }
 
-    if !today.teach_checks.is_empty() {
+    let teach: Vec<&Step> = open(StepKind::Teach).collect();
+    if !teach.is_empty() {
         out.push_str("\nTeach-backs ready\n");
-        for key in &today.teach_checks {
-            out.push_str(&format!("  {}\n", labelled(today, key)));
+        for step in teach {
+            out.push_str(&format!(
+                "  {}  {} min\n",
+                step_label(today, step),
+                step.minutes
+            ));
         }
     }
 
     out.push_str("\nNext\n");
+    let next: Vec<&Step> = today
+        .agenda
+        .iter()
+        .filter(|step| {
+            matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
+                && step.status == StepStatus::Today
+        })
+        .collect();
     if today.focus.is_empty() {
         out.push_str("  no open lesson below your target level\n");
+    } else if next.is_empty() {
+        out.push_str("  nothing more fits today's time\n");
     }
-    for focus in &today.focus {
-        match focus {
-            Focus::Continue { node } => {
-                out.push_str(&format!("  {}\n", labelled(today, node)));
-            }
-            Focus::Diagnostic { node, module } => {
-                out.push_str(&format!(
-                    "  {}  (part {module} starts with a placement check)\n",
-                    labelled(today, node)
-                ));
-            }
+    for step in next {
+        match &step.module {
+            Some(module) => out.push_str(&format!(
+                "  {}  (part {module} starts with a placement check)  {} min\n",
+                step_label(today, step),
+                step.minutes
+            )),
+            None => out.push_str(&format!(
+                "  {}  {} min\n",
+                step_label(today, step),
+                step.minutes
+            )),
         }
     }
     if today.new_today >= today.new_per_day {
@@ -321,6 +358,28 @@ pub fn today_text(today: &Today) -> String {
             today.new_today
         ));
     }
+
+    let listed = |status: StepStatus, heading: &str, out: &mut String| {
+        let steps: Vec<&Step> = today
+            .agenda
+            .iter()
+            .filter(|step| step.status == status)
+            .collect();
+        if steps.is_empty() {
+            return;
+        }
+        out.push_str(&format!("\n{heading}\n"));
+        for step in steps {
+            out.push_str(&format!(
+                "  {}  {}  {} min\n",
+                step_word(step.kind),
+                step_label(today, step),
+                step.minutes
+            ));
+        }
+    };
+    listed(StepStatus::Beyond, "If you have more time", &mut out);
+    listed(StepStatus::Done, "Done today", &mut out);
 
     if !today.warnings.is_empty() {
         out.push_str("\nWarnings\n");
@@ -356,6 +415,27 @@ pub fn today_text(today: &Today) -> String {
 
 /// The most `opsi today` shows of what is coming up.
 const UPCOMING_LINES: usize = 5;
+
+/// A step as the learner reads it.
+fn step_word(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Reviews => "reviews",
+        StepKind::Gate => "exam",
+        StepKind::Teach => "teach-back",
+        StepKind::Lesson => "lesson",
+        StepKind::Diagnostic => "placement check",
+    }
+}
+
+/// The step's nodes, each as `topic/id Title`.
+fn step_label(today: &Today, step: &Step) -> String {
+    let labels: Vec<String> = step
+        .nodes
+        .iter()
+        .map(|node| labelled(today, node))
+        .collect();
+    labels.join(", ")
+}
 
 /// Recall as the learner reads it, such as `92%`.
 fn percent_text(retrievability: f64) -> String {
@@ -570,8 +650,9 @@ pub fn state_file(
     state: &State,
     config: &Config,
     now: Time,
+    day: Option<&Day>,
 ) -> Result<StateFile> {
-    let budget = plan::budget(config, now, None)?;
+    let budget = plan::day_budget(config, now, None, day)?;
     let today = plan::today(topics, state, config, now, budget)?;
     let mut views = Vec::new();
     for topic in topics {
@@ -600,7 +681,7 @@ pub fn state_file(
 }
 
 pub fn write_state(vault: &Vault, topics: &[Topic], state: &State, now: Time) -> Result<StateFile> {
-    let file = state_file(topics, state, &vault.config, now)?;
+    let file = state_file(topics, state, &vault.config, now, vault.day()?.as_ref())?;
     let text = serde_json::to_string_pretty(&file)?;
     vault::write_atomic(&vault.state_path(), &(text + "\n"))?;
     Ok(file)

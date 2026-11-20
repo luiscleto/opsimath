@@ -781,7 +781,14 @@ fn today(minutes: Option<u32>, hours: Option<f64>, json: bool) -> Result<i32> {
         requested = Some((hours * 60.0).round() as u32);
     }
     let config = &loaded.vault.config;
-    let budget = plan::budget(config, loaded.now, requested)?;
+    if let Some(minutes) = requested {
+        loaded.vault.set_day(&plan::Day {
+            date: loaded.now.date_naive(),
+            minutes,
+        })?;
+    }
+    let day = loaded.vault.day()?;
+    let budget = plan::day_budget(config, loaded.now, requested, day.as_ref())?;
     let today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
     if json {
         print_json(&today)?;

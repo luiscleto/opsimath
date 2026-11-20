@@ -4,7 +4,7 @@
 
 # target_level = 4             # the level a subskill is taught to (1-5)
 # gate_min_gap_hours = 20      # hours between reaching level 3 and the gate; 0 allows a same-day gate
-# max_active_modules = 2       # modules in progress before `opsi today` warns
+# max_active_modules = 2       # modules in progress in one topic before `opsi today` warns
 # retention = 0.9              # FSRS desired retention
 # stale_below = 0.7            # retrievability under this shows as "fading"
 
@@ -16,6 +16,10 @@
 # default_minutes = 45         # session length when no slot or flag gives one
 # review_share = 0.25          # most of a session that review may take
 # review_minutes_each = 4
+# gate_minutes = 10            # estimates for the day's agenda; a node's own
+# teach_minutes = 10           # `minutes` in graph.toml overrides lesson_minutes
+# lesson_minutes = 30
+# diagnostic_minutes = 15
 # new_per_day = 4              # new subskills started in one day
 # slots = []                   # fixed profile: ["mon 19:00 45m", "sat 10:00 2h"]
 # show_streak = false          # fixed profile only

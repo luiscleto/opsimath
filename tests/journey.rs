@@ -271,10 +271,13 @@ fn a_learner_across_several_days() {
     );
     let today = ok(vault, day2, "today", &["today"]);
     assert!(
-        today.contains("Exams ready\n  rust/r1.1 Moves and copies\n"),
+        today.contains("Exams ready\n  rust/r1.1 Moves and copies  10 min\n"),
         "{today}"
     );
-    assert!(today.contains("Next\n  rust/r1.2 Borrowing\n"), "{today}");
+    assert!(
+        today.contains("Next\n  rust/r1.2 Borrowing  30 min\n"),
+        "{today}"
+    );
     assert!(!today.contains("Notes from the last session"), "{today}");
     let plan: serde_json::Value =
         serde_json::from_str(&ok(vault, day2, "today", &["today", "--json"])).unwrap();
@@ -2862,5 +2865,131 @@ fn with_the_channel_on_a_new_session_stays_behind_and_still_takes_over() {
     assert!(
         !fake.join("herdr-app").exists(),
         "nothing was brought to the front"
+    );
+}
+
+/// A vault with three topics of two nodes each, every one taught once on 2 November.
+fn three_topic_vault(vault: &Path) {
+    let now = "2026-11-02T08:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    for (name, hour) in [("alpha", "09"), ("beta", "10"), ("gamma", "11")] {
+        ok(vault, now, "setup", &["topic", "new", name]);
+        let graph = format!(
+            "[[module]]\nid = \"m\"\ntitle = \"M\"\n\
+             [[node]]\nid = \"a\"\ntitle = \"{name} one\"\nmodule = \"m\"\n\
+             [[node]]\nid = \"b\"\ntitle = \"{name} two\"\nmodule = \"m\"\n"
+        );
+        std::fs::write(vault.join(name).join("graph.toml"), graph).unwrap();
+        let at = format!("2026-11-02T{hour}:00:00+00:00");
+        ok(vault, &at, "tutor-1", &["record", name, "a", "lesson"]);
+    }
+}
+
+/// The agenda as `kind status topic/node` lines.
+fn agenda(vault: &Path, now: &str, args: &[&str]) -> Vec<String> {
+    let mut full = vec!["today", "--json"];
+    full.extend_from_slice(args);
+    let plan: serde_json::Value = serde_json::from_str(&ok(vault, now, "today", &full)).unwrap();
+    plan["agenda"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            format!(
+                "{} {} {}",
+                step["kind"].as_str().unwrap(),
+                step["status"].as_str().unwrap(),
+                step["nodes"][0].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn three_topics_take_turns_and_the_days_minutes_hold_for_the_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    three_topic_vault(vault);
+
+    // Day 2: the topic taught longest ago comes first, and 45 minutes fit one lesson.
+    let morning = "2026-11-03T09:00:00+00:00";
+    assert_eq!(
+        agenda(vault, morning, &[]),
+        [
+            "lesson today alpha/a",
+            "lesson beyond beta/a",
+            "lesson beyond gamma/a"
+        ]
+    );
+    // An hour given for the day fits two, and holds without the flag later that day.
+    assert_eq!(
+        agenda(vault, morning, &["--minutes", "60"]),
+        [
+            "lesson today alpha/a",
+            "lesson today beta/a",
+            "lesson beyond gamma/a"
+        ]
+    );
+    let practice = [
+        "record",
+        "alpha",
+        "a",
+        "practice",
+        "good",
+        "--question",
+        "q1",
+    ];
+    ok(vault, "2026-11-03T09:30:00+00:00", "tutor-2", &practice);
+    let later = "2026-11-03T10:00:00+00:00";
+    assert_eq!(
+        agenda(vault, later, &[]),
+        [
+            "lesson done alpha/a",
+            "lesson today beta/a",
+            "lesson beyond gamma/a",
+            "lesson beyond alpha/a"
+        ]
+    );
+    let text = ok(vault, later, "today", &["today"]);
+    assert!(text.starts_with("Today: 60 minutes, 30 done\n"), "{text}");
+    assert!(
+        text.contains(
+            "\nNext\n  beta/a beta one  30 min\n\nIf you have more time\n  lesson  gamma/a gamma one  30 min\n  lesson  alpha/a alpha one  30 min\n\nDone today\n  lesson  alpha/a alpha one  30 min\n"
+        ),
+        "{text}"
+    );
+
+    // Day 3: the hour was for day 2 only; alpha, taught last, goes last.
+    let day3 = "2026-11-04T09:00:00+00:00";
+    assert_eq!(
+        agenda(vault, day3, &[]),
+        [
+            "lesson today beta/a",
+            "lesson beyond gamma/a",
+            "lesson beyond alpha/a"
+        ]
+    );
+    ok(
+        vault,
+        "2026-11-04T09:30:00+00:00",
+        "tutor-3",
+        &[
+            "record",
+            "beta",
+            "a",
+            "practice",
+            "good",
+            "--question",
+            "q1",
+        ],
+    );
+    // Day 4: gamma has waited longest.
+    assert_eq!(
+        agenda(vault, "2026-11-05T09:00:00+00:00", &[]),
+        [
+            "lesson today gamma/a",
+            "lesson beyond alpha/a",
+            "lesson beyond beta/a"
+        ]
     );
 }

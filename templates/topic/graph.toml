@@ -15,3 +15,4 @@
 # check = "question"            # question | sim | code | build
 # check_cmd = "cargo test"      # optional; `opsi check` runs it in labs/<node-id>/
 # source = "Chapter, section or URL this node is taught from"
+# minutes = 45                 # optional: how long a lesson on it takes, if not lesson_minutes

@@ -52,6 +52,11 @@ pub struct Schedule {
     pub default_minutes: u32,
     pub review_share: f64,
     pub review_minutes_each: u32,
+    /// Estimates for the day's agenda. A node's own `minutes` overrides `lesson_minutes`.
+    pub gate_minutes: u32,
+    pub teach_minutes: u32,
+    pub lesson_minutes: u32,
+    pub diagnostic_minutes: u32,
     pub new_per_day: usize,
     pub slots: Vec<String>,
     pub show_streak: bool,
@@ -101,6 +106,10 @@ impl Default for Schedule {
             default_minutes: 45,
             review_share: 0.25,
             review_minutes_each: 4,
+            gate_minutes: 10,
+            teach_minutes: 10,
+            lesson_minutes: 30,
+            diagnostic_minutes: 15,
             new_per_day: 4,
             slots: Vec::new(),
             show_streak: false,
@@ -134,8 +143,17 @@ impl Config {
         if !(0.0..=1.0).contains(&self.schedule.review_share) {
             bail!("schedule.review_share must be between 0 and 1");
         }
-        if self.schedule.review_minutes_each == 0 {
-            bail!("schedule.review_minutes_each must be at least 1");
+        let estimates = [
+            ("review_minutes_each", self.schedule.review_minutes_each),
+            ("gate_minutes", self.schedule.gate_minutes),
+            ("teach_minutes", self.schedule.teach_minutes),
+            ("lesson_minutes", self.schedule.lesson_minutes),
+            ("diagnostic_minutes", self.schedule.diagnostic_minutes),
+        ];
+        for (key, minutes) in estimates {
+            if minutes == 0 {
+                bail!("schedule.{key} must be at least 1");
+            }
         }
         self.slots()?;
         for role in self.roles.keys() {
