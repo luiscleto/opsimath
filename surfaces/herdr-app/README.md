@@ -17,9 +17,15 @@ From the top:
   limit of new lessons is reached, the card says so and has no button.
 - **Also ready** lists exams and teach-backs by lesson, with one button that
   starts the examiner. It is not shown when nothing is ready.
+- **Coming up** lists the reviews and exams that open in the next two weeks,
+  earliest first: a review by its day, an exam by its day and time, in local
+  time, with the subject when there are several. Five show, and the rest
+  behind "Show N more". One line says these are the earliest each can happen,
+  not deadlines. It is not shown when nothing is dated.
 - **Subjects** has one row per subject with its progress and next lesson.
   A row opens to that subject's next lesson, every lesson with a bar for its
-  level, and the notes the last session of that subject left.
+  level and, for one that waits for its exam, from when, and the notes the
+  last session of that subject left.
 - **Who is here** lists the open dean, tutor and examiner sessions with a Show
   button each. Sessions preparing material are counted in one line.
 - **Lost, or want to change the plan?** stays at the bottom with Ask the
@@ -42,7 +48,10 @@ learner picked, else the one that asked a question, else the last to speak. A lo
 and a row that adds 60 more. Each run of messages starts with the speaker and
 the time; the learner's are "You", on the right. Sessions' text keeps its
 paragraphs, lists, bold, italics, headings and links; code blocks and backtick
-spans use the terminal font. The learner's messages show as typed, with their
+spans use the terminal font. A code block whose fence names Rust, a C-like
+language, Python, TOML, shell or JSON is coloured from the theme's terminal
+colours, and its long lines scroll sideways; any other block wraps as plain
+text. The learner's messages show as typed, with their
 URLs as links. A link opens in the browser, and a long URL wraps after a slash. The open question
 has an accent edge and "Waiting for your answer". New messages scroll into view
 only while the learner is at the end; otherwise a "New messages" button jumps
@@ -50,7 +59,9 @@ there.
 
 When the current session closes and no question waits, its messages stay, and
 under them a line says it is over, followed by the next thing the plan offers:
-the Next card without its reading, with its button and a link to the plan. The
+the Next card without its reading, with its button and a link to the plan.
+When that card has no button, as at the daily limit, a line names the next
+dated review or exam. The
 tab stays on Conversation, so a goodbye can be read; after five minutes away
 from the window the panel opens on its default tab again.
 

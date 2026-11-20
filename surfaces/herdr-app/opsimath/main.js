@@ -1,5 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea } from "gpui-base";
+import { highlight } from "./highlight.js";
 import { props, exec, watchFolder, terminals, theme, settings, notify, home, window } from "herdr";
 
 const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
@@ -172,6 +173,31 @@ function day(ts) {
   return d.toDateString() === new Date().toDateString() ? "today" : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// Coming up shows this many dated items before "Show N more".
+const SOON = 5;
+
+// A calendar day in local time: Today, Tomorrow, or "Mon 23 Nov".
+function calendarDay(ts) {
+  const d = new Date(ts);
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const days = Math.round((midnight(d) - midnight(new Date())) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+// When something opens: a review on its day, an exam from its time.
+function opensAt(ts, kind) {
+  return kind === "gate" ? `${calendarDay(ts)} from ${clock(ts)}` : calendarDay(ts);
+}
+
+// The same, inside a sentence: "tomorrow from 17:20", "on Mon 23 Nov".
+function opensIn(ts, kind) {
+  const when = opensAt(ts, kind);
+  return /^(Today|Tomorrow)/.test(when) ? when[0].toLowerCase() + when.slice(1) : `on ${when}`;
+}
+
 const stamp = (ts) => (day(ts) === "today" ? clock(ts) : `${day(ts)} ${clock(ts)}`);
 
 function textLines(text) {
@@ -256,16 +282,19 @@ function proseLine(row, t, { strong = false, markdown = true, key = "" } = {}) {
     .map((word) => h_flex().items_end().max_w_full().when(word.space, (el) => el.pr(3.5)).children(word.parts)));
 }
 
-// Fenced blocks and blocks indented by four spaces after a blank line are code, as in Markdown.
-// Only session text is read this way: the learner's messages show as typed.
+// Fenced blocks and blocks indented by four spaces after a blank line are code, as in Markdown;
+// a fence may name the language. Only session text is read this way: the learner's messages
+// show as typed.
 function blocks(text) {
   const found = [];
-  const add = (kind, rows) => {
+  const add = (kind, rows, language) => {
     const body = rows.join("\n").replace(/^\n+|\n+$/g, "");
-    if (body) found.push({ kind, body });
+    if (body) found.push({ kind, body, language });
   };
-  text.split(/^```.*$/m).forEach((part, i) => {
-    if (i % 2) return add("code", [part]);
+  // The split keeps each fence's info string between the parts it separates.
+  const parts = text.split(/^```(.*)$/m);
+  parts.filter((_part, i) => i % 2 === 0).forEach((part, i) => {
+    if (i % 2) return add("code", [part], parts[i * 2 - 1].trim().split(/\s+/)[0]);
     let rows = [];
     let code = false;
     for (const row of part.split("\n")) {
@@ -301,10 +330,56 @@ function paragraph(body, t, key) {
   }));
 }
 
+// Hex colours as [r, g, b], and back.
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+const mix = (a, b, share) => a.map((v, i) => v + (b[i] - v) * share);
+
+function contrast(a, b) {
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// Code colours from the theme's terminal colours, each moved toward the text colour until it
+// reads on the code background, so light and dark themes both work. Colour only eases reading.
+let palette = { key: null, colors: null };
+function codeColors(t) {
+  const key = [t.background, t.raised, t.foreground, t.muted, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6].join();
+  if (palette.key === key) return palette.colors;
+  const background = mix(rgb(t.raised), rgb(t.background), 0.6);
+  const readable = (color) => {
+    if (!/^#[\da-f]{6}/i.test(color ?? "")) return t.foreground;
+    let c = rgb(color);
+    for (let i = 0; i < 6 && contrast(c, background) < 4.5; i++) c = mix(c, rgb(t.foreground), 0.35);
+    return hex(c);
+  };
+  const colors = {
+    comment: readable(t.muted), string: readable(t.ansi2), keyword: readable(t.ansi5), type: readable(t.ansi3),
+    function: readable(t.ansi4), property: readable(t.ansi4), constant: readable(t.ansi6), attribute: readable(t.muted),
+  };
+  palette = { key, colors };
+  return colors;
+}
+
+// A block in a language the highlighter knows keeps its lines and scrolls sideways; any
+// other block wraps.
+function codeBlock(body, language, t, key) {
+  const box = () => v_flex().px(10).py(8).font_family(mono()).text_size(12.5).line_height("19px");
+  const lines = highlight(body.replace(/\t/g, "    "), language);
+  if (!lines) return box().rounded(8).bg(t.background + "99").children(textLines(body));
+  const colors = codeColors(t);
+  return div().id(`code-${key}`).w_full().min_w(0).rounded(8).bg(t.background + "99").overflow_x_scrollbar()
+    .child(box().flex_none().children(lines.map((runs) => h_flex().flex_none().children(runs.length
+      ? runs.map((run) => div().flex_none().whitespace_nowrap().when(Boolean(run.kind), (el) => el.text_color(colors[run.kind])).child(run.text))
+      : [div().child(" ")]))));
+}
+
 function messageText(message, t) {
-  return v_flex().gap(10).children(blocks(message.text).flatMap(({ kind, body }) => kind === "prose"
-    ? body.split(/\n\s*\n/).filter((part) => part.trim()).map((part, i) => paragraph(part.replace(/^\n+|\n+$/g, ""), t, `${message.id}-${i}`))
-    : [v_flex().px(10).py(8).rounded(8).bg(t.background + "99").font_family(mono()).text_size(12.5).line_height("19px").children(textLines(body))]));
+  return v_flex().gap(10).children(blocks(message.text).flatMap(({ kind, body, language }, i) => kind === "prose"
+    ? body.split(/\n\s*\n/).filter((part) => part.trim()).map((part, j) => paragraph(part.replace(/^\n+|\n+$/g, ""), t, `${message.id}-${i}-${j}`))
+    : [codeBlock(body, language, t, `${message.id}-${i}`)]));
 }
 
 function action(id, label, t, onClick) {
@@ -626,7 +701,20 @@ export default class Opsimath extends View {
           .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
           .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
             .on_click((_e, cx) => { this.choose("plan"); cx.notify(); }).child("Open the plan")))
-        .child(this.card(today, t, true))));
+        .child(this.card(today, t, true))
+        .when(Boolean(this.dated(today)), (el) => el.child(line(this.dated(today), t.dim)))));
+  }
+
+  // The next dated item, when the short Next card offers no button: "come back when".
+  dated(today) {
+    const focus = today.focus[0];
+    const { level, title } = this.index();
+    const limit = focus?.kind === "continue" && level(focus.node) === 0 && today.new_today >= today.new_per_day;
+    const idle = !focus && !today.gates.length && !today.teach_checks.length;
+    const item = today.upcoming?.[0];
+    if (today.reviews.length || !(limit || idle) || !item) return null;
+    const what = item.kind === "gate" ? `the exam on ${title(item.node)}` : `a review of ${title(item.node)}`;
+    return `Opens next: ${what}, ${opensIn(item.opens, item.kind)}.`;
   }
 
   // One session's messages in runs by speaker. A long session shows its last messages and
@@ -945,6 +1033,31 @@ export default class Opsimath extends View {
       }))));
   }
 
+  // Reviews and exams that open in the next two weeks, earliest first.
+  comingUp(today, t) {
+    const items = today.upcoming ?? [];
+    if (!items.length) return null;
+    const { title, subject } = this.index();
+    const several = (this.views.map.value?.length ?? 0) > 1;
+    const open = this.open.has("coming-up");
+    const hidden = items.length - SOON;
+    return v_flex().gap(8)
+      .child(heading("Coming up", t))
+      .child(v_flex().children((open ? items : items.slice(0, SOON)).map((item) => {
+        const what = `${item.kind === "gate" ? "Exam" : "Review"} · ${title(item.node)}`;
+        return h_flex().id(`soon-${item.kind}-${item.node}`).h(26).gap(10).items_center().tooltip(what)
+          .child(div().flex_none().w(136).text_color(t.muted).child(opensAt(item.opens, item.kind)))
+          .child(div().flex_1().min_w(0).truncate().child(what))
+          .when(several, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(12).text_color(t.dim)
+            .child(subject(subjectOf(item.node)))));
+      })))
+      .when(hidden > 0, (el) => el.child(h_flex().id("coming-up").h(24).mx(-6).px(6).gap(8).items_center().rounded(7)
+        .cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.toggle("coming-up", cx))
+        .child(chevron(open, t))
+        .child(div().text_size(12.5).text_color(t.muted).child(open ? "Show fewer" : `Show ${hidden} more`))))
+      .child(line("The earliest each one opens, not a deadline: nothing is lost by coming later.", t.dim));
+  }
+
   subjects(topics, t) {
     if (!topics.length) return null;
     return v_flex().gap(6)
@@ -989,11 +1102,17 @@ export default class Opsimath extends View {
         .text_color(module.nodes.length ? t.muted : t.dim).font_medium()
         .child(div().flex_none().text_size(11).text_color(t.dim).child(module.id))
         .child(div().flex_1().min_w(0).truncate().child(module.title)))
-      .children(module.nodes.map((node) => h_flex().h(28).mx(-6).px(6).gap(10).items_center().rounded(7)
-        .when(node.focus, (el) => el.bg(t.selected))
-        .child(levelBar(node, t))
-        .child(div().flex_1().min_w(0).truncate().text_color(node.unlocked ? t.foreground : t.dim).child(node.title))
-        .child(tag(m[node.annotation]))))));
+      .children(module.nodes.map((node) => {
+        const waits = node.gate_opens && Date.parse(node.gate_opens) > Date.now();
+        return h_flex().min_h(28).mx(-6).px(6).py(waits ? 4 : 0).gap(10).items_center().rounded(7)
+          .when(node.focus, (el) => el.bg(t.selected))
+          .child(levelBar(node, t))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_color(node.unlocked ? t.foreground : t.dim).child(node.title))
+            .when(waits, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
+              .child(`Exam ${opensIn(node.gate_opens, "gate")}`))))
+          .child(tag(m[node.annotation]));
+      }))));
   }
 
   notes(subject, lines, t) {
@@ -1042,6 +1161,7 @@ export default class Opsimath extends View {
     return [
       this.section(today, "The plan", (value) => this.next(value, t), t),
       today.value ? this.ready(today.value, t) : null,
+      today.value ? this.comingUp(today.value, t) : null,
       this.section(map, "Subjects", (value) => this.subjects(value, t), t),
       this.section(sessions, "Who is here", (value) => this.people(value, t), t),
     ].filter(Boolean);
