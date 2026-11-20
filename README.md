@@ -99,6 +99,9 @@ opsimath up when you ask.
     opsi config role <role> <command> | --default
                                           a role's own command, or remove it
     opsi topic new <name> [--title T]     create a subject, or retitle one
+    opsi topic hold <name> [--today | --until DATE]
+                                          keep a subject out of your days
+    opsi topic resume <name>              bring a held subject back
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per lesson
     opsi today [--minutes N | --hours H]  the day in order, sized to the minutes given
@@ -139,7 +142,8 @@ In the arguments, a topic is a subject, a node is a lesson and a module is a
 part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
 `map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
-`start`, `sessions focus`, `reply`, `tell` and `messages` take `--json`.
+`start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
+`messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks
 `OPSI_VAULT`.

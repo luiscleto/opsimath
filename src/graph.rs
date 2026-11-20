@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -12,11 +13,21 @@ pub struct Graph {
     /// What to call the topic, where its folder name would read badly.
     #[serde(default)]
     pub title: Option<String>,
+    /// The topic is out of the learner's days while this lasts.
+    #[serde(default)]
+    pub hold: Option<Hold>,
     #[serde(default, rename = "module")]
     pub modules: Vec<Module>,
     /// In teaching order.
     #[serde(default, rename = "node")]
     pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hold {
+    /// The day the topic comes back. None holds it until it is resumed.
+    pub until: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

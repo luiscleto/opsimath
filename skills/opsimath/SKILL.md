@@ -116,6 +116,9 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi config role <role> <command> | --default
                                           a role's own command, or remove it
     opsi topic new <name> [--title T]     create a topic folder, or retitle one
+    opsi topic hold <name> [--today | --until DATE]
+                                          keep a topic out of the day until DATE, or until resumed
+    opsi topic resume <name>              end a topic's hold
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
     opsi today [--minutes N | --hours H]  the day in order, sized to the minutes given
@@ -153,7 +156,8 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 `map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
-`start`, `sessions focus`, `reply`, `tell` and `messages` take `--json`.
+`start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
+`messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks
 `OPSI_VAULT`.

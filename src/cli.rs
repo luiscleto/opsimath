@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use anyhow::{Context, Result, bail};
+use chrono::NaiveDate;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
@@ -14,7 +15,7 @@ use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
-use crate::graph::{self, node_key};
+use crate::graph::{self, Hold, node_key};
 use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
 use crate::plan;
@@ -289,6 +290,24 @@ enum TopicCommand {
         #[arg(long)]
         title: Option<String>,
     },
+    /// Keep a topic out of the learner's days: for today, until a day, or until resumed
+    Hold {
+        name: String,
+        /// Until tomorrow
+        #[arg(long, conflicts_with = "until")]
+        today: bool,
+        /// The day the topic comes back, such as 2026-12-01
+        #[arg(long)]
+        until: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// End a topic's hold
+    Resume {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -361,6 +380,13 @@ pub fn run() -> Result<i32> {
     match command {
         Command::Init { dir, start, agent } => init(dir, start, agent.as_deref()),
         Command::Topic(TopicCommand::New { name, title }) => topic_new(&name, title.as_deref()),
+        Command::Topic(TopicCommand::Hold {
+            name,
+            today,
+            until,
+            json,
+        }) => topic_hold(&name, today, until.as_deref(), json),
+        Command::Topic(TopicCommand::Resume { name, json }) => topic_resume(&name, json),
         Command::Graph(GraphCommand::Lint { topic }) => lint(topic.as_deref()),
         Command::Map { topic, json } => map(topic.as_deref(), json),
         Command::Today {
@@ -658,6 +684,63 @@ fn topic_new(name: &str, title: Option<&str>) -> Result<i32> {
     print_scaffold(&vault.create_topic(name, title)?);
     if let Some(title) = title {
         println!("{name} shows as {}", title.trim());
+    }
+    Ok(0)
+}
+
+/// What `topic hold` and `topic resume` left.
+#[derive(Serialize)]
+struct HoldView {
+    topic: String,
+    title: String,
+    held: bool,
+    until: Option<NaiveDate>,
+}
+
+fn topic_hold(name: &str, today: bool, until: Option<&str>, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let until = match (today, until) {
+        (true, _) => now.date_naive().succ_opt(),
+        (false, Some(text)) => {
+            let day = NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .with_context(|| format!("--until takes a day such as 2026-12-01, not {text:?}"))?;
+            if day <= now.date_naive() {
+                bail!("{day} is not after today; the subject comes back on the day given");
+            }
+            Some(day)
+        }
+        (false, None) => None,
+    };
+    vault.set_hold(name, Some(&Hold { until }))?;
+    print_hold(&vault, name, now, json)
+}
+
+fn topic_resume(name: &str, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    vault.set_hold(name, None)?;
+    print_hold(&vault, name, clock::now()?, json)
+}
+
+fn print_hold(vault: &Vault, name: &str, now: Time, json: bool) -> Result<i32> {
+    let topic = vault.load_topic(name)?;
+    let hold = topic.hold(now);
+    let view = HoldView {
+        topic: topic.name.clone(),
+        title: topic.title().to_string(),
+        held: hold.is_some(),
+        until: hold.and_then(|hold| hold.until),
+    };
+    if json {
+        print_json(&view)?;
+    } else if let Some(hold) = hold {
+        println!(
+            "{} is on hold {}",
+            view.title,
+            render::hold_text(hold.until)
+        );
+    } else {
+        println!("{} is back", view.title);
     }
     Ok(0)
 }
@@ -1357,6 +1440,18 @@ fn start(
             bail!("{role} needs a subject: `opsi start {role} <topic> [node]`");
         };
         let loaded_topic = vault.load_topic(topic)?;
+        if session::talks_to_learner(role)
+            && let Some(hold) = loaded_topic.hold(clock::now()?)
+        {
+            let until = match hold.until {
+                Some(_) => format!(" {}", render::hold_text(hold.until)),
+                None => String::new(),
+            };
+            bail!(
+                "{} is on hold{until}; resume it first",
+                loaded_topic.title()
+            );
+        }
         if let Some(node) = node
             && loaded_topic.graph.node(node).is_none()
         {

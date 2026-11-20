@@ -2993,3 +2993,122 @@ fn three_topics_take_turns_and_the_days_minutes_hold_for_the_day() {
         ]
     );
 }
+
+#[test]
+fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    three_topic_vault(vault);
+    // beta/b placed at 4 gets a review due on 5 November.
+    ok(
+        vault,
+        "2026-11-02T10:30:00+00:00",
+        "dean-1",
+        &["record", "beta", "b", "diagnostic", "--level", "4"],
+    );
+
+    // For today: alpha is out of 3 November and back on the 4th.
+    let day2 = "2026-11-03T09:00:00+00:00";
+    let held: serde_json::Value = serde_json::from_str(&ok(
+        vault,
+        day2,
+        "dean-1",
+        &["topic", "hold", "alpha", "--today", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(
+        held,
+        serde_json::json!({"topic": "alpha", "title": "alpha", "held": true, "until": "2026-11-04"})
+    );
+    assert_eq!(
+        agenda(vault, day2, &["--minutes", "90"]),
+        ["lesson today beta/a", "lesson today gamma/a"]
+    );
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, day2, "today", &["today", "--json"])).unwrap();
+    assert_eq!(
+        plan["held"],
+        serde_json::json!([{"topic": "alpha", "until": "2026-11-04"}])
+    );
+    let text = ok(vault, day2, "today", &["today"]);
+    assert!(
+        text.contains("\nOn hold\n  alpha until Wed 2026-11-04\n"),
+        "{text}"
+    );
+    let map = ok(vault, day2, "map", &["map", "alpha"]);
+    assert!(map.contains("\nOn hold until Wed 2026-11-04\n"), "{map}");
+    let day3 = "2026-11-04T09:00:00+00:00";
+    assert_eq!(
+        agenda(vault, day3, &[]),
+        [
+            "lesson today alpha/a",
+            "lesson beyond beta/a",
+            "lesson beyond gamma/a"
+        ]
+    );
+
+    // Until a date: beta's review stays out of due and upcoming until 10 November.
+    let upcoming = |now: &str| -> serde_json::Value {
+        let plan: serde_json::Value =
+            serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
+        plan["upcoming"].clone()
+    };
+    assert_eq!(upcoming(day3)[0]["node"], "beta/b");
+    ok(
+        vault,
+        day3,
+        "dean-1",
+        &["topic", "hold", "beta", "--until", "2026-11-10"],
+    );
+    assert_eq!(upcoming(day3), serde_json::json!([]));
+    let day8 = "2026-11-09T09:00:00+00:00";
+    assert_eq!(ok(vault, day8, "due", &["due"]), "Nothing due.\n");
+    let map: serde_json::Value =
+        serde_json::from_str(&ok(vault, day8, "map", &["map", "--json"])).unwrap();
+    assert_eq!(map[1]["name"], "beta");
+    assert_eq!(
+        map[1]["modules"][0]["nodes"][1]["level"], 4,
+        "the level stays"
+    );
+    assert_eq!(map[1]["hold"], serde_json::json!({"until": "2026-11-10"}));
+    assert_eq!(map[0]["hold"], serde_json::Value::Null);
+    let back = "2026-11-10T09:00:00+00:00";
+    assert!(ok(vault, back, "due", &["due"]).starts_with("beta/b beta two  due "));
+
+    // With no end, until resumed.
+    let held: serde_json::Value = serde_json::from_str(&ok(
+        vault,
+        back,
+        "dean-1",
+        &["topic", "hold", "gamma", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(held["until"], serde_json::Value::Null);
+    let later = "2026-12-20T09:00:00+00:00";
+    let text = ok(vault, later, "today", &["today"]);
+    assert!(
+        text.contains("\nOn hold\n  gamma until you resume it\n"),
+        "{text}"
+    );
+    assert!(!text.contains("gamma/a"), "{text}");
+    give_agent(vault, "claude");
+    for role in ["tutor", "examiner"] {
+        let start = refused(vault, later, "", &["start", role, "gamma", "--dry-run"]);
+        assert!(
+            start.contains("gamma is on hold; resume it first"),
+            "{start}"
+        );
+    }
+    assert_eq!(
+        ok(vault, later, "dean-1", &["topic", "resume", "gamma"]),
+        "gamma is back\n"
+    );
+    assert!(ok(vault, later, "today", &["today"]).contains("gamma/a gamma one"));
+    let past = refused(
+        vault,
+        later,
+        "dean-1",
+        &["topic", "hold", "gamma", "--until", "2026-12-01"],
+    );
+    assert!(past.contains("2026-12-01 is not after today"), "{past}");
+}

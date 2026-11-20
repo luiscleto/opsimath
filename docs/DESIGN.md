@@ -166,6 +166,17 @@ of that day, for every session and surface; they are kept in
 `.opsimath/day.json`, which is not evidence. `max_active_modules` holds per
 topic, so parallel subjects do not trip it.
 
+`opsi topic hold <topic>` keeps a topic out of the learner's days: for today,
+until a day (`--until`, the day it comes back), or until `opsi topic resume`.
+The hold is a setting of the topic, `hold = { until = "2026-12-01" }` in its
+`graph.toml`, and a dated one ends by itself at the start of that day. While it
+lasts, nothing from the topic is in `today`, `due`, the upcoming list or the
+week's review counts, its modules count toward no limit, and `opsi start`
+refuses a tutor or examiner for it. Levels and cards are derived from every
+topic as before, so a pass in a held topic still credits others, and its due
+reviews show again when the hold ends. `map` and `today` name held topics and
+until when.
+
 ## Schedule profiles
 
 Both profiles run the same rules, and under both a gap costs nothing extra.
@@ -186,7 +197,7 @@ They differ only in planning and display.
     .opsimath/day.json       the minutes the learner gave for today
     <topic>/
       brief.md               goal, background, constraints, time pattern
-      graph.toml             title, modules and nodes, in teaching order
+      graph.toml             title, hold, modules and nodes, in teaching order
       resources.md           vetted sources per node, listed by `opsi resources`
       log.jsonl              evidence, append-only
       misconceptions.md      wrong models, in the learner's words

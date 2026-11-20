@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Record};
-use crate::graph::Graph;
+use crate::graph::{Graph, Hold};
 use crate::plan::Day;
 
 pub const CONFIG_FILE: &str = "opsimath.toml";
@@ -56,6 +57,7 @@ pub struct Vault {
     pub config: Config,
 }
 
+#[derive(Clone)]
 pub struct Topic {
     pub name: String,
     pub dir: PathBuf,
@@ -65,6 +67,15 @@ pub struct Topic {
 
 impl Topic {
     /// What to call the topic: the title in its graph, else its name.
+    /// The hold that lasts at `now`. A hold ends at the start of its `until` day.
+    pub fn hold(&self, now: Time) -> Option<&Hold> {
+        let hold = self.graph.hold.as_ref()?;
+        match hold.until {
+            Some(until) if now.date_naive() >= until => None,
+            _ => Some(hold),
+        }
+    }
+
     pub fn title(&self) -> &str {
         match self.graph.title.as_deref().map(str::trim) {
             Some(title) if !title.is_empty() => title,
@@ -221,6 +232,43 @@ impl Vault {
 }
 
 /// Sets `title` at the top of a graph file, keeping the rest of it as written.
+/// The topics no hold keeps out of the day at `now`.
+pub fn unheld(topics: &[Topic], now: Time) -> Vec<Topic> {
+    topics
+        .iter()
+        .filter(|topic| topic.hold(now).is_none())
+        .cloned()
+        .collect()
+}
+
+impl Vault {
+    /// Holds a topic until a day, or until it is resumed; `None` resumes it.
+    pub fn set_hold(&self, name: &str, hold: Option<&Hold>) -> Result<()> {
+        let topic = self.load_topic(name)?;
+        let path = topic.dir.join("graph.toml");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut doc: toml_edit::DocumentMut = text
+            .parse()
+            .with_context(|| format!("parsing {}", path.display()))?;
+        match hold {
+            Some(hold) => {
+                let mut table = toml_edit::InlineTable::new();
+                if let Some(until) = hold.until {
+                    table.insert("until", until.to_string().into());
+                }
+                doc["hold"] = toml_edit::value(table);
+            }
+            None => {
+                doc.remove("hold");
+            }
+        }
+        write_atomic(&path, &doc.to_string())?;
+        Graph::load(&path)?;
+        Ok(())
+    }
+}
+
 fn set_title(path: &Path, title: &str) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;

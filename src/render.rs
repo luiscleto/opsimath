@@ -1,12 +1,13 @@
 //! Plain text and JSON output, and the `.opsimath/state.json` snapshot.
 
 use anyhow::Result;
+use chrono::NaiveDate;
 use serde::Serialize;
 
 use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{Grader, Kind, Record};
-use crate::graph::node_key;
+use crate::graph::{Hold, node_key};
 use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
 use crate::vault::{self, Topic, Vault};
@@ -40,6 +41,8 @@ pub struct TodaySummary {
 pub struct TopicView {
     pub name: String,
     pub title: String,
+    /// The hold that keeps the topic out of the day now, if any.
+    pub hold: Option<Hold>,
     pub percent: u32,
     pub modules: Vec<ModuleView>,
 }
@@ -121,6 +124,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
     TopicView {
         name: topic.name.clone(),
         title: topic.title().to_string(),
+        hold: topic.hold(now).cloned(),
         percent: percent(topic, state),
         modules,
     }
@@ -208,6 +212,9 @@ pub fn map_text(view: &TopicView) -> String {
         bar(filled, 10),
         view.percent
     ));
+    if let Some(hold) = &view.hold {
+        out.push_str(&format!("On hold {}\n", hold_text(hold.until)));
+    }
     let rule = "-".repeat(RULE_WIDTH);
     out.push_str(&rule);
     out.push('\n');
@@ -381,6 +388,14 @@ pub fn today_text(today: &Today) -> String {
     listed(StepStatus::Beyond, "If you have more time", &mut out);
     listed(StepStatus::Done, "Done today", &mut out);
 
+    if !today.held.is_empty() {
+        out.push_str("\nOn hold\n");
+        for held in &today.held {
+            let title = today.topic_titles.get(&held.topic).unwrap_or(&held.topic);
+            out.push_str(&format!("  {title} {}\n", hold_text(held.until)));
+        }
+    }
+
     if !today.warnings.is_empty() {
         out.push_str("\nWarnings\n");
         for warning in &today.warnings {
@@ -415,6 +430,14 @@ pub fn today_text(today: &Today) -> String {
 
 /// The most `opsi today` shows of what is coming up.
 const UPCOMING_LINES: usize = 5;
+
+/// "until Wed 2026-12-02", or "until you resume it".
+pub fn hold_text(until: Option<NaiveDate>) -> String {
+    match until {
+        Some(day) => format!("until {}", day.format("%a %Y-%m-%d")),
+        None => "until you resume it".to_string(),
+    }
+}
 
 /// A step as the learner reads it.
 fn step_word(kind: StepKind) -> &'static str {
@@ -497,7 +520,7 @@ pub fn due_items(topics: &[Topic], state: &State, now: Time) -> Vec<DueItem> {
             let Some(node_state) = state.node(&key) else {
                 continue;
             };
-            if !node_state.review_due() {
+            if !node_state.review_due() || topic.hold(now).is_some() {
                 continue;
             }
             items.push(DueItem {
@@ -810,6 +833,7 @@ mod tests {
         let view = TopicView {
             name: "rust".to_string(),
             title: "rust".to_string(),
+            hold: None,
             percent: 28,
             modules: vec![ModuleView {
                 id: "r1".to_string(),
@@ -849,6 +873,7 @@ mod tests {
         let view = TopicView {
             name: "go".to_string(),
             title: "go".to_string(),
+            hold: None,
             percent: 0,
             modules: Vec::new(),
         };

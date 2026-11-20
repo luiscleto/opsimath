@@ -70,6 +70,14 @@ confirms or lowers it. Tell the learner that.
 4. When the notes in `<topic>/sessions/` show a lesson is too big or in the
    wrong place, change the plan with the learner.
 
+## Put a subject on hold
+
+When the learner asks to pause a subject, run `opsi topic hold <topic>` with
+`--today` or `--until YYYY-MM-DD` (the day it comes back) as they say, or
+neither for no end. It leaves their days until then, and nothing they learned
+is lost. `opsi topic resume <topic>` brings it back. When you show the day,
+name the subjects `today` lists under On hold and until when.
+
 ## Respect the schedule profile
 
 - `bursty`: size the work to the time the learner has today. Never mention

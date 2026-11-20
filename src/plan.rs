@@ -11,8 +11,8 @@ use crate::config::{Config, Profile, Slot};
 use crate::evidence::Kind;
 use crate::graph::{Node, node_key};
 use crate::note;
-use crate::state::State;
-use crate::vault::{RESUME_TEMPLATE, Topic};
+use crate::state::{NodeState, State};
+use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -57,6 +57,8 @@ pub struct Today {
     pub minutes_done: u32,
     /// The title of each node named above.
     pub titles: BTreeMap<String, String>,
+    /// Topics out of the day while their hold lasts. Nothing above comes from them.
+    pub held: Vec<Held>,
     /// What to call each topic, by the name in node keys and commands.
     pub topic_titles: BTreeMap<String, String>,
     /// `[learner] channel` is on: the learner talks to sessions through a surface.
@@ -68,6 +70,13 @@ pub struct Resume {
     pub topic: String,
     pub title: String,
     pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Held {
+    pub topic: String,
+    /// The day it comes back; None until it is resumed.
+    pub until: Option<NaiveDate>,
 }
 
 /// The minutes the learner gave for one day, which hold until the day ends.
@@ -269,6 +278,19 @@ pub fn focus_by_topic(topics: &[Topic], state: &State, config: &Config) -> Vec<F
     result
 }
 
+/// The state of each node of `topics`, keyed `topic/id`, in key order.
+fn in_topics<'a>(
+    topics: &'a [Topic],
+    state: &'a State,
+) -> impl Iterator<Item = (&'a String, &'a NodeState)> {
+    state.nodes.iter().filter(|(key, _)| {
+        let (topic, id) = key.split_once('/').unwrap_or((key.as_str(), ""));
+        topics
+            .iter()
+            .any(|t| t.name == topic && t.graph.node(id).is_some())
+    })
+}
+
 fn taught(kind: Kind) -> bool {
     matches!(kind, Kind::Lesson | Kind::Practice | Kind::Lab)
 }
@@ -324,10 +346,23 @@ pub fn today(
     now: Time,
     budget_minutes: u32,
 ) -> Result<Today> {
+    let all = topics;
+    let mut held = Vec::new();
+    for topic in all {
+        if let Some(hold) = topic.hold(now) {
+            held.push(Held {
+                topic: topic.name.clone(),
+                until: hold.until,
+            });
+        }
+    }
+    let unheld = vault::unheld(all, now);
+    let topics = unheld.as_slice();
     let resumes = resumes(topics)?;
+    let nodes = || in_topics(topics, state);
 
     let mut due: Vec<String> = Vec::new();
-    for (key, node_state) in &state.nodes {
+    for (key, node_state) in nodes() {
         if node_state.review_due() {
             due.push(key.clone());
         }
@@ -379,7 +414,7 @@ pub fn today(
     let review_minutes = kept.len() as u32 * config.schedule.review_minutes_each;
 
     let mut gates = Vec::new();
-    for (key, node_state) in &state.nodes {
+    for (key, node_state) in nodes() {
         if node_state.gate_ready {
             gates.push(key.clone());
         }
@@ -388,7 +423,7 @@ pub fn today(
 
     let mut teach_checks = Vec::new();
     if config.target_level == 5 {
-        for (key, node_state) in &state.nodes {
+        for (key, node_state) in nodes() {
             if node_state.level == 4 && !node_state.progress.taught {
                 teach_checks.push(key.clone());
             }
@@ -397,7 +432,7 @@ pub fn today(
     }
 
     let mut new_today = 0;
-    for node_state in state.nodes.values() {
+    for (_, node_state) in nodes() {
         if let Some(first) = node_state.first_lesson
             && first.with_timezone(now.offset()).date_naive() == now.date_naive()
         {
@@ -507,7 +542,8 @@ pub fn today(
         agenda,
         minutes_done,
         titles,
-        topic_titles: topics
+        held,
+        topic_titles: all
             .iter()
             .map(|topic| (topic.name.clone(), topic.title().to_string()))
             .collect(),
@@ -768,6 +804,7 @@ pub enum SlotStatus {
 }
 
 pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Result<Week> {
+    let unheld = vault::unheld(topics, now);
     if config.schedule.profile != Profile::Fixed {
         return Ok(Week {
             fixed: false,
@@ -800,7 +837,10 @@ pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Resu
                 (SlotStatus::Missed, None)
             }
         } else {
-            (SlotStatus::Upcoming, Some(reviews_due_by(state, start)))
+            (
+                SlotStatus::Upcoming,
+                Some(reviews_due_by(&unheld, state, start)),
+            )
         };
         week_slots.push(WeekSlot {
             date,
@@ -829,9 +869,9 @@ fn slot_time(now: Time, date: NaiveDate, start: NaiveTime) -> Option<Time> {
         .single()
 }
 
-fn reviews_due_by(state: &State, time: Time) -> usize {
+fn reviews_due_by(topics: &[Topic], state: &State, time: Time) -> usize {
     let mut count = 0;
-    for node_state in state.nodes.values() {
+    for (_, node_state) in in_topics(topics, state) {
         if let Some(card) = &node_state.card
             && card.opens(*time.offset()) <= time
         {
