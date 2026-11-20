@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea } from "gpui-base";
-import { highlight } from "./highlight.js";
+import Prism from "./prism.js";
 import { props, exec, watchFolder, terminals, theme, settings, notify, home, window } from "herdr";
 
 const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
@@ -330,6 +330,62 @@ function paragraph(body, t, key) {
   }));
 }
 
+// Fence names Prism does not know itself, by the language it does.
+const FENCES = {
+  rs: "rust", zsh: "bash", console: "bash", "c++": "cpp", cc: "cpp", cxx: "cpp", h: "c", hpp: "cpp",
+  golang: "go", jsonc: "json", json5: "json", jsx: "javascript", mjs: "javascript", cjs: "javascript", tsx: "typescript",
+};
+
+// Prism's token types and aliases by the colour they get; the innermost one that has a colour wins.
+const KINDS = {
+  comment: "comment", prolog: "comment", doctype: "comment", cdata: "comment",
+  string: "string", char: "string", "template-string": "string", "attr-value": "string", regex: "string", url: "string",
+  inserted: "string", keyword: "keyword", important: "keyword", atrule: "keyword", rule: "keyword", tag: "keyword",
+  "class-name": "type", builtin: "type", namespace: "type", selector: "type", table: "type",
+  function: "function", "function-definition": "function", macro: "function",
+  number: "constant", boolean: "constant", constant: "constant", symbol: "constant", "lifetime-annotation": "constant",
+  variable: "constant", entity: "constant", deleted: "removed",
+  attribute: "attribute", annotation: "attribute", decorator: "attribute", directive: "attribute",
+  property: "property", "attr-name": "property", key: "property",
+};
+
+// Highlighted lines by language and text, so a redraw does not tokenize every block again.
+const highlighted = new Map();
+
+// Lines of runs, each { kind, text } with kind null for plain text, or null when Prism does
+// not know the fence's language.
+function highlight(code, name) {
+  const id = (name ?? "").toLowerCase();
+  const language = FENCES[id] ?? id;
+  const grammar = Object.prototype.hasOwnProperty.call(Prism.languages, language) ? Prism.languages[language] : null;
+  if (!id || !grammar || typeof grammar !== "object") return null;
+  const key = `${language}\n${code}`;
+  if (highlighted.has(key)) return highlighted.get(key);
+  const lines = [[]];
+  const walk = (content, kind) => {
+    if (typeof content === "string") {
+      content.split("\n").forEach((part, i) => {
+        if (i > 0) lines.push([]);
+        const last = lines.at(-1).at(-1);
+        if (!part) return;
+        if (last && last.kind === kind) last.text += part;
+        else lines.at(-1).push({ kind, text: part });
+      });
+    } else if (Array.isArray(content)) {
+      content.forEach((token) => walk(token, kind));
+    } else {
+      // A macro is a call in Rust and a preprocessor line in C and its kin.
+      const own = content.type === "macro" && language !== "rust" ? "attribute"
+        : [content.type, ...[].concat(content.alias ?? [])].map((type) => KINDS[type]).find(Boolean);
+      walk(content.content, own ?? kind);
+    }
+  };
+  walk(Prism.tokenize(code, grammar), null);
+  if (highlighted.size >= 300) highlighted.delete(highlighted.keys().next().value);
+  highlighted.set(key, lines);
+  return lines;
+}
+
 // Hex colours as [r, g, b], and back.
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
@@ -346,7 +402,7 @@ function contrast(a, b) {
 // reads on the code background, so light and dark themes both work. Colour only eases reading.
 let palette = { key: null, colors: null };
 function codeColors(t) {
-  const key = [t.background, t.raised, t.foreground, t.muted, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6].join();
+  const key = [t.background, t.raised, t.foreground, t.muted, t.ansi1, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6].join();
   if (palette.key === key) return palette.colors;
   const background = mix(rgb(t.raised), rgb(t.background), 0.6);
   const readable = (color) => {
@@ -358,13 +414,13 @@ function codeColors(t) {
   const colors = {
     comment: readable(t.muted), string: readable(t.ansi2), keyword: readable(t.ansi5), type: readable(t.ansi3),
     function: readable(t.ansi4), property: readable(t.ansi4), constant: readable(t.ansi6), attribute: readable(t.muted),
+    removed: readable(t.ansi1),
   };
   palette = { key, colors };
   return colors;
 }
 
-// A block in a language the highlighter knows keeps its lines and scrolls sideways; any
-// other block wraps.
+// A block in a language Prism knows keeps its lines and scrolls sideways; any other block wraps.
 function codeBlock(body, language, t, key) {
   const box = () => v_flex().px(10).py(8).font_family(mono()).text_size(12.5).line_height("19px");
   const lines = highlight(body.replace(/\t/g, "    "), language);

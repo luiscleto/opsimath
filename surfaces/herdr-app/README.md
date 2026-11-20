@@ -48,10 +48,11 @@ learner picked, else the one that asked a question, else the last to speak. A lo
 and a row that adds 60 more. Each run of messages starts with the speaker and
 the time; the learner's are "You", on the right. Sessions' text keeps its
 paragraphs, lists, bold, italics, headings and links; code blocks and backtick
-spans use the terminal font. A code block whose fence names Rust, a C-like
-language, Python, TOML, shell or JSON is coloured from the theme's terminal
-colours, and its long lines scroll sideways; any other block wraps as plain
-text. The learner's messages show as typed, with their
+spans use the terminal font. A code block whose fence names a language
+[Prism](https://prismjs.com) knows is coloured from the theme's terminal
+colours, each made dark or light enough to read on the code background, and
+its long lines scroll sideways. Any other block wraps as plain text, and
+inline code stays plain. The learner's messages show as typed, with their
 URLs as links. A link opens in the browser, and a long URL wraps after a slash. The open question
 has an accent edge and "Waiting for your answer". New messages scroll into view
 only while the learner is at the end; otherwise a "New messages" button jumps
@@ -100,6 +101,18 @@ Or beside the focused pane:
     herdr-app do pane.split --direction right --mod opsimath --props '{"vault":"~/learning"}'
 
 `vault` is the vault folder. Click a source to open it in the browser.
+
+`opsimath/prism.js` is Prism, MIT licensed, built as one ES module by
+`vendor-prism.sh` from the `prismjs` npm package, which it checks against a
+fixed checksum. To change the version or the languages, edit the script and
+run it from any folder:
+
+    sh surfaces/herdr-app/vendor-prism.sh
+
+The bundle covers HTML and XML, CSS, JavaScript, TypeScript, C, C++, Arduino,
+C#, Java, Kotlin, Swift, Go, Python, Rust, TOML, YAML, JSON, shell, SQL, diff,
+make, CMake, Verilog and VHDL. The panel also reads fence names such as `rs`,
+`zsh`, `c++`, `h`, `hpp`, `cc`, `golang`, `jsx` and `tsx` as one of these.
 
 The panel needs no settings of its own. It writes to the vault only through
 `opsi start`, `opsi reply` and `opsi tell`.
