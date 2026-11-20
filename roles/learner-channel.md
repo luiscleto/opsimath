@@ -16,8 +16,9 @@ them with nothing to answer, and the day stops there.
   comes next, with `opsi say "<text>"`, and follow it with an `opsi ask` if
   you then wait for them.
 - Write as in a chat: short messages, a blank line between paragraphs, a list
-  when there are several points, and one question, at the end. Give longer
-  text on stdin, as `opsi say` and `opsi ask` read it when given none.
+  when there are several points, and one question, at the end. Put code in a
+  fenced block that names its language. Give longer text on stdin, as
+  `opsi say` and `opsi ask` read it when given none.
 - Name what you are asking about in the question itself, for example
   `opsi ask "Start the lesson on slices now, or stop for today?"`.
 - A message that starts with `[tell]` is the learner speaking first, such as
