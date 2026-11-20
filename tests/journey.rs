@@ -100,8 +100,12 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
     let view = nodes.find(|view| view["id"] == node).unwrap();
     let named = match shown {
         "" => serde_json::Value::Null,
-        "<- focus" => "focus".into(),
-        text => text.replace(' ', "_").into(),
+        "<- next" => "focus".into(),
+        "exam ready" => "gate_ready".into(),
+        "review due" => "review_due".into(),
+        "fading" => "stale".into(),
+        "placed, unconfirmed" => "provisional".into(),
+        text => text.into(),
     };
     assert_eq!(view["annotation"], named, "{view}");
     for flag in [
@@ -137,7 +141,7 @@ fn a_learner_across_several_days() {
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
     let lint = ok(vault, day1, "setup", &["graph", "lint"]);
     assert!(lint.ends_with("0 errors, 0 warnings\n"), "{lint}");
-    assert_eq!(map_line(vault, day1, "r1.1"), "[░░░░░░░░░░]  0/5  <- focus");
+    assert_eq!(map_line(vault, day1, "r1.1"), "[░░░░░░░░░░]  0/5  <- next");
 
     // Day 1: placement, a lesson, and three unassisted passes.
     ok(
@@ -146,7 +150,7 @@ fn a_learner_across_several_days() {
         "tutor-1",
         &["record", "rust", "r1.1", "diagnostic", "--level", "1"],
     );
-    assert_eq!(map_line(vault, day1, "r1.1"), "[██░░░░░░░░]  1/5  <- focus");
+    assert_eq!(map_line(vault, day1, "r1.1"), "[██░░░░░░░░]  1/5  <- next");
     ok(
         vault,
         "2026-11-02T09:30:00+00:00",
@@ -170,7 +174,7 @@ fn a_learner_across_several_days() {
     );
     assert_eq!(
         map_line(vault, "2026-11-02T10:00:00+00:00", "r1.1"),
-        "[████░░░░░░]  2/5  <- focus"
+        "[████░░░░░░]  2/5  <- next"
     );
     for minute in ["10:10", "10:20"] {
         let now = format!("2026-11-02T{minute}:00+00:00");
@@ -211,7 +215,7 @@ fn a_learner_across_several_days() {
     assert_eq!(map_line(vault, afternoon, "r1.1"), "[██████░░░░]  3/5");
     assert_eq!(
         map_line(vault, afternoon, "r1.2"),
-        "[░░░░░░░░░░]  0/5  <- focus"
+        "[░░░░░░░░░░]  0/5  <- next"
     );
     assert_eq!(
         map_line(vault, afternoon, "r1.3"),
@@ -221,7 +225,8 @@ fn a_learner_across_several_days() {
     // Its review falls due after its gate opens, so the gate is the one thing coming up.
     let today = ok(vault, afternoon, "today", &["today"]);
     assert!(
-        today.ends_with("\nUpcoming\n  Tue 2026-11-03 06:30  gate    rust/r1.1 Moves and copies\n"),
+        today
+            .ends_with("\nComing up\n  Tue 2026-11-03 06:30  exam    rust/r1.1 Moves and copies\n"),
         "{today}"
     );
     let plan: serde_json::Value =
@@ -248,7 +253,7 @@ fn a_learner_across_several_days() {
         "exam-1",
         &["record", "rust", "r1.1", "gate", "pass"],
     );
-    assert!(soon.contains("its gate opens 20 hours later"), "{soon}");
+    assert!(soon.contains("its exam opens 20 hours later"), "{soon}");
     let same = refused(
         vault,
         "2026-11-03T12:00:00+00:00",
@@ -262,15 +267,15 @@ fn a_learner_across_several_days() {
     let day2 = "2026-11-03T12:00:00+00:00";
     assert_eq!(
         map_line(vault, day2, "r1.1"),
-        "[██████░░░░]  3/5  gate ready"
+        "[██████░░░░]  3/5  exam ready"
     );
     let today = ok(vault, day2, "today", &["today"]);
     assert!(
-        today.contains("Gates ready\n  rust/r1.1 Moves and copies\n"),
+        today.contains("Exams ready\n  rust/r1.1 Moves and copies\n"),
         "{today}"
     );
-    assert!(today.contains("Focus\n  rust/r1.2 Borrowing\n"), "{today}");
-    assert!(!today.contains("Resume"), "{today}");
+    assert!(today.contains("Next\n  rust/r1.2 Borrowing\n"), "{today}");
+    assert!(!today.contains("Notes from the last session"), "{today}");
     let plan: serde_json::Value =
         serde_json::from_str(&ok(vault, day2, "today", &["today", "--json"])).unwrap();
     assert_eq!(plan["gates"], serde_json::json!(["rust/r1.1"]));
@@ -363,11 +368,11 @@ fn a_learner_across_several_days() {
         "exam-3",
         &["record", "rust", "r1.1", "gate", "pass"],
     );
-    assert!(regate.contains("its gate opens 20 hours later"), "{regate}");
+    assert!(regate.contains("its exam opens 20 hours later"), "{regate}");
     let next = "2026-12-21T05:00:00+00:00";
     assert_eq!(
         map_line(vault, next, "r1.1"),
-        "[██████░░░░]  3/5  gate ready"
+        "[██████░░░░]  3/5  exam ready"
     );
 
     let state: serde_json::Value =
@@ -397,7 +402,7 @@ fn start_and_roles_install_dry_runs() {
         "{command}"
     );
     assert!(command.contains(
-        " && env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.2`"
+        " && env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are the tutor for the subject `rust`, lesson `r1.2`"
     ));
     refused(
         vault,
@@ -795,7 +800,7 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
         failed["reason"]
             .as_str()
             .unwrap()
-            .contains("no node \"r9\""),
+            .contains("no lesson \"r9\""),
         "{failed}"
     );
 
@@ -861,9 +866,9 @@ fn the_dean_is_one_per_vault_and_hands_off() {
     );
 
     let topic = fake_refused(vault, "t4", &["start", "dean", "rust"]);
-    assert!(topic.contains("the dean takes no topic"), "{topic}");
+    assert!(topic.contains("the dean takes no subject"), "{topic}");
     let no_topic = fake_refused(vault, "t4", &["start", "tutor"]);
-    assert!(no_topic.contains("tutor needs a topic"), "{no_topic}");
+    assert!(no_topic.contains("tutor needs a subject"), "{no_topic}");
 }
 
 #[test]
@@ -1226,7 +1231,10 @@ fn resources_lists_the_sources_for_a_node() {
         "[]\n"
     );
     let error = refused(vault, now, "setup", &["resources", "rust", "r7"]);
-    assert!(error.contains("topic rust has no node \"r7\""), "{error}");
+    assert!(
+        error.contains("subject rust has no lesson \"r7\""),
+        "{error}"
+    );
 }
 
 /// Runs `opsi note` with `stdin` as its input, from terminal `caller` of the stand-in
@@ -1303,7 +1311,7 @@ fn agents_write_notes_through_opsi_note() {
     let today = without_hc(vault, &[], &["today"]);
     assert!(
         today.contains(
-            "Resume (rust)\n  Stopped at r1.2, lab half done.\n  Next: finish the lab.\n\n"
+            "Notes from the last session (rust)\n  Stopped at r1.2, lab half done.\n  Next: finish the lab.\n\n"
         ),
         "{today}"
     );
@@ -1390,7 +1398,9 @@ fn agents_write_notes_through_opsi_note() {
             .ends_with("\n- 2026-11-16 r1.1: \"a move copies the heap\"\n")
     );
     let args = ["misconception", "rust", "r7", "words"];
-    assert!(not_noted(note(vault, None, &[], &args, "")).contains("topic rust has no node \"r7\""));
+    assert!(
+        not_noted(note(vault, None, &[], &args, "")).contains("subject rust has no lesson \"r7\"")
+    );
 }
 
 /// A vault with the topic `rust` and its graph, made without `hc`.
@@ -1479,7 +1489,7 @@ fn an_unfinished_last_line_is_ignored_and_replaced_by_the_next_record() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("unfinished last line"), "{stderr}");
-    assert_eq!(map_line(vault, now, "r1.1"), "[██░░░░░░░░]  1/5  <- focus");
+    assert_eq!(map_line(vault, now, "r1.1"), "[██░░░░░░░░]  1/5  <- next");
 
     let output = opsi(
         vault,
@@ -1659,7 +1669,7 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
         assert!(output.status.success(), "{output:?}");
     }
     assert_eq!(log_lines(vault), 3);
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- focus");
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
 
     let practice = |question: &str| {
         let args = [
@@ -1676,7 +1686,7 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
     };
     practice("what moves here?");
     practice("what moves here?");
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- focus");
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
     practice("is [i32; 3] Copy?");
     assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
 }
@@ -1891,9 +1901,9 @@ fn the_vault_option_outranks_opsi_vault() {
     let now = "2026-11-02T09:00:00+00:00";
     let map = |args: &[&str]| ok(&inherited, now, "setup", args);
     let chosen_path = chosen.to_str().unwrap();
-    assert!(map(&["--vault", chosen_path, "map"]).contains("Topic: picked"));
-    assert!(map(&["map", "--vault", chosen_path]).contains("Topic: picked"));
-    assert!(map(&["map"]).contains("No topics yet"));
+    assert!(map(&["--vault", chosen_path, "map"]).contains("Subject: picked"));
+    assert!(map(&["map", "--vault", chosen_path]).contains("Subject: picked"));
+    assert!(map(&["map"]).contains("No subjects yet"));
     let error = refused(
         &inherited,
         now,
@@ -2052,7 +2062,7 @@ fn a_topic_argument_cannot_leave_the_vault() {
     ];
     for args in tries {
         let error = not_noted(note(&vault, None, &[("OPSI_ROLE", "tutor")], args, "x\n"));
-        assert!(error.contains("topic name \"../outside\""), "{error}");
+        assert!(error.contains("subject name \"../outside\""), "{error}");
     }
     assert!(!outside.join("resume.md").exists());
     assert!(!outside.join("misconceptions.md").exists());
@@ -2366,6 +2376,24 @@ fn poke_reaches_only_an_idle_or_finished_session() {
 }
 
 #[test]
+fn the_learners_sessions_learn_the_learners_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    for role in ["dean", "tutor", "examiner"] {
+        let text = with_fake_hc(vault, "t4", &["role", "show", role]);
+        let words = text.split_once("\n## Words\n").map(|(_, words)| words);
+        let words = words.unwrap_or_else(|| panic!("{role}: {text}"));
+        assert!(words.contains("| exam | gate, `gate` |"), "{words}");
+        assert!(words.contains("Name a lesson by its title"), "{words}");
+    }
+    for role in ["builder", "scout"] {
+        let text = with_fake_hc(vault, "t4", &["role", "show", role]);
+        assert!(!text.contains("## Words"), "{role}: {text}");
+    }
+}
+
+#[test]
 fn the_channel_setting_adds_one_section_to_the_learners_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
@@ -2554,10 +2582,10 @@ fn a_topic_shows_under_its_title_and_commands_take_its_name() {
     assert_eq!(titles, [r#""go" "go""#, r#""rust" "Rust programming""#]);
     let text = without_hc(vault, &[], &["map", "rust"]);
     assert!(
-        text.starts_with("Topic: Rust programming (rust) "),
+        text.starts_with("Subject: Rust programming (rust) "),
         "{text}"
     );
-    assert!(without_hc(vault, &[], &["map", "go"]).starts_with("Topic: go "));
+    assert!(without_hc(vault, &[], &["map", "go"]).starts_with("Subject: go "));
 
     let today: serde_json::Value =
         serde_json::from_str(&without_hc(vault, &[], &["today", "--json"])).unwrap();
@@ -2571,7 +2599,10 @@ fn a_topic_shows_under_its_title_and_commands_take_its_name() {
     );
     assert_eq!(today.get("resume"), None);
     let text = without_hc(vault, &[], &["today"]);
-    assert!(text.contains("\nResume (Rust programming)\n"), "{text}");
+    assert!(
+        text.contains("\nNotes from the last session (Rust programming)\n"),
+        "{text}"
+    );
 
     without_hc(vault, &[], &["topic", "new", "rust", "--title", "Rust"]);
     let map: serde_json::Value =

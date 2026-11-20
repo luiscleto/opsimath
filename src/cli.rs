@@ -719,7 +719,7 @@ fn select<'a>(topics: &'a [Topic], only: Option<&str>) -> Result<Vec<&'a Topic>>
     if let Some(name) = only
         && selected.is_empty()
     {
-        bail!("no topic {name:?} in this vault");
+        bail!("no subject {name:?} in this vault");
     }
     Ok(selected)
 }
@@ -760,7 +760,7 @@ fn map(only: Option<&str>, json: bool) -> Result<i32> {
         return Ok(0);
     }
     if views.is_empty() {
-        println!("No topics yet. `opsi topic new <name>` creates one.");
+        println!("No subjects yet. `opsi topic new <name>` creates one.");
     }
     for (index, view) in views.iter().enumerate() {
         if index > 0 {
@@ -824,7 +824,7 @@ fn resources(topic_name: &str, node: Option<&str>, json: bool) -> Result<i32> {
     if let Some(node) = node
         && topic.graph.node(node).is_none()
     {
-        bail!("topic {topic_name} has no node {node:?}");
+        bail!("subject {topic_name} has no lesson {node:?}");
     }
     let listed = resources::read(&topic)?;
     let sections = resources::sections(&topic.name, &topic.graph, &listed, node);
@@ -905,7 +905,7 @@ fn print_outcome(outcome: &Outcome) {
     }
     let mut line = format!("{}: level {}", outcome.key, outcome.level);
     if outcome.provisional {
-        line.push_str(" (provisional)");
+        line.push_str(" (placed, unconfirmed)");
     }
     match outcome.next_review {
         Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
@@ -918,10 +918,10 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
     let vault = Vault::find()?;
     let topics = vault.load_topics()?;
     let Some(topic) = topics.iter().find(|t| t.name == topic_name) else {
-        bail!("no topic {topic_name:?} in this vault");
+        bail!("no subject {topic_name:?} in this vault");
     };
     let Some(node) = topic.graph.node(node_id) else {
-        bail!("topic {topic_name} has no node {node_id:?}");
+        bail!("subject {topic_name} has no lesson {node_id:?}");
     };
     let Some(command) = node.check_cmd.clone() else {
         bail!("{topic_name}/{node_id} has no check_cmd in graph.toml");
@@ -1052,7 +1052,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
         NoteCommand::Misconception { topic, node, words } => {
             let topic = vault.load_topic(&topic)?;
             if topic.graph.node(&node).is_none() {
-                bail!("topic {} has no node {node:?}", topic.name);
+                bail!("subject {} has no lesson {node:?}", topic.name);
             }
             let line = note::misconception_line(now, &node, &words.join(" "))?;
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
@@ -1191,8 +1191,12 @@ fn role_list() -> Result<i32> {
 
 fn role_show(role: &str) -> Result<i32> {
     print!("{}", session::role_text(role)?);
+    if !note::LEARNER_ROLES.contains(&role) {
+        return Ok(0);
+    }
+    print!("\n{}", session::WORDS_TEXT);
     let channel = Vault::find().is_ok_and(|vault| vault.config.learner.channel);
-    if channel && note::LEARNER_ROLES.contains(&role) {
+    if channel {
         print!("\n{}", session::CHANNEL_TEXT);
     }
     Ok(0)
@@ -1339,17 +1343,17 @@ fn start(
     config.command_for(role)?;
     if role == session::DEAN {
         if topic.is_some() {
-            bail!("the dean takes no topic: run `opsi start dean`");
+            bail!("the dean takes no subject: run `opsi start dean`");
         }
     } else {
         let Some(topic) = topic else {
-            bail!("{role} needs a topic: `opsi start {role} <topic> [node]`");
+            bail!("{role} needs a subject: `opsi start {role} <topic> [node]`");
         };
         let loaded_topic = vault.load_topic(topic)?;
         if let Some(node) = node
             && loaded_topic.graph.node(node).is_none()
         {
-            bail!("topic {topic} has no node {node:?}");
+            bail!("subject {topic} has no lesson {node:?}");
         }
     }
     let root = absolute(&vault.root)?;

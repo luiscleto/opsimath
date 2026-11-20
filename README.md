@@ -13,7 +13,7 @@ The teaching method builds on Jane Street's
 [socratic-tutor skill](https://github.com/janestreet/agent_skills): the tutor
 asks before it tells, and you do the work.
 
-![opsi map: levels per subskill in a Rust topic, with a review due, a gate ready and the focus node](docs/img/map.png)
+![opsi map: levels per lesson in a Rust subject, with a review due, an exam ready and the next lesson](docs/img/map.png)
 
 ## Prerequisites
 
@@ -32,17 +32,17 @@ asks before it tells, and you do the work.
 Pick the agent CLI that runs your sessions, and say yes when it offers to start
 the dean. Then tell the dean what you want to learn.
 
-The dean asks about your goal and background, has a scout draft a graph of
-subskills, and runs a short diagnostic. From then on each session teaches or
+The dean asks about your goal and background, has a scout draft the lessons,
+and runs a short placement check. From then on each session teaches or
 tests one thing, keeps notes, and opens the next one when you reply. You only
 talk: you never type an `opsi` command or close a session.
 
 ## What a day looks like
 
-![opsi today: a resume note, one review due, one gate ready and the focus node](docs/img/today.png)
+![opsi today: notes from the last session, one review due, one exam ready and the next lesson](docs/img/today.png)
 
-*`opsi` plans each day from your evidence: reviews and gates first, then one
-subskill to learn. Sessions work through this list as you reply.*
+*`opsi` plans each day from your evidence: reviews and exams first, then one
+lesson to learn. Sessions work through this list as you reply.*
 
 ## How it works
 
@@ -57,7 +57,7 @@ which herdr-core implements today. The surfaces today are the terminal, where
 
 - Agents teach and examine. The engine decides what the evidence adds up to.
 - A level comes from logged evidence by fixed rules. No agent can set one.
-- Only unassisted work counts, and level 4 needs a gate on a later day.
+- Only unassisted work counts, and level 4 needs an exam on a later day.
 - A test rules on answers where one exists. Otherwise a fresh examiner does.
 - Reviews are spaced with FSRS and sized to the time you have today.
 
@@ -97,17 +97,17 @@ opsimath up when you ask.
     opsi config agent <name-or-command>   set the agent for every role
     opsi config role <role> <command> | --default
                                           a role's own command, or remove it
-    opsi topic new <name> [--title T]     create a topic folder, or retitle one
+    opsi topic new <name> [--title T]     create a subject, or retitle one
     opsi graph lint [topic]               check graph.toml
-    opsi map [topic]                      levels per node
+    opsi map [topic]                      levels per lesson
     opsi today [--minutes N | --hours H]  what to do now, and what opens in the next 14 days
     opsi week                             this week's slots (fixed profile)
-    opsi due                              nodes due for review
-    opsi resources <topic> [node]         sources listed for each node
+    opsi due                              lessons due for review
+    opsi resources <topic> [node]         sources listed for each lesson
     opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
                 [--grader G] [--question TEXT] [--note TEXT]
     opsi check <topic> <node> [--assisted] [--no-record]
-                                          run the node's checker
+                                          run the lesson's checker
     opsi override <topic> <node> <level> --note TEXT
     opsi note resume <topic>              replace resume.md with stdin, 8 lines
                                           (dean, tutor and examiner only)
@@ -133,6 +133,9 @@ opsimath up when you ask.
                                           what sessions said and asked, and replies
     opsi poke <id-or-name>                remind an idle session to say or ask
 
+In the arguments, a topic is a subject, a node is a lesson and a module is a
+part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
+teach-back and a placement check.
 `map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
 `start`, `sessions focus`, `reply`, `tell` and `messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.
@@ -167,3 +170,5 @@ Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 Street's [socratic-tutor skill](https://github.com/janestreet/agent_skills)
 (MIT). An unmodified copy with its licence is in
 [`third_party/socratic-tutor/`](third_party/socratic-tutor/).
+The herdr-app panel bundles [Prism](https://prismjs.com) (MIT) to highlight
+code. Its licence is in [`third_party/prism/`](third_party/prism/).

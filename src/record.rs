@@ -72,12 +72,12 @@ fn role_kinds(role: &str) -> Option<&'static [Kind]> {
 /// Who records a kind, for the refusal that sends it there.
 fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
     match kind {
-        Kind::Diagnostic => "the dean, when it activates a module".to_string(),
+        Kind::Diagnostic => "the dean, in a placement check".to_string(),
         Kind::Lesson | Kind::Practice | Kind::Lab => {
             format!("a tutor: `opsi start tutor {topic} {node}`")
         }
         Kind::Review | Kind::Gate | Kind::Teach => format!(
-            "an examiner, since whoever taught a subskill does not examine it: \
+            "an examiner, since whoever taught a lesson does not examine it: \
              `opsi start examiner {topic}`"
         ),
         Kind::Override => "the learner, by hand".to_string(),
@@ -104,7 +104,7 @@ fn check_role(record: &Record, topic: &str) -> Result<()> {
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
     bail!(
-        "a {role} records only {allowed}; a {} comes from {}",
+        "a {role} records only {allowed}; `{}` comes from {}",
         record.kind.name(),
         kind_owner(record.kind, topic, &record.node)
     );
@@ -143,18 +143,18 @@ pub fn validate(
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let Some(topic_data) = topics.iter().find(|t| t.name == topic) else {
-        bail!("no topic {topic:?} in this vault; `opsi map` lists the topics");
+        bail!("no subject {topic:?} in this vault; `opsi map` lists the subjects");
     };
     if topic_data.graph.node(&record.node).is_none() {
         bail!(
-            "topic {topic} has no node {:?}; `opsi map {topic}` lists its nodes",
+            "subject {topic} has no lesson {:?}; `opsi map {topic}` lists its lessons",
             record.node
         );
     }
     check_shape(record)?;
 
     check_role(record, topic)?;
-    let kind = record.kind.name();
+    let kind = record.kind.word();
     if record.kind == Kind::Practice && record.question.as_deref().unwrap_or("").trim().is_empty() {
         bail!(
             "a practice record needs --question \"<the question, short>\": the question text is \
@@ -163,7 +163,8 @@ pub fn validate(
     }
     if record.kind.is_exam() && record.assisted {
         bail!(
-            "a {kind} cannot be assisted. If the learner needed help, record the grade `again` without --assisted"
+            "{} cannot be assisted. If the learner needed help, record the grade `again` without --assisted",
+            article(kind)
         );
     }
     let separate_session = matches!(record.kind, Kind::Gate | Kind::Teach);
@@ -180,7 +181,7 @@ pub fn validate(
                      Run the {kind} from a fresh examiner session",
                     record.session,
                     record.node,
-                    earlier.kind.name()
+                    earlier.kind.word()
                 );
             }
         }
@@ -193,7 +194,7 @@ pub fn validate(
         Kind::Gate => {
             if level < 3 {
                 bail!(
-                    "{key} is at level {level}; a gate needs level 3. Keep practising until three \
+                    "{key} is at level {level}; an exam needs level 3. Keep practising until three \
                      unassisted passes in a row reach it"
                 );
             }
@@ -202,8 +203,8 @@ pub fn validate(
                 let ready_at = reached + gap;
                 if record.ts < ready_at {
                     bail!(
-                        "{key} reached level 3 at {}; its gate opens {} hours later, at {}. \
-                         Spend the time on review or another node",
+                        "{key} reached level 3 at {}; its exam opens {} hours later, at {}. \
+                         Spend the time on review or another lesson",
                         reached.format("%Y-%m-%d %H:%M"),
                         config.gate_min_gap_hours,
                         ready_at.format("%Y-%m-%d %H:%M")
@@ -214,17 +215,23 @@ pub fn validate(
         Kind::Review => {
             if node.and_then(|n| n.card.as_ref()).is_none() {
                 bail!(
-                    "{key} has no review card yet; a card starts when the node reaches level 3. \
+                    "{key} has no review card yet; a card starts when the lesson reaches level 3. \
                      Record practice instead"
                 );
             }
         }
         Kind::Teach if level < 4 => {
-            bail!("{key} is at level {level}; teaching it back needs level 4, after its gate");
+            bail!("{key} is at level {level}; a teach-back needs level 4, after its exam");
         }
         _ => {}
     }
     Ok(notes)
+}
+
+/// "an exam", "a review": the word with its article.
+fn article(word: &str) -> String {
+    let vowel = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if vowel { "an" } else { "a" })
 }
 
 /// The grade and level a kind takes.
@@ -421,7 +428,7 @@ module = "m"
 
         let mut unknown = ok.clone();
         unknown.node = "zz".to_string();
-        assert!(refusal(Vec::new(), &unknown).contains("has no node"));
+        assert!(refusal(Vec::new(), &unknown).contains("has no lesson"));
 
         let graded_lesson = rec(at(1, 9), Kind::Lesson, Some(Grade::Good), "s");
         assert!(refusal(Vec::new(), &graded_lesson).contains("takes no grade"));
@@ -453,7 +460,7 @@ module = "m"
         assert!(check(level_3_on_day_1(), &review).is_ok());
         review.role = Some("tutor".to_string());
         assert!(refusal(level_3_on_day_1(), &review).contains(
-            "a tutor records only lesson, practice and lab; a review comes from an examiner"
+            "a tutor records only lesson, practice and lab; `review` comes from an examiner"
         ));
         let mut lesson = rec(at(5, 9), Kind::Lesson, None, "exam-1");
         lesson.role = Some("tutor".to_string());
@@ -502,7 +509,7 @@ module = "m"
         let early = rec(at(1, 9), Kind::Gate, Some(Grade::Good), "exam-1");
         assert!(refusal(vec![practice(1, 8)], &early).contains("needs level 3"));
         let same_day = rec(at(1, 20), Kind::Gate, Some(Grade::Good), "exam-1");
-        assert!(refusal(level_3_on_day_1(), &same_day).contains("its gate opens 20 hours later"));
+        assert!(refusal(level_3_on_day_1(), &same_day).contains("its exam opens 20 hours later"));
         let next_day = rec(at(2, 7), Kind::Gate, Some(Grade::Good), "exam-1");
         assert!(check(level_3_on_day_1(), &next_day).is_ok());
     }

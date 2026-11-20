@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::{Grader, Record};
+use crate::evidence::{Grader, Kind, Record};
 use crate::graph::node_key;
 use crate::plan::{self, Focus, SlotStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
@@ -166,11 +166,11 @@ pub enum Annotation {
 impl Annotation {
     fn text(self) -> &'static str {
         match self {
-            Annotation::Focus => "<- focus",
-            Annotation::GateReady => "gate ready",
+            Annotation::Focus => "<- next",
+            Annotation::GateReady => "exam ready",
             Annotation::ReviewDue => "review due",
-            Annotation::Stale => "stale",
-            Annotation::Provisional => "provisional",
+            Annotation::Stale => "fading",
+            Annotation::Provisional => "placed, unconfirmed",
             Annotation::Locked => "locked",
         }
     }
@@ -198,9 +198,9 @@ fn annotation(node: &NodeView) -> Option<Annotation> {
 pub fn map_text(view: &TopicView) -> String {
     let mut out = String::new();
     let header = if view.title == view.name {
-        format!("Topic: {}", view.name)
+        format!("Subject: {}", view.name)
     } else {
-        format!("Topic: {} ({})", view.title, view.name)
+        format!("Subject: {} ({})", view.title, view.name)
     };
     let filled = (view.percent as usize + 5) / 10;
     out.push_str(&format!(
@@ -248,7 +248,10 @@ pub fn today_text(today: &Today) -> String {
     let mut out = format!("Today: {} minutes\n", today.budget_minutes);
 
     if let Some(resume) = today.resumes.first() {
-        out.push_str(&format!("\nResume ({})\n", resume.title));
+        out.push_str(&format!(
+            "\nNotes from the last session ({})\n",
+            resume.title
+        ));
         for line in &resume.lines {
             let indented = format!("  {line}");
             out.push_str(indented.trim_end());
@@ -270,9 +273,9 @@ pub fn today_text(today: &Today) -> String {
     }
     for item in &today.reviews {
         let mut line = format!(
-            "  {}  retrievability {:.2}",
+            "  {}  recall {}",
             labelled(today, &item.node),
-            item.retrievability
+            percent_text(item.retrievability)
         );
         if item.covers_due > 0 {
             line.push_str(&format!(", stands in for {} more", item.covers_due));
@@ -282,22 +285,22 @@ pub fn today_text(today: &Today) -> String {
     }
 
     if !today.gates.is_empty() {
-        out.push_str("\nGates ready\n");
+        out.push_str("\nExams ready\n");
         for key in &today.gates {
             out.push_str(&format!("  {}\n", labelled(today, key)));
         }
     }
 
     if !today.teach_checks.is_empty() {
-        out.push_str("\nTeach checks\n");
+        out.push_str("\nTeach-backs ready\n");
         for key in &today.teach_checks {
             out.push_str(&format!("  {}\n", labelled(today, key)));
         }
     }
 
-    out.push_str("\nFocus\n");
+    out.push_str("\nNext\n");
     if today.focus.is_empty() {
-        out.push_str("  nothing unlocked below the target level\n");
+        out.push_str("  no open lesson below your target level\n");
     }
     for focus in &today.focus {
         match focus {
@@ -306,7 +309,7 @@ pub fn today_text(today: &Today) -> String {
             }
             Focus::Diagnostic { node, module } => {
                 out.push_str(&format!(
-                    "  {}  (module {module} needs its diagnostic first)\n",
+                    "  {}  (part {module} starts with a placement check)\n",
                     labelled(today, node)
                 ));
             }
@@ -314,7 +317,7 @@ pub fn today_text(today: &Today) -> String {
     }
     if today.new_today >= today.new_per_day {
         out.push_str(&format!(
-            "  {} new subskills started today, the daily limit. Spend the rest on labs or project work instead of a new subskill.\n",
+            "  {} new lessons started today, the daily limit. Spend the rest on labs or project work instead of a new lesson.\n",
             today.new_today
         ));
     }
@@ -327,7 +330,7 @@ pub fn today_text(today: &Today) -> String {
     }
 
     if !today.upcoming.is_empty() {
-        out.push_str("\nUpcoming\n");
+        out.push_str("\nComing up\n");
         for item in today.upcoming.iter().take(UPCOMING_LINES) {
             // A review opens with its day; a gate opens hours after level 3, at a time.
             let when = match item.kind {
@@ -353,6 +356,11 @@ pub fn today_text(today: &Today) -> String {
 
 /// The most `opsi today` shows of what is coming up.
 const UPCOMING_LINES: usize = 5;
+
+/// Recall as the learner reads it, such as `92%`.
+fn percent_text(retrievability: f64) -> String {
+    format!("{:.0}%", retrievability * 100.0)
+}
 
 /// `topic/id Title`, or the bare key if the node is gone from its graph.
 fn labelled(today: &Today, key: &str) -> String {
@@ -436,12 +444,12 @@ pub fn due_text(items: &[DueItem]) -> String {
     }
     let mut out = String::new();
     for item in items {
-        let retrievability = match item.retrievability {
-            Some(r) => format!("{r:.2}"),
+        let recall = match item.retrievability {
+            Some(r) => percent_text(r),
             None => "-".to_string(),
         };
         out.push_str(&format!(
-            "{} {}  due {}  retrievability {retrievability}\n",
+            "{} {}  due {}  recall {recall}\n",
             item.node, item.title, item.due
         ));
     }
@@ -483,7 +491,10 @@ pub fn log_entries(records: &[(String, Record)], now: Time) -> Vec<LogEntry> {
 pub fn log_text(entries: &[LogEntry]) -> String {
     let rows: Vec<[String; 3]> = entries
         .iter()
-        .map(|entry| [entry.node.clone(), entry.kind.to_string(), outcome(entry)])
+        .map(|entry| {
+            let kind = Kind::parse(entry.kind).map_or(entry.kind, Kind::word);
+            [entry.node.clone(), kind.to_string(), outcome(entry)]
+        })
         .collect();
     let width = |column: usize| {
         rows.iter()
@@ -645,10 +656,10 @@ mod tests {
         );
         assert_eq!(
             log_text(&entries),
-            "2026-11-12 20:29  rust/r1.1  diagnostic  level 1         by dean\n\
+            "2026-11-12 20:29  rust/r1.1  placement check  level 1         by dean\n\
              \x20   guessed\n\
-             2026-11-14 00:46  rust/r1.1  lab         good, assisted  by tutor, machine-checked\n\
-             2026-11-15 09:00  rust/r1.1  review      again           by examiner\n"
+             2026-11-14 00:46  rust/r1.1  lab              good, assisted  by tutor, machine-checked\n\
+             2026-11-15 09:00  rust/r1.1  review           again           by examiner\n"
         );
     }
 
@@ -730,7 +741,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[0],
-            "Topic: rust                             overall: ███░░░░░░░ 28%"
+            "Subject: rust                           overall: ███░░░░░░░ 28%"
         );
         assert_eq!(lines[1], "-".repeat(68));
         assert_eq!(lines[2], "r1 Ownership");
@@ -740,11 +751,11 @@ mod tests {
         );
         assert_eq!(
             lines[4],
-            "  r1.2 Node r1.2                [██████░░░░]  3/5  gate ready"
+            "  r1.2 Node r1.2                [██████░░░░]  3/5  exam ready"
         );
         assert_eq!(
             lines[5],
-            "  r1.3 Node r1.3                [██░░░░░░░░]  1/5  <- focus"
+            "  r1.3 Node r1.3                [██░░░░░░░░]  1/5  <- next"
         );
         assert_eq!(
             lines[6],

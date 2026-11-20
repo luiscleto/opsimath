@@ -9,6 +9,13 @@ engine derives levels and review dates from a log of evidence, by fixed rules.
 *Agents talk to the learner and report evidence to `opsi`. Only `opsi` writes
 the log and the derived state.*
 
+This document uses the engine's words, as do commands, their arguments, JSON
+and the vault's files. The learner reads others, in `opsi`'s text output, in
+what sessions say and in the panel: a topic is a subject, a node a lesson, a
+module a part of a subject, a gate an exam, a teach check a teach-back, a
+diagnostic a placement check, the focus next, stale fading, provisional
+"placed, unconfirmed", and retrievability recall.
+
 ## Evidence is the only input
 
 ![opsi record and check pass the recording rules into log.jsonl, which is replayed into levels and review cards](img/evidence.svg)

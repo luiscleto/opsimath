@@ -78,7 +78,7 @@ impl Writer {
             }
         };
         let Some(name) = name.or_else(|| entry.and_then(|entry| entry.node.clone())) else {
-            bail!("this session has no node: give --name <node or module>");
+            bail!("this session has no lesson: give --name <node or module>");
         };
         check_slug("--name", &name)?;
         check_slug("the session id", session)?;

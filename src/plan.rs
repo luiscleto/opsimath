@@ -88,7 +88,7 @@ impl UpcomingKind {
     pub fn name(self) -> &'static str {
         match self {
             UpcomingKind::Review => "review",
-            UpcomingKind::Gate => "gate",
+            UpcomingKind::Gate => "exam",
         }
     }
 }
@@ -318,7 +318,7 @@ pub fn today(
     let mut warnings = Vec::new();
     if active.len() > config.max_active_modules {
         warnings.push(format!(
-            "{} modules are in progress ({}); the limit is {}. Finish one before starting another",
+            "{} parts are in progress ({}); the limit is {}. Finish one before starting another",
             active.len(),
             active.join(", "),
             config.max_active_modules
@@ -986,7 +986,7 @@ covers = { "a" = 1.0 }
         let text = crate::render::today_text(&today);
         assert!(
             text.ends_with(
-                "\nUpcoming\n  Wed 2026-11-04        review  t/a a\n  Thu 2026-11-05        review  t/b b\n  Fri 2026-11-06        review  t/c c\n  Sat 2026-11-07        review  t/d d\n  Sun 2026-11-08        review  t/e e\n  and 1 more in the next 14 days\n"
+                "\nComing up\n  Wed 2026-11-04        review  t/a a\n  Thu 2026-11-05        review  t/b b\n  Fri 2026-11-06        review  t/c c\n  Sat 2026-11-07        review  t/d d\n  Sun 2026-11-08        review  t/e e\n  and 1 more in the next 14 days\n"
             ),
             "{text}"
         );
@@ -1174,7 +1174,7 @@ requires = ["a"]
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 45).unwrap();
         assert_eq!(today.warnings.len(), 1);
-        assert!(today.warnings[0].starts_with("3 modules are in progress"));
+        assert!(today.warnings[0].starts_with("3 parts are in progress"));
     }
 
     #[test]

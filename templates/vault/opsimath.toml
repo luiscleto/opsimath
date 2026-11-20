@@ -6,7 +6,7 @@
 # gate_min_gap_hours = 20      # hours between reaching level 3 and the gate; 0 allows a same-day gate
 # max_active_modules = 2       # modules in progress before `opsi today` warns
 # retention = 0.9              # FSRS desired retention
-# stale_below = 0.7            # retrievability under this shows as "stale"
+# stale_below = 0.7            # retrievability under this shows as "fading"
 
 # [learner]
 # channel = false              # sessions talk to the learner only through `opsi say` and `opsi ask`

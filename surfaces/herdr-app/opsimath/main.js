@@ -105,7 +105,7 @@ const subjectOf = (key) => key.split("/")[0];
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 function plain(warning) {
-  const busy = /^(\d+) modules are in progress/.exec(warning);
+  const busy = /^(\d+) parts are in progress/.exec(warning);
   return busy ? `You have ${busy[1]} parts of your courses open at once. Finishing one before starting another works better.` : warning;
 }
 

@@ -92,6 +92,16 @@ impl Kind {
         }
     }
 
+    /// The kind as the learner reads it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Diagnostic => "placement check",
+            Kind::Gate => "exam",
+            Kind::Teach => "teach-back",
+            kind => kind.name(),
+        }
+    }
+
     /// Kinds that examine retention and so must come from someone other than the tutor.
     pub fn is_exam(self) -> bool {
         matches!(self, Kind::Review | Kind::Gate | Kind::Teach)

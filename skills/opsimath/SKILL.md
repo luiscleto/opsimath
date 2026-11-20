@@ -11,6 +11,13 @@ prerequisite graph per topic, an append-only log of evidence, and levels and
 review dates derived from that log. Agents in fixed roles teach, examine,
 write labs and vet sources, and report what happened through `opsi`.
 
+This manual uses the engine's words, as do commands, their arguments and
+JSON. The person reads others in `opsi`'s text output and should hear them from
+you: a topic is a subject, a node a lesson, a module a part of a subject, a gate
+an exam, a teach check a teach-back, a diagnostic a placement check, the focus
+next, stale fading, provisional "placed, unconfirmed", and retrievability
+recall.
+
 Suggest it when someone wants to learn a subject properly over time, such as
 "help me learn Rust properly". It is not for a one-off question, a quick
 explanation or a task to get done: answer those directly.

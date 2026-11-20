@@ -20,6 +20,9 @@ const ROLES: [(&str, &str); 5] = [
     ("scout", include_str!("../roles/scout.md")),
 ];
 
+/// Follows the dean's, tutors' and examiners' prompts: the words the learner knows.
+pub const WORDS_TEXT: &str = include_str!("../roles/learner-words.md");
+
 /// The end of the dean's, tutors' and examiners' prompts when `[learner] channel` is on.
 pub const CHANNEL_TEXT: &str = include_str!("../roles/learner-channel.md");
 
@@ -61,11 +64,11 @@ pub fn first_message(role: &str, topic: Option<&str>, node: Option<&str>) -> Str
     let Some(topic) = topic else {
         return format!("You are the {role} of this opsimath vault. {follow}");
     };
-    let subskill = match node {
-        Some(node) => format!(", subskill `{node}`"),
+    let lesson = match node {
+        Some(node) => format!(", lesson `{node}`"),
         None => String::new(),
     };
-    format!("You are the {role} for the topic `{topic}`{subskill} in this opsimath vault. {follow}")
+    format!("You are the {role} for the subject `{topic}`{lesson} in this opsimath vault. {follow}")
 }
 
 /// `<role>-<topic>-<YYYYMMDD-HHMMSS>`, or `<role>-<YYYYMMDD-HHMMSS>` without a topic.
@@ -403,7 +406,7 @@ mod tests {
         let argv = argv(&config, "tutor", Some("rust"), Some("r1.3")).unwrap();
         assert_eq!(
             shell_line(&argv),
-            "claude --model opus 'You are the tutor for the topic `rust`, subskill `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
+            "claude --model opus 'You are the tutor for the subject `rust`, lesson `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
         );
         assert!(
             shell_line(&by_hand("tutor", Some("rust"), now(), &argv)).starts_with(

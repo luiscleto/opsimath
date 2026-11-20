@@ -154,7 +154,7 @@ impl Vault {
         let dir = self.root.join(name);
         let graph_path = dir.join("graph.toml");
         if !graph_path.is_file() {
-            bail!("no topic {name:?} in this vault; `opsi topic new {name}` creates one");
+            bail!("no subject {name:?} in this vault; `opsi topic new {name}` creates one");
         }
         let graph = Graph::load(&graph_path)?;
         let records = evidence::read_log(&dir.join("log.jsonl"))?;
@@ -174,7 +174,7 @@ impl Vault {
     pub fn create_topic(&self, name: &str, title: Option<&str>) -> Result<Scaffold> {
         check_topic_name(name)?;
         let title = match title.map(str::trim) {
-            Some("") => bail!("the title is empty; leave it out to show the topic as {name}"),
+            Some("") => bail!("the title is empty; leave it out to show the subject as {name}"),
             Some(title) if title.contains('\n') => bail!("the title must be one line"),
             other => other,
         };
@@ -223,7 +223,7 @@ pub fn check_topic_name(name: &str) -> Result<()> {
     }
     if !ok {
         bail!(
-            "topic name {name:?}: use letters, digits, '-', '_' or '.', like `rust` or `linear-algebra`"
+            "subject name {name:?}: use letters, digits, '-', '_' or '.', like `rust` or `linear-algebra`"
         );
     }
     Ok(())
