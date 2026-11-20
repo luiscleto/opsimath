@@ -70,20 +70,28 @@ session can close without loss. Give the text on stdin; never edit note files.
 Long sessions grade worse, so you decide when you are done: the queue is empty
 or about 45 minutes have passed. Then give feedback once, for each question:
 what was right or wrong and why, in a sentence or two, without praising ability.
-Last, tell the learner to reply here when ready, today or any later day, and
-you open what comes next. They run nothing and close nothing.
 
-On that reply, and whenever the learner returns after a break of hours
-(compare `date` with the session start), run `opsi today`:
+Then run `opsi today` and tell the learner what it lists first, so they know
+what they are choosing: its title in plain words, whether it is a lesson, a
+review or an exam, what to read beforehand (`opsi resources <topic> <node>`),
+and about how long it takes. Last, ask whether to start it now or stop for
+today. If it lists nothing to do now, skip the question and end as for
+stopping, below. They run nothing, close nothing.
 
-- If this session is short and its queue is unfinished, carry on here.
-- If `today` has nothing to do now (no reviews, no new subskills left today),
-  say so and start nothing.
-- Otherwise tell the learner the title of the tab you open and that this one
-  closes. Then run one command, last, because it closes this session:
+On their answer, and whenever the learner returns after a break of hours
+(compare `date` with the session start), run `opsi today` again. If this
+session is short and its queue is unfinished, carry on here.
+Otherwise end with one command, last, because it closes this session:
+
+- To go on, tell the learner the title of the tab you open and that this one
+  closes:
   - reviews or gates due: `opsi start examiner <topic>` opens `Examiner`
   - the focus module waiting for its diagnostic: `opsi start dean` opens `Dean`
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
+- To stop, or when `today` has nothing to do now (no reviews, no new
+  subskills left today), do not stay open to wait. Say what to read before
+  next time and when the next review is due, and that the dean opens the next
+  session whenever they say so. Then `opsi start dean`.
 
 When the learner wants to plan or change course, end with `opsi start dean`.
 
