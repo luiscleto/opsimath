@@ -30,21 +30,29 @@ starting it again. If it fails, opsi's reason shows under the button. Rows
 start collapsed, and the panel remembers which ones the learner opened.
 
 When the vault has `[learner] channel = true`, the panel has two tabs.
-Conversation is the default while a dean, tutor or examiner is open; Plan holds
-everything above. A dot on Conversation means a question is open or a message
-arrived since the learner last looked. A start button or Ask the dean switches
-to Conversation.
+Conversation is the default while a tutor or examiner is open or a question
+waits; Plan holds everything above. A dot on Conversation means a question is
+open or a message arrived since the learner last looked. A start button or Ask
+the dean switches to Conversation.
 
-Conversation reads like a chat. The open session's messages fill the pane,
+Conversation reads like a chat. The current session's messages fill the pane,
 newest at the bottom; each earlier session is one row (who, lesson, date,
-message count) that opens on click. A long session shows its last 60 messages
+message count) that opens on click. The current session is the one the
+learner picked, else the one that asked a question, else the last to speak. A long session shows its last 60 messages
 and a row that adds 60 more. Each run of messages starts with the speaker and
 the time; the learner's are "You", on the right. Sessions' text keeps its
-paragraphs, lists, bold, italics and headings; code blocks and backtick spans
-use the terminal font. The learner's messages show as typed. The open question
+paragraphs, lists, bold, italics, headings and links; code blocks and backtick
+spans use the terminal font. The learner's messages show as typed, with their
+URLs as links. A link opens in the browser, and a long URL wraps after a slash. The open question
 has an accent edge and "Waiting for your answer". New messages scroll into view
 only while the learner is at the end; otherwise a "New messages" button jumps
 there.
+
+When the current session closes and no question waits, its messages stay, and
+under them a line says it is over, followed by the next thing the plan offers:
+the Next card without its reading, with its button and a link to the plan. The
+tab stays on Conversation, so a goodbye can be read; after five minutes away
+from the window the panel opens on its default tab again.
 
 Under the messages, one line says who the box writes to and what that session
 is doing; when several sessions are open, their names switch between them. An

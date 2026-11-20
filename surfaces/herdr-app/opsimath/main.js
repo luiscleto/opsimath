@@ -12,6 +12,8 @@ const REPLY_WAIT_SECONDS = 30;
 // itself, so the panel waits well past that and opsi always answers first.
 const SEND_TIMEOUT_MS = (REPLY_WAIT_SECONDS + 30) * 1000;
 const START_TIMEOUT_MS = 60000;
+// Away from the window this long counts as coming back to the panel later.
+const AWAY_MS = 5 * 60000;
 
 // A failure in the learner's words, without the host's wrapping such as "Error: `herdr.exec`:".
 function plainError(e) {
@@ -176,46 +178,82 @@ function textLines(text) {
   return text.split("\n").map((row) => div().whitespace_normal().child(row || " "));
 }
 
-// Code spans, bold and italics, as agents write them. Everything else is text.
-function inline(row) {
+// Code spans, links, bold and italics, as agents write them. Everything else is text. The
+// learner's own text gets only its bare URLs as links.
+const MARKDOWN = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>]+)|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
+const URLS = /(https?:\/\/[^\s<>]+)/g;
+
+// Punctuation that ends a sentence is not part of the URL before it, nor is an unmatched ")".
+function trimUrl(url) {
+  const count = (text, char) => text.split(char).length - 1;
+  while (/[.,;:!?'"*_]$/.test(url) || (url.endsWith(")") && count(url, "(") < count(url, ")"))) url = url.slice(0, -1);
+  return url;
+}
+
+function inline(row, markdown = true) {
   const pieces = [];
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
   let at = 0;
-  for (const match of row.matchAll(pattern)) {
+  for (const match of row.matchAll(markdown ? MARKDOWN : URLS)) {
+    if (match.index < at) continue;
     if (match.index > at) pieces.push({ text: row.slice(at, match.index) });
-    const [, code, bold, bold2, italic, italic2] = match;
+    const [whole, ...groups] = match;
+    const [code, label, target, angle, bare, bold, bold2, italic, italic2] = markdown ? groups : [undefined, undefined, undefined, undefined, groups[0]];
+    let end = match.index + whole.length;
     if (code) pieces.push({ text: code, code: true });
-    else if (bold || bold2) pieces.push({ text: bold || bold2, bold: true });
+    else if (label) pieces.push({ text: label, url: target });
+    else if (angle) pieces.push({ text: angle, url: angle });
+    else if (bare) {
+      const url = trimUrl(bare);
+      pieces.push({ text: url, url });
+      end = match.index + url.length;
+    } else if (bold || bold2) pieces.push({ text: bold || bold2, bold: true });
     else pieces.push({ text: italic || italic2, italic: true });
-    at = match.index + match[0].length;
+    at = end;
   }
   if (at < row.length) pieces.push({ text: row.slice(at) });
   return pieces;
 }
 
 // A line with marked spans wraps word by word, and a span keeps the punctuation it touches.
-function proseLine(row, t, strong = false) {
-  const pieces = inline(row);
-  if (pieces.every((piece) => !piece.code && !piece.bold && !piece.italic)) {
-    return div().whitespace_normal().when(strong, (el) => el.font_bold().text_size(15.5)).child(row || " ");
+// A URL wraps only after a slash in its path, so it never breaks at its scheme, and a link
+// opens on click.
+function proseLine(row, t, { strong = false, markdown = true, key = "" } = {}) {
+  const pieces = inline(row, markdown);
+  if (pieces.every((piece) => !piece.code && !piece.bold && !piece.italic && !piece.url)) {
+    return div().whitespace_normal().when(strong, (el) => el.font_bold().text_size(15.5)).child(row || " ");
   }
-  const words = [[]];
+  // Each word keeps a space after it, except where a URL wraps.
+  const words = [{ parts: [], space: true }];
+  const next = (space = true) => words.push({ parts: [], space });
+  let links = 0;
+  const link = (text, url) => div().id(`link-${key}-${links++}`).min_w(0).whitespace_normal().text_color(t.accent).cursor_pointer()
+    .hover((el) => el.underline()).tooltip(url).on_click(() => openUrl(url)).child(text);
   for (const piece of pieces) {
     if (piece.code) {
-      words.at(-1).push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(t.background + "99").font_family(mono()).text_size(12.5)
+      words.at(-1).parts.push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(t.background + "99").font_family(mono()).text_size(12.5)
         .child(piece.text));
       continue;
     }
+    if (piece.url && piece.text === piece.url) {
+      piece.text.split(/(?<=[^/]\/)(?=[^/])/).forEach((part, i) => {
+        if (i > 0) {
+          words.at(-1).space = false;
+          next();
+        }
+        words.at(-1).parts.push(link(part, piece.url));
+      });
+      continue;
+    }
     piece.text.split(" ").forEach((word, j) => {
-      if (j > 0) words.push([]);
-      if (word) {
-        words.at(-1).push(div().child(word)
-          .when(Boolean(piece.bold) || strong, (el) => el.font_bold())
-          .when(Boolean(piece.italic), (el) => el.italic()));
-      }
+      if (j > 0) next();
+      if (!word) return;
+      words.at(-1).parts.push(piece.url ? link(word, piece.url) : div().child(word)
+        .when(Boolean(piece.bold) || strong, (el) => el.font_bold())
+        .when(Boolean(piece.italic), (el) => el.italic()));
     });
   }
-  return h_flex().flex_wrap().gap_x(3.5).children(words.filter((parts) => parts.length).map((parts) => h_flex().items_end().max_w_full().children(parts)));
+  return h_flex().flex_wrap().children(words.filter((word) => word.parts.length)
+    .map((word) => h_flex().items_end().max_w_full().when(word.space, (el) => el.pr(3.5)).children(word.parts)));
 }
 
 // Fenced blocks and blocks indented by four spaces after a blank line are code, as in Markdown.
@@ -249,23 +287,23 @@ function blocks(text) {
 }
 
 // One paragraph's lines: list items hang under their marker, and a heading is a bold line.
-function paragraph(body, t) {
-  return v_flex().gap(2).children(body.split("\n").map((row) => {
+function paragraph(body, t, key) {
+  return v_flex().gap(2).children(body.split("\n").map((row, i) => {
     const item = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(row);
     if (item) {
       const marker = /\d/.test(item[2]) ? item[2] : "•";
       return h_flex().items_start().gap(8).pl(Math.min(item[1].length, 8) * 4)
         .child(div().flex_none().min_w(14).text_color(t.muted).child(marker))
-        .child(div().flex_1().min_w(0).child(proseLine(item[3], t)));
+        .child(div().flex_1().min_w(0).child(proseLine(item[3], t, { key: `${key}-${i}` })));
     }
     const head = /^#{1,6}\s+(.*)$/.exec(row);
-    return head ? proseLine(head[1].replace(/#+\s*$/, ""), t, true) : proseLine(row, t);
+    return head ? proseLine(head[1].replace(/#+\s*$/, ""), t, { strong: true, key: `${key}-${i}` }) : proseLine(row, t, { key: `${key}-${i}` });
   }));
 }
 
 function messageText(message, t) {
   return v_flex().gap(10).children(blocks(message.text).flatMap(({ kind, body }) => kind === "prose"
-    ? body.split(/\n\s*\n/).filter((part) => part.trim()).map((part) => paragraph(part.replace(/^\n+|\n+$/g, ""), t))
+    ? body.split(/\n\s*\n/).filter((part) => part.trim()).map((part, i) => paragraph(part.replace(/^\n+|\n+$/g, ""), t, `${message.id}-${i}`))
     : [v_flex().px(10).py(8).rounded(8).bg(t.background + "99").font_family(mono()).text_size(12.5).line_height("19px").children(textLines(body))]));
 }
 
@@ -414,6 +452,7 @@ export default class Opsimath extends View {
       }
       if (answer?.delivered) {
         this.box.set_value("");
+        if (this.to?.id === session.id) this.to.after = this.views.messages.value?.length ?? before;
         this.toEnd();
       }
       else if (answer) this.refused = answer.reason;
@@ -429,11 +468,21 @@ export default class Opsimath extends View {
     return (this.views.sessions.value ?? []).filter((s) => ROLES[s.role]);
   }
 
-  // The session the box writes to: the one the learner picked while it lives, else the one
-  // with an open question, else the one that spoke last, else the newest.
+  // The session the learner picked, while it lives and no other session has spoken since.
+  // Text in the box keeps the pick, so what they are typing goes where they meant it to.
+  picked() {
+    const session = this.to && this.speakers().find((s) => s.id === this.to.id);
+    if (!session) return null;
+    const since = (this.views.messages.value ?? []).slice(this.to.after);
+    const others = since.some((m) => m.session !== session.id && (m.kind === "say" || m.kind === "ask"));
+    return others && !this.box.value().trim() ? null : session;
+  }
+
+  // The session the box writes to: the picked one, else the one with an open question, else
+  // the one that spoke last, else the newest.
   target() {
     const sessions = this.speakers();
-    const picked = sessions.find((s) => s.id === this.to);
+    const picked = this.picked();
     if (picked) return picked;
     const messages = this.views.messages.value ?? [];
     const spoke = new Map(messages.map((message, i) => [message.session, i]));
@@ -446,7 +495,7 @@ export default class Opsimath extends View {
 
   // Points the box at a session and shows the conversation.
   write(id, cx) {
-    this.to = id;
+    this.to = { id, after: this.views.messages.value?.length ?? 0 };
     this.refused = null;
     this.unconfirmed = null;
     this.choose("conversation");
@@ -455,17 +504,38 @@ export default class Opsimath extends View {
     cx.notify();
   }
 
-  // Conversation while someone is open to talk to, else the plan. The learner's choice holds
-  // until that changes.
+  // Conversation while a tutor or examiner is open or a question waits, else the plan.
+  basis() {
+    return this.speakers().some((s) => s.role !== "dean" || s.question) ? "conversation" : "plan";
+  }
+
+  // The default tab, or the learner's choice while the default stays what it was. When a
+  // session ends, the conversation stays in view, so its last words can be read; the plan
+  // comes back when the learner returns to the panel later.
   tab() {
     if (!this.views.today.value?.channel) return "plan";
-    const fallback = this.speakers().length ? "conversation" : "plan";
-    return this.chosen?.basis === fallback ? this.chosen.tab : fallback;
+    const basis = this.basis();
+    if (this.chosen && this.chosen.basis !== basis) this.chosen = null;
+    if (!this.chosen && basis === "plan" && this.lastTab === "conversation") this.chosen = { tab: "conversation", basis, held: true };
+    return this.chosen?.tab ?? basis;
   }
 
   choose(tab) {
     if (!this.views.today.value?.channel) return;
-    this.chosen = { tab, basis: this.speakers().length ? "conversation" : "plan" };
+    this.chosen = { tab, basis: this.basis() };
+  }
+
+  // Time away from the window ends a held conversation.
+  returned() {
+    if (window()?.active === false) {
+      this.left ??= Date.now();
+      return;
+    }
+    if (this.left !== undefined && Date.now() - this.left >= AWAY_MS && this.chosen?.held) {
+      this.chosen = null;
+      this.lastTab = null;
+    }
+    this.left = undefined;
   }
 
   tabs(t) {
@@ -498,7 +568,9 @@ export default class Opsimath extends View {
     const { title } = this.index();
     const groups = this.sessionsOf(messages);
     const target = this.target();
-    const current = target ? groups.find((g) => g.id === target.id) : groups.at(-1);
+    // The picked session, else one that waits for an answer, else the last to say anything.
+    const shown = this.picked()?.id ?? (target?.question ? target.id : messages.at(-1)?.session ?? target?.id);
+    const current = groups.find((g) => g.id === shown);
     const { subject } = this.index();
     const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
     const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
@@ -521,6 +593,9 @@ export default class Opsimath extends View {
           .child(`${who(current.first)} · ${day(current.first.ts)}`))
         .child(div().flex_1().h(1).bg(t.border)));
       items.push(this.thread(current, t, `current:${current.id}`));
+      const sessions = this.views.sessions.value;
+      const over = sessions && !this.speakers().some((s) => s.id === current.id || s.question);
+      if (over) items.push(this.ended(current, t));
     } else if (target) {
       items.push(div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
         .child(`Nothing said yet. Write to the ${target.role} below; it answers here.`));
@@ -528,6 +603,30 @@ export default class Opsimath extends View {
       items.push(div().py(24).text_size(12.5).text_color(t.dim).text_center().child("No messages yet."));
     }
     return items;
+  }
+
+  // Under a session that has closed, with nothing waiting for the learner: that it is over,
+  // and the next thing the plan offers, in short. A learner at the end sees it arrive.
+  ended(group, t) {
+    const last = group.messages.at(-1);
+    const role = group.first.role;
+    const over = role === "tutor" ? "The lesson is over" : role === "examiner" ? "The examiner has finished" : `The ${role} has closed`;
+    if (this.over !== `${group.id}:${last.id}`) {
+      this.over = `${group.id}:${last.id}`;
+      if (this.away < 40) this.toEnd();
+    }
+    const today = this.views.today.value;
+    return v_flex().gap(12).pt(14)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().h(1).bg(t.border))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${over} · ${stamp(last.ts)}`))
+        .child(div().flex_1().h(1).bg(t.border)))
+      .when(Boolean(today), (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
+          .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
+            .on_click((_e, cx) => { this.choose("plan"); cx.notify(); }).child("Open the plan")))
+        .child(this.card(today, t, true))));
   }
 
   // One session's messages in runs by speaker. A long session shows its last messages and
@@ -568,7 +667,7 @@ export default class Opsimath extends View {
         .child(div().text_color(t.dim).child(stamp(m.ts)))))
       .child(mine
         ? bubble.bg(t.accent + "2e").when(m.delivered === false, (el) => el.text_color(t.muted))
-          .children(textLines(m.text.replace(/\n{3,}/g, "\n\n")))
+          .children(m.text.replace(/\n{3,}/g, "\n\n").split("\n").map((row, i) => proseLine(row, t, { markdown: false, key: `${m.id}-${i}` })))
         : bubble.bg(t.raised).when(open, (el) => el.border_1().border_color(t.accent)).child(messageText(m, t)))
       .when(open, (el) => el.child(div().px(4).text_size(11.5).text_color(t.accent).child("Waiting for your answer")))
       .when(Boolean(note), (el) => el.child(div().px(4).max_w(520).whitespace_normal().text_size(11.5).text_color(t.dim).child(note)));
@@ -646,6 +745,8 @@ export default class Opsimath extends View {
     return v_flex().flex_1().min_h(0)
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("chat").size_full().overflow_y_scrollbar().track_scroll(this.chat).on_scroll_wheel(measure("viewport"))
+          // A resized pane or a growing box keeps a learner at the end there.
+          .on_size_change((_size, cx) => this.away < 40 && this.toEnd(cx))
           .child(v_flex().w_full().max_w(720).mx_auto().px(16).pt(14).pb(8).gap(6).on_scroll_wheel(measure("content"))
             .when(Boolean(stale), (el) => el.child(stale)).children(items))
           .child(div().h(1)))
@@ -701,11 +802,11 @@ export default class Opsimath extends View {
 
   // Starts a session with `opsi start`, or reaches the one already doing this work: with the
   // channel on the box writes to it, otherwise its terminal comes forward.
-  work(t, { key, role, topic, node, start, go, always = false }) {
+  work(t, { key, role, topic, node, start, go, always = false, brief = false }) {
     const session = this.live(role, topic);
     const channel = Boolean(this.views.today.value?.channel);
     if (session && !always && channel && this.target()?.id === session.id) {
-      return line(`Your ${role} is with you in the conversation above.`, t.muted);
+      return line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted);
     }
     const failed = !session && this.failed[key];
     const control = session
@@ -738,7 +839,7 @@ export default class Opsimath extends View {
   }
 
   // A lesson or placement check: what it is, what to read first, and how to start it.
-  lesson(today, focus, t) {
+  lesson(today, focus, t, brief = false) {
     const { title, level, subject: named } = this.index();
     const subject = subjectOf(focus.node);
     if (focus.kind === "diagnostic") {
@@ -747,9 +848,9 @@ export default class Opsimath extends View {
           .child(kicker(`Placement check · ${named(subject)}`, t))
           .child(div().text_size(15).font_semibold().whitespace_normal().child(title(focus.module))))
         .child(line(SAY.placement, t.muted))
-        .child(this.work(t, { key: "dean", role: "dean", start: "Start placement check", go: "Go to the dean" }));
+        .child(this.work(t, { key: "dean", role: "dean", start: "Start placement check", go: "Go to the dean", brief }));
     }
-    const reading = this.section(this.reading[focus.node] ?? {}, "Reading", (items) => (items.length
+    const reading = brief ? null : this.section(this.reading[focus.node] ?? {}, "Reading", (items) => (items.length
       ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t))
       : null), t);
     const waits = level(focus.node) === 0 && today.new_today >= today.new_per_day;
@@ -760,10 +861,10 @@ export default class Opsimath extends View {
       .when(Boolean(reading), (el) => el.child(reading))
       .child(waits
         ? line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted)
-        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1], start: "Start lesson", go: "Go to lesson" }));
+        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1], start: "Start lesson", go: "Go to lesson", brief }));
   }
 
-  review(today, t) {
+  review(today, t, brief = false) {
     const { subject: named } = this.index();
     const counts = new Map();
     today.reviews.forEach((r) => counts.set(subjectOf(r.node), (counts.get(subjectOf(r.node)) ?? 0) + 1));
@@ -775,33 +876,47 @@ export default class Opsimath extends View {
         .child(div().text_size(15).font_semibold().child("Review session")))
       .child(v_flex().gap(2)
         .child(line(`${plural(today.reviews.length, "lesson", "lessons")} to look at again${minutes}`, t.foreground))
-        .child(line(SAY.review, t.muted))
-        .when(counts.size > 1, (el) => el.child(line(
-          `${[...counts].map(([subject, count]) => `${count} in ${named(subject)}`).join(", ")}. This one starts with ${named(first)}.`, t.muted)))
-        .when(today.reviews_left > 0, (el) => el.child(line(`${today.reviews_left} more can wait for another day.`, t.dim))))
-      .child(this.work(t, { key: `examiner:${first}`, role: "examiner", topic: first, start: "Start review", go: "Go to review" }));
+        .when(!brief, (el) => el.child(line(SAY.review, t.muted))
+          .when(counts.size > 1, (el) => el.child(line(
+            `${[...counts].map(([subject, count]) => `${count} in ${named(subject)}`).join(", ")}. This one starts with ${named(first)}.`, t.muted)))
+          .when(today.reviews_left > 0, (el) => el.child(line(`${today.reviews_left} more can wait for another day.`, t.dim)))))
+      .child(this.work(t, { key: `examiner:${first}`, role: "examiner", topic: first, start: "Start review", go: "Go to review", brief }));
   }
 
-  // The one thing to do now.
-  next(today, t) {
-    const empty = this.views.map.value?.length === 0;
-    let card;
-    if (today.reviews.length) card = this.review(today, t);
-    else if (today.focus.length) card = this.lesson(today, today.focus[0], t);
-    else if (empty) {
-      card = v_flex().gap(10)
+  // The one thing to do now. In brief, as the conversation shows it after a session: no
+  // reading or advice, and an exam stands in when nothing new is open.
+  card(today, t, brief = false) {
+    const { title, subject: named } = this.index();
+    const exams = today.gates.length + today.teach_checks.length;
+    if (today.reviews.length) return this.review(today, t, brief);
+    if (today.focus.length) return this.lesson(today, today.focus[0], t, brief);
+    if (this.views.map.value?.length === 0) {
+      return v_flex().gap(10)
         .child(div().text_size(15).font_semibold().child("No subjects yet"))
         .child(line("The dean plans your education with you: what you want to learn, and why. Start there.", t.muted))
-        .child(this.work(t, { key: "dean", role: "dean", start: "Ask the dean", go: "Go to the dean" }));
-    } else {
-      const exams = today.gates.length + today.teach_checks.length;
-      card = v_flex().gap(4)
-        .child(div().text_size(15).font_semibold().child("No new lesson right now"))
-        .child(line(exams ? "Take the exams below first." : "Ask the dean if you want more to learn.", t.muted));
+        .child(this.work(t, { key: "dean", role: "dean", start: "Ask the dean", go: "Go to the dean", brief }));
     }
+    if (brief && exams) {
+      const node = today.gates[0] ?? today.teach_checks[0];
+      const exam = today.gates.length > 0;
+      return v_flex().gap(10)
+        .child(v_flex().gap(2)
+          .child(kicker(`${exam ? "Exam" : "Teach-back"} · ${named(subjectOf(node))}`, t))
+          .child(div().text_size(15).font_semibold().whitespace_normal().child(title(node))))
+        .when(exams > 1, (el) => el.child(line(`${exams - 1} more ${exams === 2 ? "is" : "are"} ready in the plan.`, t.muted)))
+        .child(this.work(t, { key: `examiner:${subjectOf(node)}`, role: "examiner", topic: subjectOf(node),
+          start: exam ? "Start exam" : "Start teach-back", go: "Go to the examiner", brief }));
+    }
+    return v_flex().gap(4)
+      .child(div().text_size(15).font_semibold().child("No new lesson right now"))
+      .child(line(exams ? "Take the exams below first." : "Ask the dean if you want more to learn.", t.muted));
+  }
+
+  next(today, t) {
+    const empty = this.views.map.value?.length === 0;
     return v_flex().gap(8)
       .child(heading("Next", t))
-      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(card))
+      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.card(today, t)))
       .when(!empty, (el) => el.child(line(`About ${today.budget_minutes} minutes planned today.`, t.dim)))
       .children(today.warnings.map((w) => line(plain(w), t.muted)));
   }
@@ -951,7 +1066,9 @@ export default class Opsimath extends View {
     const waiting = this.waiting(t);
     if (waiting) return root.child(div().px(16).py(14).child(waiting));
     const channel = Boolean(this.views.today.value?.channel);
+    this.returned();
     const tab = this.tab();
+    this.lastTab = tab;
     const count = this.views.messages.value?.length;
     if (count !== undefined && this.seen === undefined) this.seen = count;
     if (tab === "conversation" && count !== undefined) {
