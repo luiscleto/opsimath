@@ -117,6 +117,14 @@ The rest wait for another day when they do not fit. A node with low recall shows
 drops only on a failed review. After `new_per_day` new nodes in one day, `today`
 suggests lab work, because one long day does not give several days of spacing.
 
+`today` ends with what comes up in the next 14 days, earliest first: a review
+from the moment its card falls due, a gate from `gate_min_gap_hours` after its
+node reached level 3. A level 3 node whose review falls due after its gate opens
+lists only the gate, because the gate is that review. Each is a moment from which
+the work can be done, not a deadline. Two weeks keep the list short as the
+graph grows, and a pass that credits a node can still push later dates out.
+`opsi map --json` gives each level 3 node's `gate_opens`.
+
 ## Schedule profiles
 
 Both profiles run the same rules, and under both a gap costs nothing extra.

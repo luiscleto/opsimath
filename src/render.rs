@@ -62,6 +62,8 @@ pub struct NodeView {
     pub review_due: bool,
     pub retrievability: Option<f64>,
     pub stale: bool,
+    /// When the gate opens, for a node at level 3.
+    pub gate_opens: Option<Time>,
     pub gate_ready: bool,
     pub unlocked: bool,
     pub focus: bool,
@@ -100,6 +102,9 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                 review_due: node_state.due,
                 retrievability: node_state.retrievability.map(round2),
                 stale: node_state.stale,
+                gate_opens: node_state
+                    .gate_opens
+                    .map(|opens| opens.with_timezone(now.offset())),
                 gate_ready: node_state.gate_ready,
                 unlocked: node_state.unlocked,
                 focus: focus_key.as_deref() == Some(key.as_str()),
@@ -322,8 +327,30 @@ pub fn today_text(today: &Today) -> String {
             out.push_str(&format!("  {warning}\n"));
         }
     }
+
+    if !today.upcoming.is_empty() {
+        out.push_str("\nUpcoming\n");
+        for item in today.upcoming.iter().take(UPCOMING_LINES) {
+            out.push_str(&format!(
+                "  {}  {:<6}  {}\n",
+                item.opens.format("%a %Y-%m-%d %H:%M"),
+                item.kind.name(),
+                labelled(today, &item.node)
+            ));
+        }
+        let more = today.upcoming.len().saturating_sub(UPCOMING_LINES);
+        if more > 0 {
+            out.push_str(&format!(
+                "  and {more} more in the next {} days\n",
+                plan::UPCOMING_DAYS
+            ));
+        }
+    }
     out
 }
+
+/// The most `opsi today` shows of what is coming up.
+const UPCOMING_LINES: usize = 5;
 
 /// `topic/id Title`, or the bare key if the node is gone from its graph.
 fn labelled(today: &Today, key: &str) -> String {
@@ -584,6 +611,7 @@ mod tests {
             review_due: false,
             retrievability: None,
             stale: false,
+            gate_opens: None,
             gate_ready: false,
             unlocked: true,
             focus: false,

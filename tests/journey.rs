@@ -218,6 +218,27 @@ fn a_learner_across_several_days() {
         "[░░░░░░░░░░]  0/5  locked"
     );
 
+    // Its review falls due after its gate opens, so the gate is the one thing coming up.
+    let today = ok(vault, afternoon, "today", &["today"]);
+    assert!(
+        today.ends_with("\nUpcoming\n  Tue 2026-11-03 06:30  gate    rust/r1.1 Moves and copies\n"),
+        "{today}"
+    );
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, afternoon, "today", &["today", "--json"])).unwrap();
+    assert_eq!(
+        plan["upcoming"],
+        serde_json::json!([
+            {"node": "rust/r1.1", "kind": "gate", "opens": "2026-11-03T06:30:00Z"}
+        ])
+    );
+    assert_eq!(plan["titles"]["rust/r1.1"], "Moves and copies");
+    let map: serde_json::Value =
+        serde_json::from_str(&ok(vault, afternoon, "map", &["map", "rust", "--json"])).unwrap();
+    let nodes = &map[0]["modules"][0]["nodes"];
+    assert_eq!(nodes[0]["gate_opens"], "2026-11-03T06:30:00Z");
+    assert_eq!(nodes[1]["gate_opens"], serde_json::Value::Null);
+
     // The same evening: too soon for the gate, and the teaching session may not run it.
     let before = log_lines(vault);
     let evening = "2026-11-02T20:00:00+00:00";

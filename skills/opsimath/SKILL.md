@@ -65,7 +65,7 @@ the nearest `opsimath.toml` upward.
 3. Read the state before you say anything about progress:
 
 ```sh
-opsi today          # what to do now: resume note, reviews, gates, focus node
+opsi today          # what to do now (resume note, reviews, gates, focus node) and what comes up
 opsi map [topic]    # levels per node
 opsi sessions       # live agent sessions in this vault
 opsi log [topic]    # recent evidence
@@ -111,7 +111,7 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi topic new <name> [--title T]     create a topic folder, or retitle one
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
-    opsi today [--minutes N | --hours H]  what to do now
+    opsi today [--minutes N | --hours H]  what to do now, and what opens in the next 14 days
     opsi week                             this week's slots (fixed profile)
     opsi due                              nodes due for review
     opsi resources <topic> [node]         sources listed for each node

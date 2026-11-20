@@ -91,8 +91,9 @@ Otherwise end with one command, last, because it closes this session:
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 - To stop, or when `today` has nothing to do now (no reviews, no new
   subskills left today), do not stay open to wait. Say what to read before
-  next time and when the next review is due, and that the dean opens the next
-  session whenever they say so. Then `opsi start dean`.
+  next time, what `today` lists under Upcoming (when a gate opens, when the
+  next reviews are due), and that the dean opens the next session whenever
+  they say so. Then `opsi start dean`.
 
 When the learner wants to plan or change course, end with `opsi start dean`.
 

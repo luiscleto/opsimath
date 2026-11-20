@@ -47,6 +47,8 @@ pub struct Today {
     pub new_today: usize,
     pub new_per_day: usize,
     pub warnings: Vec<String>,
+    /// Dated work that opens after now, earliest first, up to `UPCOMING_DAYS` ahead.
+    pub upcoming: Vec<Upcoming>,
     /// The title of each node named above.
     pub titles: BTreeMap<String, String>,
     /// What to call each topic, by the name in node keys and commands.
@@ -60,6 +62,35 @@ pub struct Resume {
     pub topic: String,
     pub title: String,
     pub lines: Vec<String>,
+}
+
+/// How far ahead `upcoming` looks. The list stays short as the graph grows, and a pass
+/// that credits a node can still push later dates out.
+pub const UPCOMING_DAYS: i64 = 14;
+
+/// Work that cannot be done before `opens` and can be done any time after.
+#[derive(Debug, Clone, Serialize)]
+pub struct Upcoming {
+    pub node: String,
+    pub kind: UpcomingKind,
+    /// In the offset of now.
+    pub opens: Time,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpcomingKind {
+    Review,
+    Gate,
+}
+
+impl UpcomingKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            UpcomingKind::Review => "review",
+            UpcomingKind::Gate => "gate",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,13 +326,15 @@ pub fn today(
     }
 
     let focus = focus_by_topic(topics, state, config);
+    let upcoming = upcoming(topics, state, now);
     let mut titles = BTreeMap::new();
     let named = kept
         .iter()
         .map(|item| item.node.as_str())
         .chain(gates.iter().map(String::as_str))
         .chain(teach_checks.iter().map(String::as_str))
-        .chain(focus.iter().map(Focus::node));
+        .chain(focus.iter().map(Focus::node))
+        .chain(upcoming.iter().map(|item| item.node.as_str()));
     for key in named {
         if let Some((_, node)) = find_node(topics, key) {
             titles.insert(key.to_string(), node.title.clone());
@@ -319,6 +352,7 @@ pub fn today(
         new_today,
         new_per_day: config.schedule.new_per_day,
         warnings,
+        upcoming,
         titles,
         topic_titles: topics
             .iter()
@@ -326,6 +360,44 @@ pub fn today(
             .collect(),
         channel: config.learner.channel,
     })
+}
+
+/// Reviews and gates that open after now and within `UPCOMING_DAYS`, earliest first. A
+/// node's review that falls due once its gate is open is not listed: the gate is its review.
+fn upcoming(topics: &[Topic], state: &State, now: Time) -> Vec<Upcoming> {
+    let until = now + Duration::days(UPCOMING_DAYS);
+    let mut items = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            let key = node_key(&topic.name, &node.id);
+            let Some(node_state) = state.node(&key) else {
+                continue;
+            };
+            let gate = node_state.gate_opens;
+            if let Some(card) = &node_state.card {
+                let due = card.due();
+                if due > now && gate.is_none_or(|opens| due < opens) {
+                    items.push((due, key.clone(), UpcomingKind::Review));
+                }
+            }
+            if let Some(opens) = gate
+                && opens > now
+            {
+                items.push((opens, key, UpcomingKind::Gate));
+            }
+        }
+    }
+    // A stable sort keeps graph order among items that open at the same moment.
+    items.sort_by_key(|(opens, _, _)| *opens);
+    items
+        .into_iter()
+        .filter(|(opens, _, _)| *opens <= until)
+        .map(|(opens, node, kind)| Upcoming {
+            node,
+            kind,
+            opens: opens.with_timezone(now.offset()),
+        })
+        .collect()
 }
 
 /// Whether a review of `reviewer` exercises `key` enough to stand in for its review.
@@ -816,6 +888,129 @@ covers = { "a" = 1.0 }
             due.push(item.node);
         }
         assert_eq!(due, vec!["t/a"]);
+    }
+
+    fn opens(today: &Today) -> Vec<(&str, UpcomingKind, String)> {
+        today
+            .upcoming
+            .iter()
+            .map(|item| (item.node.as_str(), item.kind, item.opens.to_rfc3339()))
+            .collect()
+    }
+
+    #[test]
+    fn upcoming_lists_dated_work_earliest_first_with_a_gate_standing_in_for_its_review() {
+        let text = graph(&[("m", &["a", "b", "c"])]);
+        // a is due now. b reached level 3 at 11:00; its card falls due after its gate
+        // opens, so the gate is its review. c is due in two days.
+        let mut records = vec![placed_at_4("a", "01"), placed_at_4("c", "09")];
+        records.extend(level_3("b", "10"));
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(
+            opens(&today),
+            vec![
+                (
+                    "t/b",
+                    UpcomingKind::Gate,
+                    "2026-11-11T07:00:00+00:00".to_string()
+                ),
+                (
+                    "t/c",
+                    UpcomingKind::Review,
+                    "2026-11-12T11:00:00+00:00".to_string()
+                ),
+            ]
+        );
+        assert_eq!(today.titles["t/b"], "b");
+        assert_eq!(today.titles["t/c"], "c");
+    }
+
+    #[test]
+    fn a_review_due_before_the_gate_opens_is_listed_on_its_own() {
+        let text = graph(&[("m", &["b"])]);
+        let topics = vec![topic(&text, level_3("b", "10"))];
+        let config = Config {
+            gate_min_gap_hours: 100,
+            ..Config::default()
+        };
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(
+            opens(&today),
+            vec![
+                (
+                    "t/b",
+                    UpcomingKind::Review,
+                    "2026-11-13T11:00:00+00:00".to_string()
+                ),
+                (
+                    "t/b",
+                    UpcomingKind::Gate,
+                    "2026-11-14T15:00:00+00:00".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_text_shows_five_upcoming_lines_and_counts_the_rest() {
+        let text = graph(&[("m", &["a", "b", "c", "d", "e", "f"])]);
+        let mut records = Vec::new();
+        for (node, day) in [
+            ("a", "01"),
+            ("b", "02"),
+            ("c", "03"),
+            ("d", "04"),
+            ("e", "05"),
+            ("f", "06"),
+        ] {
+            records.push(placed_at_4(node, day));
+        }
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let state = derive(&topics, &config, at("2026-11-06T12:00:00+00:00"));
+        let now = at("2026-11-01T12:00:00+00:00");
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        let text = crate::render::today_text(&today);
+        assert!(
+            text.ends_with(
+                "\nUpcoming\n  Wed 2026-11-04 11:00  review  t/a a\n  Thu 2026-11-05 11:00  review  t/b b\n  Fri 2026-11-06 11:00  review  t/c c\n  Sat 2026-11-07 11:00  review  t/d d\n  Sun 2026-11-08 11:00  review  t/e e\n  and 1 more in the next 14 days\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn upcoming_stops_two_weeks_ahead() {
+        let text = graph(&[("m", &["a"])]);
+        let topics = vec![topic(&text, vec![placed_at_4("a", "01")])];
+        let config = Config::default();
+        // The review is due 2026-11-04 11:00. A plan made earlier than the record sees the
+        // same card, which places the review 14 or 15 days ahead.
+        let state = derive(&topics, &config, at("2026-11-01T12:00:00+00:00"));
+        let near = today(
+            &topics,
+            &state,
+            &config,
+            at("2026-10-21T12:00:00+00:00"),
+            45,
+        )
+        .unwrap();
+        assert_eq!(near.upcoming.len(), 1);
+        let far = today(
+            &topics,
+            &state,
+            &config,
+            at("2026-10-20T12:00:00+00:00"),
+            45,
+        )
+        .unwrap();
+        assert!(far.upcoming.is_empty());
     }
 
     #[test]

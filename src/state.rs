@@ -158,6 +158,8 @@ pub struct NodeState {
     pub due: bool,
     pub retrievability: Option<f64>,
     pub stale: bool,
+    /// When the gate opens for a node at level 3.
+    pub gate_opens: Option<Time>,
     pub gate_ready: bool,
     pub unlocked: bool,
 }
@@ -254,8 +256,9 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         if state.level == 3
             && let Some(reached) = state.progress.reached_3_at
         {
-            let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
-            state.gate_ready = now - reached >= gap;
+            let opens = reached + Duration::hours(i64::from(config.gate_min_gap_hours));
+            state.gate_opens = Some(opens);
+            state.gate_ready = now >= opens;
         }
     }
 
