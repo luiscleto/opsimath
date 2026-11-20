@@ -9,14 +9,21 @@ topic; an exam, not a gate.
 
 From the top:
 
-- **Next** is one card for the one thing to do now. Reviews come first, as a
-  review session with its minutes and a Start review button. Otherwise it is
-  the next lesson of the most recent subject, with what to read first and a
-  Start lesson button, or a placement check that starts the dean. When a
-  session for that work is open, the button shows it instead. When the daily
-  limit of new lessons is reached, the card says so and has no button.
-- **Also ready** lists exams and teach-backs by lesson, with one button that
-  starts the examiner. It is not shown when nothing is ready.
+- **Today** is the day's agenda across subjects, as `opsi today` orders and
+  sizes it. Four choices set the day's time (30 min, 45 min, 1 h, 2 h) with
+  `opsi today --minutes`, which holds for the rest of the day; a line and a
+  bar show how much is done. Steps done today come first, ticked and quiet;
+  more than three fold into one row. Today's open steps are numbered, and
+  steps beyond the day's time follow under "If you have more time", still
+  startable. Each open step is a row with a small Start and, for a lesson,
+  how many sources there are to read; it opens into a card with its length,
+  an explainer, what to read first as links, and its Start button. The first
+  step of today starts open, and the panel remembers which ones the learner
+  opened. A step that the session of the step above also takes says so and
+  has no button, and a new lesson past the daily limit says it waits for
+  tomorrow. When nothing is left for today, a card says the day is done, and
+  under it the next lesson stays open "For next time", to read ahead or to
+  start now. Warnings, and the subjects on hold, follow in one line each.
 - **Coming up** lists the reviews and exams that open in the next two weeks,
   earliest first: a review by its day, an exam by its day and time, in local
   time, with the subject when there are several. Five show, and the rest
@@ -26,6 +33,11 @@ From the top:
   A row opens to that subject's next lesson, every lesson with a bar for its
   level and, for one that waits for its exam, from when, and the notes the
   last session of that subject left.
+- A subject can be paused from its open row ("Pause this subject…") or from
+  a lesson of the day ("Not today…"): not today, next week, until a day
+  picked on a month, or on hold until resumed, with `opsi topic hold`. A
+  held subject is dimmed, says until when, sorts last, and has Resume, which
+  runs `opsi topic resume`. It leaves the day's agenda and Coming up.
 - **Who is here** lists the open dean, tutor and examiner sessions with a Show
   button each. Sessions preparing material are counted in one line.
 - **Lost, or want to change the plan?** stays at the bottom with Ask the
@@ -60,10 +72,10 @@ there.
 
 When the current session closes and no question waits, its messages stay, and
 under them a line says it is over, followed by the next thing the plan offers:
-the Next card without its reading, with its button and a link to the plan.
-When that card has no button, as at the daily limit, a line names the next
-dated review or exam. The
-tab stays on Conversation, so a goodbye can be read; after five minutes away
+the day's first open step without its reading, with its button and a link to
+the plan. When only steps beyond the day's time are left, it says so and
+offers the first of them, and when nothing can be started today, a line names
+the next dated review or exam. The tab stays on Conversation, so a goodbye can be read; after five minutes away
 from the window the panel opens on its default tab again.
 
 Under the messages, one line says who the box writes to and what that session
@@ -115,4 +127,5 @@ make, CMake, Verilog and VHDL. The panel also reads fence names such as `rs`,
 `zsh`, `c++`, `h`, `hpp`, `cc`, `golang`, `jsx` and `tsx` as one of these.
 
 The panel needs no settings of its own. It writes to the vault only through
-`opsi start`, `opsi reply` and `opsi tell`.
+`opsi start`, `opsi reply`, `opsi tell`, `opsi today --minutes`, and
+`opsi topic hold` and `resume`.

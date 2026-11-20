@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, CalendarState } from "gpui-base";
 import Prism from "./prism.js";
 import { props, exec, watchFolder, terminals, theme, settings, notify, home, window } from "herdr";
 
@@ -104,10 +104,23 @@ const SAY = {
 const subjectOf = (key) => key.split("/")[0];
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
-function plain(warning) {
-  const busy = /^(\d+) parts are in progress/.exec(warning);
-  return busy ? `You have ${busy[1]} parts of your courses open at once. Finishing one before starting another works better.` : warning;
+function plain(warning, subject = (name) => name) {
+  const busy = /^(\d+) parts are in progress(?: in (\S+))?/.exec(warning);
+  if (!busy) return warning;
+  const where = busy[2] ? `${subject(busy[2])}` : "your courses";
+  return `You have ${busy[1]} parts of ${where} open at once. Finishing one before starting another works better.`;
 }
+
+// Minutes in the learner's words: "45 min", "1 h", "1 h 30 min".
+function duration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (!hours) return `${minutes} min`;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+// The time choices for a day, in minutes.
+const DAY = [30, 45, 60, 120];
 
 // Kept per vault in the app's storage; without storage every row starts collapsed.
 function remembered(vault) {
@@ -196,6 +209,22 @@ function opensAt(ts, kind) {
 function opensIn(ts, kind) {
   const when = opensAt(ts, kind);
   return /^(Today|Tomorrow)/.test(when) ? when[0].toLowerCase() + when.slice(1) : `on ${when}`;
+}
+
+// Days as opsi writes them, "YYYY-MM-DD", in local time.
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const localDay = (text) => new Date(Number(text.slice(0, 4)), Number(text.slice(5, 7)) - 1, Number(text.slice(8, 10)));
+function dayFromNow(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return isoDay(d);
+}
+
+// A held subject in the learner's words. `until` is the day it comes back.
+function holdText(hold) {
+  if (!hold.until) return "On hold";
+  if (hold.until === dayFromNow(1)) return "Not today, back tomorrow";
+  return `On hold until ${calendarDay(localDay(hold.until))}`;
 }
 
 const stamp = (ts) => (day(ts) === "today" ? clock(ts) : `${day(ts)} ${clock(ts)}`);
@@ -461,12 +490,12 @@ function chevron(open, t) {
   return svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim);
 }
 
-function links(items, t) {
-  return items.map((item, i) => v_flex().id(`source-${item.url ?? item.text}-${i}`).mx(-8).px(8).py(4).gap(2).rounded(7)
+function links(items, t, { notes = true, key = "" } = {}) {
+  return items.map((item, i) => v_flex().id(`source-${key}${item.url ?? item.text}-${i}`).mx(-8).px(8).py(notes ? 4 : 2).gap(2).rounded(7)
     .when(Boolean(item.url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(item.url)
       .on_click(() => openUrl(item.url)))
     .child(div().whitespace_normal().text_color(item.url ? t.accent : t.foreground).child(item.text))
-    .when(Boolean(item.note), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(item.note))));
+    .when(notes && Boolean(item.note), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(item.note))));
 }
 
 export default class Opsimath extends View {
@@ -484,6 +513,9 @@ export default class Opsimath extends View {
     // How far the chat is scrolled up from its end, from the bounds wheel events report.
     this.away = 0;
     this.shown = {};
+    this.calendar = CalendarState.new();
+    this.holdBusy = {};
+    this.holdFailed = {};
     this.box = TextareaState.new({ placeholder: "Write a message" });
     this.box.set_auto_grow(1, 8);
     this.box.on("change", (_e, cx) => cx.notify());
@@ -533,9 +565,12 @@ export default class Opsimath extends View {
       load(views.today, () => opsi(vault, ["today"])).then(() => {
         const today = views.today.value;
         if (!today) return;
-        const lessons = today.focus.filter((focus) => focus.kind === "continue").map((focus) => focus.node);
+        const lessons = new Set([
+          ...today.focus.filter((focus) => focus.kind === "continue").map((focus) => focus.node),
+          ...(today.agenda ?? []).filter((step) => step.kind === "lesson" && step.status !== "done").map((step) => step.nodes[0]),
+        ]);
         return Promise.all([
-          ...lessons.map((node) => load((this.reading[node] ??= {}), () => sources(vault, node))),
+          ...[...lessons].map((node) => load((this.reading[node] ??= {}), () => sources(vault, node))),
           today.channel && load(views.messages, () => opsi(vault, ["messages"])),
         ]);
       }),
@@ -757,18 +792,31 @@ export default class Opsimath extends View {
           .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
           .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
             .on_click((_e, cx) => { this.choose("plan"); cx.notify(); }).child("Open the plan")))
-        .child(this.card(today, t, true))
+        .child(this.nextStep(today, t))
         .when(Boolean(this.dated(today)), (el) => el.child(line(this.dated(today), t.dim)))));
   }
 
-  // The next dated item, when the short Next card offers no button: "come back when".
+  // The first open step of the day, in short; past today's time, the first step beyond it.
+  nextStep(today, t) {
+    const open = (today.agenda ?? []).filter((step) => step.status !== "done");
+    const first = open.find((step) => step.status === "today");
+    if (first) return this.stepCard(first, t, true);
+    if (open.length) {
+      return v_flex().gap(10)
+        .child(line("Nothing else fits today's time.", t.muted))
+        .child(kicker("If you have more time", t))
+        .child(this.stepCard(open[0], t, true));
+    }
+    if (this.views.map.value?.length === 0) return this.noSubjects(t, true);
+    return line("Nothing more to do today.", t.muted);
+  }
+
+  // The next dated item, when the short card offers nothing to start today: "come back when".
   dated(today) {
-    const focus = today.focus[0];
-    const { level, title } = this.index();
-    const limit = focus?.kind === "continue" && level(focus.node) === 0 && today.new_today >= today.new_per_day;
-    const idle = !focus && !today.gates.length && !today.teach_checks.length;
+    const first = (today.agenda ?? []).find((step) => step.status === "today");
+    const { title } = this.index();
     const item = today.upcoming?.[0];
-    if (today.reviews.length || !(limit || idle) || !item) return null;
+    if ((first && !this.waits(first)) || !item) return null;
     const what = item.kind === "gate" ? `the exam on ${title(item.node)}` : `a review of ${title(item.node)}`;
     return `Opens next: ${what}, ${opensIn(item.opens, item.kind)}.`;
   }
@@ -946,18 +994,19 @@ export default class Opsimath extends View {
 
   // Starts a session with `opsi start`, or reaches the one already doing this work: with the
   // channel on the box writes to it, otherwise its terminal comes forward.
-  work(t, { key, role, topic, node, start, go, always = false, brief = false }) {
+  work(t, { key, role, topic, node, args, start, go, always = false, brief = false, small = false }) {
     const session = this.live(role, topic);
     const channel = Boolean(this.views.today.value?.channel);
     if (session && !always && channel && this.target()?.id === session.id) {
       return line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted);
     }
     const failed = !session && this.failed[key];
+    const press = small ? action : button;
     const control = session
-      ? button(`go-${key}`, go, t, (cx) => (channel ? this.write(session.id, cx) : showSession(this.vault, session.id)))
+      ? press(`go-${key}`, small ? "Go to it" : go, t, (cx) => (channel ? this.write(session.id, cx) : showSession(this.vault, session.id)))
       : this.starting[key]
-        ? busy("Starting…", t)
-        : button(`start-${key}`, start, t, (cx) => this.start(key, [role, topic, node].filter(Boolean), cx));
+        ? (small ? div().text_size(12).text_color(t.muted).child("Starting…") : busy("Starting…", t))
+        : press(`start-${key}`, small ? "Start" : start, t, (cx) => this.start(key, args ?? [role, topic, node].filter(Boolean), cx));
     return v_flex().gap(6).items_start().child(control)
       .when(Boolean(failed), (el) => el.child(line(`Could not start: ${failed}`, t.blocked)));
   }
@@ -1008,85 +1057,214 @@ export default class Opsimath extends View {
         : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1], start: "Start lesson", go: "Go to lesson", brief }));
   }
 
-  review(today, t, brief = false) {
-    const { subject: named } = this.index();
-    const counts = new Map();
-    today.reviews.forEach((r) => counts.set(subjectOf(r.node), (counts.get(subjectOf(r.node)) ?? 0) + 1));
-    const [first] = counts.keys();
-    const minutes = today.review_minutes ? ` · about ${today.review_minutes} minutes` : "";
+  // What one step of the day's agenda is, in the learner's words.
+  describe(step) {
+    const { title, subject } = this.index();
+    const node = step.nodes[0];
+    const named = step.topic ? subject(step.topic) : "";
+    if (step.kind === "reviews") {
+      const counts = new Map();
+      step.nodes.forEach((n) => counts.set(subjectOf(n), (counts.get(subjectOf(n)) ?? 0) + 1));
+      const several = counts.size > 1;
+      return {
+        what: "Reviews", label: "Start reviews", go: "Go to the reviews", say: SAY.review,
+        title: several ? [...counts].map(([name, count]) => `${subject(name)} ${count}`).join(" · ")
+          : `${plural(step.nodes.length, "lesson", "lessons")} in ${subject([...counts.keys()][0])}`,
+        done: `Reviews · ${plural(step.nodes.length, "lesson", "lessons")}`,
+      };
+    }
+    if (step.kind === "gate") return { what: `Exam · ${named}`, title: title(node), label: "Start exam", go: "Go to the exam", say: SAY.exam };
+    if (step.kind === "teach") return { what: `Teach-back · ${named}`, title: title(node), label: "Start teach-back", go: "Go to the teach-back", say: SAY.teach };
+    if (step.kind === "diagnostic") {
+      return { what: `Placement check · ${named}`, title: title(step.module), label: "Start placement check", go: "Go to the dean", say: SAY.placement };
+    }
+    return { what: `Lesson · ${named}`, title: title(node), label: "Start lesson", go: "Go to lesson" };
+  }
+
+  // A new lesson past the day's limit of new lessons waits for tomorrow.
+  waits(step) {
+    const today = this.views.today.value;
+    return step.kind === "lesson" && this.index().level(step.nodes[0]) === 0 && today.new_today >= today.new_per_day;
+  }
+
+  // How to start a step: its `opsi start` arguments, or a note that the session of the step
+  // above takes it too.
+  control(step, t, { brief = false, small = false } = {}) {
+    const today = this.views.today.value;
+    const { label, go } = this.describe(step);
+    if (this.waits(step)) {
+      return line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted);
+    }
+    if (!step.start) return line("In the same session as above.", t.dim);
+    const [role, topic] = step.start;
+    return this.work(t, { key: `step:${step.start.join(" ")}`, role, topic: role === "dean" ? undefined : topic, args: step.start,
+      start: label, go, brief, small });
+  }
+
+  // A step as a card: what it is, how long, what to read first, and its button. With `fold`,
+  // its first line closes it again.
+  stepCard(step, t, brief = false, fold = null) {
+    const { what, title, say } = this.describe(step);
+    const node = step.nodes[0];
+    const reading = brief || step.kind !== "lesson" ? null : this.section(this.reading[node] ?? {}, "Reading", (items) => (items.length
+      ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t, { key: `${step.status}-` }))
+      : null), t);
+    const head = kicker(`${what} · ${duration(step.minutes)}`, t);
     return v_flex().gap(10)
       .child(v_flex().gap(2)
-        .child(kicker(`Review · ${[...counts.keys()].map(named).join(", ")}`, t))
-        .child(div().text_size(15).font_semibold().child("Review session")))
-      .child(v_flex().gap(2)
-        .child(line(`${plural(today.reviews.length, "lesson", "lessons")} to look at again${minutes}`, t.foreground))
-        .when(!brief, (el) => el.child(line(SAY.review, t.muted))
-          .when(counts.size > 1, (el) => el.child(line(
-            `${[...counts].map(([subject, count]) => `${count} in ${named(subject)}`).join(", ")}. This one starts with ${named(first)}.`, t.muted)))
-          .when(today.reviews_left > 0, (el) => el.child(line(`${today.reviews_left} more can wait for another day.`, t.dim)))))
-      .child(this.work(t, { key: `examiner:${first}`, role: "examiner", topic: first, start: "Start review", go: "Go to review", brief }));
+        .child(fold
+          ? h_flex().id(`fold-${fold.key}`).gap(8).items_center().cursor_pointer().on_click((_e, cx) => fold.flip(cx))
+            .child(div().flex_1().min_w(0).child(head)).child(chevron(true, t))
+          : head)
+        .child(div().text_size(15).font_semibold().whitespace_normal().child(title)))
+      .when(Boolean(say) && !brief, (el) => el.child(line(say, t.muted)))
+      .when(Boolean(reading), (el) => el.child(reading))
+      .child(step.kind === "lesson" && !brief
+        ? h_flex().gap(14).items_center().child(this.control(step, t, { brief })).child(this.holdLink(step.topic, "card", "Not today…", t))
+        : this.control(step, t, { brief }));
   }
 
-  // The one thing to do now. In brief, as the conversation shows it after a session: no
-  // reading or advice, and an exam stands in when nothing new is open.
-  card(today, t, brief = false) {
-    const { title, subject: named } = this.index();
-    const exams = today.gates.length + today.teach_checks.length;
-    if (today.reviews.length) return this.review(today, t, brief);
-    if (today.focus.length) return this.lesson(today, today.focus[0], t, brief);
+  // The card in its frame, with the hold choices under it at the frame's width, so the four
+  // fit one line on a narrow panel.
+  framed(step, t, fold = null) {
+    const strip = step.kind === "lesson" ? this.holdChoices(step.topic, "card", t) : null;
+    return v_flex().flex_1().min_w(0).gap(6)
+      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.stepCard(step, t, false, fold)))
+      .when(Boolean(strip), (el) => el.child(strip));
+  }
+
+  // An open step of the day: a row that opens into its card. The first step of today starts
+  // open; what the learner opens or closes is remembered like the other rows.
+  stepItem(step, mark, t, first = false) {
+    const key = `step:${step.kind}:${step.nodes.join(",")}`;
+    const open = first ? !this.open.has(`fold:${key}`) : this.open.has(key);
+    const flip = (cx) => this.toggle(first ? `fold:${key}` : key, cx);
+    const number = div().flex_none().w(18).text_size(12).text_color(first ? t.foreground : t.dim).when(first, (el) => el.font_medium()).child(mark);
+    if (open) return h_flex().gap(10).items_start().child(number.pt(15)).child(this.framed(step, t, { key, flip }));
+    const { what, title } = this.describe(step);
+    const read = step.kind === "lesson" ? this.reading[step.nodes[0]]?.value?.length ?? 0 : 0;
+    const shared = !step.start || this.waits(step);
+    return h_flex().gap(10).items_start()
+      .child(number.pt(1))
+      .child(v_flex().id(`row-${key}`).flex_1().min_w(0).gap(1).cursor_pointer().on_click((_e, cx) => flip(cx))
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate()
+            .child(`${what} · ${duration(step.minutes)}${read ? ` · ${read} to read` : ""}`))
+          .child(chevron(false, t)))
+        .child(div().whitespace_normal().child(title))
+        .when(shared, (el) => el.child(this.control(step, t, { small: true }))))
+      .when(!shared, (el) => el.child(div().flex_none().pt(6).child(this.control(step, t, { small: true }))));
+  }
+
+  // A step done today: one quiet, ticked line.
+  doneRow(step, t) {
+    const { what, title, done } = this.describe(step);
+    return h_flex().h(24).gap(10).items_center().text_color(t.dim)
+      .child(div().flex_none().w(18).text_size(12).child("✓"))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(done ?? `${what} · ${title}`))
+      .child(div().flex_none().text_size(12).child(duration(step.minutes)));
+  }
+
+  noSubjects(t, brief = false) {
+    return v_flex().gap(10)
+      .child(div().text_size(15).font_semibold().child("No subjects yet"))
+      .child(line("The dean plans your education with you: what you want to learn, and why. Start there.", t.muted))
+      .child(this.work(t, { key: "dean", role: "dean", start: "Ask the dean", go: "Go to the dean", brief }));
+  }
+
+  // The time choices for today. The engine keeps the choice for the rest of the day.
+  dayChoices(today, t) {
+    return h_flex().flex_none().gap(2).p(2).rounded(8).bg(t.raised).children(DAY.map((minutes) => {
+      const on = (this.choosing ?? today.budget_minutes) === minutes;
+      return div().id(`day-${minutes}`).h(22).px(8).flex().items_center().rounded(6).text_size(12)
+        .when(on, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
+        .when(!on, (el) => el.text_color(t.muted).cursor_pointer().hover((h) => h.text_color(t.foreground))
+          .on_click((_e, cx) => this.setDay(minutes, cx)))
+        .child(duration(minutes));
+    }));
+  }
+
+  setDay(minutes, cx) {
+    if (this.choosing) return;
+    this.choosing = minutes;
+    this.dayFailed = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await call(this.vault, ["today", "--minutes", String(minutes), "--json"]);
+        if (result.code !== 0) throw new Error(firstLine(result.stderr));
+        Object.assign(this.views.today, { value: JSON.parse(result.stdout), at: Date.now(), error: null });
+      } catch (e) {
+        this.dayFailed = plainError(e);
+      }
+      this.choosing = null;
+      cx.notify();
+      this.refresh(cx);
+    });
+  }
+
+  // The day as one agenda across subjects: done steps ticked, today's numbered with the first
+  // one prominent, and the rest under "If you have more time".
+  today(today, t) {
     if (this.views.map.value?.length === 0) {
-      return v_flex().gap(10)
-        .child(div().text_size(15).font_semibold().child("No subjects yet"))
-        .child(line("The dean plans your education with you: what you want to learn, and why. Start there.", t.muted))
-        .child(this.work(t, { key: "dean", role: "dean", start: "Ask the dean", go: "Go to the dean", brief }));
+      return v_flex().gap(8).child(heading("Today", t)).child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.noSubjects(t)));
     }
-    if (brief && exams) {
-      const node = today.gates[0] ?? today.teach_checks[0];
-      const exam = today.gates.length > 0;
-      return v_flex().gap(10)
+    const { subject } = this.index();
+    const agenda = today.agenda ?? [];
+    const done = agenda.filter((step) => step.status === "done");
+    const due = agenda.filter((step) => step.status === "today");
+    const beyond = agenda.filter((step) => step.status === "beyond");
+    const budget = today.budget_minutes;
+    const spent = today.minutes_done ?? 0;
+    const progress = !spent ? `${duration(budget)} planned today`
+      : spent < budget ? `${duration(spent)} of ${duration(budget)} done` : `${duration(spent)} done, all of today's ${duration(budget)}`;
+    const showDone = done.length <= 3 || this.open.has("done-today");
+    // A day with nothing left for today shows its next lesson open, as preparation for next time.
+    const ahead = due.length ? null : beyond.find((step) => step.kind === "lesson") ?? beyond[0] ?? null;
+    const later = beyond.filter((step) => step !== ahead);
+    const showBeyond = this.open.has("beyond") ? later : later.slice(0, 3);
+    const more = (key, open, label) => h_flex().id(key).h(24).mx(-6).px(6).gap(8).items_center().rounded(7)
+      .cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
+      .child(chevron(open, t)).child(div().text_size(12.5).text_color(t.muted).child(label));
+    let finished = null;
+    if (!due.length) {
+      const title = spent ? "Done for today" : agenda.length ? `Nothing fits in ${duration(budget)}` : "Nothing to do today";
+      const left = budget - spent;
+      const say = beyond.length
+        ? (!spent ? "Give the day more time above, or start something below."
+          : left > 0 ? `The next step does not fit the ${duration(left)} left.`
+            : "That was today's time.")
+        : "Nothing else is open. Coming up shows what opens next.";
+      finished = v_flex().gap(4).p(14).rounded(10).border_1().border_color(t.border)
+        .child(div().text_size(15).font_semibold().child(title)).child(line(say, t.muted));
+    }
+    return v_flex().gap(10)
+      .child(h_flex().gap(10).items_center()
+        .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("Today"))
+        .child(this.dayChoices(today, t)))
+      .child(v_flex().gap(4)
+        .child(div().text_size(12).text_color(t.muted).child(progress))
+        .child(div().h(3).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(t.accent).w(`${Math.min(100, Math.round(100 * spent / Math.max(1, budget)))}%`))))
+      .when(Boolean(this.dayFailed), (el) => el.child(line(`Could not change today's time: ${this.dayFailed}`, t.blocked)))
+      .when(done.length > 0, (el) => el.child(v_flex()
+        .when(!showDone, (list) => list.child(more("done-today", false, `${plural(done.length, "step", "steps")} done today`)))
+        .when(showDone, (list) => list.children(done.map((step) => this.doneRow(step, t)))
+          .when(done.length > 3, (l) => l.child(more("done-today", true, "Fold the steps done today"))))))
+      .when(Boolean(finished), (el) => el.child(finished))
+      .when(Boolean(ahead), (el) => el.child(v_flex().gap(8)
         .child(v_flex().gap(2)
-          .child(kicker(`${exam ? "Exam" : "Teach-back"} · ${named(subjectOf(node))}`, t))
-          .child(div().text_size(15).font_semibold().whitespace_normal().child(title(node))))
-        .when(exams > 1, (el) => el.child(line(`${exams - 1} more ${exams === 2 ? "is" : "are"} ready in the plan.`, t.muted)))
-        .child(this.work(t, { key: `examiner:${subjectOf(node)}`, role: "examiner", topic: subjectOf(node),
-          start: exam ? "Start exam" : "Start teach-back", go: "Go to the examiner", brief }));
-    }
-    return v_flex().gap(4)
-      .child(div().text_size(15).font_semibold().child("No new lesson right now"))
-      .child(line(exams ? "Take the exams below first." : "Ask the dean if you want more to learn.", t.muted));
-  }
-
-  next(today, t) {
-    const empty = this.views.map.value?.length === 0;
-    return v_flex().gap(8)
-      .child(heading("Next", t))
-      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.card(today, t)))
-      .when(!empty, (el) => el.child(line(`About ${today.budget_minutes} minutes planned today.`, t.dim)))
-      .children(today.warnings.map((w) => line(plain(w), t.muted)));
-  }
-
-  // Exams and teach-backs, with one examiner button per subject.
-  ready(today, t) {
-    const { title } = this.index();
-    const m = marks(t);
-    const items = [...today.gates.map((node) => [node, m.gate_ready]), ...today.teach_checks.map((node) => [node, m.teach])];
-    if (!items.length) return null;
-    const { subject: named } = this.index();
-    const subjects = [...new Set(items.map(([node]) => subjectOf(node)))];
-    const label = today.gates.length && today.teach_checks.length ? "Start the examiner" : today.gates.length ? "Start exam" : "Start teach-back";
-    return v_flex().gap(8)
-      .child(heading("Also ready", t))
-      .child(v_flex().children(items.map(([node, mark]) => h_flex().min_h(26).gap(8).items_center()
-        .child(div().flex_1().min_w(0).whitespace_normal().child(title(node)))
-        .child(tag(mark)))))
-      .child(v_flex().gap(2)
-        .when(today.gates.length > 0, (el) => el.child(line(SAY.exam, t.muted)))
-        .when(today.teach_checks.length > 0, (el) => el.child(line(SAY.teach, t.muted))))
-      .child(h_flex().flex_wrap().gap(8).children(subjects.map((subject) => this.work(t, {
-        key: `examiner:${subject}`, role: "examiner", topic: subject,
-        start: subjects.length > 1 ? `${label} · ${named(subject)}` : label,
-        go: subjects.length > 1 ? `Go to the examiner · ${named(subject)}` : "Go to the examiner",
-      }))));
+          .child(div().text_size(12).font_medium().text_color(t.muted).child("For next time"))
+          .child(line("Read ahead before your next session, or start it now if you have the time.", t.dim)))
+        .child(this.framed(ahead, t))))
+      .when(due.length > 0, (el) => el.child(v_flex().gap(12).children(due.map((step, i) => this.stepItem(step, String(i + 1), t, i === 0)))))
+      .when(later.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
+        .child(div().text_size(12).font_medium().text_color(t.muted).child("If you have more time"))
+        .children(showBeyond.map((step) => this.stepItem(step, "", t)))
+        .when(later.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
+          this.open.has("beyond") ? "Show fewer" : `Show ${later.length - 3} more`)))))
+      .children(today.warnings.map((w) => line(plain(w, subject), t.muted)))
+      .when((today.held ?? []).length > 0, (el) => el.child(line(`On hold: ${today.held.map((h) => (h.until
+        ? `${subject(h.topic)} until ${calendarDay(localDay(h.until)).replace(/^Tomorrow/, "tomorrow")}` : subject(h.topic))).join(", ")}.`, t.dim)));
   }
 
   // Reviews and exams that open in the next two weeks, earliest first.
@@ -1116,9 +1294,101 @@ export default class Opsimath extends View {
 
   subjects(topics, t) {
     if (!topics.length) return null;
+    const ordered = [...topics.filter((topic) => !topic.hold), ...topics.filter((topic) => topic.hold)];
     return v_flex().gap(6)
       .child(heading("Subjects", t))
-      .children(topics.map((topic) => this.subject(topic, t)));
+      .children(ordered.map((topic) => this.subject(topic, t)));
+  }
+
+  // Puts a subject on hold for today, until a day, or until resumed, with `opsi topic hold`.
+  hold(topic, args, cx) {
+    this.change(topic, ["topic", "hold", topic, ...args, "--json"], cx);
+  }
+
+  resume(topic, cx) {
+    this.change(topic, ["topic", "resume", topic, "--json"], cx);
+  }
+
+  change(topic, args, cx) {
+    if (this.holdBusy[topic]) return;
+    this.holdBusy[topic] = true;
+    delete this.holdFailed[topic];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const result = await call(this.vault, args);
+        if (result.code !== 0) throw new Error(firstLine(result.stderr));
+        this.holding = null;
+      } catch (e) {
+        this.holdFailed[topic] = plainError(e);
+      }
+      delete this.holdBusy[topic];
+      cx.notify();
+      this.refresh(cx);
+    });
+  }
+
+  // A quiet link that opens the hold choices for a subject, here.
+  holdLink(topic, where, label, t) {
+    const key = `${topic}:${where}`;
+    const open = this.holding?.key === key;
+    return div().id(`hold-${key}`).flex_none().text_size(12).text_color(open ? t.foreground : t.dim).cursor_pointer()
+      .hover((h) => h.text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.holding = open ? null : { key, topic, picking: false };
+        cx.notify();
+      })
+      .child(label);
+  }
+
+  // Four choices on one line, and a month to pick a day from.
+  holdChoices(topic, where, t) {
+    const key = `${topic}:${where}`;
+    if (this.holding?.key !== key) return null;
+    const { subject } = this.index();
+    const week = dayFromNow(7);
+    const chip = (id, label, run) => div().id(`hold-${key}-${id}`).flex_none().h(24).px(7).flex().items_center().rounded(6)
+      .bg(id === "pick" && this.holding.picking ? t.selected : t.raised).text_size(11.5).cursor_pointer().hover((el) => el.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); run(cx); })
+      .child(label);
+    return v_flex().gap(8).px(8).py(10).rounded(8).bg(t.raised + "80")
+      .child(div().text_size(12).text_color(t.muted).child(`Pause ${subject(topic)}`))
+      .child(h_flex().flex_wrap().gap(4)
+        .child(chip("today", "Not today", (cx) => this.hold(topic, ["--today"], cx)))
+        .child(chip("week", "Next week", (cx) => this.hold(topic, ["--until", week], cx)).tooltip(`Back on ${calendarDay(localDay(week))}`))
+        .child(chip("pick", "Pick a date…", (cx) => { this.holding.picking = !this.holding.picking; cx.notify(); }))
+        .child(chip("hold", "On hold", (cx) => this.hold(topic, [], cx))))
+      .when(this.holding.picking, (el) => el.child(this.month(t)))
+      .when(Boolean(this.holdBusy[topic]), (el) => el.child(line("Pausing…", t.muted)))
+      .when(Boolean(this.holdFailed[topic]), (el) => el.child(line(`Could not pause it: ${this.holdFailed[topic]}`, t.blocked)));
+  }
+
+  // The host's month grid, drawn here; days up to today cannot be picked.
+  month(t) {
+    const today = isoDay(new Date());
+    const weeks = this.calendar.month_days()[0] ?? [];
+    const label = `${MONTHS[this.calendar.month() - 1]} ${this.calendar.year()}`;
+    const step = (id, text, move) => div().id(`month-${id}`).w(24).h(24).flex().items_center().justify_center().rounded(6)
+      .text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); move(); cx.notify(); }).child(text);
+    const cell = (day) => {
+      const here = Number(day.slice(5, 7)) === this.calendar.month();
+      const open = day > today;
+      return div().id(`day-${day}`).w(32).h(26).flex().items_center().justify_center().rounded(6).text_size(12)
+        .text_color(!here || !open ? t.dim : t.foreground)
+        .when(open, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.calendar.set_value(day); this.hold(this.holding.topic, ["--until", day], cx); }))
+        .child(String(Number(day.slice(8))));
+    };
+    return v_flex().gap(4).items_start()
+      .child(h_flex().w(224).items_center()
+        .child(step("prev", "‹", () => this.calendar.prev_month()))
+        .child(div().flex_1().text_center().text_size(12.5).font_medium().child(label))
+        .child(step("next", "›", () => this.calendar.next_month())))
+      .child(h_flex().children((weeks[0] ?? []).map((day) => div().w(32).text_center().text_size(11).text_color(t.dim)
+        .child(WEEKDAYS[localDay(day).getDay()].slice(0, 2)))))
+      .children(weeks.map((week) => h_flex().children(week.map(cell))));
   }
 
   subject(topic, t) {
@@ -1128,27 +1398,38 @@ export default class Opsimath extends View {
     const open = this.open.has(key);
     const focus = today?.focus.find((f) => subjectOf(f.node) === topic.name);
     const next = !focus ? "Nothing new open" : focus.kind === "diagnostic" ? `Next: placement check, ${title(focus.module)}` : `Next: ${title(focus.node)}`;
-    // The lesson in the Next card is not shown twice.
-    const inCard = today && !today.reviews.length && today.focus[0] === focus;
+    // The lesson that leads the day is not shown twice.
+    const first = today?.agenda?.find((step) => step.status === "today");
+    const inCard = Boolean(first) && ["lesson", "diagnostic"].includes(first.kind) && first.topic === topic.name;
     const notes = today?.resumes?.find((r) => r.topic === topic.name)?.lines ?? [];
     const resume = notes.filter((text) => text.trim() && !text.startsWith("#"));
     const pale = topic.modules.some((module) => module.nodes.some((node) => node.provisional));
+    const held = topic.hold;
     return v_flex().rounded(8).border_1().border_color(open ? t.border : t.background)
       .child(v_flex().id(key).px(10).py(8).gap(5).rounded(8).cursor_pointer().hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.toggle(key, cx))
         .child(h_flex().gap(8).items_center()
           .child(chevron(open, t))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().child(topic.title ?? topic.name))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().when(Boolean(held), (el) => el.text_color(t.muted)).child(topic.title ?? topic.name))
+          .when(Boolean(held), (el) => el.child(this.holdBusy[topic.name]
+            ? div().text_size(12).text_color(t.muted).child("Resuming…")
+            : div().id(`resume-${topic.name}`).flex_none().h(22).px(8).flex().items_center().rounded(6).bg(t.raised).text_size(12)
+              .cursor_pointer().hover((h) => h.bg(t.hover))
+              .on_click((_e, cx) => { cx.stop_propagation(); this.resume(topic.name, cx); }).child("Resume")))
           .child(div().flex_none().text_size(12).text_color(t.muted).child(`${topic.percent}%`)))
-        .child(div().ml(20).h(4).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(t.accent).w(`${topic.percent}%`)))
-        .child(div().ml(20).text_size(12).text_color(t.muted).truncate().child(next)))
+        .child(div().ml(20).h(4).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(held ? t.dim : t.accent).w(`${topic.percent}%`)))
+        .child(div().ml(20).text_size(12).text_color(held ? t.dim : t.muted).truncate().child(held ? holdText(held) : next))
+        .when(Boolean(held && this.holdFailed[topic.name]), (el) => el.child(div().ml(20).child(line(`Could not resume it: ${this.holdFailed[topic.name]}`, t.blocked)))))
       .when(open, (el) => el.child(v_flex().px(10).pb(10).pt(4).gap(14)
-        .when(Boolean(focus) && !inCard, (body) => body.child(v_flex().p(12).rounded(8).bg(t.raised + "80").child(this.lesson(today, focus, t))))
+        .when(Boolean(focus) && !inCard && !held, (body) => body.child(v_flex().p(12).rounded(8).bg(t.raised + "80").child(this.lesson(today, focus, t))))
         .child(v_flex().gap(4)
           .child(line(SAY.levels, t.dim))
           .when(pale, (body) => body.child(line(SAY.pale, t.dim))))
         .child(this.curriculum(topic, t))
-        .when(resume.length > 0, (body) => body.child(this.notes(topic.name, resume, t)))));
+        .when(resume.length > 0, (body) => body.child(this.notes(topic.name, resume, t)))
+        .when(!held, (body) => body.child(v_flex().gap(8).items_start()
+          .child(this.holdLink(topic.name, "subject", "Pause this subject…", t))
+          .when(Boolean(this.holdChoices(topic.name, "subject", t)), (b) => b.child(this.holdChoices(topic.name, "subject", t)))))));
   }
 
   curriculum(topic, t) {
@@ -1215,8 +1496,7 @@ export default class Opsimath extends View {
   plan(t) {
     const { today, map, sessions } = this.views;
     return [
-      this.section(today, "The plan", (value) => this.next(value, t), t),
-      today.value ? this.ready(today.value, t) : null,
+      this.section(today, "Today", (value) => this.today(value, t), t),
       today.value ? this.comingUp(today.value, t) : null,
       this.section(map, "Subjects", (value) => this.subjects(value, t), t),
       this.section(sessions, "Who is here", (value) => this.people(value, t), t),
