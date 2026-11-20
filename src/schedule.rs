@@ -1,6 +1,6 @@
 //! Review cards: the one place that talks to the FSRS crate.
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, FixedOffset, NaiveDate, NaiveTime, Utc};
 use rs_fsrs::{Card, FSRS, Parameters, Rating};
 
 use crate::clock::Time;
@@ -60,6 +60,18 @@ impl ReviewCard {
         self.card.due.fixed_offset()
     }
 
+    /// When the review can be taken: from the start of the day the card falls due, in
+    /// `offset`, as sessions and surfaces name reviews by their day. Never on the day of the
+    /// last rating.
+    pub fn opens(&self, offset: FixedOffset) -> Time {
+        let due_day = self.card.due.with_timezone(&offset).date_naive();
+        let rated_day = self.card.last_review.with_timezone(&offset).date_naive();
+        let day = due_day.max(rated_day.succ_opt().unwrap_or(NaiveDate::MAX));
+        let midnight = day.and_time(NaiveTime::MIN);
+        let utc = midnight - Duration::seconds(i64::from(offset.local_minus_utc()));
+        Time::from_naive_utc_and_offset(utc, offset)
+    }
+
     pub fn interval_days(&self) -> i64 {
         self.card.scheduled_days
     }
@@ -113,6 +125,32 @@ mod tests {
         scheduler.rate(&mut card, Grade::Again, at("2026-11-20T10:00:00+00:00"));
         assert!(card.interval_days() < after_good);
         assert!(card.due() > at("2026-11-20T10:00:00+00:00"));
+    }
+
+    #[test]
+    fn a_review_opens_at_the_start_of_its_day_in_the_offset_given() {
+        let scheduler = Scheduler::new(0.9);
+        let card = scheduler.start(at("2026-11-01T10:00:00+00:00"));
+        assert_eq!(card.due(), at("2026-11-04T10:00:00+00:00"));
+        let utc = *at("2026-11-01T00:00:00+00:00").offset();
+        assert_eq!(card.opens(utc), at("2026-11-04T00:00:00+00:00"));
+        let east = *at("2026-11-01T00:00:00+02:00").offset();
+        assert_eq!(card.opens(east), at("2026-11-04T00:00:00+02:00"));
+        let west = *at("2026-11-01T00:00:00-11:00").offset();
+        assert_eq!(card.opens(west), at("2026-11-03T00:00:00-11:00"));
+    }
+
+    #[test]
+    fn a_review_never_opens_on_the_day_the_card_was_rated() {
+        let card = ReviewCard {
+            card: Card {
+                last_review: at("2026-11-04T01:00:00+00:00").with_timezone(&Utc),
+                due: at("2026-11-04T20:00:00+00:00").with_timezone(&Utc),
+                ..Card::default()
+            },
+        };
+        let utc = *at("2026-11-01T00:00:00+00:00").offset();
+        assert_eq!(card.opens(utc), at("2026-11-05T00:00:00+00:00"));
     }
 
     #[test]

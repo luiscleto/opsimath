@@ -125,10 +125,12 @@ impl Host for Herdr {
         }
         // Focusing the pane also shows its space and tab, and puts the keyboard there even
         // when the session shares the tab the learner is in.
-        if let Err(reason) = herdr_app_run(&["pane.focus", "--terminal", id]) {
-            bail!("herdr-app could not focus it: {reason}");
+        match herdr_app_run(&["pane.focus", "--terminal", id]) {
+            Ok(_) => Ok(true),
+            // The terminal lives on after the learner closes its tab.
+            Err(reason) if reason.contains("no such pane") => Ok(false),
+            Err(reason) => bail!("herdr-app could not focus it: {reason}"),
         }
-        Ok(true)
     }
 
     fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {

@@ -298,7 +298,9 @@ pub fn append(vault: &Vault, topic: &str, record: &Record, now: Time) -> Result<
     Ok(Outcome {
         level: after.level(&key),
         provisional: node.is_some_and(|n| n.progress.provisional),
-        next_review: node.and_then(|n| n.card.as_ref()).map(|card| card.due()),
+        next_review: node
+            .and_then(|n| n.card.as_ref())
+            .map(|card| card.opens(*now.offset())),
         key,
         notes,
         warnings,

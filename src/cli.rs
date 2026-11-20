@@ -1563,7 +1563,7 @@ fn focus(target: &str, json: bool) -> Result<i32> {
             shown: false,
             id: None,
             name: None,
-            reason: Some(format!("{}, so opsi cannot show sessions", host::MISSING)),
+            reason: Some(format!("no session can be shown here: {}", host::MISSING)),
         },
     };
     if json {
@@ -1584,9 +1584,10 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
             shown: false,
             id: None,
             name: None,
-            reason: Some(format!("no session {target:?} in this vault")),
+            reason: Some("there is no such session".to_string()),
         });
     };
+    let who = channel::who(&entry.role);
     let mut focused = Focused {
         shown: false,
         id: Some(entry.id.clone()),
@@ -1594,18 +1595,17 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
         reason: None,
     };
     if sessions.live(&entry.id).is_none() {
-        focused.reason = Some(format!("{} is not live", entry.name));
+        focused.reason = Some(format!("{who} has closed"));
         return Ok(focused);
     }
     match host.show(&entry.id) {
         Ok(true) => focused.shown = true,
         Ok(false) => {
             focused.reason = Some(format!(
-                "could not show {}: the host has no place to bring it to the front",
-                entry.name
+                "{who} is not open in a tab of your window, so it cannot be shown"
             ))
         }
-        Err(err) => focused.reason = Some(format!("could not show {}: {err:#}", entry.name)),
+        Err(_) => focused.reason = Some(format!("{who} could not be shown; try again shortly")),
     }
     Ok(focused)
 }

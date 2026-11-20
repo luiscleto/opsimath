@@ -375,7 +375,7 @@ fn upcoming(topics: &[Topic], state: &State, now: Time) -> Vec<Upcoming> {
             };
             let gate = node_state.gate_opens;
             if let Some(card) = &node_state.card {
-                let due = card.due();
+                let due = card.opens(*now.offset());
                 if due > now && gate.is_none_or(|opens| due < opens) {
                     items.push((due, key.clone(), UpcomingKind::Review));
                 }
@@ -555,7 +555,7 @@ fn reviews_due_by(state: &State, time: Time) -> usize {
     let mut count = 0;
     for node_state in state.nodes.values() {
         if let Some(card) = &node_state.card
-            && card.due() <= time
+            && card.opens(*time.offset()) <= time
         {
             count += 1;
         }
@@ -888,6 +888,13 @@ covers = { "a" = 1.0 }
             due.push(item.node);
         }
         assert_eq!(due, vec!["t/a"]);
+        let view = crate::render::topic_view(&topics[0], &state, &config, now);
+        let flags: Vec<(&str, bool, bool)> = view.modules[0]
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.review_due, node.gate_ready))
+            .collect();
+        assert_eq!(flags, vec![("a", true, false), ("b", false, true)]);
     }
 
     fn opens(today: &Today) -> Vec<(&str, UpcomingKind, String)> {
@@ -921,7 +928,7 @@ covers = { "a" = 1.0 }
                 (
                     "t/c",
                     UpcomingKind::Review,
-                    "2026-11-12T11:00:00+00:00".to_string()
+                    "2026-11-12T00:00:00+00:00".to_string()
                 ),
             ]
         );
@@ -946,7 +953,7 @@ covers = { "a" = 1.0 }
                 (
                     "t/b",
                     UpcomingKind::Review,
-                    "2026-11-13T11:00:00+00:00".to_string()
+                    "2026-11-13T00:00:00+00:00".to_string()
                 ),
                 (
                     "t/b",
@@ -979,7 +986,7 @@ covers = { "a" = 1.0 }
         let text = crate::render::today_text(&today);
         assert!(
             text.ends_with(
-                "\nUpcoming\n  Wed 2026-11-04 11:00  review  t/a a\n  Thu 2026-11-05 11:00  review  t/b b\n  Fri 2026-11-06 11:00  review  t/c c\n  Sat 2026-11-07 11:00  review  t/d d\n  Sun 2026-11-08 11:00  review  t/e e\n  and 1 more in the next 14 days\n"
+                "\nUpcoming\n  Wed 2026-11-04        review  t/a a\n  Thu 2026-11-05        review  t/b b\n  Fri 2026-11-06        review  t/c c\n  Sat 2026-11-07        review  t/d d\n  Sun 2026-11-08        review  t/e e\n  and 1 more in the next 14 days\n"
             ),
             "{text}"
         );

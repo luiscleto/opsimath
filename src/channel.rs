@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
@@ -349,7 +349,7 @@ fn busy(what: &str) -> String {
 }
 
 /// A session as the learner knows it: by its role, such as "the tutor".
-fn who(role: &str) -> String {
+pub fn who(role: &str) -> String {
     format!("the {role}")
 }
 
@@ -579,25 +579,17 @@ pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entr
 /// idle or done: `POKE_UNASKED` when it has no open question, else `POKE_ASKED`.
 pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Result<Message> {
     let Some(host) = host else {
-        bail!("{}, so opsi cannot poke sessions", host::MISSING);
+        bail!("no session can be reached here: {}", host::MISSING);
     };
     let Some(entry) = registry::find(root, host, target)? else {
-        bail!("no session {target:?} in this vault");
+        bail!("there is no such session");
     };
-    let live = host.live().context("listing the live sessions")?;
-    let Some(session) = live.iter().find(|session| session.id == entry.id) else {
-        bail!("{} is not live", entry.name);
-    };
-    let seen = match session.status.as_deref() {
-        Some(status @ ("idle" | "done")) => status,
-        Some(status) => bail!(
-            "{} is {status}; opsi pokes only an idle or finished session",
-            entry.name
-        ),
-        None => bail!(
-            "{} reports no status, so opsi cannot tell that it is idle",
-            entry.name
-        ),
+    let seen = match ready(host, &entry, "poke") {
+        Ok(status) => status,
+        Err(Refusal::Working(who)) => {
+            bail!("{who} is still working; it writes to you when it has something")
+        }
+        Err(Refusal::Other(reason)) => bail!("{reason}"),
     };
     let text = match open_question(&read(root)?, &entry.id) {
         Some(_) => POKE_ASKED,
@@ -605,9 +597,9 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     };
     let message = Message::new(&entry, Kind::Poke, text, now);
     let deadline = Instant::now() + MARGIN;
-    let poke = deliver(root, host, &entry, message, text, seen, deadline)?;
+    let poke = deliver(root, host, &entry, message, text, &seen, deadline)?;
     if let Some(reason) = &poke.reason {
-        bail!("poking {}: {reason}", entry.name);
+        bail!("{reason}");
     }
     Ok(poke)
 }

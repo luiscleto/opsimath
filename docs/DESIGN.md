@@ -109,6 +109,13 @@ an unassisted lab pass, pushes back the due date of each node it `covers`: to at
 least now plus the weight times that node's interval. One hop only. Review load
 stays flat as the graph grows.
 
+A review is due from the start of the day its card falls due, in the offset of
+now, and never on the day of the card's last rating, because sessions and the
+learner name reviews by their day. A review taken that morning can therefore
+come up to a day before the card's due time. FSRS counts whole days since the
+last rating, so it sees such a review as a day earlier and raises the interval
+a little less.
+
 `opsi today` caps reviews at `review_share` of the session. It picks reviews in
 order, nodes that cover more due nodes first, and a due node drops out only when
 a review it has picked covers it with weight 0.5 or more. Two nodes that cover
@@ -118,12 +125,14 @@ drops only on a failed review. After `new_per_day` new nodes in one day, `today`
 suggests lab work, because one long day does not give several days of spacing.
 
 `today` ends with what comes up in the next 14 days, earliest first: a review
-from the moment its card falls due, a gate from `gate_min_gap_hours` after its
-node reached level 3. A level 3 node whose review falls due after its gate opens
-lists only the gate, because the gate is that review. Each is a moment from which
+from its day, a gate from the time `gate_min_gap_hours` after its node reached
+level 3. A level 3 node whose review opens after its gate lists only the gate,
+because the gate is that review. Each is a moment from which
 the work can be done, not a deadline. Two weeks keep the list short as the
 graph grows, and a pass that credits a node can still push later dates out.
-`opsi map --json` gives each level 3 node's `gate_opens`.
+`opsi map --json` gives each level 3 node's `gate_opens`, and `review_due` only
+to a node with a review of its own; a node whose gate stands in for its review
+has `gate_ready` instead.
 
 ## Schedule profiles
 
@@ -233,6 +242,8 @@ is logged as a `tell`, delivered or not, and works only with the channel on.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer.
+The reasons a reply, tell, poke or `opsi sessions focus` gives are written for
+the learner: they name a session by its role and hold no ids.
 A reply, tell or poke returns within its `--wait` plus 5 seconds, whatever the
 session does. hc holds a send while the session's terminal has unsent text,
 for as long as the `hc send` that asked runs. opsi ends that `hc send` at its

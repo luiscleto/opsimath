@@ -250,7 +250,7 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         if let Some(card) = &state.card {
             let retrievability = card.retrievability(now);
             state.retrievability = Some(retrievability);
-            state.due = card.due() <= now;
+            state.due = card.opens(*now.offset()) <= now;
             state.stale = retrievability < config.stale_below;
         }
         if state.level == 3
@@ -664,6 +664,13 @@ covers = { "a" = 0.5 }
         let card = state.node("t/a").unwrap().card.clone().unwrap();
         assert_eq!(card.due(), at(4, 11));
         assert!(!state.node("t/a").unwrap().due);
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(3, 23));
+        assert!(!state.node("t/a").unwrap().due);
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 0));
+        assert!(
+            state.node("t/a").unwrap().due,
+            "due from the start of the day the card falls due"
+        );
 
         records.push(rec(at(4, 12), "a", Kind::Practice, Some(Grade::Good)));
         let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 13));

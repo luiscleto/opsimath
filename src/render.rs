@@ -7,7 +7,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{Grader, Record};
 use crate::graph::node_key;
-use crate::plan::{self, Focus, SlotStatus, Today, Week};
+use crate::plan::{self, Focus, SlotStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
 use crate::vault::{self, Topic, Vault};
 
@@ -87,19 +87,17 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
         for node in topic.graph.module_nodes(&module.id) {
             let key = node_key(&topic.name, &node.id);
             let node_state = state.node(&key).cloned().unwrap_or_default();
-            let due = node_state.card.as_ref().map(|card| {
-                card.due()
-                    .with_timezone(now.offset())
-                    .format("%Y-%m-%d")
-                    .to_string()
-            });
+            let due = node_state
+                .card
+                .as_ref()
+                .map(|card| card.opens(*now.offset()).format("%Y-%m-%d").to_string());
             let mut view = NodeView {
                 id: node.id.clone(),
                 title: node.title.clone(),
                 level: node_state.level,
                 provisional: node_state.progress.provisional,
                 due,
-                review_due: node_state.due,
+                review_due: node_state.review_due(),
                 retrievability: node_state.retrievability.map(round2),
                 stale: node_state.stale,
                 gate_opens: node_state
@@ -331,9 +329,13 @@ pub fn today_text(today: &Today) -> String {
     if !today.upcoming.is_empty() {
         out.push_str("\nUpcoming\n");
         for item in today.upcoming.iter().take(UPCOMING_LINES) {
+            // A review opens with its day; a gate opens hours after level 3, at a time.
+            let when = match item.kind {
+                UpcomingKind::Review => item.opens.format("%a %Y-%m-%d").to_string(),
+                UpcomingKind::Gate => item.opens.format("%a %Y-%m-%d %H:%M").to_string(),
+            };
             out.push_str(&format!(
-                "  {}  {:<6}  {}\n",
-                item.opens.format("%a %Y-%m-%d %H:%M"),
+                "  {when:<20}  {:<6}  {}\n",
                 item.kind.name(),
                 labelled(today, &item.node)
             ));
@@ -423,11 +425,7 @@ pub fn due_items(topics: &[Topic], state: &State, now: Time) -> Vec<DueItem> {
 
 fn due_date(node_state: &NodeState, now: Time) -> String {
     match &node_state.card {
-        Some(card) => card
-            .due()
-            .with_timezone(now.offset())
-            .format("%Y-%m-%d")
-            .to_string(),
+        Some(card) => card.opens(*now.offset()).format("%Y-%m-%d").to_string(),
         None => String::new(),
     }
 }

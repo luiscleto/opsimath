@@ -288,6 +288,28 @@ fn a_learner_across_several_days() {
     );
     assert_eq!(map_line(vault, day2, "r1.1"), "[████████░░]  4/5");
 
+    // The review it gives is due from the first minute of the day it names.
+    let review_day = gate.trim_end().rsplit(' ').next().unwrap().to_string();
+    let today = ok(vault, day2, "today", &["today"]);
+    assert!(
+        today.contains("        review  rust/r1.1 Moves and copies\n"),
+        "{today}"
+    );
+    assert!(today.contains(&review_day), "{today}");
+    let day = chrono::NaiveDate::parse_from_str(&review_day, "%Y-%m-%d").unwrap();
+    let eve = format!("{}T23:59:00+00:00", day.pred_opt().unwrap());
+    assert_eq!(ok(vault, &eve, "due", &["due"]), "Nothing due.\n");
+    let morning = format!("{review_day}T00:01:00+00:00");
+    let due = ok(vault, &morning, "due", &["due"]);
+    assert!(
+        due.starts_with(&format!("rust/r1.1 Moves and copies  due {review_day}")),
+        "{due}"
+    );
+    assert_eq!(
+        map_line(vault, &morning, "r1.1"),
+        "[████████░░]  4/5  review due"
+    );
+
     // A check that fails, first without recording, then recorded as a lab.
     std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.4")).unwrap();
     let lines = log_lines(vault);
@@ -1908,21 +1930,22 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
     clear(&fake);
 
     let cases = [
-        ("t9", "opsi-tutor-go is not live"),
-        ("t3", "no session \"t3\" in this vault"),
-        ("t2", "could not show opsi-examiner-rust"),
+        ("t9", "the tutor has closed\n"),
+        ("t3", "there is no such session\n"),
+        (
+            "t2",
+            "the examiner is not open in a tab of your window, so it cannot be shown\n",
+        ),
     ];
     for (target, reason) in cases {
         let error = fake_refused(vault, "t4", &["sessions", "focus", target]);
-        assert!(error.contains(reason), "{target}: {error}");
+        assert!(error.ends_with(reason), "{target}: {error}");
+        let reason = reason.trim_end();
         let output = fake_opsi(vault, "t4", &["sessions", "focus", target, "--json"]);
         assert!(!output.status.success(), "{output:?}");
         let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["shown"], false);
-        assert!(
-            answer["reason"].as_str().unwrap().contains(reason),
-            "{answer}"
-        );
+        assert_eq!(answer["reason"], reason, "{answer}");
     }
     assert!(!fake.join("herdr-app").exists());
 
@@ -1931,10 +1954,11 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
     assert!(!output.status.success(), "{output:?}");
     let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(answer["shown"], false);
-    assert!(
-        answer["reason"].as_str().unwrap().contains("no such pane"),
-        "{answer}"
+    assert_eq!(
+        answer["reason"],
+        "the tutor is not open in a tab of your window, so it cannot be shown"
     );
+    assert!(!answer.to_string().contains("pane"), "{answer}");
 }
 
 #[test]
@@ -2298,15 +2322,18 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     let cases = [
         (
             "opsi-dean",
-            "opsi-dean is working; opsi pokes only an idle or finished session",
+            "the dean is still working; it writes to you when it has something\n",
         ),
-        ("t2", "opsi-examiner-rust reports no status"),
-        ("t9", "opsi-tutor-go is not live"),
-        ("t3", "no session \"t3\" in this vault"),
+        (
+            "t2",
+            "the examiner does not say when it is waiting, so it cannot take messages from you\n",
+        ),
+        ("t9", "the tutor has closed\n"),
+        ("t3", "there is no such session\n"),
     ];
     for (target, reason) in cases {
         let error = fake_refused(vault, "t4", &["poke", target]);
-        assert!(error.contains(reason), "{target}: {error}");
+        assert!(error.ends_with(reason), "{target}: {error}");
     }
     assert!(!fake.join("sent").exists());
 
