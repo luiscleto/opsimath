@@ -104,8 +104,9 @@ opsimath up when you ask.
     opsi topic resume <name>              bring a held subject back
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per lesson
-    opsi today [--minutes N | --hours H]  the day in order, sized to the minutes given
-                                          for it, and what opens in the next 14 days
+    opsi today [--minutes N | --hours H | --more N]
+                                          the day in order, sized to its minutes (--more:
+                                          on top of those done), and the next 14 days
     opsi week                             this week's slots (fixed profile)
     opsi due                              lessons due for review
     opsi resources <topic> [node]         sources listed for each lesson
@@ -114,8 +115,8 @@ opsimath up when you ask.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the lesson's checker
     opsi override <topic> <node> <level> --note TEXT
-    opsi note resume <topic>              replace resume.md with stdin, 8 lines
-                                          (dean, tutor and examiner only)
+    opsi note resume <topic>              replace resume.md from stdin, at most
+                                          8 lines (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
     opsi note misconception <topic> <node> <words>
                                           append the learner's words
@@ -124,9 +125,12 @@ opsimath up when you ask.
     opsi role list | show <role>          role prompts
     opsi role claim dean                  make this session the dean
     opsi roles install [--dry-run] [--overwrite]
-                                          write hc templates for the roles
+                                          in a vault, write hc templates, so
+                                          `hc run opsi-tutor` starts a role by hand
     opsi start dean [--dry-run]           open the dean, or show it if open
-    opsi start <role> <topic> [node] [--dry-run] [--with A]
+    opsi start <role> [topic] [node] [--dry-run] [--with A]
+                                          open a session; the examiner's topic is
+                                          optional, and a scout's [node] is a module
     opsi sessions                         live sessions in this vault
     opsi sessions focus <id-or-name>      show a session and focus its pane
     opsi say [text]                       tell the learner something, from a session
@@ -152,7 +156,8 @@ teach-back and a placement check.
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
 the conversation instead of their terminals. The surface sends your answers
 with `opsi reply`, and anything you say first with `opsi tell`. New sessions
-then open their tabs in the background. It is off by default.
+then open their tabs in the background. It is off by default, and then `say`,
+`ask`, `reply`, `tell` and `poke` refuse. Builders and scouts never use it.
 
 ## Environment variables
 

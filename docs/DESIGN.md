@@ -60,7 +60,9 @@ A `diagnostic` places a node at 0 to 4. A placement above 0 shows as
 provisional until a review, a passing gate or an override settles it. A node
 placed at 3 or below also settles when three different tasks in a row earn it
 level 3. Provisional is a label: it changes no level or schedule. The
-learner's `opsi override` sets any level, with a note, and is logged. Level 4
+learner's `opsi override` sets any level, with a note, and is logged. An
+override or placement resets the teach-back and long-held review behind level
+5: an override to 5 sets both, anything else clears them. Level 4
 takes at least two days per node by default, so the map moves slower than a
 tutor that hands out levels in the chat.
 
@@ -108,8 +110,9 @@ and leniency, not sabotage, and every line names its grader and session.
 ## Scheduling
 
 A node gets an FSRS review card at level 3, and reviews, gates and teach checks
-rate it. FSRS uses default parameters, since fitting them to one person pays off
-only after hundreds of reviews. Each review asks new questions.
+rate it. An override or placement below 3 removes the card. FSRS uses default
+parameters, since fitting them to one person pays off only after hundreds of
+reviews. Each review asks new questions.
 
 Credit flows down the graph. A `good` or `easy` review, gate or teach check, or
 an unassisted lab pass, pushes back the due date of each node it `covers`: to at
@@ -124,12 +127,13 @@ last rating, so it sees such a review as a day earlier and raises the interval
 a little less.
 
 `opsi today` caps reviews at `review_share` of the session. It picks reviews in
-order, nodes that cover more due nodes first, and a due node drops out only when
-a review it has picked covers it with weight 0.5 or more. Two nodes that cover
-each other therefore leave one review, and `opsi graph lint` warns about them.
-The rest wait for another day when they do not fit. A node with low recall shows as `stale`, but its level
-drops only on a failed review. After `new_per_day` new nodes in one day, `today`
-suggests lab work, because one long day does not give several days of spacing.
+order, first the nodes that cover the most other due nodes with weight 0.5 or
+more, and a due node drops out only when a picked review covers it that way.
+`opsi graph lint` reports a node that covers itself, or two that cover each
+other, as errors. The rest wait for another day when they do not fit. A node
+with low recall shows as `stale`, but its level drops only on a failed review.
+After `new_per_day` new nodes in one day, `today` suggests lab work, because one
+long day does not give several days of spacing.
 
 `today` ends with what comes up in the next 14 days, earliest first: a review
 from its day, a gate from the time `gate_min_gap_hours` after its node reached
@@ -153,13 +157,14 @@ one at a time.
 
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
-which a node's own `minutes` in `graph.toml` overrides. Today's records count
-as steps done, by the same estimates, and use up the day. The open steps then
-fill what is left in order: a step that fits is for today, one that does not is
-beyond today's time and uses nothing, so a shorter step after it can still fit.
-The agenda lists done steps, then today's, then the rest. Only the first open
-examiner step carries the `opsi start` arguments, since the same session takes
-the others.
+which a node's own `minutes` in `graph.toml` overrides. Today's records count as
+steps done, by the same estimates, and use up the day. A lesson begun today that
+is still its topic's next one stays one open step, charged once. The open steps
+then fill what is left in order: a step that fits is for today, one that does
+not is beyond today's time and uses nothing, so a shorter step after it can
+still fit. The agenda lists done steps, then today's, then the rest. Only the
+first open examiner step carries the `opsi start` arguments, since the same
+session takes the others.
 
 The minutes the learner gives with `--minutes` or `--hours` hold for the rest
 of that day, for every session and surface; they are kept in
@@ -172,10 +177,11 @@ The hold is a setting of the topic, `hold = { until = "2026-12-01" }` in its
 `graph.toml`, and a dated one ends by itself at the start of that day. While it
 lasts, nothing from the topic is in `today`, `due`, the upcoming list or the
 week's review counts, its modules count toward no limit, and `opsi start`
-refuses a tutor or examiner for it. Levels and cards are derived from every
-topic as before, so a pass in a held topic still credits others, and its due
-reviews show again when the hold ends. `map` and `today` name held topics and
-until when.
+refuses a tutor for it. It refuses an examiner only when every subject the
+examiner would take is held: the one named, or with none named, all of them.
+Levels and cards are derived from every topic as before, so a pass in a held
+topic still credits others, and its due reviews show again when the hold ends.
+`map` and `today` name held topics and until when.
 
 ## Schedule profiles
 
@@ -215,13 +221,15 @@ They differ only in planning and display.
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
 
-`opsi start <role> <topic> [node]` opens a session through the session host,
+`opsi start <role> [topic] [node]` opens a session through the session host,
 herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
 `hc attach <name>` line. With `[learner] channel` on, the tab opens behind the
 learner's, since they talk to sessions through a surface, and
 `opsi sessions focus` brings it forward. It closes any other live session of
 that role and topic, and a calling tutor or examiner, so each session hands off
-to the next.
+to the next. The examiner, like the dean, is one per vault whatever the topic,
+since it takes every topic's queue. A caller stays open when only an attach line
+was printed, to pass it on. A scout's third argument is the module it drafts.
 `opsi start dean` opens or shows the vault's one dean, for planning.
 Run from outside any session, as a surface runs it, `opsi start` closes no
 caller and shows a tutor or examiner already open for the same work instead of
@@ -282,10 +290,13 @@ through the host, so a CLI that reports none can take no replies. The learner
 can also speak first: `opsi tell` sends their words to the dean, tutor or
 examiner as `[tell] <text>`, under the same conditions and with the same
 `--wait`, except that no question is needed, and an open one stays open. It
-is logged as a `tell`, delivered or not, and works only with the channel on.
+is logged as a `tell`, delivered or not. `say`, `ask`, `reply`, `tell` and
+`poke` work only with the channel on, and builders and scouts can neither post
+nor take a tell or poke.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
-and to end with an ask if it needs an answer.
+and to end with an ask if it needs an answer. While another send is under
+way, it sends nothing and says to try again shortly.
 The reasons a reply, tell, poke or `opsi sessions focus` gives are written for
 the learner: they name a session by its role and hold no ids.
 A reply, tell or poke returns within its `--wait` plus 5 seconds, whatever the
@@ -296,7 +307,8 @@ never typed later; the reason then says there is unsent text in the session's
 terminal. Each send is logged just before it starts and again, under the same
 id, with how it went. One with no second line was cut short when opsi
 stopped, so `opsi messages --json` shows it with `"delivered": null`, never
-as not sent.
+as not sent. `opsi messages --after <id>` returns a message again, in its
+latest state, when its outcome lands after the cursor.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin
