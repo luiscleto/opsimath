@@ -6,9 +6,10 @@ use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 
+use crate::appeal;
 use crate::clock::Time;
 use crate::config::{Config, Profile, Slot};
-use crate::evidence::Kind;
+use crate::evidence::{Grade, Kind, Ruling};
 use crate::graph::{Node, node_key};
 use crate::note;
 use crate::state::{NodeState, State};
@@ -65,6 +66,44 @@ pub struct Today {
     pub topic_titles: BTreeMap<String, String>,
     /// `[learner] channel` is on: the learner talks to sessions through a surface.
     pub channel: bool,
+    /// Appeals the dean has not ruled on, oldest first. Their nodes are out of the day.
+    pub appeals: Vec<OpenAppeal>,
+    /// Today's exam, review and teach-back grades, in the order given.
+    pub results: Vec<GradedResult>,
+}
+
+/// An appeal waiting for the dean.
+#[derive(Debug, Clone, Serialize)]
+pub struct OpenAppeal {
+    pub node: String,
+    /// The kind of the appealed record: review, gate or teach.
+    pub kind: Kind,
+    pub grade: Option<Grade>,
+    /// When it was graded, in the offset of now.
+    pub graded: Time,
+    /// The session that graded it, whose messages and note hold the exchange.
+    pub session: String,
+    /// When the appeal was filed, in the offset of now.
+    pub filed: Time,
+    /// The learner's objection, in their words.
+    pub objection: String,
+}
+
+/// One grade given today, and where it stands on appeal.
+#[derive(Debug, Clone, Serialize)]
+pub struct GradedResult {
+    pub node: String,
+    /// review, gate or teach.
+    pub kind: Kind,
+    pub grade: Option<Grade>,
+    /// Passed as graded, before any ruling.
+    pub passed: bool,
+    /// In the offset of now.
+    pub at: Time,
+    /// `open`, or the ruling: `upheld`, `regraded` or `set-aside`. None when not appealed.
+    pub appeal: Option<&'static str>,
+    /// It is the node's latest exam, review or teach-back and has not been appealed.
+    pub appealable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -145,7 +184,7 @@ impl StepKind {
         }
     }
 
-    fn examined(self) -> bool {
+    pub fn examined(self) -> bool {
         matches!(self, StepKind::Reviews | StepKind::Gate | StepKind::Teach)
     }
 }
@@ -240,8 +279,13 @@ pub fn focus(topics: &[Topic], state: &State, config: &Config) -> Option<Focus> 
                 continue;
             };
             let level = node_state.level;
-            // Level 3 waits for its exam and level 4 for its teach-back, not more teaching.
-            if !node_state.unlocked || level >= config.target_level || level >= 3 {
+            // Level 3 waits for its exam and level 4 for its teach-back, not more teaching,
+            // and a node under appeal waits for the ruling.
+            if !node_state.unlocked
+                || node_state.appeal_open
+                || level >= config.target_level
+                || level >= 3
+            {
                 continue;
             }
             if level == 1 || level == 2 {
@@ -384,7 +428,7 @@ pub fn today(
 
     let mut due: Vec<String> = Vec::new();
     for (key, node_state) in nodes() {
-        if node_state.review_due() {
+        if node_state.review_due() && !node_state.appeal_open {
             due.push(key.clone());
         }
     }
@@ -434,7 +478,7 @@ pub fn today(
 
     let mut gates = Vec::new();
     for (key, node_state) in nodes() {
-        if node_state.gate_ready {
+        if node_state.gate_ready && !node_state.appeal_open {
             gates.push(key.clone());
         }
     }
@@ -443,7 +487,7 @@ pub fn today(
     let mut teach_checks = Vec::new();
     if config.target_level == 5 {
         for (key, node_state) in nodes() {
-            if node_state.level == 4 && !node_state.progress.taught {
+            if node_state.level == 4 && !node_state.progress.taught && !node_state.appeal_open {
                 teach_checks.push(key.clone());
             }
         }
@@ -563,6 +607,7 @@ pub fn today(
     open.extend(lessons);
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
     let agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
+    let (appeals, results) = appeals_and_results(topics, now);
     let mut titles = BTreeMap::new();
     let named = kept
         .iter()
@@ -571,6 +616,8 @@ pub fn today(
         .chain(teach_checks.iter().map(String::as_str))
         .chain(focus.iter().map(Focus::node))
         .chain(upcoming.iter().map(|item| item.node.as_str()))
+        .chain(appeals.iter().map(|item| item.node.as_str()))
+        .chain(results.iter().map(|item| item.node.as_str()))
         .chain(
             agenda
                 .iter()
@@ -604,7 +651,60 @@ pub fn today(
             .map(|topic| (topic.name.clone(), topic.title().to_string()))
             .collect(),
         channel: config.learner.channel,
+        appeals,
+        results,
     })
+}
+
+/// The open appeals of `topics`, and the grades given today with where each stands.
+fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<GradedResult>) {
+    let mut open = Vec::new();
+    let mut results = Vec::new();
+    for topic in topics {
+        let appeals = appeal::appeals(&topic.records);
+        for item in appeals.iter().filter(|item| item.is_open()) {
+            open.push(OpenAppeal {
+                node: node_key(&topic.name, &item.of.node),
+                kind: item.of.kind,
+                grade: item.of.grade,
+                graded: item.of.ts.with_timezone(now.offset()),
+                session: item.of.session.clone(),
+                filed: item.filed.ts.with_timezone(now.offset()),
+                objection: item.filed.note.clone().unwrap_or_default(),
+            });
+        }
+        for record in &topic.records {
+            let today = record.ts.with_timezone(now.offset()).date_naive() == now.date_naive();
+            if !record.kind.is_exam() || !today {
+                continue;
+            }
+            let appealed = appeals.iter().find(|item| item.of == record);
+            let latest = appeal::latest_exam(&topic.records, &record.node)
+                .is_some_and(|latest| latest == record);
+            results.push(GradedResult {
+                node: node_key(&topic.name, &record.node),
+                kind: record.kind,
+                grade: record.grade,
+                passed: record.passed(),
+                at: record.ts.with_timezone(now.offset()),
+                appeal: appealed.map(|item| item.outcome().map_or("open", Ruling::name)),
+                appealable: latest && appealed.is_none(),
+            });
+        }
+    }
+    open.sort_by_key(|item| item.filed);
+    results.sort_by_key(|item| item.at);
+    (open, results)
+}
+
+/// Whether a step of `step` kind takes records of `kind`.
+pub fn examines(step: StepKind, kind: Kind) -> bool {
+    matches!(
+        (step, kind),
+        (StepKind::Reviews, Kind::Review)
+            | (StepKind::Gate, Kind::Gate)
+            | (StepKind::Teach, Kind::Teach)
+    )
 }
 
 fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
@@ -753,6 +853,9 @@ fn upcoming(topics: &[Topic], state: &State, now: Time) -> Vec<Upcoming> {
             let Some(node_state) = state.node(&key) else {
                 continue;
             };
+            if node_state.appeal_open {
+                continue;
+            }
             let gate = node_state.gate_opens;
             if let Some(card) = &node_state.card {
                 let due = card.opens(*now.offset());
@@ -1005,6 +1108,8 @@ mod tests {
             role: None,
             question: None,
             note: None,
+            of: None,
+            ruling: None,
         }
     }
 

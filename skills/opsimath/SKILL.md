@@ -88,6 +88,12 @@ counts once, so a rerun gives feedback but adds nothing.
 
 - Levels come only from logged evidence, by fixed rules. No agent sets one.
   `opsi override` belongs to the learner, with a note saying why.
+- A learner who disputes an exam, review or teach-back grade appeals it: the
+  dean, a tutor or an examiner files their objection with `opsi appeal`, and
+  only the dean rules with `opsi rule`, never the session that gave the grade.
+  A ruling is upheld (the grade stands), regraded (it counts as passed) or
+  set-aside (it counts for nothing). It is a new log line; the log is never
+  rewritten. Until the ruling, the lesson is out of the day.
 - Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
   derives levels from the log, so a hand edit corrupts the learner's record.
 - Evidence goes in only through `opsi record` and `opsi check`. If `opsi`
@@ -133,6 +139,11 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
+    opsi appeal <topic> <node> [objection]
+                                          contest the lesson's latest exam, review or
+                                          teach-back grade, in the learner's words
+    opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
+                                          the dean's ruling on the open appeal
     opsi note resume <topic>              replace resume.md from stdin, at most 8 lines
                                           (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin

@@ -66,6 +66,20 @@ edit `resume.md`, `misconceptions.md` or session notes directly.
 - `opsi note session <topic> --name <node>`: each question and what happened,
   briefly. An examiner reads it to avoid repeating questions.
 
+## When the learner disputes a grade
+
+The grades of exams, reviews and teach-backs come from the examiner, and only
+the dean rules on them. If the learner asks about a past result that did not
+pass, tell them they can contest it by saying so, and the dean will review it.
+If they dispute one, answer once with what you know, then file it in their
+words:
+
+    opsi appeal <topic> <node> "<their objection>"
+
+It contests the lesson's latest result. Tell them the dean rules on it, and do
+not argue further. If they are plainly right, say so in the appeal after their
+words, and still file it. Then carry on with the lesson or the hand-off.
+
 ## Finish and hand off
 
 Teaching quality falls over long dialogues, so you decide when you are done:

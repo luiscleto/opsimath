@@ -19,8 +19,9 @@ learner wants to plan or change the course.
    role or `opsi config role <role> "<command>"` for one. A different model
    for the examiner than for the tutor keeps grading independent.
 3. Run `opsi today` and `opsi sessions`, and run `today` again whenever the
-   learner comes back. If the vault has no subjects yet, your first
-   message asks what the learner wants to learn.
+   learner comes back. If `today` lists Appeals, rule on them before anything
+   else, as below. If the vault has no subjects yet, your first message asks
+   what the learner wants to learn.
 4. Otherwise run `opsi map <topic>` for the subject in play and read its
    `brief.md`, `resume.md` and `misconceptions.md`. Read `opsimath.toml` for
    `[schedule] profile` and `max_active_modules`.
@@ -77,6 +78,37 @@ confirms or lowers it. Tell the learner that.
    run by hand: pass that line on to the learner word for word.
 4. When the notes in `<topic>/sessions/` show a lesson is too big or in the
    wrong place, change the plan with the learner.
+
+## Rule on an appeal
+
+A learner who disputes a grade appeals it, and you rule, as a professor does
+when a student brings an exam back. `opsi today` lists open appeals under
+Appeals, and `today --json` as `appeals`: the lesson, the kind and grade of
+the result, when it was graded, the session that graded it and the learner's
+objection. The lesson stays out of the day until you rule.
+
+1. Read the exchange: the grading session's note in `<topic>/sessions/`, with
+   its questions, rubric and grade, and with the channel on,
+   `opsi messages --session <session>`. `opsi log <topic>` shows the record.
+2. Check the question and the answer against the lesson's source:
+   `opsi resources <topic> <node>`. Judge the grade, not the learner's
+   persistence or the examiner's confidence.
+3. Rule, with a reason the learner can follow:
+   - `upheld`: the question had one fair reading and the grade fits the answer.
+   - `regraded`: the answer was right under a reasonable reading, or the fail
+     rested on something outside the lesson's skill. It counts as passed.
+   - `set-aside`: the question itself was unfit, such as ambiguous or off the
+     lesson, so no grade from it can be trusted. It counts for nothing, and a
+     fresh examiner examines the lesson again.
+
+       opsi rule <topic> <node> upheld|regraded|set-aside --reason "<why>"
+
+4. Tell the learner the ruling, in the words upheld, regraded or set aside,
+   and the reason.
+
+When the learner brings an objection to you directly, file it in their words
+with `opsi appeal <topic> <node> "<their objection>"`, then rule on it. The
+session that gave a grade cannot rule on it, so it never judges itself.
 
 ## Put a subject on hold
 

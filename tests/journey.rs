@@ -104,6 +104,7 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
         "review due" => "review_due".into(),
         "fading" => "stale".into(),
         "placed, unconfirmed" => "provisional".into(),
+        "under appeal" => "under_appeal".into(),
         text => text.into(),
     };
     assert_eq!(view["annotation"], named, "{view}");
@@ -3348,4 +3349,408 @@ fn a_session_that_hands_off_by_an_attach_line_stays_open_to_pass_it_on() {
         "t2\n",
         "the caller t1 stays open"
     );
+}
+
+fn role_ok(vault: &Path, now: &str, session: &str, role: &str, args: &[&str]) -> String {
+    let output = as_role(vault, now, session, Some(role), args);
+    assert!(output.status.success(), "opsi {args:?} failed: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn role_refused(vault: &Path, now: &str, session: &str, role: &str, args: &[&str]) -> String {
+    let output = as_role(vault, now, session, Some(role), args);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{args:?} should be refused: {output:?}"
+    );
+    String::from_utf8(output.stderr).unwrap()
+}
+
+/// A rust vault where r1.1 reached level 3 on 2 November and its exam, on the 3rd, was
+/// graded `exam_grade` by session exam-1.
+fn examined_vault(vault: &Path, exam_grade: &str) {
+    let day1 = "2026-11-02T09:00:00+00:00";
+    ok(vault, day1, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, day1, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+    role_ok(
+        vault,
+        day1,
+        "tutor-1",
+        "tutor",
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    for (minute, question) in [("10", "q1"), ("20", "q2"), ("30", "q3")] {
+        role_ok(
+            vault,
+            &format!("2026-11-02T09:{minute}:00+00:00"),
+            "tutor-1",
+            "tutor",
+            &[
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "pass",
+                "--question",
+                question,
+            ],
+        );
+    }
+    role_ok(
+        vault,
+        "2026-11-03T09:00:00+00:00",
+        "exam-1",
+        "examiner",
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "gate",
+            exam_grade,
+            "--question",
+            "a | b",
+        ],
+    );
+}
+
+fn last_log_line(vault: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(vault.join("rust").join("log.jsonl")).unwrap();
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
+fn node_json(vault: &Path, now: &str, node: &str) -> serde_json::Value {
+    let map: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "map", &["map", "rust", "--json"])).unwrap();
+    let nodes = map[0]["modules"][0]["nodes"].as_array().unwrap();
+    nodes
+        .iter()
+        .find(|view| view["id"] == node)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    examined_vault(vault, "fail");
+    let filed_at = "2026-11-03T09:30:00+00:00";
+
+    let builder = role_refused(
+        vault,
+        filed_at,
+        "b-1",
+        "builder",
+        &["appeal", "rust", "r1.1", "no"],
+    );
+    assert!(
+        builder.contains("a builder works without the learner, so it files no appeal"),
+        "{builder}"
+    );
+
+    // Before the appeal, today's failed exam says it can be appealed.
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, filed_at, "today", &["today", "--json"])).unwrap();
+    assert_eq!(
+        plan["results"],
+        serde_json::json!([{
+            "node": "rust/r1.1",
+            "kind": "gate",
+            "grade": "again",
+            "passed": false,
+            "at": "2026-11-03T09:00:00Z",
+            "appeal": null,
+            "appealable": true
+        }])
+    );
+    let text = ok(vault, filed_at, "today", &["today"]);
+    assert!(
+        text.contains("\nDone today\n  exam  rust/r1.1 Moves and copies  10 min, not passed, can be appealed\n"),
+        "{text}"
+    );
+    let filed = role_ok(
+        vault,
+        filed_at,
+        "exam-1",
+        "examiner",
+        &[
+            "appeal",
+            "rust",
+            "r1.1",
+            "the question could be read two ways",
+        ],
+    );
+    assert_eq!(
+        filed,
+        "rust/r1.1: the exam of Tue 2026-11-03 09:00, graded again, is under appeal; the dean rules on it\n"
+    );
+    let line = last_log_line(vault);
+    assert_eq!(line["kind"], "appeal");
+    assert_eq!(line["of"], "2026-11-03T09:00:00Z");
+    assert_eq!(line["note"], "the question could be read two ways");
+    assert_eq!(line["role"], "examiner");
+
+    let again = role_refused(
+        vault,
+        filed_at,
+        "exam-1",
+        "examiner",
+        &["appeal", "rust", "r1.1", "x"],
+    );
+    assert!(again.contains("is under appeal already"), "{again}");
+    let exam = role_refused(
+        vault,
+        filed_at,
+        "exam-2",
+        "examiner",
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "gate",
+            "pass",
+            "--question",
+            "c | d",
+        ],
+    );
+    assert!(exam.contains("rust/r1.1 is under appeal"), "{exam}");
+
+    let later = "2026-11-04T09:00:00+00:00";
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, later, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["appeals"][0]["node"], "rust/r1.1");
+    assert_eq!(plan["appeals"][0]["kind"], "gate");
+    assert_eq!(plan["appeals"][0]["grade"], "again");
+    assert_eq!(plan["appeals"][0]["session"], "exam-1");
+    assert_eq!(
+        plan["appeals"][0]["objection"],
+        "the question could be read two ways"
+    );
+    for step in plan["agenda"].as_array().unwrap() {
+        assert!(!step["nodes"].to_string().contains("rust/r1.1"), "{step}");
+    }
+    let text = ok(vault, later, "today", &["today"]);
+    assert!(
+        text.contains(
+            "\nAppeals\n  rust/r1.1 Moves and copies  exam of Tue 2026-11-03 09:00, graded again; the dean rules on it\n    \"the question could be read two ways\"\n"
+        ),
+        "{text}"
+    );
+    let node = node_json(vault, later, "r1.1");
+    assert_eq!(node["appeal_open"], true);
+    assert_eq!(node["annotation"], "under_appeal");
+    assert_eq!(node["level"], 2, "the grade counts until the ruling");
+
+    let reason = [
+        "rule",
+        "rust",
+        "r1.1",
+        "upheld",
+        "--reason",
+        "the fail rests on the transfer problem",
+    ];
+    let tutor = role_refused(vault, later, "tutor-1", "tutor", &reason);
+    assert!(
+        tutor.contains("only the dean rules on an appeal"),
+        "{tutor}"
+    );
+    let grader = role_refused(vault, later, "exam-1", "dean", &reason);
+    assert!(grader.contains("graded it, so it cannot rule"), "{grader}");
+    let bare = role_refused(
+        vault,
+        later,
+        "dean-1",
+        "dean",
+        &["rule", "rust", "r1.1", "upheld"],
+    );
+    assert!(bare.contains("a ruling needs --reason"), "{bare}");
+    let ruled = role_ok(vault, later, "dean-1", "dean", &reason);
+    assert_eq!(
+        ruled,
+        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: level 2, next review 2026-11-04\n"
+    );
+    let line = last_log_line(vault);
+    assert_eq!(line["kind"], "ruling");
+    assert_eq!(line["ruling"], "upheld");
+    assert_eq!(line["of"], "2026-11-03T09:00:00Z");
+    assert_eq!(line["note"], "the fail rests on the transfer problem");
+
+    let node = node_json(vault, later, "r1.1");
+    assert_eq!(node["appeal_open"], false);
+    assert_eq!(node["level"], 2);
+    let closed = role_refused(
+        vault,
+        later,
+        "exam-1",
+        "examiner",
+        &["appeal", "rust", "r1.1", "x"],
+    );
+    assert!(
+        closed.contains("was ruled on (upheld) and cannot be appealed again"),
+        "{closed}"
+    );
+
+    let log: serde_json::Value =
+        serde_json::from_str(&ok(vault, later, "log", &["log", "rust", "--json"])).unwrap();
+    let entries = log.as_array().unwrap();
+    let gate = entries
+        .iter()
+        .find(|entry| entry["kind"] == "gate")
+        .unwrap();
+    assert_eq!(gate["appeal"], "upheld");
+    let appeal = entries
+        .iter()
+        .find(|entry| entry["kind"] == "appeal")
+        .unwrap();
+    assert_eq!(appeal["of"], "2026-11-03T09:00:00Z");
+    let ruling = entries
+        .iter()
+        .find(|entry| entry["kind"] == "ruling")
+        .unwrap();
+    assert_eq!(ruling["ruling"], "upheld");
+    let text = ok(vault, later, "log", &["log", "rust", "-n", "3"]);
+    let squeezed: Vec<String> = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        squeezed,
+        [
+            "2026-11-03 09:00 rust/r1.1 exam again, appeal upheld by examiner",
+            "2026-11-03 09:30 rust/r1.1 appeal of the result of 2026-11-03 09:00 by examiner",
+            "the question could be read two ways",
+            "2026-11-04 09:00 rust/r1.1 ruling upheld, of the result of 2026-11-03 09:00 by dean",
+            "the fail rests on the transfer problem",
+        ]
+    );
+}
+
+#[test]
+fn a_regraded_exam_counts_as_the_pass_it_would_have_been() {
+    let dir = tempfile::tempdir().unwrap();
+    let appealed = dir.path().join("appealed");
+    let passed = dir.path().join("passed");
+    std::fs::create_dir_all(&appealed).unwrap();
+    std::fs::create_dir_all(&passed).unwrap();
+    examined_vault(&appealed, "fail");
+    examined_vault(&passed, "pass");
+    role_ok(
+        &appealed,
+        "2026-11-03T09:30:00+00:00",
+        "tutor-2",
+        "tutor",
+        &["appeal", "rust", "r1.1", "my answer was right"],
+    );
+    let ruled = role_ok(
+        &appealed,
+        "2026-11-04T10:00:00+00:00",
+        "dean-1",
+        "dean",
+        &[
+            "rule",
+            "rust",
+            "r1.1",
+            "regraded",
+            "--reason",
+            "both readings were answered correctly",
+        ],
+    );
+    assert!(
+        ruled.starts_with(
+            "rust/r1.1: appeal regraded; the exam of Tue 2026-11-03 09:00 counts as passed\n"
+        ),
+        "{ruled}"
+    );
+    let later = "2026-11-05T09:00:00+00:00";
+    let (a, p) = (
+        node_json(&appealed, later, "r1.1"),
+        node_json(&passed, later, "r1.1"),
+    );
+    assert_eq!(a["level"], 4);
+    for key in ["level", "due", "review_due", "retrievability", "gate_ready"] {
+        assert_eq!(a[key], p[key], "{key}");
+    }
+}
+
+#[test]
+fn a_set_aside_exam_counts_for_nothing_and_a_new_one_can_be_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    examined_vault(vault, "fail");
+    role_ok(
+        vault,
+        "2026-11-03T09:30:00+00:00",
+        "dean-1",
+        "dean",
+        &["appeal", "rust", "r1.1", "the question was unclear"],
+    );
+    let later = "2026-11-04T10:00:00+00:00";
+    role_ok(
+        vault,
+        later,
+        "dean-1",
+        "dean",
+        &[
+            "rule",
+            "rust",
+            "r1.1",
+            "set-aside",
+            "--reason",
+            "the question had two readings",
+        ],
+    );
+    let node = node_json(vault, later, "r1.1");
+    assert_eq!(node["level"], 3);
+    assert_eq!(node["gate_ready"], true);
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, later, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["gates"][0], "rust/r1.1");
+    role_ok(
+        vault,
+        "2026-11-04T11:00:00+00:00",
+        "exam-2",
+        "examiner",
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "gate",
+            "pass",
+            "--question",
+            "e | f",
+        ],
+    );
+    assert_eq!(
+        node_json(vault, "2026-11-04T12:00:00+00:00", "r1.1")["level"],
+        4
+    );
+}
+
+#[test]
+fn a_log_without_appeals_derives_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-05T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+    let lines = [
+        r#"{"ts":"2026-11-02T09:00:00Z","node":"r1.1","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t1","question":"q1"}"#,
+        r#"{"ts":"2026-11-02T09:10:00Z","node":"r1.1","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t1","question":"q2"}"#,
+        r#"{"ts":"2026-11-02T09:20:00Z","node":"r1.1","kind":"lab","grade":"good","assisted":false,"grader":"machine","session":"t1"}"#,
+        r#"{"ts":"2026-11-03T09:00:00Z","node":"r1.1","kind":"gate","grade":"good","assisted":false,"grader":"examiner","session":"e1"}"#,
+    ];
+    std::fs::write(
+        vault.join("rust").join("log.jsonl"),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+    let node = node_json(vault, now, "r1.1");
+    assert_eq!(node["level"], 4);
+    assert_eq!(node["appeal_open"], false);
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["appeals"], serde_json::json!([]));
 }

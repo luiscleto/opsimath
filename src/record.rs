@@ -3,10 +3,12 @@
 use anyhow::{Result, bail};
 use chrono::Duration;
 
+use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
+use crate::note::LEARNER_ROLES;
 use crate::registry::Entry;
 use crate::state::{self, State};
 use crate::vault::{self, Topic, Vault};
@@ -52,8 +54,8 @@ pub struct Request {
 pub fn default_grader(kind: Kind) -> Grader {
     match kind {
         Kind::Review | Kind::Gate | Kind::Teach => Grader::Examiner,
-        Kind::Override => Grader::Learner,
-        Kind::Diagnostic => Grader::Dean,
+        Kind::Override | Kind::Appeal => Grader::Learner,
+        Kind::Diagnostic | Kind::Ruling => Grader::Dean,
         Kind::Lesson | Kind::Practice | Kind::Lab => Grader::Tutor,
     }
 }
@@ -82,6 +84,8 @@ fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
                                                     `opsi start examiner`"
             .to_string(),
         Kind::Override => "the learner, by hand".to_string(),
+        Kind::Appeal => "the dean, a tutor or an examiner: `opsi appeal`".to_string(),
+        Kind::Ruling => "the dean: `opsi rule`".to_string(),
     }
 }
 
@@ -128,6 +132,8 @@ pub fn build(request: Request, source: &Source, now: Time) -> Record {
         role: source.role.clone(),
         question: request.question,
         note: request.note,
+        of: None,
+        ruling: None,
     }
 }
 
@@ -153,6 +159,22 @@ pub fn validate(
         );
     }
     check_shape(record)?;
+    let key = node_key(topic, &record.node);
+    match record.kind {
+        Kind::Appeal => return check_appeal(&topic_data.records, &key, record).map(|_| notes),
+        Kind::Ruling => return check_ruling(&topic_data.records, &key, record).map(|_| notes),
+        kind if kind.is_exam() => {
+            if let Some(open) = appeal::open_on(&topic_data.records, &record.node) {
+                bail!(
+                    "{key} is under appeal against its {} of {}; the dean rules on it before it \
+                     is examined again",
+                    open.of.kind.word(),
+                    when(open.of.ts, record.ts)
+                );
+            }
+        }
+        _ => {}
+    }
 
     check_role(record, topic)?;
     let kind = record.kind.word();
@@ -188,7 +210,6 @@ pub fn validate(
         }
     }
 
-    let key = node_key(topic, &record.node);
     let node = state.node(&key);
     let level = state.level(&key);
     match record.kind {
@@ -233,6 +254,97 @@ pub fn validate(
     Ok(notes)
 }
 
+/// A record's time as the learner reads it, in the offset of `now`.
+pub fn when(ts: Time, now: Time) -> String {
+    ts.with_timezone(now.offset())
+        .format("%a %Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// An appeal contests the node's latest exam, review or teach-back, once, and comes from a
+/// session that talks to the learner, or from the learner by hand.
+fn check_appeal(records: &[Record], key: &str, record: &Record) -> Result<()> {
+    if let Some(role) = record.role.as_deref()
+        && !LEARNER_ROLES.contains(&role)
+    {
+        bail!(
+            "a {role} works without the learner, so it files no appeal; the dean, a tutor or \
+             an examiner files the learner's"
+        );
+    }
+    if record.note.as_deref().unwrap_or("").trim().is_empty() {
+        bail!("an appeal needs the learner's objection, in their words");
+    }
+    let Some(latest) = appeal::latest_exam(records, &record.node) else {
+        bail!("{key} has no exam, review or teach-back to appeal");
+    };
+    if record.of != Some(latest.ts) {
+        bail!(
+            "an appeal contests {key}'s latest result, its {} of {}",
+            latest.kind.word(),
+            when(latest.ts, record.ts)
+        );
+    }
+    let same_time = records
+        .iter()
+        .filter(|other| other.kind.is_exam() && other.node == record.node && other.ts == latest.ts)
+        .count();
+    if same_time > 1 {
+        bail!(
+            "{key} has two results at {}, so an appeal cannot tell them apart",
+            latest.ts
+        );
+    }
+    if let Some(earlier) = appeal::of_record(records, latest) {
+        match earlier.outcome() {
+            None => bail!(
+                "{key}'s {} of {} is under appeal already; the dean rules on it",
+                latest.kind.word(),
+                when(latest.ts, record.ts)
+            ),
+            Some(outcome) => bail!(
+                "{key}'s {} of {} was ruled on ({}) and cannot be appealed again",
+                latest.kind.word(),
+                when(latest.ts, record.ts),
+                outcome.word()
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// A ruling comes from the dean, on the node's open appeal, with a reason, and never from
+/// the session that gave the grade.
+fn check_ruling(records: &[Record], key: &str, record: &Record) -> Result<()> {
+    if record.role.as_deref() != Some("dean") {
+        bail!("only the dean rules on an appeal");
+    }
+    let Some(open) = appeal::open_on(records, &record.node) else {
+        bail!("{key} has no open appeal to rule on");
+    };
+    if record.of != Some(open.of.ts) {
+        bail!(
+            "the open appeal on {key} concerns its {} of {}",
+            open.of.kind.word(),
+            when(open.of.ts, record.ts)
+        );
+    }
+    if record.ruling.is_none() {
+        bail!("a ruling is upheld, regraded or set-aside");
+    }
+    if record.session == open.of.session {
+        bail!(
+            "session {} graded it, so it cannot rule on the appeal; a dean session that did \
+             not grade it rules",
+            record.session
+        );
+    }
+    if record.note.as_deref().unwrap_or("").trim().is_empty() {
+        bail!("a ruling needs --reason, which the learner is told");
+    }
+    Ok(())
+}
+
 /// "an exam", "a review": the word with its article.
 fn article(word: &str) -> String {
     let vowel = word.starts_with(['a', 'e', 'i', 'o', 'u']);
@@ -244,7 +356,7 @@ fn check_shape(record: &Record) -> Result<()> {
     let kind = record.kind.name();
     let takes_grade = !matches!(
         record.kind,
-        Kind::Lesson | Kind::Override | Kind::Diagnostic
+        Kind::Lesson | Kind::Override | Kind::Diagnostic | Kind::Appeal | Kind::Ruling
     );
     match (takes_grade, record.grade) {
         (false, Some(_)) => bail!("a {kind} takes no grade"),
@@ -366,6 +478,8 @@ module = "m"
             role: None,
             question: None,
             note: None,
+            of: None,
+            ruling: None,
         }
     }
 

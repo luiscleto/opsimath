@@ -4,9 +4,10 @@ use anyhow::Result;
 use chrono::NaiveDate;
 use serde::Serialize;
 
+use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::{Grader, Kind, Record};
+use crate::evidence::{Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{Hold, node_key};
 use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
@@ -70,6 +71,8 @@ pub struct NodeView {
     pub gate_ready: bool,
     pub unlocked: bool,
     pub focus: bool,
+    /// Its latest exam, review or teach-back is under appeal.
+    pub appeal_open: bool,
     pub annotation: Option<Annotation>,
 }
 
@@ -109,6 +112,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                 gate_ready: node_state.gate_ready,
                 unlocked: node_state.unlocked,
                 focus: focus_key.as_deref() == Some(key.as_str()),
+                appeal_open: node_state.appeal_open,
                 annotation: None,
             };
             view.annotation = annotation(&view);
@@ -159,6 +163,7 @@ fn bar(filled: usize, width: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Annotation {
+    UnderAppeal,
     Focus,
     GateReady,
     ReviewDue,
@@ -170,6 +175,7 @@ pub enum Annotation {
 impl Annotation {
     fn text(self) -> &'static str {
         match self {
+            Annotation::UnderAppeal => "under appeal",
             Annotation::Focus => "<- next",
             Annotation::GateReady => "exam ready",
             Annotation::ReviewDue => "review due",
@@ -182,7 +188,9 @@ impl Annotation {
 
 /// The first of the node's flags in the order the map ranks them.
 fn annotation(node: &NodeView) -> Option<Annotation> {
-    if node.focus {
+    if node.appeal_open {
+        Some(Annotation::UnderAppeal)
+    } else if node.focus {
         Some(Annotation::Focus)
     } else if node.gate_ready {
         Some(Annotation::GateReady)
@@ -267,6 +275,20 @@ pub fn today_text(today: &Today) -> String {
             let indented = format!("  {line}");
             out.push_str(indented.trim_end());
             out.push('\n');
+        }
+    }
+
+    if !today.appeals.is_empty() {
+        out.push_str("\nAppeals\n");
+        for item in &today.appeals {
+            out.push_str(&format!(
+                "  {}  {} of {}, graded {}; the dean rules on it\n    \"{}\"\n",
+                labelled(today, &item.node),
+                item.kind.word(),
+                item.graded.format("%a %Y-%m-%d %H:%M"),
+                item.grade.map_or("-", Grade::name),
+                item.objection
+            ));
         }
     }
 
@@ -379,10 +401,11 @@ pub fn today_text(today: &Today) -> String {
         out.push_str(&format!("\n{heading}\n"));
         for step in steps {
             out.push_str(&format!(
-                "  {}  {}  {} min\n",
+                "  {}  {}  {} min{}\n",
                 step_word(step.kind),
                 step_label(today, step),
-                step.minutes
+                step.minutes,
+                appeal_note(today, step)
             ));
         }
     };
@@ -448,6 +471,49 @@ fn step_word(kind: StepKind) -> &'static str {
         StepKind::Teach => "teach-back",
         StepKind::Lesson => "lesson",
         StepKind::Diagnostic => "placement check",
+    }
+}
+
+/// For a done exam, review or teach-back step, where its grades stand on appeal: a grade
+/// that did not pass and can still be appealed says so, so the learner knows it is not
+/// final.
+fn appeal_note(today: &Today, step: &Step) -> String {
+    if step.status != StepStatus::Done || !step.kind.examined() {
+        return String::new();
+    }
+    let mut notes = Vec::new();
+    for node in &step.nodes {
+        let Some(result) = today
+            .results
+            .iter()
+            .rev()
+            .find(|result| &result.node == node && plan::examines(step.kind, result.kind))
+        else {
+            continue;
+        };
+        let note = match result.appeal {
+            Some("open") => "under appeal".to_string(),
+            Some(ruling) => format!(
+                "appeal {}",
+                Ruling::parse(ruling).map_or(ruling, Ruling::word)
+            ),
+            None if !result.passed && result.appealable => {
+                "not passed, can be appealed".to_string()
+            }
+            None => continue,
+        };
+        notes.push((node, note));
+    }
+    match notes.as_slice() {
+        [] => String::new(),
+        [(_, note)] if step.nodes.len() == 1 => format!(", {note}"),
+        _ => {
+            let parts: Vec<String> = notes
+                .iter()
+                .map(|(node, note)| format!("{node} {note}"))
+                .collect();
+            format!("; {}", parts.join("; "))
+        }
     }
 }
 
@@ -584,12 +650,34 @@ pub struct LogEntry {
     /// The role that recorded it, marked when a checker gave the verdict.
     pub by: String,
     pub note: Option<String>,
+    /// For an appeal or a ruling: the time of the record it concerns, in the offset of now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<Time>,
+    /// For a ruling: upheld, regraded or set-aside.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ruling: Option<&'static str>,
+    /// For an appealed exam, review or teach-back: `open`, or the ruling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appeal: Option<&'static str>,
 }
 
-/// Records paired with their topic name, oldest first.
-pub fn log_entries(records: &[(String, Record)], now: Time) -> Vec<LogEntry> {
-    let mut entries = Vec::new();
+/// Records paired with their topic name, oldest first, from index `from` on. The records
+/// before it still tell where an earlier record stands on appeal.
+pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<LogEntry> {
+    let mut by_topic: Vec<(&str, Vec<Record>)> = Vec::new();
     for (topic, record) in records {
+        match by_topic.iter_mut().find(|(name, _)| name == topic) {
+            Some((_, list)) => list.push(record.clone()),
+            None => by_topic.push((topic.as_str(), vec![record.clone()])),
+        }
+    }
+    let mut entries = Vec::new();
+    for (topic, record) in records.iter().skip(from) {
+        let appeal = by_topic
+            .iter()
+            .find(|(name, _)| name == topic)
+            .and_then(|(_, list)| appeal::of_record(list, record))
+            .map(|item| item.outcome().map_or("open", Ruling::name));
         entries.push(LogEntry {
             ts: record.ts.with_timezone(now.offset()),
             node: format!("{topic}/{}", record.node),
@@ -599,6 +687,9 @@ pub fn log_entries(records: &[(String, Record)], now: Time) -> Vec<LogEntry> {
             assisted: record.assisted,
             by: recorded_by(record),
             note: record.note.clone(),
+            of: record.of.map(|of| of.with_timezone(now.offset())),
+            ruling: record.ruling.map(Ruling::name),
+            appeal,
         });
     }
     entries
@@ -638,9 +729,20 @@ pub fn log_text(entries: &[LogEntry]) -> String {
 
 const NOTE_WIDTH: usize = 72;
 
-/// The grade, placed level and whether help was given, as one cell.
+/// The grade, placed level and whether help was given, as one cell, with where an
+/// appealed record stands and what an appeal or ruling concerns.
 fn outcome(entry: &LogEntry) -> String {
     let mut parts = Vec::new();
+    if let Some(ruling) = entry.ruling {
+        parts.push(
+            Ruling::parse(ruling)
+                .map_or(ruling, Ruling::word)
+                .to_string(),
+        );
+    }
+    if let Some(of) = entry.of {
+        parts.push(format!("of the result of {}", of.format("%Y-%m-%d %H:%M")));
+    }
     if let Some(grade) = entry.grade {
         parts.push(grade.to_string());
     }
@@ -649,6 +751,14 @@ fn outcome(entry: &LogEntry) -> String {
     }
     if entry.assisted {
         parts.push("assisted".to_string());
+    }
+    match entry.appeal {
+        Some("open") => parts.push("under appeal".to_string()),
+        Some(ruling) => parts.push(format!(
+            "appeal {}",
+            Ruling::parse(ruling).map_or(ruling, Ruling::word)
+        )),
+        None => {}
     }
     parts.join(", ")
 }
@@ -741,6 +851,7 @@ mod tests {
             gate_ready: false,
             unlocked: true,
             focus: false,
+            appeal_open: false,
             annotation: None,
         }
     }
@@ -757,7 +868,7 @@ mod tests {
             .map(|line| ("rust".to_string(), serde_json::from_str(line).unwrap()))
             .collect();
         let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
-        let entries = log_entries(&entries, now);
+        let entries = log_entries(&entries, 0, now);
         assert_eq!(
             serde_json::to_value(&entries[1]).unwrap(),
             serde_json::json!({
@@ -796,7 +907,9 @@ mod tests {
         every.stale = true;
         every.provisional = true;
         every.unlocked = false;
+        every.appeal_open = true;
         let order = [
+            Annotation::UnderAppeal,
             Annotation::Focus,
             Annotation::GateReady,
             Annotation::ReviewDue,
@@ -807,6 +920,7 @@ mod tests {
         for expected in order {
             assert_eq!(annotation(&every), Some(expected));
             match expected {
+                Annotation::UnderAppeal => every.appeal_open = false,
                 Annotation::Focus => every.focus = false,
                 Annotation::GateReady => every.gate_ready = false,
                 Annotation::ReviewDue => every.review_due = false,
@@ -824,6 +938,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "\"under_appeal\"",
                 "\"focus\"",
                 "\"gate_ready\"",
                 "\"review_due\"",

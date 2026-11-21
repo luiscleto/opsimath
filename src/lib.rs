@@ -1,6 +1,7 @@
 //! The opsimath engine: a learner's graphs, evidence and the state derived from them.
 
 pub mod agent;
+pub mod appeal;
 pub mod channel;
 pub mod cli;
 pub mod clock;

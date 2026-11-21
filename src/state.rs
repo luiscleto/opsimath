@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::Duration;
 
+use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{Grade, Kind, Record};
@@ -103,6 +104,8 @@ impl Progress {
                     self.taught = true;
                 }
             }
+            // Their effect is on the record they concern, which replay applies.
+            Kind::Appeal | Kind::Ruling => {}
             Kind::Override => {
                 // Level 5 is level 4 held up by a teach-back and a long hold, so a failed
                 // exam or review takes an override to 5 back to 4 as it does an earned 5.
@@ -169,6 +172,8 @@ pub struct NodeState {
     pub gate_opens: Option<Time>,
     pub gate_ready: bool,
     pub unlocked: bool,
+    /// Its latest exam, review or teach-back is under appeal, so the day leaves it out.
+    pub appeal_open: bool,
 }
 
 impl NodeState {
@@ -214,10 +219,22 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         }
     }
     order.sort_by_key(|entry| entry.0);
+    let rulings: Vec<_> = topics
+        .iter()
+        .map(|topic| appeal::rulings(&topic.records))
+        .collect();
 
     for (_, topic_index, record_index) in order {
         let topic = &topics[topic_index];
-        let record = &topic.records[record_index];
+        let logged = &topic.records[record_index];
+        if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
+            continue;
+        }
+        // A ruling applies at the time of the record it concerns, as if graded so then.
+        let Some(record) = appeal::as_counted(logged, &rulings[topic_index]) else {
+            continue;
+        };
+        let record = record.as_ref();
         let Some(graph_node) = topic.graph.node(&record.node) else {
             continue;
         };
@@ -270,6 +287,16 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             let opens = reached + Duration::hours(i64::from(config.gate_min_gap_hours));
             state.gate_opens = Some(opens);
             state.gate_ready = now >= opens;
+        }
+    }
+
+    for topic in topics {
+        for open in appeal::appeals(&topic.records) {
+            if open.is_open()
+                && let Some(state) = nodes.get_mut(&node_key(&topic.name, &open.of.node))
+            {
+                state.appeal_open = true;
+            }
         }
     }
 
@@ -331,6 +358,8 @@ mod tests {
             role: None,
             question: None,
             note: None,
+            of: None,
+            ruling: None,
         }
     }
 

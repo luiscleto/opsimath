@@ -28,6 +28,13 @@ pub struct Record {
     pub question: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// For an appeal or a ruling: the time of the exam, review or teach-back record of
+    /// the same node that it concerns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<Time>,
+    /// For a ruling: what the dean decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruling: Option<Ruling>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -41,6 +48,50 @@ pub enum Kind {
     Gate,
     Teach,
     Override,
+    /// The learner contests a grade. It changes nothing until the dean rules.
+    Appeal,
+    /// The dean's ruling on an appeal, which amends how the appealed record counts.
+    Ruling,
+}
+
+/// What the dean decides on an appeal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ruling {
+    /// The grade stands.
+    Upheld,
+    /// The record counts as a pass (`good`), at its own time.
+    Regraded,
+    /// The record counts for nothing.
+    SetAside,
+}
+
+impl Ruling {
+    pub fn parse(text: &str) -> Result<Ruling> {
+        let ruling = match text {
+            "upheld" => Ruling::Upheld,
+            "regraded" => Ruling::Regraded,
+            "set-aside" => Ruling::SetAside,
+            _ => bail!("unknown ruling {text:?}; use upheld, regraded or set-aside"),
+        };
+        Ok(ruling)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ruling::Upheld => "upheld",
+            Ruling::Regraded => "regraded",
+            Ruling::SetAside => "set-aside",
+        }
+    }
+
+    /// The ruling as the learner reads it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Ruling::SetAside => "set aside",
+            ruling => ruling.name(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -90,6 +141,8 @@ impl Kind {
             Kind::Gate => "gate",
             Kind::Teach => "teach",
             Kind::Override => "override",
+            Kind::Appeal => "appeal",
+            Kind::Ruling => "ruling",
         }
     }
 

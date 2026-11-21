@@ -11,10 +11,11 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::agent;
+use crate::appeal;
 use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
-use crate::evidence::{Grade, Grader, Kind, Record};
+use crate::evidence::{Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
@@ -132,6 +133,25 @@ enum Command {
         level: u8,
         #[arg(long)]
         note: String,
+    },
+    /// File the learner's objection to a lesson's latest exam, review or teach-back grade
+    Appeal {
+        topic: String,
+        node: String,
+        /// The learner's objection, in their words; read from stdin when left out
+        #[arg(allow_hyphen_values = true)]
+        objection: Option<String>,
+    },
+    /// Rule on a lesson's open appeal: upheld, regraded or set-aside (the dean only)
+    Rule {
+        topic: String,
+        node: String,
+        /// upheld (the grade stands), regraded (it counts as a pass) or set-aside (it
+        /// counts for nothing)
+        ruling: String,
+        /// Why, in words the learner is told
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Show recent evidence
     Log {
@@ -419,6 +439,17 @@ pub fn run() -> Result<i32> {
             level,
             note,
         } => override_level(topic, node, level, note),
+        Command::Appeal {
+            topic,
+            node,
+            objection,
+        } => appeal_command(&topic, &node, objection),
+        Command::Rule {
+            topic,
+            node,
+            ruling,
+            reason,
+        } => rule_command(&topic, &node, &ruling, reason),
         Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
         Command::Note(command) => note_command(command),
         Command::Say { text } => post(channel::Kind::Say, text),
@@ -1017,6 +1048,85 @@ fn append(request: Request) -> Result<i32> {
     Ok(0)
 }
 
+fn appeal_command(topic: &str, node: &str, objection: Option<String>) -> Result<i32> {
+    let vault = Vault::find()?;
+    let records = vault.load_topic(topic)?.records;
+    let objection = text_or_stdin(objection, "objection")?;
+    let now = clock::now()?;
+    let source = source(&vault)?;
+    let latest = appeal::latest_exam(&records, node);
+    let record = Record {
+        ts: now,
+        node: node.to_string(),
+        kind: Kind::Appeal,
+        grade: None,
+        level: None,
+        assisted: false,
+        grader: Grader::Learner,
+        session: source.session,
+        role: source.role,
+        question: None,
+        note: Some(objection.trim().to_string()),
+        of: latest.map(|record| record.ts),
+        ruling: None,
+    };
+    let outcome = record::append(&vault, topic, &record, now)?;
+    for warning in &outcome.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if let Some(latest) = latest {
+        println!(
+            "{}: the {} of {}, graded {}, is under appeal; the dean rules on it",
+            outcome.key,
+            latest.kind.word(),
+            record::when(latest.ts, now),
+            latest.grade.map_or("-", Grade::name)
+        );
+    }
+    Ok(0)
+}
+
+fn rule_command(topic: &str, node: &str, ruling: &str, reason: Option<String>) -> Result<i32> {
+    let ruling = Ruling::parse(ruling)?;
+    let vault = Vault::find()?;
+    let records = vault.load_topic(topic)?.records;
+    let now = clock::now()?;
+    let source = source(&vault)?;
+    let open = appeal::open_on(&records, node);
+    let record = Record {
+        ts: now,
+        node: node.to_string(),
+        kind: Kind::Ruling,
+        grade: None,
+        level: None,
+        assisted: false,
+        grader: Grader::Dean,
+        session: source.session,
+        role: source.role,
+        question: None,
+        note: reason.map(|reason| reason.trim().to_string()),
+        of: open.map(|open| open.of.ts),
+        ruling: Some(ruling),
+    };
+    let outcome = record::append(&vault, topic, &record, now)?;
+    if let Some(open) = open {
+        let effect = match ruling {
+            Ruling::Upheld => "stands as graded",
+            Ruling::Regraded => "counts as passed",
+            Ruling::SetAside => "counts for nothing",
+        };
+        println!(
+            "{}: appeal {}; the {} of {} {effect}",
+            outcome.key,
+            ruling.word(),
+            open.of.kind.word(),
+            record::when(open.of.ts, now)
+        );
+    }
+    print_outcome(&outcome);
+    Ok(0)
+}
+
 fn print_outcome(outcome: &Outcome) {
     for note in &outcome.notes {
         eprintln!("note: {note}");
@@ -1144,7 +1254,7 @@ fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
     }
     entries.sort_by_key(|entry| entry.1.ts);
     let skip = entries.len().saturating_sub(count);
-    let entries = render::log_entries(&entries[skip..], now);
+    let entries = render::log_entries(&entries, skip, now);
     if json {
         print_json(&entries)?;
     } else {
