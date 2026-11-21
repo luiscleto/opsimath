@@ -292,6 +292,37 @@ pub fn today_text(today: &Today) -> String {
         }
     }
 
+    // A ruled result is listed only when it was graded or ruled today, and a ruling
+    // comes after its grade, so any ruling listed was made today.
+    let rulings: Vec<_> = today
+        .results
+        .iter()
+        .filter(|result| result.ruled.is_some())
+        .collect();
+    if !rulings.is_empty() {
+        out.push_str("\nRulings today\n");
+        for result in rulings {
+            let ruling = result.appeal.and_then(|name| Ruling::parse(name).ok());
+            let effect = match ruling {
+                Some(Ruling::Upheld) => "the grade stands",
+                Some(Ruling::Regraded) => "it counts as passed",
+                Some(Ruling::SetAside) => "it counts for nothing",
+                None => continue,
+            };
+            out.push_str(&format!(
+                "  {}  {} of {}, graded {}: {}, {effect}\n",
+                labelled(today, &result.node),
+                result.kind.word(),
+                result.at.format("%a %Y-%m-%d %H:%M"),
+                result.grade.map_or("-", Grade::name),
+                ruling.map_or("", Ruling::word)
+            ));
+            if let Some(reason) = &result.reason {
+                out.push_str(&format!("    \"{reason}\"\n"));
+            }
+        }
+    }
+
     let open = |kind: StepKind| {
         today
             .agenda
@@ -299,12 +330,12 @@ pub fn today_text(today: &Today) -> String {
             .filter(move |step| step.kind == kind && step.status == StepStatus::Today)
     };
     let reviews_fit = open(StepKind::Reviews).next().is_some();
-    let (count, minutes) = if reviews_fit {
+    let (shown, minutes) = if reviews_fit {
         (today.reviews.len(), today.review_minutes)
     } else {
         (0, 0)
     };
-    out.push_str(&format!("\nReviews: {count} ({minutes} minutes)"));
+    out.push_str(&format!("\nReviews: {shown} ({minutes} minutes)"));
     if today.reviews_left > 0 {
         out.push_str(&format!(", {} left for another day", today.reviews_left));
     }
@@ -374,6 +405,10 @@ pub fn today_text(today: &Today) -> String {
                 step_label(today, step),
                 step.minutes
             )),
+            None if step.daily_limit => out.push_str(&format!(
+                "  {}  waits for tomorrow\n",
+                step_label(today, step)
+            )),
             None => out.push_str(&format!(
                 "  {}  {} min{}\n",
                 step_label(today, step),
@@ -384,8 +419,8 @@ pub fn today_text(today: &Today) -> String {
     }
     if today.new_today >= today.new_per_day {
         out.push_str(&format!(
-            "  {} new lessons started today, the daily limit. Spend the rest on labs or project work instead of a new lesson.\n",
-            today.new_today
+            "  {} started today, the daily limit. Spend the rest on labs or project work instead of a new lesson.\n",
+            count(today.new_today, "new lesson")
         ));
     }
 

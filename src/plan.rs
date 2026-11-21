@@ -68,7 +68,9 @@ pub struct Today {
     pub channel: bool,
     /// Appeals the dean has not ruled on, oldest first. Their nodes are out of the day.
     pub appeals: Vec<OpenAppeal>,
-    /// Today's exam, review and teach-back grades, in the order given.
+    /// Exam, review and teach-back grades the learner should hear about today, in the
+    /// order given: those graded today, those ruled on today, and each lesson's latest
+    /// that did not pass and can still be appealed.
     pub results: Vec<GradedResult>,
 }
 
@@ -100,9 +102,15 @@ pub struct GradedResult {
     pub passed: bool,
     /// In the offset of now.
     pub at: Time,
+    /// The session that graded it.
+    pub session: String,
     /// `open`, or the ruling: `upheld`, `regraded` or `set-aside`. None when not appealed.
     pub appeal: Option<&'static str>,
-    /// It is the node's latest exam, review or teach-back and has not been appealed.
+    /// The dean's reason, once ruled.
+    pub reason: Option<String>,
+    /// When the dean ruled, in the offset of now.
+    pub ruled: Option<Time>,
+    /// It can be appealed now: the lesson's latest result, not passed, not appealed.
     pub appealable: bool,
 }
 
@@ -660,8 +668,11 @@ pub fn today(
 fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<GradedResult>) {
     let mut open = Vec::new();
     let mut results = Vec::new();
+    let today = |ts: Time| ts.with_timezone(now.offset()).date_naive() == now.date_naive();
     for topic in topics {
-        let appeals = appeal::appeals(&topic.records);
+        // A lesson gone from the graph is gone from every view, as derivation ignores it.
+        let mut appeals = appeal::appeals(&topic.records);
+        appeals.retain(|item| topic.graph.node(&item.of.node).is_some());
         for item in appeals.iter().filter(|item| item.is_open()) {
             open.push(OpenAppeal {
                 node: node_key(&topic.name, &item.of.node),
@@ -674,21 +685,26 @@ fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<Gra
             });
         }
         for record in &topic.records {
-            let today = record.ts.with_timezone(now.offset()).date_naive() == now.date_naive();
-            if !record.kind.is_exam() || !today {
+            if !record.kind.is_exam() || topic.graph.node(&record.node).is_none() {
                 continue;
             }
             let appealed = appeals.iter().find(|item| item.of == record);
-            let latest = appeal::latest_exam(&topic.records, &record.node)
-                .is_some_and(|latest| latest == record);
+            let ruling = appealed.and_then(|item| item.ruling);
+            let appealable = appeal::bar(&topic.records, record).is_none();
+            if !today(record.ts) && !ruling.is_some_and(|ruling| today(ruling.ts)) && !appealable {
+                continue;
+            }
             results.push(GradedResult {
                 node: node_key(&topic.name, &record.node),
                 kind: record.kind,
                 grade: record.grade,
                 passed: record.passed(),
                 at: record.ts.with_timezone(now.offset()),
+                session: record.session.clone(),
                 appeal: appealed.map(|item| item.outcome().map_or("open", Ruling::name)),
-                appealable: latest && appealed.is_none(),
+                reason: ruling.and_then(|ruling| ruling.note.clone()),
+                ruled: ruling.map(|ruling| ruling.ts.with_timezone(now.offset())),
+                appealable,
             });
         }
     }
@@ -741,7 +757,8 @@ fn done_today(topics: &[Topic], config: &Config, now: Time) -> Vec<Step> {
     let mut records = Vec::new();
     for topic in topics {
         for record in &topic.records {
-            if record.ts.with_timezone(now.offset()).date_naive() == now.date_naive() {
+            let today = record.ts.with_timezone(now.offset()).date_naive() == now.date_naive();
+            if today && topic.graph.node(&record.node).is_some() {
                 records.push((record.ts, topic, record));
             }
         }
@@ -795,9 +812,10 @@ fn done_today(topics: &[Topic], config: &Config, now: Time) -> Vec<Step> {
     done
 }
 
-/// The done steps, then the open steps that fit `left` minutes in order, then the rest.
-/// A started step always fits, and its minutes come out of `left` first. The first open
-/// examiner step starts the one examiner session that takes them all.
+/// The done steps, then the open steps that fit `left` minutes in order, then the rest,
+/// then the new lessons that wait for tomorrow. A started step always fits, and its
+/// minutes come out of `left` first; a waiting one uses none and starts nothing. The
+/// first open examiner step starts the one examiner session that takes them all.
 fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
     for step in &open {
         if step.started {
@@ -806,8 +824,11 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
     }
     let mut fits = Vec::new();
     let mut beyond = Vec::new();
+    let mut waiting = Vec::new();
     for mut step in open {
-        if step.started {
+        if step.daily_limit {
+            waiting.push(step);
+        } else if step.started {
             fits.push(step);
         } else if step.minutes <= left {
             left -= step.minutes;
@@ -820,14 +841,13 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
     let mut examiner_started = false;
     let mut steps = done;
     for mut step in fits.into_iter().chain(beyond) {
-        let topic = step.nodes.first().map(|node| topic_of(node).to_string());
         step.start = match step.kind {
             kind if kind.examined() => {
                 if examiner_started {
                     None
                 } else {
                     examiner_started = true;
-                    topic.map(|topic| vec!["examiner".to_string(), topic])
+                    Some(vec!["examiner".to_string()])
                 }
             }
             StepKind::Lesson => step
@@ -839,6 +859,7 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
         };
         steps.push(step);
     }
+    steps.extend(waiting);
     steps
 }
 
@@ -987,7 +1008,10 @@ pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Resu
     let mut study_days = BTreeSet::new();
     for topic in topics {
         for record in &topic.records {
-            study_days.insert(record.ts.with_timezone(now.offset()).date_naive());
+            let study = !matches!(record.kind, Kind::Override | Kind::Appeal | Kind::Ruling);
+            if study {
+                study_days.insert(record.ts.with_timezone(now.offset()).date_naive());
+            }
         }
     }
 
@@ -1044,6 +1068,9 @@ fn reviews_due_by(topics: &[Topic], state: &State, time: Time) -> usize {
     let mut count = 0;
     for (_, node_state) in in_topics(&unheld, state) {
         let gate_open = node_state.gate_opens.is_some_and(|opens| opens <= time);
+        if node_state.appeal_open {
+            continue;
+        }
         if let Some(card) = &node_state.card
             && card.opens(*time.offset()) <= time
             && !gate_open
@@ -1846,7 +1873,7 @@ requires = ["a"]
         assert_eq!(
             steps(&today),
             vec![
-                "reviews today 4 t/a examiner t",
+                "reviews today 4 t/a examiner",
                 "gate today 10 t/g -",
                 "lesson today 30 u/x tutor u x",
                 "lesson beyond 30 t/n tutor t n",
@@ -1987,7 +2014,7 @@ requires = ["a"]
         assert_eq!(
             steps(&today),
             vec![
-                "gate today 10 t/g examiner t",
+                "gate today 10 t/g examiner",
                 "lesson today 30 t/l tutor t l",
                 "reviews beyond 20 t/a -",
             ]
@@ -2129,6 +2156,198 @@ requires = ["a"]
         let after = at("2026-11-09T19:45:00+00:00");
         let week = super::week(&topics, &state, &config, after).unwrap();
         assert_eq!(week.slots[0].status, SlotStatus::Missed);
+        assert_eq!(week.streak, Some(0));
+    }
+
+    /// A record of `kind` about another record of `node`, at `of`.
+    fn about(ts: &str, node: &str, kind: Kind, of: &str, session: &str, note: &str) -> Record {
+        let mut record = rec(ts, node, kind, None);
+        record.of = Some(at(of));
+        record.session = session.to_string();
+        record.note = Some(note.to_string());
+        record
+    }
+
+    fn graded(ts: &str, node: &str, grade: Grade, session: &str) -> Record {
+        let mut record = rec(ts, node, Kind::Gate, Some(grade));
+        record.session = session.to_string();
+        record
+    }
+
+    #[test]
+    fn results_carry_todays_rulings_and_what_can_still_be_appealed() {
+        let gate = "2026-11-02T09:00:00+00:00";
+        let mut records = Vec::new();
+        for node in ["a", "b", "c"] {
+            records.extend(level_3(node, "01"));
+        }
+        records.push(graded(gate, "a", Grade::Again, "e1"));
+        records.push(graded(gate, "b", Grade::Again, "e1"));
+        records.push(graded(gate, "c", Grade::Good, "e1"));
+        records.push(about(
+            "2026-11-02T10:00:00+00:00",
+            "a",
+            Kind::Appeal,
+            gate,
+            "e1",
+            "unclear",
+        ));
+        let mut ruling = about(
+            "2026-11-03T09:00:00+00:00",
+            "a",
+            Kind::Ruling,
+            gate,
+            "d1",
+            "right",
+        );
+        ruling.ruling = Some(Ruling::Regraded);
+        records.push(ruling);
+        let topics = vec![topic(&graph(&[("m", &["a", "b", "c"])]), records)];
+        let config = Config::default();
+        let now = at("2026-11-03T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert_eq!(
+            serde_json::to_value(&today.results).unwrap(),
+            serde_json::json!([
+                {
+                    "node": "t/a", "kind": "gate", "grade": "again", "passed": false,
+                    "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": "regraded",
+                    "reason": "right", "ruled": "2026-11-03T09:00:00Z", "appealable": false
+                },
+                {
+                    "node": "t/b", "kind": "gate", "grade": "again", "passed": false,
+                    "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": null,
+                    "reason": null, "ruled": null, "appealable": true
+                }
+            ])
+        );
+        let text = crate::render::today_text(&today);
+        assert!(
+            text.contains(
+                "\nRulings today\n  t/a a  exam of Mon 2026-11-02 09:00, graded again: regraded, it counts as passed\n    \"right\"\n"
+            ),
+            "{text}"
+        );
+        let tomorrow = at("2026-11-04T12:00:00+00:00");
+        let later = super::today(&topics, &state, &config, tomorrow, 45).unwrap();
+        let nodes: Vec<&str> = later.results.iter().map(|r| r.node.as_str()).collect();
+        assert_eq!(nodes, ["t/b"], "a ruling is news on its day only");
+    }
+
+    #[test]
+    fn a_lesson_gone_from_the_graph_takes_its_appeals_and_results_with_it() {
+        let gate = "2026-11-03T09:00:00+00:00";
+        let mut records = level_3("x", "01");
+        records.push(graded(gate, "x", Grade::Again, "e1"));
+        records.push(about(
+            "2026-11-03T10:00:00+00:00",
+            "x",
+            Kind::Appeal,
+            gate,
+            "e1",
+            "unclear",
+        ));
+        let topics = vec![topic(&graph(&[("m", &["a"])]), records)];
+        let config = Config::default();
+        let now = at("2026-11-03T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45).unwrap();
+        assert!(today.appeals.is_empty());
+        assert!(today.results.is_empty());
+        assert!(
+            today
+                .agenda
+                .iter()
+                .all(|step| step.status != StepStatus::Done),
+            "{:?}",
+            today.agenda
+        );
+    }
+
+    #[test]
+    fn a_lesson_held_for_tomorrow_uses_no_minutes_and_starts_nothing() {
+        let mut records = vec![rec("2026-11-10T09:00:00+00:00", "a", Kind::Lesson, None)];
+        records.extend(level_3("a", "10"));
+        let mut placed = rec("2026-11-08T09:00:00+00:00", "y", Kind::Diagnostic, None);
+        placed.level = Some(0);
+        let topics = vec![
+            named_topic("t", &graph(&[("m", &["a", "b"])]), records),
+            named_topic(
+                "u",
+                &graph(&[("m", &["x"])]),
+                vec![rec("2026-11-09T09:00:00+00:00", "x", Kind::Lesson, None)],
+            ),
+            named_topic("w", &graph(&[("m", &["y"])]), vec![placed]),
+        ];
+        let mut config = Config::default();
+        config.schedule.new_per_day = 1;
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 60).unwrap();
+        assert_eq!(
+            steps(&today),
+            vec![
+                "lesson done 30 t/a -",
+                "lesson today 30 u/x tutor u x",
+                "lesson today 30 w/y -",
+                "lesson today 30 t/b -",
+            ]
+        );
+        let limited: Vec<bool> = today.agenda.iter().map(|step| step.daily_limit).collect();
+        assert_eq!(limited, [false, false, true, true]);
+        let text = crate::render::today_text(&today);
+        assert!(
+            text.contains(
+                "\nNext\n  u/x x  30 min\n  w/y y  waits for tomorrow\n  t/b b  waits for tomorrow\n  1 new lesson started today, the daily limit."
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_week_counts_only_study_and_leaves_out_lessons_under_appeal() {
+        let review = "2026-11-02T11:00:00+00:00";
+        let mut c_review = rec(review, "c", Kind::Review, Some(Grade::Again));
+        c_review.session = "e1".to_string();
+        let mut override_b = rec("2026-11-04T10:00:00+00:00", "b", Kind::Override, None);
+        override_b.level = Some(2);
+        override_b.note = Some("knew it".to_string());
+        let records = vec![
+            rec("2026-10-20T09:00:00+00:00", "c", Kind::Diagnostic, None),
+            rec("2026-11-02T10:00:00+00:00", "a", Kind::Lesson, None),
+            c_review,
+            override_b,
+            about(
+                "2026-11-04T11:00:00+00:00",
+                "c",
+                Kind::Appeal,
+                review,
+                "e1",
+                "unclear",
+            ),
+        ];
+        let mut records = records;
+        records[0].level = Some(4);
+        let topics = vec![topic(&graph(&[("m", &["a", "b", "c"])]), records)];
+        let mut config = Config::default();
+        config.schedule.profile = Profile::Fixed;
+        config.schedule.slots = vec![
+            "mon 19:00 45m".to_string(),
+            "wed 19:00 45m".to_string(),
+            "fri 19:00 45m".to_string(),
+        ];
+        config.schedule.show_streak = true;
+        let now = at("2026-11-05T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let week = week(&topics, &state, &config, now).unwrap();
+        let statuses: Vec<SlotStatus> = week.slots.iter().map(|slot| slot.status).collect();
+        assert_eq!(
+            statuses,
+            [SlotStatus::Done, SlotStatus::Missed, SlotStatus::Upcoming],
+            "an override and an appeal are not study"
+        );
+        assert_eq!(week.slots[2].reviews_due, Some(0), "c is under appeal");
         assert_eq!(week.streak, Some(0));
     }
 }

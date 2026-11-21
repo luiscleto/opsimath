@@ -72,6 +72,29 @@ pub fn latest_exam<'a>(records: &'a [Record], node: &str) -> Option<&'a Record> 
         .max_by_key(|record| record.ts)
 }
 
+/// Why a result cannot be appealed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Bar {
+    /// A later exam, review or teach-back of the lesson came after it.
+    NotLatest,
+    /// It passed. Only a result that did not pass can be appealed.
+    Passed,
+    /// It was appealed already: still open, or ruled on.
+    Appealed(Option<Ruling>),
+}
+
+/// What keeps `record` from being appealed, or None when it can be: it is the lesson's
+/// latest exam, review or teach-back, it did not pass, and it has not been appealed.
+pub fn bar(records: &[Record], record: &Record) -> Option<Bar> {
+    if latest_exam(records, &record.node) != Some(record) {
+        return Some(Bar::NotLatest);
+    }
+    if record.passed() {
+        return Some(Bar::Passed);
+    }
+    of_record(records, record).map(|appeal| Bar::Appealed(appeal.outcome()))
+}
+
 /// How `record` counts once rulings are applied: None when it was set aside, a pass at
 /// its own time when it was regraded, and as recorded otherwise, an open appeal included.
 pub fn as_counted<'a>(

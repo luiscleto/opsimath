@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use chrono::Duration;
 
-use crate::appeal;
+use crate::appeal::{self, Bar};
 use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
@@ -89,12 +89,23 @@ fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
     }
 }
 
+/// Refuses a role no session has, such as a misspelt `OPSI_ROLE`. No role, as by hand, is
+/// fine.
+pub fn check_role_name(role: Option<&str>) -> Result<()> {
+    if let Some(role) = role
+        && role_kinds(role).is_none()
+    {
+        bail!("unknown OPSI_ROLE {role:?}; the roles are dean, tutor, examiner, builder and scout");
+    }
+    Ok(())
+}
+
 fn check_role(record: &Record, topic: &str) -> Result<()> {
     let Some(role) = record.role.as_deref() else {
         return Ok(());
     };
     let Some(kinds) = role_kinds(role) else {
-        bail!("unknown OPSI_ROLE {role:?}; the roles are dean, tutor, examiner, builder and scout");
+        return check_role_name(Some(role));
     };
     if kinds.contains(&record.kind) {
         return Ok(());
@@ -159,11 +170,24 @@ pub fn validate(
         );
     }
     check_shape(record)?;
+    check_role_name(record.role.as_deref())?;
     let key = node_key(topic, &record.node);
     match record.kind {
         Kind::Appeal => return check_appeal(&topic_data.records, &key, record).map(|_| notes),
         Kind::Ruling => return check_ruling(&topic_data.records, &key, record).map(|_| notes),
         kind if kind.is_exam() => {
+            // An appeal and its ruling name a result by its time, so it must be the only
+            // one of the lesson at that time.
+            let taken = topic_data.records.iter().any(|other| {
+                other.kind.is_exam() && other.node == record.node && other.ts == record.ts
+            });
+            if taken {
+                bail!(
+                    "{key} already has a result at {}; two results of one lesson cannot share a \
+                     time, so record it again a second later",
+                    when(record.ts, record.ts)
+                );
+            }
             if let Some(open) = appeal::open_on(&topic_data.records, &record.node) {
                 bail!(
                     "{key} is under appeal against its {} of {}; the dean rules on it before it \
@@ -295,22 +319,25 @@ fn check_appeal(records: &[Record], key: &str, record: &Record) -> Result<()> {
             latest.ts
         );
     }
-    if let Some(earlier) = appeal::of_record(records, latest) {
-        match earlier.outcome() {
-            None => bail!(
-                "{key}'s {} of {} is under appeal already; the dean rules on it",
-                latest.kind.word(),
-                when(latest.ts, record.ts)
-            ),
-            Some(outcome) => bail!(
-                "{key}'s {} of {} was ruled on ({}) and cannot be appealed again",
-                latest.kind.word(),
-                when(latest.ts, record.ts),
-                outcome.word()
-            ),
+    let result = format!(
+        "{key}'s {} of {}",
+        latest.kind.word(),
+        when(latest.ts, record.ts)
+    );
+    match appeal::bar(records, latest) {
+        None => Ok(()),
+        Some(Bar::Passed) => {
+            bail!("{result} passed; only a result that did not pass can be appealed")
         }
+        Some(Bar::Appealed(None)) => {
+            bail!("{result} is under appeal already; the dean rules on it")
+        }
+        Some(Bar::Appealed(Some(outcome))) => bail!(
+            "{result} was ruled on ({}) and cannot be appealed again",
+            outcome.word()
+        ),
+        Some(Bar::NotLatest) => bail!("an appeal contests {key}'s latest result"),
     }
-    Ok(())
 }
 
 /// A ruling comes from the dean, on the node's open appeal, with a reason, and never from
@@ -704,5 +731,54 @@ module = "m"
         assert!(refusal(Vec::new(), &lesson).contains(
             "unknown OPSI_ROLE \"tuter\"; the roles are dean, tutor, examiner, builder and scout"
         ));
+    }
+
+    fn appeal_of(at_ts: Time, of: Time, role: &str) -> Record {
+        let mut appeal = rec(at_ts, Kind::Appeal, None, "s");
+        appeal.of = Some(of);
+        appeal.note = some("the question was unclear");
+        appeal.role = some(role);
+        appeal
+    }
+
+    #[test]
+    fn only_a_result_that_did_not_pass_can_be_appealed() {
+        let mut records = level_3_on_day_1();
+        records.push(rec(at(2, 9), Kind::Gate, Some(Grade::Good), "exam-1"));
+        let appeal = appeal_of(at(2, 10), at(2, 9), "examiner");
+        assert!(
+            refusal(records.clone(), &appeal)
+                .contains("only a result that did not pass can be appealed"),
+            "{}",
+            refusal(records, &appeal)
+        );
+        let mut failed = level_3_on_day_1();
+        failed.push(rec(at(2, 9), Kind::Gate, Some(Grade::Again), "exam-1"));
+        assert!(check(failed, &appeal).is_ok());
+    }
+
+    #[test]
+    fn two_results_of_one_lesson_cannot_share_a_time() {
+        let mut records = level_3_on_day_1();
+        records.push(rec(at(2, 9), Kind::Gate, Some(Grade::Again), "exam-1"));
+        let again = rec(at(2, 9), Kind::Gate, Some(Grade::Good), "exam-2");
+        assert!(refusal(records, &again).contains("already has a result at Mon 2026-11-02 09:00"),);
+    }
+
+    #[test]
+    fn an_unknown_role_is_refused_the_same_way_for_appeals_and_rulings() {
+        let mut records = level_3_on_day_1();
+        records.push(rec(at(2, 9), Kind::Gate, Some(Grade::Again), "exam-1"));
+        let appeal = appeal_of(at(2, 10), at(2, 9), "tuter");
+        let unknown =
+            "unknown OPSI_ROLE \"tuter\"; the roles are dean, tutor, examiner, builder and scout";
+        assert!(refusal(records.clone(), &appeal).contains(unknown));
+        let mut ruling = rec(at(2, 11), Kind::Ruling, None, "d");
+        ruling.role = some("tuter");
+        ruling.of = Some(at(2, 9));
+        ruling.ruling = Some(crate::evidence::Ruling::Upheld);
+        ruling.note = some("fair");
+        records.push(appeal_of(at(2, 10), at(2, 9), "examiner"));
+        assert!(refusal(records, &ruling).contains(unknown));
     }
 }

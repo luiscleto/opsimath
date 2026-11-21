@@ -251,6 +251,8 @@ enum Command {
         #[command(subcommand)]
         command: Option<ConfigCommand>,
     },
+    /// End this session, for a builder or scout whose session note is written
+    End,
     /// List the live agent sessions of this vault
     Sessions {
         #[command(subcommand)]
@@ -518,6 +520,7 @@ pub fn run() -> Result<i32> {
                 default,
             }) => config_role(&role, command.as_deref(), default),
         },
+        Command::End => end_session(),
         Command::Sessions { command, json } => match command {
             None => sessions(json),
             Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
@@ -914,6 +917,13 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
             bail!("--more takes from 1 minute to 24 hours: 1 to 1440");
         }
         let done = plan::today(&loaded.topics, &loaded.state, config, loaded.now, 0)?;
+        if done.minutes_done + more > 1440 {
+            bail!(
+                "{} minutes are done today, so --more takes at most {}: a day is 24 hours",
+                done.minutes_done,
+                1440_u32.saturating_sub(done.minutes_done)
+            );
+        }
         requested = Some(done.minutes_done + more);
     }
     if let Some(hours) = hours {
@@ -1269,7 +1279,9 @@ fn note_command(command: NoteCommand) -> Result<i32> {
     match command {
         NoteCommand::Resume { topic } => {
             let topic = vault.load_topic(&topic)?;
-            note::check_resume_role(source(&vault)?.role.as_deref(), &topic.name)?;
+            let role = source(&vault)?.role;
+            record::check_role_name(role.as_deref())?;
+            note::check_resume_role(role.as_deref(), &topic.name)?;
             let text = note::resume_text(&read_stdin("note")?)?;
             vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
             println!("wrote {}/resume.md", topic.name);
@@ -1278,6 +1290,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let topic = vault.load_topic(&topic)?;
             let (current, entry) = here(&vault)?;
             let role = std::env::var("OPSI_ROLE").ok();
+            record::check_role_name(role.as_deref())?;
             let session = Source::resolve(
                 std::env::var("OPSI_SESSION").ok(),
                 role.clone(),
@@ -1423,7 +1436,6 @@ fn read_stdin(what: &str) -> Result<String> {
     Ok(text)
 }
 
-/// The id of the session opsi runs in, as the host gives it.
 /// The session opsi runs in: the host's id for it, and its registry entry if opsi
 /// started it or it claimed a role. The host is asked once.
 fn here(vault: &Vault) -> Result<(Option<String>, Option<Entry>)> {
@@ -1502,7 +1514,11 @@ fn role_claim(role: &str) -> Result<i32> {
     session::role_text(role)?;
     if role != session::DEAN {
         bail!(
-            "only the dean can be claimed; the other roles are started with `opsi start {role} <topic>`"
+            "only the dean can be claimed; the other roles are started with `{}`",
+            match role {
+                session::EXAMINER => "opsi start examiner".to_string(),
+                _ => format!("opsi start {role} <topic>"),
+            }
         );
     }
     let vault = Vault::find()?;
@@ -1729,7 +1745,7 @@ fn start(
         }
         return Err(err.context(format!("registering {name}, so it was closed")));
     }
-    let mut view = StartView::new(role, topic, node);
+    let mut view = StartView::new(role, topic, lesson);
     view.id = Some(started.id.clone());
     view.name = Some(name.clone());
     view.started = true;
@@ -1818,6 +1834,48 @@ fn show_open(
     if view.shown || !to_front {
         close_caller(host, caller, json)?;
     }
+    Ok(0)
+}
+
+/// A builder or scout works in the background and nobody hands off from it, so it ends
+/// its own session once the note the dean reads is written.
+fn end_session() -> Result<i32> {
+    let vault = Vault::find()?;
+    let Some(host) = host::find() else {
+        bail!(
+            "{}, so opsi cannot end this session; exit the agent instead",
+            host::MISSING
+        );
+    };
+    let Some(id) = host.current()? else {
+        bail!("this process does not run in a session opsi can see");
+    };
+    let Some(entry) = registry::entry(&vault.root, host.name(), &id)? else {
+        bail!("this session ({id}) is not a session of this vault");
+    };
+    if !matches!(entry.role.as_str(), "builder" | "scout") {
+        bail!(
+            "only a builder or scout ends its own session; a {} hands off with `opsi start`",
+            entry.role
+        );
+    }
+    let topic = entry.topic.as_deref().unwrap_or_default();
+    let notes = vault.root.join(topic).join("sessions");
+    let suffix = format!("-{id}.md");
+    let role = format!("-{}-", entry.role);
+    let written = std::fs::read_dir(&notes).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let name = file.file_name().to_string_lossy().into_owned();
+            name.ends_with(&suffix) && name.contains(&role)
+        })
+    });
+    if !written {
+        bail!(
+            "write your session note first, with `opsi note session {topic}`: the dean reads \
+             it to know what you did"
+        );
+    }
+    close_caller(host.as_ref(), Some(&entry), false)?;
     Ok(0)
 }
 

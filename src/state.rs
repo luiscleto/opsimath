@@ -177,9 +177,10 @@ pub struct NodeState {
 }
 
 impl NodeState {
-    /// Due for a review of its own. A gate-ready node's gate is its review.
+    /// Due for a review of its own. A gate-ready node's gate is its review, and a node
+    /// under appeal waits for the ruling.
     pub fn review_due(&self) -> bool {
-        self.due && !self.gate_ready
+        self.due && !self.gate_ready && !self.appeal_open
     }
 }
 
@@ -295,7 +296,9 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             if open.is_open()
                 && let Some(state) = nodes.get_mut(&node_key(&topic.name, &open.of.node))
             {
+                // Its exam waits for the ruling too.
                 state.appeal_open = true;
+                state.gate_ready = false;
             }
         }
     }

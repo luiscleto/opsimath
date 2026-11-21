@@ -3237,6 +3237,27 @@ fn bad_input_is_refused_rather_than_guessed_at() {
     assert!(held.starts_with("Today: 45 minutes, 15 done\n"), "{held}");
     let none = refused(vault, now, "s", &["today", "--more", "0"]);
     assert!(none.contains("from 1 minute to 24 hours"), "{none}");
+    let long = refused(vault, now, "s", &["today", "--more", "1440"]);
+    assert!(
+        long.contains("15 minutes are done today, so --more takes at most 1425"),
+        "{long}"
+    );
+
+    let unknown = as_role(vault, now, "s", Some("tuter"), &["note", "resume", "rust"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let stderr = String::from_utf8(unknown.stderr).unwrap();
+    assert!(stderr.contains("unknown OPSI_ROLE \"tuter\""), "{stderr}");
+    let unknown = as_role(
+        vault,
+        now,
+        "s",
+        Some("tuter"),
+        &["note", "session", "rust", "--name", "r1.1"],
+    );
+    let stderr = String::from_utf8(unknown.stderr).unwrap();
+    assert!(stderr.contains("unknown OPSI_ROLE \"tuter\""), "{stderr}");
+    let claim = refused(vault, now, "s", &["role", "claim", "examiner"]);
+    assert!(claim.contains("`opsi start examiner`"), "{claim}");
 
     std::fs::write(vault.join(".opsimath").join("day.json"), "{broken").unwrap();
     let output = opsi(vault, now, "s", &["today"]);
@@ -3461,7 +3482,10 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
             "grade": "again",
             "passed": false,
             "at": "2026-11-03T09:00:00Z",
+            "session": "exam-1",
             "appeal": null,
+            "reason": null,
+            "ruled": null,
             "appealable": true
         }])
     );
@@ -3541,6 +3565,10 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     let node = node_json(vault, later, "r1.1");
     assert_eq!(node["appeal_open"], true);
     assert_eq!(node["annotation"], "under_appeal");
+    assert_eq!(node["review_due"], false, "no review while under appeal");
+    assert_eq!(node["gate_ready"], false);
+    let due = ok(vault, later, "due", &["due"]);
+    assert!(!due.contains("r1.1"), "{due}");
     assert_eq!(node["level"], 2, "the grade counts until the ruling");
 
     let reason = [
@@ -3753,4 +3781,50 @@ fn a_log_without_appeals_derives_as_before() {
     let plan: serde_json::Value =
         serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
     assert_eq!(plan["appeals"], serde_json::json!([]));
+}
+
+#[test]
+fn a_builder_ends_its_own_session_once_its_note_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let path = vault.join(".opsimath").join("sessions.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    entries.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "t4", "name": "opsi-examiner-rust-3", "role": "builder", "topic": "rust",
+        "node": "r1.4", "started": "2026-11-14T18:30:00+00:00"
+    }));
+    std::fs::write(&path, entries.to_string()).unwrap();
+
+    let tutor = fake_refused(vault, "t1", &["end"]);
+    assert!(
+        tutor.contains("only a builder or scout ends its own session"),
+        "{tutor}"
+    );
+    let early = fake_refused(vault, "t4", &["end"]);
+    assert!(early.contains("write your session note first"), "{early}");
+    assert!(!fake.join("killed").exists());
+
+    let mut note = fake_command(vault, "t4", &["note", "session", "rust"]);
+    let mut child = note
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"Lab ready.\n").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let ended = with_fake_hc(vault, "t4", &["end"]);
+    assert_eq!(ended, "this session closes now\n");
+    assert_eq!(read(&fake.join("killed")), "t4\n");
+}
+
+#[test]
+fn a_scouts_start_reports_the_title_it_opens_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let output = fake_opsi(vault, "", &["start", "scout", "rust", "r2", "--json"]);
+    let started: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(started["title"], "Scout rust");
 }
