@@ -36,19 +36,19 @@ A host gives a closed session's id to later sessions, so opsi keeps each run:
 one id from its start to its close. A strike is the dean's line against one run,
 and replay ignores that run's records from its start (`since`) to its end
 (`until`) or the strike. opsi also closes the run if it is open, removes the
-misconceptions it wrote, and marks its messages struck. It moves to
-`.opsimath/struck/<topic>/` each session note the run wrote last, never over a
-note struck before. It puts back the resume note that stood before every struck
-writer: it follows the unbroken chain of writes by this run and by runs struck
-before, each linked by the text it replaced. The chain stops at the text of a
-session not struck, or at a text nobody recorded writing, such as a hand edit,
-and that text goes back. Either happens only while the file still holds the
-run's text. A note changed since, by hand or by a later session, stays, and so
-does a note written before opsi kept fingerprints; the strike says which, or
-that opsi cannot tell. A put-back is recorded like any other write. A
-misconception line opsi has no record of stays, and those the run could have
-written are listed for the dean. An appeal the run filed goes with it while
-still open; once ruled, the ruling stands.
+misconceptions it wrote, and marks its messages struck. Notes go by whose text
+they hold. A note's text belongs to the latest write with the same fingerprint,
+or to nobody, as the template or a hand edit does. A struck session's text gives
+way to the text it replaced, and so on back, to the first text that is nobody's
+or a session's not struck. That text goes back into the resume note. A session
+note that holds a struck session's text moves to `.opsimath/struck/<topic>/`
+instead, never over a note struck before. A note whose text is not a struck
+session's stays, and the strike says that it changed. A write without a
+fingerprint, or without a record of what it replaced, anywhere on the way, means
+opsi cannot tell: it overwrites nothing and says so. A put-back is recorded like
+any other write. A misconception line opsi has no record of stays, and those the
+run could have written are listed for the dean. An appeal the run filed goes
+with it while still open; once ruled, the ruling stands.
 
 ## A level is derived, not awarded
 
@@ -320,8 +320,9 @@ opsi cannot trust, such as one that omits the session opsi runs in, is an error,
 never an empty list. A session that starts but cannot be registered is closed.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run. A registration replaced by a new one under the same id is kept as a closed
-run. Runs of one id begin at least a second apart, so each moment falls in one
-run.
+run. A run begins when it was registered. Of two runs of one id begun in the
+same second, that second is the newer one's, and the older holds nothing, so no
+time or strike names it.
 Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
 `strike`, `note`, `start` and `end`, and write the resume note, session notes
 and misconceptions only through `note`. Only the dean, tutor and examiner write
