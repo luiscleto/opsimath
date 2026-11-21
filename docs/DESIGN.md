@@ -176,8 +176,8 @@ still fit. The agenda lists done steps, then today's, then the rest. Only the
 first open examiner step carries the `opsi start` arguments, since the same
 session takes the others.
 
-The minutes the learner gives with `--minutes` or `--hours` hold for the rest
-of that day, for every session and surface; they are kept in
+The minutes the learner gives with `--minutes`, `--hours` or `--more` hold for
+the rest of that day, for every session and surface; they are kept in
 `.opsimath/day.json`, which is not evidence. `max_active_modules` holds per
 topic, so parallel subjects do not trip it.
 
@@ -273,18 +273,18 @@ redirect it, and brings a session forward with `opsi sessions focus`, which
 also puts the keyboard in the session's pane, even one in the learner's own tab.
 
 Session bookkeeping lives in the vault, not in the host.
-`.opsimath/sessions.json` records each session's role, topic, node, host and
-id on that host, so a host only has to run terminals. Listing sessions joins
-the registry with the host's live list and changes neither. `opsi start` and
+`.opsimath/sessions.json` records each session's role, topic, node, host and id
+on that host, so a host only has to run terminals. Listing sessions joins the
+registry with the host's live list and changes neither. `opsi start` and
 `opsi role claim` drop entries whose session has ended, and only those they read
 before asking the host, so a session registered meanwhile stays. A host answer
-opsi cannot trust, such as one that omits the session opsi runs in, is an
-error, never an empty list. A session that starts but cannot be registered is
-closed. Agent sessions call back into
-`opsi` with `record`, `check`, `note` and `start`, and write the resume note,
-session notes and misconceptions only through `note`. Only the dean, tutor and
-examiner write the resume note, since they talk to the learner; builders and
-scouts leave theirs in their session note.
+opsi cannot trust, such as one that omits the session opsi runs in, is an error,
+never an empty list. A session that starts but cannot be registered is closed.
+Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
+`note` and `start`, and write the resume note, session notes and misconceptions
+only through `note`. Only the dean, tutor and examiner write the resume note,
+since they talk to the learner; builders and scouts leave theirs in their
+session note.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with

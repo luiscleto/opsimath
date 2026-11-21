@@ -17,8 +17,8 @@ flowchart LR
   end
   state[(".opsimath/<br/>state.json")]
   learner <-->|chat| roles
-  learner -->|override| opsi
-  roles -->|"record, check, note, start"| opsi
+  learner -->|"override, appeal"| opsi
+  roles -->|"record, check, appeal, rule, note, start"| opsi
   roles -->|read| notes
   dean -->|writes| brief
   scout -->|drafts| plan
