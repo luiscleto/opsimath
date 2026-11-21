@@ -25,11 +25,14 @@ diagnostic a placement check, the focus next, stale fading, provisional
 Each line of a topic's `log.jsonl` is one piece of evidence: the node, the kind,
 the grade, whether the learner had help, who graded it, and the session. Appeals
 and rulings are lines too, naming the record they concern by its time (`of`). A
-ruling changes how that one record counts. Nothing rewrites the log, so every
-level traces back to the lines that produced it. One record at a time is checked
-and appended, under a lock, as a single write. An unfinished last line, as a
-crash leaves, is skipped with a warning, and the next record removes it. A
-record counts once it is in the log, even if `state.json` then fails to update.
+ruling changes how that one record counts. A strike, the dean's line against one
+session, makes replay ignore every record of that session up to it; opsi also
+closes the session, removes the misconceptions it wrote and moves its session
+notes to `.opsimath/struck/<topic>/`. Nothing rewrites the log, so every level
+traces back to the lines that produced it. One record at a time is checked and
+appended, under a lock, as a single write. An unfinished last line, as a crash
+leaves, is skipped with a warning, and the next record removes it. A record
+counts once it is in the log, even if `state.json` then fails to update.
 
 ## A level is derived, not awarded
 
@@ -93,11 +96,11 @@ question-only teaching loses, and sets a problem first for one who has a model.
    correct, so it takes the lower of two grades.
 3. **The learner**, through `opsi override`, which is logged.
 4. **The dean, on appeal.** The learner, or the dean, tutor or examiner for
-   them, contests a node's latest review, gate or teach check once with
-   `opsi appeal`. A dean session that did not give the grade rules with
-   `opsi rule`, with a reason the learner is told: upheld, the grade stands;
-   regraded, it counts as a pass; set aside, it counts for nothing. Until the
-   ruling, the node takes no new review, gate or teach check.
+   them, contests a node's latest review, gate or teach check that did not
+   pass, once, with `opsi appeal`. A dean session that did not give the grade
+   rules with `opsi rule`, with a reason the learner is told: upheld, the grade
+   stands; regraded, it counts as a pass; set aside, it counts for nothing.
+   Until the ruling, the node takes no new review, gate or teach check.
 
 `opsi record` refuses, and says why, when:
 
@@ -155,26 +158,27 @@ has `gate_ready` instead.
 ## The day's agenda
 
 `opsi today` orders the day across topics, as `agenda` in its JSON. The
-examiner's work comes first, because one examiner session takes the whole
-queue: one step for the reviews, then a step per gate and per teach check.
-Then one lesson or diagnostic per topic that has one open, in turn: the topic
-whose last lesson, practice or lab is oldest goes first, and a topic never
-taught goes before all of them. Several subjects then move together instead of
-one at a time. A node under appeal is out of the day until the dean rules.
-`today` lists open appeals before the steps, and its JSON gives each grade of
-the day with its appeal and whether it can still be appealed; the text marks a
-result that did not pass and still can be.
+examiner's work comes first, because one examiner session takes the whole queue:
+one step for the reviews, then a step per gate and per teach check. Then one
+lesson or diagnostic per topic that has one open, in turn: the topic whose last
+lesson, practice or lab is oldest goes first, and a topic never taught goes
+before all of them. Several subjects then move together instead of one at a
+time. A node under appeal is out of the day until the dean rules. `today` lists
+open appeals before the steps. Its JSON gives each result graded or ruled on
+today, a ruling with its reason, and each result from any day that did not pass
+and can still be appealed; the text marks those.
 
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
 which a node's own `minutes` in `graph.toml` overrides. Today's records count as
 steps done, by the same estimates, and use up the day. A lesson begun today that
-is still its topic's next one stays one open step, charged once. The open steps
-then fill what is left in order: a step that fits is for today, one that does
-not is beyond today's time and uses nothing, so a shorter step after it can
-still fit. The agenda lists done steps, then today's, then the rest. Only the
-first open examiner step carries the `opsi start` arguments, since the same
-session takes the others.
+is still its topic's next one stays one open step, charged once. A new lesson
+past `new_per_day` waits for tomorrow: it uses no minutes, comes last and cannot
+be started. The open steps then fill what is left in order: a step that fits is
+for today, one that does not is beyond today's time and uses nothing, so a
+shorter step after it can still fit. The agenda lists done steps, then today's,
+then the rest. Only the first open examiner step carries the `opsi start`
+arguments, since the same session takes the others.
 
 The minutes the learner gives with `--minutes`, `--hours` or `--more` hold for
 the rest of that day, for every session and surface; they are kept in
@@ -205,27 +209,29 @@ They differ only in planning and display.
 
 ## What is stored
 
-    opsimath.toml            settings
-    AGENTS.md, CLAUDE.md     instructions for any agent that opens the vault
-    .opsimath/state.json     derived, rewritten on every change, git-ignored
-    .opsimath/sessions.json  sessions: role, topic, node, host, host id
-    .opsimath/messages.jsonl what sessions told and asked the learner, and replies
-    .opsimath/day.json       the minutes the learner gave for today
+    opsimath.toml              settings
+    AGENTS.md, CLAUDE.md       instructions for any agent that opens the vault
+    .opsimath/state.json       derived, rewritten on every change, git-ignored
+    .opsimath/sessions.json    sessions: role, topic, node, host, host id
+    .opsimath/messages.jsonl   what sessions told and asked the learner, and replies
+    .opsimath/day.json         the minutes the learner gave for today
+    .opsimath/written.jsonl    who wrote each resume note and misconception
+    .opsimath/struck/<topic>/  the notes of struck sessions
     <topic>/
-      brief.md               goal, background, constraints, time pattern
-      graph.toml             title, hold, modules and nodes, in teaching order
-      resources.md           vetted sources per node, listed by `opsi resources`
-      log.jsonl              evidence, append-only
-      misconceptions.md      wrong models, in the learner's words
-      resume.md              where the learner left off
-      labs/<node>/           task, scaffold, checker, the learner's work
-      sessions/              one note per session, date-role-node-session.md
+      brief.md                 goal, background, constraints, time pattern
+      graph.toml               title, hold, modules and nodes, in teaching order
+      resources.md             vetted sources per node, listed by `opsi resources`
+      log.jsonl                evidence, append-only
+      misconceptions.md        wrong models, in the learner's words
+      resume.md                where the learner left off
+      labs/<node>/             task, scaffold, checker, the learner's work
+      sessions/                one note per session, date-role-node-session.md
 
 ## Roles
 
 | role | job | records |
 |---|---|---|
-| `dean` | plans topics by chat, runs diagnostics, rules on appeals, opens the day's sessions | `diagnostic`, `ruling`, `appeal` |
+| `dean` | plans topics by chat, runs diagnostics, rules on appeals, strikes sessions, opens the day's sessions | `diagnostic`, `ruling`, `strike`, `appeal` |
 | `tutor` | teaches one node per session | `lesson`, `practice`, `lab`, `appeal` |
 | `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach`, `appeal` |
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
@@ -281,10 +287,11 @@ before asking the host, so a session registered meanwhile stays. A host answer
 opsi cannot trust, such as one that omits the session opsi runs in, is an error,
 never an empty list. A session that starts but cannot be registered is closed.
 Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
-`note` and `start`, and write the resume note, session notes and misconceptions
-only through `note`. Only the dean, tutor and examiner write the resume note,
-since they talk to the learner; builders and scouts leave theirs in their
-session note.
+`strike`, `note`, `start` and `end`, and write the resume note, session notes
+and misconceptions only through `note`. Only the dean, tutor and examiner write
+the resume note, since they talk to the learner; builders and scouts leave
+theirs in their session note, then close their own session with `opsi end`,
+which refuses until that note is written.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with
@@ -319,6 +326,13 @@ id, with how it went. One with no second line was cut short when opsi
 stopped, so `opsi messages --json` shows it with `"delivered": null`, never
 as not sent. `opsi messages --after <id>` returns a message again, in its
 latest state, when its outcome lands after the cursor.
+With the channel on, opsi also gates on what the learner sent. After an ask, a
+session posts again only once the learner has spoken to it, by a reply, tell or
+poke. A record that grades the learner (practice, a lab recorded by hand, review,
+gate, teach check, diagnostic) or an appeal needs a reply or tell delivered to
+that session since its previous one, or since it began; placements in a row
+share their answers. `opsi check` is not gated, since the checker grades. A
+misconception note needs the same.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin
@@ -327,6 +341,10 @@ latest state, when its outcome lands after the cursor.
 - No study measures learning with and without a separate examiner.
 - No validated mastery thresholds exist for hands-on lab skills.
 - FSRS is validated on fixed flashcards, not on new questions about a concept.
+- With the channel off, opsi cannot know what the learner said, so nothing is
+  gated, and a session in its own terminal is trusted to wait for an answer.
+  That trust matters: a model can write the learner's side of the conversation
+  itself, then grade it.
 
 ## Studies behind the rules
 

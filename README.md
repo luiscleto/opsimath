@@ -65,8 +65,9 @@ which herdr-core implements today. The surfaces today are the terminal, where
 - A level comes from logged evidence by fixed rules. No agent can set one.
 - Only unassisted work counts, and level 4 needs an exam on a later day.
 - A test rules on answers where one exists. Otherwise a fresh examiner does.
-- You can appeal a grade. The dean rules it upheld, regraded or set aside in a
-  new log line, and the graded line is never rewritten.
+- You can appeal a result that did not pass, and the dean rules it upheld,
+  regraded or set aside. The dean can also strike a session's work from the
+  record. Each is a new log line, and no graded line is rewritten.
 - Reviews are spaced with FSRS and sized to the time you have today.
 
 [How opsimath works](docs/DESIGN.md) gives the rules and the reasons for them.
@@ -124,9 +125,11 @@ opsimath up when you ask.
     opsi override <topic> <node> <level> --note TEXT
     opsi appeal <topic> <node> [objection]
                                           contest the lesson's latest exam, review or
-                                          teach-back grade
+                                          teach-back, if it did not pass
     opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
                                           the dean's ruling on that appeal
+    opsi strike <session> --reason TEXT   the dean strikes a session: its records
+                                          stop counting, its notes are taken back
     opsi note resume <topic>              replace resume.md from stdin, at most
                                           8 lines (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
@@ -144,6 +147,8 @@ opsimath up when you ask.
                                           open a session; the examiner's topic is
                                           optional, and a scout's [node] is a module
     opsi sessions                         live sessions in this vault
+    opsi end                              a builder or scout closes its own session,
+                                          once its note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
     opsi say [text]                       tell the learner something, from a session
     opsi ask [text]                       ask the learner, from a session
@@ -168,7 +173,8 @@ teach-back and a placement check.
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
 the conversation instead of their terminals. The surface sends your answers
 with `opsi reply`, and anything you say first with `opsi tell`. New sessions
-then open their tabs in the background. It is off by default, and then `say`,
+then open their tabs in the background. A session then cannot post again, or
+grade you, until you have answered it. It is off by default, and then `say`,
 `ask`, `reply`, `tell` and `poke` refuse. Builders and scouts never use it.
 
 ## Environment variables
