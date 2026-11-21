@@ -42,30 +42,38 @@ holds the run's start as `since`. Replay ignores the run's records, and opsi
 marks its messages struck; a line without a run is the run's from `since` to the
 run's end (`until`) or the strike. A strike line from before strikes named a run
 takes a named run only if it began by the strike. opsi also closes the run if it
-is open and removes the misconceptions it wrote.
+is open and removes the misconceptions it wrote. Striking a run again finishes
+taking its notes back and writes no second line.
 
 A strike takes notes back by their states, rebuilt from each note's writes in
-order. A state belongs to the session whose write made it, or to nobody for the
-template or a hand edit. opsi sees a hand edit where a write replaced a text the
-write before did not write, or where the file holds something other than the
-last write's text. A strike's put-back is recorded too, with whose state it put
-back (`restores`), and its state is that owner's. Where opsi cannot tell a
-write's state from a hand edit after it, the put-back records both readings, and
-its state counts while that write is not struck. A put-back from before
-`restores` was kept is worked out once from its strike, and opsi cannot tell
-whose it is when the text found is not the one put back. If the resume note
-holds a struck session's state, it goes back to the latest earlier state that is
-nobody's or a session's not struck. When the note already holds that text,
-nothing is written, and the strike says so. A session note in a struck session's
-state moves to `.opsimath/struck/<topic>/` instead, never over a note struck
-before.
+order. A note write is recorded before the file changes, so a crash between the
+two leaves a write a strike can see. A state belongs to the session whose write
+made it, or to nobody for the template or a hand edit. A text that stood before
+opsi's first record of a note, other than the template, is some session's of
+that time. It counts unless a struck session recorded before records began; then
+opsi cannot tell. opsi sees a hand edit where a write replaced a text the write
+before did not write, or where the file holds something other than the last
+write's text. A strike's put-back is recorded too, with whose state it put back
+(`restores`), and its state is that owner's. Where opsi cannot tell a write's
+state from a hand edit after it, the put-back records both readings, and its
+state counts while that write is not struck. A put-back from before `restores`
+was kept is worked out once from its strike. If the resume note holds a struck
+session's state, it goes back to the latest earlier state that is nobody's or a
+session's not struck. A put-back of a text from before records began says opsi
+has no record of who wrote it. When the note already holds the text, nothing is
+written, and the strike says so. A session note in a struck session's state
+moves to `.opsimath/struck/<topic>/` instead, never over a note struck before.
 
 A note whose state is not a struck session's stays, and the strike says that it
 changed. A write without a fingerprint, or without a record of what it replaced,
 leaves opsi unable to tell only where it decides the answer; then opsi leaves
-the note alone and says so. A misconception line opsi has no record of stays,
-and those the run could have written are listed for the dean. An appeal the run
-filed goes with it while still open; once ruled, the ruling stands.
+the note alone and says so. What opsi cannot place stays, and the strike names
+it for the dean: a misconception line opsi has no record of that the run could
+have written, one whose words another run also wrote when some were removed by
+hand, and an old session note with no record whose name ends with the struck
+session's id. An appeal the run filed goes with it while still open. A ruled
+appeal stands, and the strike says so; a ruling answers the appeal it follows,
+so a struck appeal stays struck.
 
 ## A level is derived, not awarded
 
@@ -424,8 +432,9 @@ not start; and everything with the channel off.
   the day's plan follow record times and the local date, so they can shift or
   count a day twice. A strike is exact for lines that name their run; others go
   by time, so a strike can miss one or take one from another run of the id.
-  `--since` is exact given a run's start, and `opsi messages --after` can miss a
-  newly struck message until a full reload.
+  `--since` is exact given a run's start; a minute with lines of two runs is
+  refused with both. `opsi messages --after` can miss a newly struck message
+  until a full reload.
 
 ## Studies behind the rules
 
