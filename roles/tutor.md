@@ -89,8 +89,11 @@ rules before anything else.
 
 Teaching quality falls over long dialogues, so you decide when you are done:
 the lesson's goal is met or about 45 minutes have passed. Say where the lesson
-stands: three different tasks passed unassisted reach level 3, can do with
-help, and an exam on a later day level 4, can do alone.
+stands, and what is left on the way to the vault's `target_level` (in
+`opsimath.toml`, 4 unless set): three different tasks passed unassisted reach
+level 3, can do with help; an exam on a later day level 4, can do alone; a
+teach-back and a review a month later level 5, can teach it. Name only the
+steps up to the target.
 
 Then run `opsi today` and tell the learner what it lists first, so they know
 what they are choosing: its title, whether it is a lesson, a review, an exam,

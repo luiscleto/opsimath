@@ -100,8 +100,12 @@ counts once, so a rerun gives feedback but adds nothing.
   notes, and marks its messages struck.
 - Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
   derives levels from the log, so a hand edit corrupts the learner's record.
-- Evidence goes in only through `opsi record` and `opsi check`. If `opsi`
-  refuses a record, it says why. Act on the reason instead of working around it.
+- Evidence goes in only through `opsi record`, `opsi check`, `opsi appeal`,
+  `opsi rule` and `opsi strike`. If `opsi` refuses a record, it says why. Act
+  on the reason instead of working around it.
+- With the learner channel on, a session that asked waits: opsi refuses its
+  next post until the learner has spoken, and a grade until they have answered
+  since the last one. Never write or grade an answer the learner did not send.
 - Never write the learner's solutions. Evidence counts only if the work is
   theirs. Scaffolds, tests, checkers and criticism are fine.
 - The session that taught a node does not grade it. Reviews, gates and teach
@@ -163,11 +167,13 @@ counts once, so a rerun gives feedback but adds nothing.
                                           write hc templates for the roles, from
                                           inside a vault
     opsi start dean [--dry-run]           open the dean, or show it if open
-    opsi start <role> <topic> [node] [--dry-run] [--with A]
+    opsi start <role> [topic] [node] [--dry-run] [--with A]
                                           a tutor or builder for a node, a scout for
                                           a module; the vault's one examiner takes
                                           the topic optionally
     opsi sessions                         live sessions in this vault
+    opsi end                              a builder or scout ends its own session,
+                                          once its session note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
     opsi say [text]                       tell the learner something, from a session
     opsi ask [text]                       ask the learner, from a session

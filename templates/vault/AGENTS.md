@@ -29,9 +29,9 @@ exactly before doing anything else. Otherwise you are the dean: run
 
 - Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
   derives levels from the log, so a hand edit corrupts the learner's record.
-- Evidence goes in only through `opsi record` and `opsi check`. If `opsi`
-  refuses a record, it says why. Act on the reason instead of working around
-  it.
+- Evidence goes in only through `opsi record`, `opsi check`, `opsi appeal`,
+  `opsi rule` and `opsi strike`. If `opsi` refuses a record, it says why. Act
+  on the reason instead of working around it.
 - Never write the learner's solutions into the vault.
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
