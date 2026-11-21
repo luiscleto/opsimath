@@ -40,26 +40,32 @@ by the run each line names, not by the clock. Lines from before runs were named
 carry none and go by their time. A strike is the dean's line against one run and
 holds the run's start as `since`. Replay ignores the run's records, and opsi
 marks its messages struck; a line without a run is the run's from `since` to the
-run's end (`until`) or the strike. opsi also closes the run if it is open and
-removes the misconceptions it wrote. A strike takes notes back by their states,
-rebuilt from each note's writes in order. A state belongs to the session whose
-write made it, or to nobody for the template or a hand edit. opsi sees a hand
-edit where a write replaced a text the write before did not write, or where the
-file holds something other than the last write's text. A strike's put-back is
-recorded too, with whose state it put back (`restores`), and its state is that
-owner's. A put-back from before `restores` was kept is worked out once from its
-strike, and opsi cannot tell whose it is when the text found is not the one put
-back. If the resume note holds a struck session's state, it goes back to the
-latest earlier state that is nobody's or a session's not struck. When the note
-already holds that text, nothing is written, and the strike says so. A session
-note in a struck session's state moves to `.opsimath/struck/<topic>/` instead,
-never over a note struck before. A note whose state is not a struck session's
-stays, and the strike says that it changed. A write without a fingerprint, or
-without a record of what it replaced, leaves opsi unable to tell only where it
-decides the answer; then opsi leaves the note alone and says so. A misconception
-line opsi has no record of stays, and those the run could have written are
-listed for the dean. An appeal the run filed goes with it while still open; once
-ruled, the ruling stands.
+run's end (`until`) or the strike. A strike line from before strikes named a run
+takes a named run only if it began by the strike. opsi also closes the run if it
+is open and removes the misconceptions it wrote.
+
+A strike takes notes back by their states, rebuilt from each note's writes in
+order. A state belongs to the session whose write made it, or to nobody for the
+template or a hand edit. opsi sees a hand edit where a write replaced a text the
+write before did not write, or where the file holds something other than the
+last write's text. A strike's put-back is recorded too, with whose state it put
+back (`restores`), and its state is that owner's. Where opsi cannot tell a
+write's state from a hand edit after it, the put-back records both readings, and
+its state counts while that write is not struck. A put-back from before
+`restores` was kept is worked out once from its strike, and opsi cannot tell
+whose it is when the text found is not the one put back. If the resume note
+holds a struck session's state, it goes back to the latest earlier state that is
+nobody's or a session's not struck. When the note already holds that text,
+nothing is written, and the strike says so. A session note in a struck session's
+state moves to `.opsimath/struck/<topic>/` instead, never over a note struck
+before.
+
+A note whose state is not a struck session's stays, and the strike says that it
+changed. A write without a fingerprint, or without a record of what it replaced,
+leaves opsi unable to tell only where it decides the answer; then opsi leaves
+the note alone and says so. A misconception line opsi has no record of stays,
+and those the run could have written are listed for the dean. An appeal the run
+filed goes with it while still open; once ruled, the ruling stands.
 
 ## A level is derived, not awarded
 
@@ -266,7 +272,8 @@ strikes are not study.
       brief.md                 goal, background, constraints, time pattern
       graph.toml               title, hold, modules and nodes, in teaching order
       resources.md             vetted sources per node, listed by `opsi resources`
-      log.jsonl                evidence, append-only, each line naming its run
+      log.jsonl                evidence, append-only, with each registered
+                               session's run
       misconceptions.md        wrong models, in the learner's words
       resume.md                where the learner left off
       labs/<node>/             task, scaffold, checker, the learner's work
@@ -333,9 +340,9 @@ opsi cannot trust, such as one that omits the session opsi runs in, is an error,
 never an empty list. A session that starts but cannot be registered is closed.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run. A registration replaced by a new one under the same id is kept as a closed
-run. A run begins when it was registered. Of two runs of one id begun in the
-same second, that second is the newer one's, and the older holds nothing, so no
-time or strike names it.
+run. A run begins when it was registered, unless another run of the id began
+in that second; then it begins in the next free one. No two runs of one id
+share a start, and each line names its own.
 Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
 `strike`, `note`, `start` and `end`, and write the resume note, session notes
 and misconceptions only through `note`. Only the dean, tutor and examiner write
@@ -411,6 +418,14 @@ not start; and everything with the channel off.
   gated, and a session in its own terminal is trusted to wait for an answer.
   That trust matters: a model can write the learner's side of the conversation
   itself, then grade it.
+- opsi takes the computer's clock as it is. After it steps back, records replay
+  out of the order they were written: an exam can count for nothing, reviews
+  rate a card out of order, or a record is refused. Exam openings, reviews and
+  the day's plan follow record times and the local date, so they can shift or
+  count a day twice. A strike is exact for lines that name their run; others go
+  by time, so a strike can miss one or take one from another run of the id.
+  `--since` is exact given a run's start, and `opsi messages --after` can miss a
+  newly struck message until a full reload.
 
 ## Studies behind the rules
 
