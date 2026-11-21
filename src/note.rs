@@ -204,6 +204,9 @@ pub enum Restores {
     Maybe(usize),
     /// opsi could not tell whose it was.
     Unknown,
+    /// A text from before opsi recorded who wrote notes, which any session of that time
+    /// could have written.
+    Untracked,
 }
 
 /// A fingerprint of a note's text: 64-bit FNV-1a, in hex. Stable across builds, unlike the

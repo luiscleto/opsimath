@@ -1341,12 +1341,14 @@ fn note_command(command: NoteCommand) -> Result<i32> {
                 Ok(text) => text,
                 Err(_) => vault::RESUME_TEMPLATE.to_string(),
             };
-            vault::write_atomic(&path, &text)?;
+            // Recorded before the file changes: a crash between the two leaves a write the
+            // file does not hold, which a strike reports, never a note nobody recorded.
             let mut written = note::Written::new(now, &who.session, &topic.name, "resume.md");
             written.run = who.run.as_ref().map(|run| run.started);
             written.replaced = Some(replaced);
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
+            vault::write_atomic(&path, &text)?;
             println!("wrote {}/resume.md", topic.name);
         }
         NoteCommand::Session { topic, name } => {
@@ -1362,12 +1364,12 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let text = note::session_text(&read_stdin("note")?)?;
             let file = writer.file_name();
             let _lock = vault::lock(&vault.root, "notes")?;
-            vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             let tracked = format!("{}{file}", note::SESSIONS);
             let mut written = note::Written::new(now, &who.session, &topic.name, &tracked);
             written.run = who.run.as_ref().map(|run| run.started);
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
+            vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             println!("wrote {}/sessions/{file}", topic.name);
         }
         NoteCommand::Misconception { topic, node, words } => {
@@ -1388,12 +1390,12 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             if let Some(run) = guarded {
                 guard::check_misconception(&channel::read(&vault.root)?, run)?;
             }
-            note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
             let mut written =
                 note::Written::new(now, &who.session, &topic.name, "misconceptions.md");
             written.run = who.run.as_ref().map(|run| run.started);
             written.line = Some(line.trim_end().to_string());
             note::track(&vault.root, &written)?;
+            note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
             println!("added a misconception for {}/{node}", topic.name);
         }
     }
@@ -1862,7 +1864,12 @@ fn start(
     view.started = true;
     view.shown = started.opened == Opened::Tab;
     say(json, &session::started_line(&title, &name, &started.opened));
-    for entry in &retire.replaced {
+    // A replaced session that died may have given its id to the one just started.
+    for entry in retire
+        .replaced
+        .iter()
+        .filter(|entry| entry.id != started.id)
+    {
         match host.close(&entry.id) {
             Ok(()) => {
                 registry::close(&vault.root, host.name(), &entry.id, now)?;
@@ -2036,9 +2043,12 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
              and notes stand"
         );
     }
-    if found.iter().all(|found| found.counted == 0) {
-        bail!("{what} is struck already");
-    }
+    // Struck already: a strike that stopped before taking its notes back is finished.
+    let already = |found: &[strike::Found]| {
+        found
+            .iter()
+            .all(|found| found.counted == 0 && found.stand == 0)
+    };
 
     // A session still open would go on writing after the strike, so it closes first.
     let still_open = target
@@ -2055,26 +2065,43 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
     let lock = vault::lock(&vault.root, "log")?;
     let topics = vault.load_topics()?;
     let found = strike::find(&topics, &target, now);
-    if found.iter().all(|found| found.counted == 0) {
-        bail!("{what} is struck already");
+    if already(&found) {
+        println!("{what} was struck already; taking back what is left of its notes");
+    } else {
+        println!("struck {what}");
     }
-    println!("struck {what}");
-    for found in found.iter().filter(|found| found.counted > 0) {
+    for found in found
+        .iter()
+        .filter(|found| found.counted > 0 || found.stand > 0)
+    {
         let path = vault.root.join(&found.topic).join("log.jsonl");
         if let Some(repaired) = evidence::append(&path, &strike::line(&target, &reason, &by, now))?
         {
             eprintln!("warning: {repaired}");
         }
-        let verb = if found.counted == 1 {
-            "counts"
-        } else {
-            "count"
-        };
-        println!(
-            "{} in {} no longer {verb}",
-            render::count(found.counted, "record"),
-            found.topic
-        );
+        if found.counted > 0 {
+            let verb = if found.counted == 1 {
+                "counts"
+            } else {
+                "count"
+            };
+            println!(
+                "{} in {} no longer {verb}",
+                render::count(found.counted, "record"),
+                found.topic
+            );
+        }
+        if found.stand > 0 {
+            let (appeals, stand) = match found.stand {
+                1 => ("its appeal", "stands"),
+                _ => ("its appeals", "stand"),
+            };
+            println!(
+                "{appeals} in {} {stand}, since the dean ruled on {}",
+                found.topic,
+                if found.stand == 1 { "it" } else { "them" }
+            );
+        }
     }
     drop(lock);
 
@@ -2253,7 +2280,9 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
                 if !ours(&record.session, record.run, record.ts) {
                     continue;
                 }
-                let tally = match evidence::is_struck(&topic.log, record) {
+                let taken = evidence::is_struck(&topic.log, record)
+                    && !evidence::ruled_on(&topic.log, record);
+                let tally = match taken {
                     true => &mut view.struck,
                     false => &mut view.records,
                 };

@@ -226,8 +226,8 @@ pub fn validate(
         }
         kind if kind.is_exam() => {
             // An appeal and its ruling name a result by its time, so it must be the only
-            // one of the lesson at that time.
-            let taken = topic_data.records.iter().any(|other| {
+            // one of the lesson at that time in the whole log, struck and void lines too.
+            let taken = topic_data.log.iter().any(|other| {
                 other.kind.is_exam() && other.node == record.node && other.ts == record.ts
             });
             if taken {
@@ -628,8 +628,8 @@ module = "m"
             name: "t".to_string(),
             dir: std::path::PathBuf::from("t"),
             graph: toml::from_str::<Graph>(GRAPH).unwrap(),
+            log: records.clone(),
             records,
-            log: Vec::new(),
         };
         let config = Config::default();
         let topics = vec![topic];

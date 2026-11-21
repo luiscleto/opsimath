@@ -423,6 +423,8 @@ pub fn tell(
         let lock = vault::lock_by(root, "reply", deadline)?;
         let status = if lock.is_none() {
             Err(Refusal::Other(busy("message")))
+        } else if !still_registered(root, host, &entry) {
+            Err(Refusal::Other(format!("{} has closed", who(&entry.role))))
         } else if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
             ready(host, &entry, "message")
         } else {
@@ -455,6 +457,12 @@ pub fn tell(
             reason: refusal,
         });
     }
+}
+
+/// Whether `entry` is still the run registered under its id, at the moment of sending: a
+/// host can give a closed session's id to a new one while a message waits.
+fn still_registered(root: &Path, host: &dyn Host, entry: &Entry) -> bool {
+    registry::entry(root, host.name(), &entry.id).is_ok_and(|now| now.as_ref() == Some(entry))
 }
 
 /// Why a `what` did not reach a session that kept working.
@@ -634,6 +642,9 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     let Some(_lock) = vault::lock_by(root, "reply", deadline)? else {
         bail!("{}", busy("poke"));
     };
+    if !still_registered(root, host, &entry) {
+        bail!("{} has closed", who(&entry.role));
+    }
     let seen = match ready(host, &entry, "poke") {
         Ok(status) => status,
         Err(Refusal::Working(who)) => {

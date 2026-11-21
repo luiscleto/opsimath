@@ -733,7 +733,8 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
     for (topic, record) in records.iter().skip(from) {
         let index = by_topic.iter().position(|(name, _)| name == topic);
         let log = index.map_or(&[][..], |index| by_topic[index].1.as_slice());
-        let struck = evidence::is_struck(log, record);
+        // An appeal the dean ruled on stands though its session is struck.
+        let struck = evidence::is_struck(log, record) && !evidence::ruled_on(log, record);
         // A struck record is under no appeal: its appeal went with it.
         let appeal = match (struck, index) {
             (false, Some(index)) => appeal::of_record(&counted[index], record)

@@ -263,14 +263,26 @@ pub fn counted(log: &[Record]) -> Vec<Record> {
         .collect()
 }
 
-fn ruled_on(log: &[Record], appeal: &Record) -> bool {
-    appeal.kind == Kind::Appeal
-        && log.iter().any(|ruling| {
-            ruling.kind == Kind::Ruling
-                && ruling.node == appeal.node
-                && ruling.of == appeal.of
-                && !is_struck(log, ruling)
-        })
+/// Whether the dean ruled on this appeal: a ruling on its result follows it in the log
+/// before any later appeal of the same result, which that ruling would answer instead.
+pub fn ruled_on(log: &[Record], appeal: &Record) -> bool {
+    if appeal.kind != Kind::Appeal {
+        return false;
+    }
+    let Some(at) = log.iter().position(|line| line == appeal) else {
+        return false;
+    };
+    for later in &log[at + 1..] {
+        if later.node != appeal.node || later.of != appeal.of {
+            continue;
+        }
+        match later.kind {
+            Kind::Ruling if !is_struck(log, later) => return true,
+            Kind::Appeal => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a strike in `log` takes `record` out of what counts: a record of the struck
@@ -342,6 +354,36 @@ mod tests {
         assert_eq!(read_log(&path).unwrap().len(), 1);
         assert_eq!(append(&path, &record).unwrap(), None);
         assert_eq!(read_log(&path).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_struck_appeal_stays_out_when_a_later_appeal_of_the_result_is_ruled() {
+        let lines = [
+            r#"{"ts":"2026-11-14T10:00:00Z","node":"a","kind":"gate","grade":"again","grader":"examiner","session":"e1"}"#,
+            r#"{"ts":"2026-11-14T10:01:00Z","node":"a","kind":"appeal","grader":"learner","session":"t8","note":"struck","of":"2026-11-14T10:00:00Z"}"#,
+            r#"{"ts":"2026-11-14T10:30:00Z","kind":"strike","grader":"dean","session":"d1","struck":"t8"}"#,
+            r#"{"ts":"2026-11-14T10:40:00Z","node":"a","kind":"appeal","grader":"learner","session":"manual","note":"own","of":"2026-11-14T10:00:00Z"}"#,
+            r#"{"ts":"2026-11-14T10:50:00Z","node":"a","kind":"ruling","grader":"dean","session":"d1","note":"fair","of":"2026-11-14T10:00:00Z","ruling":"upheld"}"#,
+        ];
+        let log: Vec<Record> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let notes: Vec<Option<String>> = counted(&log)
+            .into_iter()
+            .filter(|record| record.kind == Kind::Appeal)
+            .map(|record| record.note)
+            .collect();
+        assert_eq!(notes, vec![Some("own".to_string())]);
+        // Ruled on before the strike, it stands.
+        let mut ruled = log.clone();
+        ruled.swap(2, 4);
+        ruled.remove(3);
+        assert!(
+            counted(&ruled)
+                .iter()
+                .any(|record| record.note.as_deref() == Some("struck"))
+        );
     }
 
     #[test]

@@ -166,23 +166,26 @@ pub fn of<'a>(runs: &'a [Run], session: &str, ts: Time) -> Option<&'a Run> {
 }
 
 /// The last moment of a run that has ended: its close, which a clock stepped back can put
-/// before its start, so never before the start. A run opsi did not see close ends before the
-/// next run of its id, unless that run had closed before this one began.
+/// before its start, so never before the start; and always before the next run of its id
+/// began, which a line without its run would otherwise share with it. A run opsi did not see
+/// close ends before that next run. A run that had closed before this one began is no next
+/// run of it.
 pub fn end(runs: &[Run], run: &Run) -> Option<Time> {
-    if let Some(closed) = run.closed {
-        return Some(closed.max(run.entry.started));
-    }
-    runs.iter()
+    let next = runs
+        .iter()
         .filter(|other| {
             other.entry.id == run.entry.id
                 && other.entry.host == run.entry.host
                 && other.entry.started > run.entry.started
-                && other
-                    .closed
-                    .is_none_or(|closed| closed >= run.entry.started)
+                && other.closed.is_none_or(|closed| closed > run.entry.started)
         })
         .map(|other| other.entry.started - Duration::seconds(1))
-        .min()
+        .min();
+    let closed = run.closed.map(|closed| closed.max(run.entry.started));
+    match (closed, next) {
+        (Some(closed), Some(next)) => Some(closed.min(next)),
+        (closed, next) => closed.or(next),
+    }
 }
 
 #[cfg(test)]
@@ -216,7 +219,8 @@ mod tests {
         let runs = all(root).unwrap();
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0].closed, Some(at(10)));
-        assert_eq!(end(&runs, &runs[0]), Some(at(10)));
+        // A closed run ends a second before the next run of its id began.
+        assert_eq!(end(&runs, &runs[0]), Some(at(10) - Duration::seconds(1)));
         assert_eq!(of(&runs, "t1", at(5)), Some(&runs[0]));
         assert_eq!(of(&runs, "t1", at(10)), Some(&runs[2]));
         assert_eq!(of(&runs, "t1", at(0) - Duration::seconds(1)), None);
