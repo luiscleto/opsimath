@@ -65,6 +65,8 @@ which herdr-core implements today. The surfaces today are the terminal, where
 - A level comes from logged evidence by fixed rules. No agent can set one.
 - Only unassisted work counts, and level 4 needs an exam on a later day.
 - A test rules on answers where one exists. Otherwise a fresh examiner does.
+- You can appeal a grade. The dean rules it upheld, regraded or set aside in a
+  new log line, and the graded line is never rewritten.
 - Reviews are spaced with FSRS and sized to the time you have today.
 
 [How opsimath works](docs/DESIGN.md) gives the rules and the reasons for them.
@@ -120,6 +122,11 @@ opsimath up when you ask.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the lesson's checker
     opsi override <topic> <node> <level> --note TEXT
+    opsi appeal <topic> <node> [objection]
+                                          contest the lesson's latest exam, review or
+                                          teach-back grade
+    opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
+                                          the dean's ruling on that appeal
     opsi note resume <topic>              replace resume.md from stdin, at most
                                           8 lines (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin

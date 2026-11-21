@@ -18,17 +18,18 @@ diagnostic a placement check, the focus next, stale fading, provisional
 
 ## Evidence is the only input
 
-![opsi record and check pass the recording rules into log.jsonl, which is replayed into levels and review cards](img/evidence.svg)
+![opsi record, check, override, appeal and rule pass the recording rules into log.jsonl, which is replayed into levels and review cards](img/evidence.svg)
 
 *Every command recomputes state from the logs. `state.json` is output only.*
 
 Each line of a topic's `log.jsonl` is one piece of evidence: the node, the kind,
-the grade, whether the learner had help, who graded it, and the session. Nothing
-rewrites the log, so every level traces back to the lines that produced it.
-One record at a time is checked and appended, under a lock, as a single write.
-An unfinished last line, as a crash leaves, is skipped with a warning, and the
-next record removes it. A record counts once it is in the log, even if
-`state.json` then fails to update.
+the grade, whether the learner had help, who graded it, and the session. Appeals
+and rulings are lines too, naming the record they concern by its time (`of`). A
+ruling changes how that one record counts. Nothing rewrites the log, so every
+level traces back to the lines that produced it. One record at a time is checked
+and appended, under a lock, as a single write. An unfinished last line, as a
+crash leaves, is skipped with a warning, and the next record removes it. A
+record counts once it is in the log, even if `state.json` then fails to update.
 
 ## A level is derived, not awarded
 
@@ -91,6 +92,12 @@ question-only teaching loses, and sets a problem first for one who has a model.
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.
 3. **The learner**, through `opsi override`, which is logged.
+4. **The dean, on appeal.** The learner, or the dean, tutor or examiner for
+   them, contests a node's latest review, gate or teach check once with
+   `opsi appeal`. A dean session that did not give the grade rules with
+   `opsi rule`, with a reason the learner is told: upheld, the grade stands;
+   regraded, it counts as a pass; set aside, it counts for nothing. Until the
+   ruling, the node takes no new review, gate or teach check.
 
 `opsi record` refuses, and says why, when:
 
@@ -153,7 +160,10 @@ queue: one step for the reviews, then a step per gate and per teach check.
 Then one lesson or diagnostic per topic that has one open, in turn: the topic
 whose last lesson, practice or lab is oldest goes first, and a topic never
 taught goes before all of them. Several subjects then move together instead of
-one at a time.
+one at a time. A node under appeal is out of the day until the dean rules.
+`today` lists open appeals before the steps, and its JSON gives each grade of
+the day with its appeal and whether it can still be appealed; the text marks a
+result that did not pass and still can be.
 
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
@@ -215,9 +225,9 @@ They differ only in planning and display.
 
 | role | job | records |
 |---|---|---|
-| `dean` | plans topics by chat, runs diagnostics, opens the day's sessions | `diagnostic` |
-| `tutor` | teaches one node per session | `lesson`, `practice`, `lab` |
-| `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach` |
+| `dean` | plans topics by chat, runs diagnostics, rules on appeals, opens the day's sessions | `diagnostic`, `ruling`, `appeal` |
+| `tutor` | teaches one node per session | `lesson`, `practice`, `lab`, `appeal` |
+| `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach`, `appeal` |
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
 
