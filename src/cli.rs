@@ -276,7 +276,7 @@ enum Command {
         #[arg(long)]
         past: bool,
         /// How many past sessions to list
-        #[arg(short = 'n', default_value_t = 20)]
+        #[arg(short = 'n', default_value_t = 20, requires = "past")]
         n: usize,
         #[arg(long)]
         json: bool,
@@ -554,6 +554,7 @@ pub fn run() -> Result<i32> {
             n,
             json,
         } => match command {
+            Some(_) if past => bail!("--past lists past sessions, so it takes no subcommand"),
             None if past => past_sessions(n, json),
             None => sessions(json),
             Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
@@ -1339,6 +1340,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             vault::write_atomic(&path, &text)?;
             let mut written = note::Written::new(now, &who.session, &topic.name, "resume.md");
             written.replaced = Some(replaced);
+            written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
             println!("wrote {}/resume.md", topic.name);
         }
@@ -1357,10 +1359,9 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let _lock = vault::lock(&vault.root, "notes")?;
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             let tracked = format!("{}{file}", note::SESSIONS);
-            note::track(
-                &vault.root,
-                &note::Written::new(now, &who.session, &topic.name, &tracked),
-            )?;
+            let mut written = note::Written::new(now, &who.session, &topic.name, &tracked);
+            written.hash = Some(note::hash(&text));
+            note::track(&vault.root, &written)?;
             println!("wrote {}/sessions/{file}", topic.name);
         }
         NoteCommand::Misconception { topic, node, words } => {
@@ -1845,7 +1846,7 @@ fn start(
     for entry in &retire.replaced {
         match host.close(&entry.id) {
             Ok(()) => {
-                runs::closed(&vault.root, host.name(), &entry.id, now)?;
+                registry::close(&vault.root, host.name(), &entry.id, now)?;
                 say(json, &format!("closed {} (replaced)", entry.name));
                 view.closed.push(entry.name.clone());
             }
@@ -1976,6 +1977,10 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
         .iter()
         .find(|entry| entry.name == target && entry.id != target);
     let target = match named {
+        Some(_) if since.is_some() => bail!(
+            "a name names the open session, so it takes no --since; give the id with --since \
+             to name another run of it"
+        ),
         Some(entry) => {
             let run = runs::Run {
                 entry: entry.clone(),
@@ -1996,8 +2001,9 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
             strike::resolve(&topics, &runs, target, since)?
         }
     };
+    // Which run the target is was decided once, by `strike::resolve`; these only ask it.
     let own = match &by.run {
-        Some(run) => run.id == target.session && run.started == target.since,
+        Some(run) => target.run.as_ref().is_some_and(|target| target.is(run)),
         None => by.session == target.session,
     };
     if own {
@@ -2016,14 +2022,14 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
     }
 
     // A session still open would go on writing after the strike, so it closes first.
-    if let (Some(host), Some(entry)) = (
-        host.as_deref(),
-        live.iter()
-            .find(|entry| entry.id == target.session && entry.started == target.since),
-    ) {
+    let still_open = target
+        .run
+        .as_ref()
+        .and_then(|run| live.iter().find(|entry| run.is(entry)));
+    if let (Some(host), Some(entry)) = (host.as_deref(), still_open) {
         host.close(&entry.id)
             .with_context(|| format!("closing {} before striking it", entry.name))?;
-        runs::closed(&vault.root, host.name(), &entry.id, now)?;
+        registry::close(&vault.root, host.name(), &entry.id, now)?;
         println!("closed {}, which was still open", entry.name);
     }
 
@@ -2055,7 +2061,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
     drop(lock);
 
     let notes = vault::lock(&vault.root, "notes")?;
-    for line in strike::take_back(&vault, &topics, &target, now)? {
+    for line in strike::take_back(&vault, &topics, &target, now, &by.session)? {
         println!("{line}");
     }
     drop(notes);
@@ -2131,7 +2137,7 @@ fn close_caller(
     say(json, "this session closes now");
     std::io::stdout().flush().context("writing to stdout")?;
     match host.close(&caller.id) {
-        Ok(()) => runs::closed(root, host.name(), &caller.id, now)?,
+        Ok(()) => registry::close(root, host.name(), &caller.id, now)?,
         Err(err) => eprintln!("could not close {}: {err:#}", caller.name),
     }
     Ok(())
@@ -2173,8 +2179,10 @@ struct PastRun {
     node: Option<String>,
     /// Its start, which names the run, as `run` does in `opsi messages`.
     run: Time,
-    /// None while it may be open.
+    /// When opsi closed it or saw it gone; None when it did not see it end.
     closed: Option<Time>,
+    /// The host lists it as live now.
+    open: bool,
     /// Records it left that still count, by subject.
     records: BTreeMap<String, usize>,
     /// Records it left that a strike took out, by subject.
@@ -2188,6 +2196,9 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
     let runs = runs::all(&vault.root)?;
     let topics = vault.load_topics()?;
     let log = channel::read(&vault.root)?;
+    // A run opsi did not see end is open only while the host lists it; without a host,
+    // opsi cannot tell, and says open.
+    let live = host::find().and_then(|host| host.live().ok());
     let mut views = Vec::new();
     for run in runs.iter().rev().take(count) {
         let entry = &run.entry;
@@ -2202,6 +2213,11 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
             node: entry.node.clone(),
             run: entry.started.with_timezone(now.offset()),
             closed: run.closed.map(|closed| closed.with_timezone(now.offset())),
+            open: run.closed.is_none()
+                && live.as_ref().is_none_or(|live| {
+                    live.iter().any(|session| session.id == entry.id)
+                        && runs::of(&runs, &entry.id, now) == Some(run)
+                }),
             records: BTreeMap::new(),
             struck: BTreeMap::new(),
             messages: 0,
@@ -2245,8 +2261,12 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
             _ => "-".to_string(),
         };
         let closed = match view.closed {
-            Some(closed) => format!("closed {}", closed.format("%H:%M")),
-            None => "open".to_string(),
+            Some(closed) if closed.date_naive() == view.run.date_naive() => {
+                format!("closed {}", closed.format("%H:%M"))
+            }
+            Some(closed) => format!("closed {}", record::when(closed, now)),
+            None if view.open => "open".to_string(),
+            None => "ended".to_string(),
         };
         let mut what = Vec::new();
         for (topic, count) in &view.records {

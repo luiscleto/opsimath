@@ -54,6 +54,8 @@ pub struct Writer {
     pub started: Time,
     pub name: String,
     pub session: String,
+    /// It writes for a run opsi registered, whose start names the note.
+    pub registered: bool,
 }
 
 impl Writer {
@@ -94,18 +96,19 @@ impl Writer {
             started,
             name,
             session: session.to_string(),
+            registered: entry.is_some(),
         })
     }
 
-    /// `YYYY-MM-DD-<role>-<name>-<session>.md`, so each session keeps a note of its own.
+    /// `YYYY-MM-DD-HHMMSS-<role>-<name>-<session>.md` for a run opsi registered, named by
+    /// its start, so each run keeps a note of its own though a host reuses ids. Elsewhere
+    /// `YYYY-MM-DD-<role>-<name>-<session>.md`, one note per session and day.
     pub fn file_name(&self) -> String {
-        format!(
-            "{}-{}-{}-{}.md",
-            self.started.format("%Y-%m-%d"),
-            self.role,
-            self.name,
-            self.session
-        )
+        let when = match self.registered {
+            true => self.started.format("%Y-%m-%d-%H%M%S"),
+            false => self.started.format("%Y-%m-%d"),
+        };
+        format!("{when}-{}-{}-{}.md", self.role, self.name, self.session)
     }
 }
 
@@ -171,6 +174,24 @@ pub struct Written {
     /// For a resume note, the text it replaced, so a strike can put it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
+    /// For a resume or session note, `hash` of the text written, so a strike can tell
+    /// whether the file still holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// A strike wrote it, putting back what stood before the struck run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub put_back: bool,
+}
+
+/// A fingerprint of a note's text: 64-bit FNV-1a, in hex. Stable across builds, unlike the
+/// standard library's hasher.
+pub fn hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 impl Written {
@@ -182,6 +203,8 @@ impl Written {
             file: file.to_string(),
             line: None,
             replaced: None,
+            hash: None,
+            put_back: false,
         }
     }
 }
@@ -264,11 +287,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_note_is_named_from_the_registered_session() {
+    fn a_session_note_is_named_from_the_registered_run() {
         let now = at("2026-11-16T10:00:00-05:00");
         let tutor = entry("tutor", Some("r1.2"));
         let writer = Writer::resolve(Some(&tutor), Some("t1"), None, None, "t1", now).unwrap();
-        assert_eq!(writer.file_name(), "2026-11-14-tutor-r1.2-t1.md");
+        assert_eq!(writer.file_name(), "2026-11-14-183000-tutor-r1.2-t1.md");
 
         let examiner = entry("examiner", None);
         let error =
@@ -276,7 +299,7 @@ mod tests {
         assert!(error.to_string().contains("give --name"), "{error}");
         let name = Some("r1.1".to_string());
         let writer = Writer::resolve(Some(&examiner), Some("t1"), None, name, "t1", now).unwrap();
-        assert_eq!(writer.file_name(), "2026-11-14-examiner-r1.1-t1.md");
+        assert_eq!(writer.file_name(), "2026-11-14-183000-examiner-r1.1-t1.md");
     }
 
     #[test]

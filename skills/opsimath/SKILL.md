@@ -112,7 +112,8 @@ counts once, so a rerun gives feedback but adds nothing.
   one graded question at a time and record its grade before the next. Never
   write or grade an answer the learner did not send.
 - Inside a session opsi started, opsi knows who is speaking; `OPSI_ROLE` and
-  `OPSI_SESSION` are for sessions it did not start, and it refuses them there.
+  `OPSI_SESSION` are for sessions it did not start, and it refuses them when
+  they differ.
 - Never write the learner's solutions. Evidence counts only if the work is
   theirs. Scaffolds, tests, checkers and criticism are fine.
 - The session that taught a node does not grade it. Reviews, gates and teach
@@ -161,8 +162,9 @@ counts once, so a rerun gives feedback but adds nothing.
                                           the dean's ruling on the open appeal
     opsi strike <id-or-name> [--since T] --reason TEXT
                                           the dean makes one session's work count
-                                          for nothing, by a new log line; --since
-                                          names the run when an id ran more than once
+                                          for nothing, by a new log line; --since,
+                                          a time inside the run, names it when an id
+                                          ran more than once
     opsi note resume <topic>              replace resume.md from stdin, at most 8 lines
                                           (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin

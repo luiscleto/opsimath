@@ -133,13 +133,14 @@ pub fn check_record(
         .flat_map(|topic| topic.records.iter())
         .filter(|earlier| earlier.session == run.id && earlier.ts >= run.started)
         .collect();
-    let rests_here = |earlier: &&Record| {
-        earlier
-            .message
-            .as_deref()
-            .and_then(|id| position(log, id))
-            .is_some_and(|earlier_at| earlier_at >= at)
-    };
+    // Whether an earlier record rests on the latest message or a later one. A record with
+    // no message, or one the log does not hold, is compared by time, strictly: the learner's
+    // message must come after it, so a doubt refuses.
+    let rests_here =
+        |earlier: &&Record| match earlier.message.as_deref().and_then(|id| position(log, id)) {
+            Some(earlier_at) => earlier_at >= at,
+            None => latest.ts <= earlier.ts,
+        };
     match record.kind {
         Kind::Diagnostic => {
             let posted = log[at..].iter().any(|message| {
@@ -149,10 +150,16 @@ pub fn check_record(
             let appealed = mine
                 .iter()
                 .any(|earlier| earlier.kind == Kind::Appeal && rests_here(earlier));
-            if posted || appealed {
+            if posted {
                 bail!(
                     "the learner has not answered since your last message, so a placement \
                      needs a newer answer: ask, end your turn and wait"
+                );
+            }
+            if appealed {
+                bail!(
+                    "that message carried an appeal, so a placement needs a newer answer: ask, \
+                     end your turn and wait"
                 );
             }
         }
@@ -170,7 +177,7 @@ pub fn check_record(
             let after = match contested {
                 Some(exam) => match exam.message.as_deref().and_then(|id| position(log, id)) {
                     Some(graded_on) => at > graded_on,
-                    None => latest.ts >= exam.ts,
+                    None => latest.ts > exam.ts,
                 },
                 None => true,
             };
@@ -182,24 +189,16 @@ pub fn check_record(
             }
         }
         _ => {
-            let previous = mine
+            // Every grade of the run, not the latest by the clock, which can step back.
+            let taken = mine
                 .iter()
-                .filter(|earlier| is_grade(earlier))
-                .max_by_key(|earlier| earlier.ts);
-            if let Some(previous) = previous {
-                let taken = match previous.message.as_deref() {
-                    Some(_) => rests_here(previous),
-                    None => !spoken(log, run, false)
-                        .iter()
-                        .any(|(_, message)| message.ts >= previous.ts),
-                };
-                if taken {
-                    bail!(
-                        "the learner's message {} already carries a grade: ask one graded \
-                         question at a time, end your turn and wait for the answer",
-                        latest.id
-                    );
-                }
+                .any(|earlier| is_grade(earlier) && rests_here(earlier));
+            if taken {
+                bail!(
+                    "the learner's message {} already carries a grade: ask one graded question \
+                     at a time, end your turn and wait for the answer",
+                    latest.id
+                );
             }
         }
     }

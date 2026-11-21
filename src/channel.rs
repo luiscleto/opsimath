@@ -664,9 +664,12 @@ pub struct Struck {
 
 impl Struck {
     pub fn covers(&self, message: &Message) -> bool {
-        message.session == self.session
-            && self.since.is_none_or(|since| since <= message.ts)
-            && message.ts <= self.until
+        self.takes(&message.session, message.ts)
+    }
+
+    /// Whether what `session` did at `ts` falls in the struck run.
+    pub fn takes(&self, session: &str, ts: Time) -> bool {
+        session == self.session && self.since.is_none_or(|since| since <= ts) && ts <= self.until
     }
 }
 

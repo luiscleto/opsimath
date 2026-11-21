@@ -26,7 +26,8 @@ fn path(root: &Path) -> PathBuf {
     root.join(".opsimath").join("runs.json")
 }
 
-fn read_file(root: &Path) -> Result<Vec<Run>> {
+/// The runs this file holds, without the registered ones from before it was kept.
+pub fn kept(root: &Path) -> Result<Vec<Run>> {
     let path = path(root);
     if !path.exists() {
         return Ok(Vec::new());
@@ -38,23 +39,32 @@ fn read_file(root: &Path) -> Result<Vec<Run>> {
 
 fn write(root: &Path, runs: &[Run]) -> Result<()> {
     let text = serde_json::to_string_pretty(runs)?;
-    vault::write_atomic(&path(root), &(text + "\n"))
+    vault::write_atomic(
+        &path(root),
+        &(text
+            + "
+"),
+    )
 }
 
-fn same(run: &Run, entry: &Entry) -> bool {
-    run.entry.id == entry.id && run.entry.host == entry.host && run.entry.started == entry.started
+impl Run {
+    /// Whether this is the run registered as `entry`.
+    pub fn is(&self, entry: &Entry) -> bool {
+        self.entry == *entry
+    }
 }
 
-/// Records a new run, and closes at its start any run of the same id still open. The
-/// caller holds the `sessions` lock.
+/// Records a new run, and closes at its start any run of the same id still open. A host
+/// can give an id to a new session within the second the last one closed, so only the
+/// very same registration replaces a run. The caller holds the `sessions` lock.
 pub fn opened(root: &Path, entry: &Entry) -> Result<()> {
-    let mut runs = read_file(root)?;
+    let mut runs = kept(root)?;
+    runs.retain(|run| !run.is(entry));
     for run in &mut runs {
         if run.entry.id == entry.id && run.entry.host == entry.host && run.closed.is_none() {
             run.closed = Some(entry.started);
         }
     }
-    runs.retain(|run| !same(run, entry));
     runs.push(Run {
         entry: entry.clone(),
         closed: None,
@@ -63,14 +73,15 @@ pub fn opened(root: &Path, entry: &Entry) -> Result<()> {
 }
 
 /// Marks the runs of these entries closed at `now`, adding any registered before this file
-/// was kept. The caller holds the `sessions` lock.
+/// was kept. The caller holds the `sessions` lock and writes the registry after, so a crash
+/// between the two leaves a closed run still registered, which `registry::read` hides.
 pub fn gone(root: &Path, entries: &[Entry], now: Time) -> Result<()> {
     if entries.is_empty() {
         return Ok(());
     }
-    let mut runs = read_file(root)?;
+    let mut runs = kept(root)?;
     for entry in entries {
-        match runs.iter_mut().find(|run| same(run, entry)) {
+        match runs.iter_mut().rfind(|run| run.is(entry)) {
             Some(run) => {
                 run.closed.get_or_insert(now);
             }
@@ -83,22 +94,12 @@ pub fn gone(root: &Path, entries: &[Entry], now: Time) -> Result<()> {
     write(root, &runs)
 }
 
-/// Marks the open run of this host's session `id` closed at `now`, as opsi closes it.
-pub fn closed(root: &Path, host: &str, id: &str, now: Time) -> Result<()> {
-    let _lock = vault::lock(root, "sessions")?;
-    let entries: Vec<Entry> = registry::read(root)?
-        .into_iter()
-        .filter(|entry| entry.id == id && entry.host == host)
-        .collect();
-    gone(root, &entries, now)
-}
-
 /// Every run opsi knows, oldest first: those kept here and the registered ones from
 /// before this file was kept.
 pub fn all(root: &Path) -> Result<Vec<Run>> {
-    let mut runs = read_file(root)?;
+    let mut runs = kept(root)?;
     for entry in registry::read(root)? {
-        if !runs.iter().any(|run| same(run, &entry)) {
+        if !runs.iter().any(|run| run.is(&entry)) {
             runs.push(Run {
                 entry,
                 closed: None,
@@ -109,12 +110,21 @@ pub fn all(root: &Path) -> Result<Vec<Run>> {
     Ok(runs)
 }
 
+/// The runs of `session` that overlap the times from `from` to `to`, oldest first. This
+/// is the one answer to "which run is this": for one time, at most one run.
+pub fn within<'a>(runs: &'a [Run], session: &str, from: Time, to: Time) -> Vec<&'a Run> {
+    runs.iter()
+        .filter(|run| {
+            run.entry.id == session
+                && run.entry.started <= to
+                && end(runs, run).is_none_or(|end| end >= from)
+        })
+        .collect()
+}
+
 /// The run of `session` that `ts` falls in, if opsi knows it.
 pub fn of<'a>(runs: &'a [Run], session: &str, ts: Time) -> Option<&'a Run> {
-    runs.iter()
-        .filter(|run| run.entry.id == session && run.entry.started <= ts)
-        .max_by_key(|run| run.entry.started)
-        .filter(|run| end(runs, run).is_none_or(|end| ts <= end))
+    within(runs, session, ts, ts).pop()
 }
 
 /// The last moment of a run that has ended: its close, and before the next run of its id.
@@ -177,6 +187,6 @@ mod tests {
         assert_eq!(all(root).unwrap().len(), 1);
         let _lock = vault::lock(root, "sessions").unwrap();
         gone(root, &[entry("t1", at(0))], at(30)).unwrap();
-        assert_eq!(read_file(root).unwrap()[0].closed, Some(at(30)));
+        assert_eq!(kept(root).unwrap()[0].closed, Some(at(30)));
     }
 }

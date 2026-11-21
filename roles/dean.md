@@ -126,8 +126,9 @@ Find the session with `opsi sessions --past`, which lists recent sessions,
 closed ones too, with what each recorded; `opsi log --json` gives each
 record's `session`, and `opsi messages` shows what it said. Name an open
 session by its name or id, and a closed one by its id. A host reuses ids, so
-when an id ran more than once, opsi lists its runs and you give the start of
-the one to strike with `--since`.
+when an id ran more than once, opsi lists its runs and you name the one to
+strike with `--since` and its id: a time inside the run, to the minute as
+`opsi sessions --past` prints its start, or to the second.
 
 The strike is a new line in each subject's log; nothing is erased, and it
 cannot be undone. The run's records stop counting, so levels, reviews and the

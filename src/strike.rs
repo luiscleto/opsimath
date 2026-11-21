@@ -56,18 +56,20 @@ impl Target {
     }
 }
 
-/// A time as the dean gives it to `--since`: RFC 3339, or `YYYY-MM-DD HH:MM` in the offset
-/// of `now`.
-pub fn parse_time(text: &str, now: Time) -> Result<Time> {
+/// A time as the dean gives it to `--since`, as the span it names: RFC 3339 names one
+/// second, and `YYYY-MM-DD HH:MM`, in the offset of `now`, as `opsi sessions --past`
+/// prints it, names a minute.
+pub fn parse_time(text: &str, now: Time) -> Result<(Time, Time)> {
     if let Ok(time) = chrono::DateTime::parse_from_rfc3339(text) {
-        return Ok(time);
+        return Ok((time, time));
     }
     let local = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
         .with_context(|| format!("--since {text:?} is not a time such as 2026-11-14T19:00:00Z"))?;
-    local
+    let from = local
         .and_local_timezone(*now.offset())
         .single()
-        .with_context(|| format!("--since {text:?} is not a time"))
+        .with_context(|| format!("--since {text:?} is not a time"))?;
+    Ok((from, from + Duration::seconds(59)))
 }
 
 /// Every record of `session` in the vault, with its topic, oldest first.
@@ -85,20 +87,32 @@ fn stamp(ts: Time) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// The run of the session `session` to strike. With `since`, the run that began then, or
-/// the session's records from then up to its next run that opsi knows. Without, its one
-/// run, when opsi knows when it began and it has no other; otherwise this refuses and lists
-/// what the session recorded and when, so the dean can name the start.
+/// The run of the session `session` to strike. With `since`, a second or a minute, the
+/// known run that time falls in, or else the session's records from then up to its next
+/// run that opsi knows. Without, its one run, when opsi knows when it began and it has no
+/// other; otherwise this refuses and lists what the session recorded and when, so the dean
+/// can name the run.
 pub fn resolve(
     topics: &[Topic],
     runs: &[Run],
     session: &str,
-    since: Option<Time>,
+    since: Option<(Time, Time)>,
 ) -> Result<Target> {
     let known: Vec<&Run> = runs.iter().filter(|run| run.entry.id == session).collect();
-    if let Some(since) = since {
-        if let Some(run) = known.iter().find(|run| run.entry.started == since) {
-            return Ok(Target::of_run(runs, run));
+    if let Some((since, to)) = since {
+        match runs::within(runs, session, since, to).as_slice() {
+            [] => {}
+            [run] => return Ok(Target::of_run(runs, run)),
+            several => {
+                let starts: Vec<String> =
+                    several.iter().map(|run| stamp(run.entry.started)).collect();
+                bail!(
+                    "{} runs of session {session} fall in that minute, begun at {}; give the \
+                     one to strike to the second with --since",
+                    several.len(),
+                    starts.join(" and ")
+                );
+            }
         }
         let until = known
             .iter()
@@ -245,26 +259,37 @@ pub fn line(target: &Target, reason: &str, by: &str, now: Time) -> Record {
 
 /// Takes back, in every topic, what opsi recorded that the run wrote: its misconception
 /// lines, its session notes, which move to `.opsimath/struck/<topic>/`, and the resume note,
-/// which gets back the text it replaced. A misconception line opsi has no record of stays,
-/// and those the run could have written are named for the dean to read. Returns what was
-/// done, a line each. The caller holds the `notes` lock.
+/// which gets back what stood before the run's last writes to it. A note that changed since
+/// the run wrote it, by hand or by a later session, stays, and a line says so. A
+/// misconception line opsi has no record of stays too, and those the run could have written
+/// are named for the dean to read. `by` is the dean's session, which a put-back is written
+/// as. Returns what was done, a line each. The caller holds the `notes` lock, and `topics`
+/// hold the strikes before this one.
 pub fn take_back(
     vault: &Vault,
     topics: &[Topic],
     target: &Target,
     at: Time,
+    by: &str,
 ) -> Result<Vec<String>> {
     let written = note::written(&vault.root)?;
-    let mine: Vec<&Written> = written
+    let earlier = struck_runs(topics);
+    // What earlier strikes took back no longer stands, and a put-back only restores it.
+    let standing: Vec<&Written> = written
         .iter()
-        .filter(|entry| entry.session == target.session && target.covers(entry.ts, at))
+        .filter(|entry| {
+            !entry.put_back
+                && !earlier
+                    .iter()
+                    .any(|run| run.takes(&entry.session, entry.ts))
+        })
         .collect();
+    let mine = |entry: &&Written| entry.session == target.session && target.covers(entry.ts, at);
     let mut said = Vec::new();
     for topic in topics {
-        let here: Vec<&Written> = mine
+        let here: Vec<&Written> = written
             .iter()
-            .copied()
-            .filter(|entry| entry.topic == topic.name)
+            .filter(|entry| entry.topic == topic.name && mine(entry))
             .collect();
         let records: Vec<&Record> = topic
             .log
@@ -278,9 +303,21 @@ pub fn take_back(
         if here.is_empty() && records.is_empty() {
             continue;
         }
+        let standing: Vec<&Written> = standing
+            .iter()
+            .copied()
+            .filter(|entry| entry.topic == topic.name)
+            .collect();
         take_back_misconceptions(topic, &written, &here, &records, &mut said)?;
-        move_session_notes(vault, topic, &here, &mut said)?;
-        put_back_resume(topic, &written, &here, &records, &mut said)?;
+        move_session_notes(vault, topic, &standing, &mine, &mut said)?;
+        let put_back = put_back_resume(topic, &standing, &mine, &records, &mut said)?;
+        if let Some((text, replaced)) = put_back {
+            let mut entry = Written::new(at, by, &topic.name, "resume.md");
+            entry.hash = Some(note::hash(&text));
+            entry.replaced = Some(replaced);
+            entry.put_back = true;
+            note::track(&vault.root, &entry)?;
+        }
     }
     Ok(said)
 }
@@ -337,13 +374,13 @@ fn take_back_misconceptions(
         ));
     }
     if !unknown.is_empty() {
-        let which = match unknown.len() {
-            1 => "this line",
-            _ => "these lines",
+        let (which, stays, them) = match unknown.len() {
+            1 => ("this line", "it stays", "it"),
+            _ => ("these lines", "they stay", "them"),
         };
         let mut text = format!(
-            "opsi has no record of who wrote {which} of {}/misconceptions.md, so it stays; \
-             read it:",
+            "opsi has no record of who wrote {which} of {}/misconceptions.md, so {stays}; \
+             read {them}:",
             topic.name
         );
         for line in unknown {
@@ -371,10 +408,33 @@ fn could_be_theirs(line: &str, records: &[&Record]) -> bool {
         .any(|record| record.node == node && record.ts.format("%Y-%m-%d").to_string() == date)
 }
 
+/// Whether a file still holds what an entry says was written, when the entry says.
+fn still_holds(path: &std::path::Path, entry: &Written) -> Option<bool> {
+    let hash = entry.hash.as_deref()?;
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    Some(note::hash(&text) == hash)
+}
+
+/// A path in `dir` for `name` that holds nothing yet: `name`, else `name` with `-2`, `-3`
+/// before its extension.
+fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut path = dir.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.{extension}"));
+        n += 1;
+    }
+    path
+}
+
+/// Moves each session note the run was the last to write, while it still holds what the run
+/// wrote, and never over a note struck before.
 fn move_session_notes(
     vault: &Vault,
     topic: &Topic,
-    here: &[&Written],
+    standing: &[&Written],
+    mine: &dyn Fn(&&Written) -> bool,
     said: &mut Vec<String>,
 ) -> Result<()> {
     let to = vault
@@ -382,17 +442,34 @@ fn move_session_notes(
         .join(".opsimath")
         .join("struck")
         .join(&topic.name);
+    let mut files: Vec<&str> = Vec::new();
+    for entry in standing.iter().filter(|entry| mine(entry)) {
+        if entry.file.starts_with(note::SESSIONS) && !files.contains(&entry.file.as_str()) {
+            files.push(&entry.file);
+        }
+    }
     let mut moved = 0;
-    for entry in here {
-        let Some(name) = entry.file.strip_prefix(note::SESSIONS) else {
+    for file in files {
+        let Some(name) = file.strip_prefix(note::SESSIONS) else {
             continue;
         };
         let from = topic.dir.join("sessions").join(name);
         if !from.exists() {
             continue;
         }
+        let Some(last) = standing.iter().rfind(|entry| entry.file == file) else {
+            continue;
+        };
+        if !mine(last) || still_holds(&from, last) == Some(false) {
+            said.push(format!(
+                "the session note {}/sessions/{name} changed after this session wrote it, so \
+                 it stays; read it",
+                topic.name
+            ));
+            continue;
+        }
         std::fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;
-        std::fs::rename(&from, to.join(name))
+        std::fs::rename(&from, free_path(&to, name))
             .with_context(|| format!("moving {}", from.display()))?;
         moved += 1;
     }
@@ -406,16 +483,24 @@ fn move_session_notes(
     Ok(())
 }
 
+/// Puts back the resume note when the run wrote the one that stands and the file still
+/// holds it: as it stood before the run's last writes in a row, so A, B, A gives back B's.
+/// Returns the text put back and the text it replaced.
 fn put_back_resume(
     topic: &Topic,
-    written: &[Written],
-    here: &[&Written],
+    standing: &[&Written],
+    mine: &dyn Fn(&&Written) -> bool,
     records: &[&Record],
     said: &mut Vec<String>,
-) -> Result<()> {
-    let is_resume = |entry: &&Written| entry.topic == topic.name && entry.file == "resume.md";
-    let Some(current) = written.iter().rfind(is_resume) else {
-        let text = std::fs::read_to_string(topic.dir.join("resume.md")).unwrap_or_default();
+) -> Result<Option<(String, String)>> {
+    let path = topic.dir.join("resume.md");
+    let history: Vec<&Written> = standing
+        .iter()
+        .copied()
+        .filter(|entry| entry.file == "resume.md")
+        .collect();
+    let Some(last) = history.last() else {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
         if !records.is_empty() && !text.is_empty() && text != vault::RESUME_TEMPLATE {
             said.push(format!(
                 "opsi does not know who wrote the resume note of {0}: read it, and rewrite it \
@@ -423,27 +508,51 @@ fn put_back_resume(
                 topic.name
             ));
         }
-        return Ok(());
+        return Ok(None);
     };
-    if !here.iter().any(|mine| std::ptr::eq(*mine, current)) {
-        return Ok(());
+    if !history.iter().any(mine) {
+        return Ok(None);
     }
-    let first = here.iter().find(|entry| entry.file == "resume.md");
-    match first.and_then(|entry| entry.replaced.as_deref()) {
-        Some(text) => {
-            vault::write_atomic(&topic.dir.join("resume.md"), text)?;
+    let changed = format!(
+        "the resume note of {} changed after this session wrote it, so it stays; read it",
+        topic.name
+    );
+    if !mine(last) {
+        said.push(changed);
+        return Ok(None);
+    }
+    match still_holds(&path, last) {
+        Some(true) => {}
+        Some(false) => {
+            said.push(changed);
+            return Ok(None);
+        }
+        None => {
             said.push(format!(
-                "put back the resume note of {} it replaced",
+                "opsi cannot tell whether the resume note of {} still holds what this session \
+                 wrote, so it stays; read it",
                 topic.name
             ));
+            return Ok(None);
         }
-        None => said.push(format!(
+    }
+    let series = history.iter().rev().take_while(|entry| mine(entry)).count();
+    let first = history[history.len() - series];
+    let Some(text) = first.replaced.clone() else {
+        said.push(format!(
             "it wrote the current resume note of {0}, and opsi does not know what it \
              replaced: rewrite it with `opsi note resume {0}`",
             topic.name
-        )),
-    }
-    Ok(())
+        ));
+        return Ok(None);
+    };
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    vault::write_atomic(&path, &text)?;
+    said.push(format!(
+        "put back the resume note of {} it replaced",
+        topic.name
+    ));
+    Ok(Some((text, current)))
 }
 
 #[cfg(test)]
@@ -497,7 +606,15 @@ mod tests {
         assert!(!open.covers(strike + Duration::seconds(1), strike));
         assert_eq!(
             parse_time("2026-11-14 19:00", at("2026-11-15T09:00:00+01:00")).unwrap(),
-            at("2026-11-14T19:00:00+01:00")
+            (
+                at("2026-11-14T19:00:00+01:00"),
+                at("2026-11-14T19:00:59+01:00")
+            )
+        );
+        let second = at("2026-11-14T19:00:11Z");
+        assert_eq!(
+            parse_time("2026-11-14T19:00:11Z", second).unwrap(),
+            (second, second)
         );
     }
 }

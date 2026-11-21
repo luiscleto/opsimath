@@ -750,13 +750,22 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
     assert!(!fake.join("herdr-app").exists());
     clear(&fake);
 
+    // opsi closed t1 above, though the stand-in host still lists it; the tutor that
+    // replaced it hands off. The stand-in gives every new session the id t13z, so that
+    // tutor moves to t7 first, as a real host would have given it an id of its own.
+    let path = vault.join(".opsimath").join("sessions.json");
+    std::fs::write(&path, read(&path).replace("\"t13z\"", "\"t7\"")).unwrap();
+    let runs = vault.join(".opsimath").join("runs.json");
+    std::fs::write(&runs, read(&runs).replace("\"t13z\"", "\"t7\"")).unwrap();
+    add_live(&fake, "t7", "opsi-tutor-rust-2", None);
+    std::fs::write(fake.join("get-t7"), read(&fake.join("get-t1"))).unwrap();
     std::fs::write(fake.join("rename-fails"), "2").unwrap();
-    let handoff = with_fake_hc(vault, "t1", &["start", "examiner", "rust"]);
+    let handoff = with_fake_hc(vault, "t7", &["start", "examiner", "rust"]);
     assert_eq!(
         handoff,
         "Examiner started in a new tab\nclosed opsi-examiner-rust (replaced)\nthis session closes now\n"
     );
-    assert_eq!(read(&fake.join("killed")), "t2\nt1\n");
+    assert_eq!(read(&fake.join("killed")), "t2\nt7\n");
     let run_args = read(&fake.join("run-args"));
     assert!(run_args.contains("\nherdr.space=sp7\n"), "{run_args}");
     assert_eq!(
@@ -799,13 +808,15 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
     );
     clear(&fake);
 
+    // The tutor just started is live; opsi closed t1, which the stand-in host still lists.
+    add_live(&fake, "t13z", "opsi-tutor-rust-2", None);
     let started = json(&["start", "tutor", "rust", "r1.3"]);
     assert_eq!(started["id"], "t13z");
     assert_eq!(started["role"], "tutor");
     assert_eq!(started["title"], "Tutor rust/r1.3");
     assert_eq!(started["started"], true);
     assert_eq!(started["shown"], true);
-    assert_eq!(started["closed"], serde_json::json!(["opsi-tutor-rust"]));
+    assert_eq!(started["closed"], serde_json::json!(["opsi-tutor-rust-2"]));
     assert!(
         started["name"]
             .as_str()
@@ -1390,12 +1401,19 @@ fn agents_write_notes_through_opsi_note() {
     assert!(error.contains("give --name"), "{error}");
     let args = ["session", "rust", "--name", "r1.2"];
     let wrote = noted(note(vault, Some("t1"), &[], &args, "Asked q1.\n"));
-    assert_eq!(wrote, "wrote rust/sessions/2026-11-14-tutor-r1.2-t1.md\n");
+    assert_eq!(
+        wrote,
+        "wrote rust/sessions/2026-11-14-180000-tutor-r1.2-t1.md\n"
+    );
     noted(note(vault, Some("t1"), &[], &args, "Asked q1 and q2.\n"));
     let sessions: Vec<_> = std::fs::read_dir(topic.join("sessions")).unwrap().collect();
     assert_eq!(sessions.len(), 1);
     assert_eq!(
-        read(&topic.join("sessions").join("2026-11-14-tutor-r1.2-t1.md")),
+        read(
+            &topic
+                .join("sessions")
+                .join("2026-11-14-180000-tutor-r1.2-t1.md")
+        ),
         "Asked q1 and q2.\n"
     );
 
@@ -2118,6 +2136,17 @@ fn a_topic_argument_cannot_leave_the_vault() {
         std::fs::read_dir(outside.join("sessions")).unwrap().count(),
         0
     );
+}
+
+/// Adds a terminal to the fake host's live list.
+fn add_live(fake: &Path, address: &str, name: &str, status: Option<&str>) {
+    let mut ls: serde_json::Value = serde_json::from_str(&read(&fake.join("ls"))).unwrap();
+    let mut item = serde_json::json!({"address": address, "name": name});
+    if let Some(status) = status {
+        item["status"] = status.into();
+    }
+    ls["terminals"].as_array_mut().unwrap().push(item);
+    std::fs::write(fake.join("ls"), ls.to_string()).unwrap();
 }
 
 /// The fake host's live list: these terminals, each with a status or none.
@@ -2907,6 +2936,7 @@ fn with_the_channel_on_a_new_session_stays_behind_and_still_takes_over() {
         "the tab is named but not selected"
     );
     clear(&fake);
+    add_live(&fake, "t13z", "opsi-examiner", Some("idle"));
 
     let shown = with_fake_hc(vault, "t4", &["start", "dean"]);
     assert_eq!(
@@ -2914,12 +2944,13 @@ fn with_the_channel_on_a_new_session_stays_behind_and_still_takes_over() {
         "dean is already open: opsi-dean\nit stays behind the learner's tab; they reach it \
          through the channel, or with `opsi sessions focus opsi-dean`\n"
     );
-    let from_tutor = with_fake_hc(vault, "t1", &["start", "dean"]);
+    // opsi closed t1 at the hand-off; the examiner it started hands off now.
+    let from_examiner = with_fake_hc(vault, "t13z", &["start", "dean"]);
     assert!(
-        from_tutor.ends_with("`opsi sessions focus opsi-dean`\nthis session closes now\n"),
-        "{from_tutor}"
+        from_examiner.ends_with("`opsi sessions focus opsi-dean`\nthis session closes now\n"),
+        "{from_examiner}"
     );
-    assert_eq!(read(&fake.join("killed")), "t1\n");
+    assert_eq!(read(&fake.join("killed")), "t13z\n");
     assert!(
         !fake.join("herdr-app").exists(),
         "nothing was brought to the front"
@@ -4881,4 +4912,625 @@ fn a_ruling_outlives_the_struck_session_that_filed_its_appeal() {
         .find(|result| result["node"] == "rust/r1.2")
         .unwrap();
     assert_eq!(result["ruled_by"], "d1", "{result}");
+}
+
+/// Writes `.opsimath/runs.json` with these runs: (id, role, node, started, closed).
+fn write_runs(vault: &Path, runs: &[(&str, &str, &str, &str, Option<&str>)]) {
+    let mut items = Vec::new();
+    for (id, role, node, started, closed) in runs {
+        let mut item = serde_json::json!({
+            "id": id, "host": "herdr-core", "name": format!("opsi-{role}-{id}"), "role": role,
+            "topic": "rust", "node": node, "started": started
+        });
+        if let Some(closed) = closed {
+            item["closed"] = (*closed).into();
+        }
+        items.push(item);
+    }
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(
+        vault.join(".opsimath").join("runs.json"),
+        serde_json::to_string_pretty(&items).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Appends raw lines to the rust log.
+fn append_log(vault: &Path, lines: &[String]) {
+    let path = vault.join("rust").join("log.jsonl");
+    let text = read(&path) + &lines.join("\n") + "\n";
+    std::fs::write(path, text).unwrap();
+}
+
+fn lesson_line(ts: &str, node: &str, session: &str) -> String {
+    format!(
+        r#"{{"ts":"{ts}","node":"{node}","kind":"lesson","grader":"tutor","session":"{session}","role":"tutor"}}"#
+    )
+}
+
+#[test]
+fn a_time_inside_a_run_names_that_run_to_the_minute_or_the_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    write_runs(
+        vault,
+        &[
+            (
+                "t8",
+                "tutor",
+                "r1.1",
+                "2026-11-14T19:02:11Z",
+                Some("2026-11-14T19:30:00Z"),
+            ),
+            (
+                "t7",
+                "tutor",
+                "r1.2",
+                "2026-11-14T19:40:05Z",
+                Some("2026-11-14T19:40:30Z"),
+            ),
+            (
+                "t7",
+                "tutor",
+                "r1.3",
+                "2026-11-14T19:40:50Z",
+                Some("2026-11-14T19:45:00Z"),
+            ),
+        ],
+    );
+    append_log(
+        vault,
+        &[
+            lesson_line("2026-11-14T19:05:00Z", "r1.1", "t8"),
+            // A record under the same id after that run closed, from a session opsi did not start.
+            lesson_line("2026-11-14T20:00:00Z", "r1.2", "t8"),
+            lesson_line("2026-11-14T19:40:10Z", "r1.2", "t7"),
+            lesson_line("2026-11-14T19:41:00Z", "r1.3", "t7"),
+        ],
+    );
+    let later = "2026-11-14T21:00:00+00:00";
+
+    // The minute `sessions --past` prints names the run that began in it.
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "t8",
+            "--since",
+            "2026-11-14 19:02",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(
+        struck.contains("struck the tutor of rust/r1.1 that began Sat 2026-11-14 19:02"),
+        "{struck}"
+    );
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+
+    // Two runs began in one minute: the dean must give the second.
+    let two = fake_at_refused(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "t7",
+            "--since",
+            "2026-11-14 19:40",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(two.contains("2026-11-14T19:40:05Z"), "{two}");
+    assert!(two.contains("2026-11-14T19:40:50Z"), "{two}");
+    let second = fake_at_ok(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "t7",
+            "--since",
+            "2026-11-14T19:41:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(second.contains("rust/r1.3"), "{second}");
+
+    // A time inside the dean's own run is its own run.
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:50:00+00:00",
+        &["record", "rust", "r1.4", "diagnostic", "--level", "1"],
+    );
+    let own = fake_at_refused(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "t5",
+            "--since",
+            "2026-11-14T17:00:01Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(own.contains("never its own"), "{own}");
+
+    // A time inside an open run closes it before the strike.
+    fake_at_ok(
+        vault,
+        "t1",
+        "2026-11-14T19:55:00+00:00",
+        &["record", "rust", "r1.4", "lesson"],
+    );
+    let open = fake_at_ok(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "t1",
+            "--since",
+            "2026-11-14T19:55:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(
+        open.contains("closed opsi-tutor-rust, which was still open"),
+        "{open}"
+    );
+
+    // A name is the open session, so it takes no --since.
+    let named = fake_at_refused(
+        vault,
+        "t5",
+        later,
+        &[
+            "strike",
+            "opsi-examiner-rust",
+            "--since",
+            "2026-11-14T18:10:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(named.contains("a name names the open session"), "{named}");
+}
+
+#[test]
+fn a_session_opsi_closes_leaves_the_registry_in_the_same_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert!(
+        !registered(vault).iter().any(|line| line.starts_with("t1 ")),
+        "{:?}",
+        registered(vault)
+    );
+    // The host gives t1 to an unrelated terminal: it is no session of this vault.
+    let mut unrelated = fake_command(
+        vault,
+        "t1",
+        &["record", "rust", "r1.1", "diagnostic", "--level", "2"],
+    );
+    let unrelated = unrelated
+        .env("OPSI_ROLE", "dean")
+        .env("OPSI_SESSION", "other")
+        .output()
+        .unwrap();
+    assert!(unrelated.status.success(), "{unrelated:?}");
+
+    // A crash between closing the run and leaving the registry heals on the next command.
+    let path = vault.join(".opsimath").join("sessions.json");
+    let entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    let mut run = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "t2")
+        .unwrap()
+        .clone();
+    run["host"] = "herdr-core".into();
+    run["closed"] = "2026-11-14T19:00:00Z".into();
+    let runs_path = vault.join(".opsimath").join("runs.json");
+    let mut runs: serde_json::Value = serde_json::from_str(&read(&runs_path)).unwrap();
+    runs.as_array_mut().unwrap().push(run);
+    std::fs::write(&runs_path, runs.to_string()).unwrap();
+    let sessions = with_fake_hc(vault, "", &["sessions"]);
+    assert!(!sessions.contains("opsi-examiner-rust "), "{sessions}");
+}
+
+#[test]
+fn a_put_back_resume_note_is_what_stood_before_the_runs_last_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let resume = vault.join("rust").join("resume.md");
+    let write = |caller: &str, text: &str| {
+        let output = fake_with_stdin(vault, caller, &["note", "resume", "rust"], text);
+        assert!(output.status.success(), "{output:?}");
+    };
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    append_log(
+        vault,
+        &[practice_line("2026-11-14T19:00:00Z", "r1.2", "t2", "q")],
+    );
+
+    // A, B, A: striking A puts back B's.
+    write("t5", "R0\n");
+    write("t1", "RA1\n");
+    write("t5", "RB\n");
+    write("t1", "RA2\n");
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:10:00+00:00",
+        &["strike", "t1", "--reason", "x"],
+    );
+    assert!(
+        struck.contains("put back the resume note of rust"),
+        "{struck}"
+    );
+    assert_eq!(read(&resume), "# Resume\n\nRB\n");
+
+    // A put-back is a write a later strike sees.
+    write("t2", "RC\n");
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:20:00+00:00",
+        &["strike", "t2", "--reason", "x"],
+    );
+    assert_eq!(read(&resume), "# Resume\n\nRB\n");
+}
+
+#[test]
+fn a_strike_leaves_a_note_that_changed_since_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let resume = vault.join("rust").join("resume.md");
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    append_log(
+        vault,
+        &[practice_line("2026-11-14T19:00:00Z", "r1.2", "t2", "q")],
+    );
+    for (caller, text) in [("t5", "R0\n"), ("t2", "RA\n"), ("t1", "RB\n")] {
+        let output = fake_with_stdin(vault, caller, &["note", "resume", "rust"], text);
+        assert!(output.status.success(), "{output:?}");
+    }
+    // Two strikes in a row take both runs' notes back.
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:10:00+00:00",
+        &["strike", "t1", "--reason", "x"],
+    );
+    assert_eq!(read(&resume), "# Resume\n\nRA\n");
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:11:00+00:00",
+        &["strike", "t2", "--reason", "x"],
+    );
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+
+    // A note the learner edited by hand stays.
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let resume = vault.join("rust").join("resume.md");
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    let output = fake_with_stdin(vault, "t1", &["note", "resume", "rust"], "RA\n");
+    assert!(output.status.success(), "{output:?}");
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    let struck = with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert!(
+        struck.contains(
+            "the resume note of rust changed after this session wrote it, so it stays; read it"
+        ),
+        "{struck}"
+    );
+    assert_eq!(read(&resume), "# Resume\n\nMy own words.\n");
+}
+
+#[test]
+fn two_runs_of_one_id_on_one_day_keep_their_own_session_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let dean = ("t5", "opsi-dean", Some("idle"));
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let t = at_minute;
+    for (start, node, note) in [(0, "r1.1", "First.\n"), (10, "r1.1", "Second.\n")] {
+        set_live(&fake, &[learner, dean]);
+        fake_at_ok(vault, "", &t(start), &["start", "tutor", "rust", node]);
+        set_live(&fake, &[learner, dean, tutor]);
+        fake_at_ok(
+            vault,
+            "t13z",
+            &t(start + 1),
+            &["record", "rust", node, "lesson"],
+        );
+        let wrote = fake_at_stdin(
+            vault,
+            "t13z",
+            &t(start + 2),
+            &["note", "session", "rust"],
+            note,
+        );
+        assert!(wrote.status.success(), "{wrote:?}");
+    }
+    let notes = vault.join("rust").join("sessions");
+    let mut names: Vec<String> = std::fs::read_dir(&notes)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // Something struck earlier under the same name is never overwritten.
+    let struck_dir = vault.join(".opsimath").join("struck").join("rust");
+    std::fs::create_dir_all(&struck_dir).unwrap();
+    std::fs::write(struck_dir.join(&names[0]), "Struck before.\n").unwrap();
+    fake_at_ok(
+        vault,
+        "t5",
+        &t(30),
+        &[
+            "strike",
+            "t13z",
+            "--since",
+            "2026-11-14T19:00:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert_eq!(read(&notes.join(&names[1])), "Second.\n");
+    assert_eq!(read(&struck_dir.join(&names[0])), "Struck before.\n");
+    let moved: Vec<String> = std::fs::read_dir(&struck_dir)
+        .unwrap()
+        .map(|file| read(&file.unwrap().path()))
+        .collect();
+    assert!(moved.contains(&"First.\n".to_string()), "{moved:?}");
+
+    // Two runs of one id in one second are two runs.
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.2"]);
+    fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.3"]);
+    let past: serde_json::Value = serde_json::from_str(&fake_at_ok(
+        vault,
+        "",
+        &t(41),
+        &["sessions", "--past", "--json"],
+    ))
+    .unwrap();
+    let nodes: Vec<&str> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["run"] == "2026-11-14T19:40:00Z")
+        .map(|run| run["node"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes, vec!["r1.3", "r1.2"], "{past}");
+}
+
+#[test]
+fn every_grade_of_the_run_counts_against_one_message_whatever_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let at = |second: &str| format!("2026-11-14T19:{second}+00:00");
+    fake_at_ok(
+        vault,
+        "t1",
+        &at("00:00"),
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let first = asked(vault, "t1", &at("01:00"), "Q1");
+    fake_at_ok(vault, "t4", &at("01:30"), &["reply", &first, "a1"]);
+    fake_at_ok(
+        vault,
+        "t1",
+        &at("02:00"),
+        &args(&practice_args("r1.1", "q1")),
+    );
+    // The clock steps back five seconds.
+    let second = asked(vault, "t1", &at("01:50"), "Q2");
+    fake_at_ok(vault, "t4", &at("01:54"), &["reply", &second, "a2"]);
+    fake_at_ok(
+        vault,
+        "t1",
+        &at("01:55"),
+        &args(&practice_args("r1.1", "q2")),
+    );
+    let third = fake_at_refused(
+        vault,
+        "t1",
+        &at("01:56"),
+        &args(&practice_args("r1.1", "q3")),
+    );
+    assert!(third.contains("already carries a grade"), "{third}");
+
+    // A grade with no message, or one the log does not hold, errs toward refusing.
+    for (session, extra) in [("t2", ""), ("t2", r#","message":"m999""#)] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        channel_world(vault);
+        for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
+            let ts = format!("2026-11-10T09:0{minute}:00+00:00");
+            ok(vault, &ts, "setup", &args(&practice_args("r1.1", question)));
+        }
+        let ask = asked(vault, session, &at("00:30"), "Q");
+        fake_at_ok(vault, "t4", &at("01:00"), &["reply", &ask, "a"]);
+        append_log(
+            vault,
+            &[format!(
+                r#"{{"ts":"2026-11-14T19:01:00Z","node":"r1.1","kind":"review","grade":"good","grader":"examiner","session":"{session}","role":"examiner"{extra}}}"#
+            )],
+        );
+        let review = [
+            "record",
+            "rust",
+            "r1.1",
+            "review",
+            "good",
+            "--question",
+            "x",
+        ];
+        let again = fake_at_refused(vault, session, &at("01:05"), &review);
+        assert!(
+            again.contains("already carries a grade"),
+            "{extra}: {again}"
+        );
+    }
+}
+
+#[test]
+fn an_exam_with_nothing_left_to_examine_counts_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-05T09:15:00+00:00";
+    let mut lines = Vec::new();
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-02T09:0{minute}:00Z"),
+            "r1.1",
+            "t7",
+            question,
+        ));
+    }
+    lines.push(r#"{"ts":"2026-11-05T09:05:00Z","node":"r1.1","kind":"gate","grade":"again","grader":"examiner","session":"e1","role":"examiner"}"#.to_string());
+    lines.push(strike_line("2026-11-05T09:10:00Z", "t7"));
+    logged_vault(vault, now, &lines);
+    let settings = vault.join("opsimath.toml");
+    let text = read(&settings) + "\n[schedule]\nprofile = \"fixed\"\nslots = [\"thu 09:00 1h\"]\n";
+    std::fs::write(&settings, text).unwrap();
+
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["results"], serde_json::json!([]), "{plan}");
+    assert_eq!(plan["minutes_done"], 0, "{plan}");
+    let week = ok(vault, now, "week", &["week"]);
+    assert!(!week.contains("done"), "{week}");
+    let appeal = refused(vault, now, "manual", &["appeal", "rust", "r1.1", "unfair"]);
+    assert!(
+        appeal.contains("has no exam, review or teach-back to appeal"),
+        "{appeal}"
+    );
+}
+
+#[test]
+fn past_sessions_show_the_gone_as_ended_and_a_close_on_another_day_with_its_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    write_runs(
+        vault,
+        &[
+            (
+                "t8",
+                "tutor",
+                "r1.1",
+                "2026-11-14T09:00:00Z",
+                Some("2026-11-16T11:30:00Z"),
+            ),
+            ("t9", "tutor", "r1.2", "2026-11-14T10:00:00Z", None),
+        ],
+    );
+    let past = fake_at_ok(
+        vault,
+        "",
+        "2026-11-16T12:00:00+00:00",
+        &["sessions", "--past"],
+    );
+    assert!(
+        past.contains("Sat 2026-11-14 09:00, closed Mon 2026-11-16 11:30"),
+        "{past}"
+    );
+    assert!(past.contains("Sat 2026-11-14 10:00, ended"), "{past}");
+    let json: serde_json::Value = serde_json::from_str(&fake_at_ok(
+        vault,
+        "",
+        "2026-11-16T12:00:00+00:00",
+        &["sessions", "--past", "--json"],
+    ))
+    .unwrap();
+    let t9 = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["id"] == "t9")
+        .unwrap();
+    assert_eq!(t9["open"], false, "{t9}");
+
+    let n = fake_refused(vault, "", &["sessions", "-n", "5"]);
+    assert!(n.contains("--past"), "{n}");
+    let focus = fake_refused(vault, "", &["sessions", "--past", "focus", "t1"]);
+    assert!(focus.contains("--past"), "{focus}");
+}
+
+#[test]
+fn refusals_say_what_happened() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let misconceptions = vault.join("rust").join("misconceptions.md");
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    let by_hand = "- 2026-11-14 r1.1: \"one\"\n- 2026-11-14 r1.1: \"two\"\n";
+    std::fs::write(&misconceptions, read(&misconceptions) + by_hand).unwrap();
+    let struck = with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert!(
+        struck.contains("these lines of rust/misconceptions.md, so they stay; read them:"),
+        "{struck}"
+    );
+
+    // The dean files an appeal on a message, then places on it.
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    append_log(
+        vault,
+        &[r#"{"ts":"2026-11-13T09:00:00Z","node":"r1.1","kind":"practice","grade":"good","grader":"tutor","session":"x","role":"tutor","question":"a"}"#.to_string()],
+    );
+    for (minute, question) in [(1, "b"), (2, "c")] {
+        let ts = format!("2026-11-13T09:0{minute}:00+00:00");
+        ok(vault, &ts, "x", &args(&practice_args("r1.1", question)));
+    }
+    ok(
+        vault,
+        "2026-11-14T09:00:00+00:00",
+        "e9",
+        &["record", "rust", "r1.1", "gate", "fail", "--question", "q"],
+    );
+    fake_at_ok(vault, "t4", &t(1), &["tell", "t5", "I contest the exam"]);
+    fake_at_ok(
+        vault,
+        "t5",
+        &t(2),
+        &["appeal", "rust", "r1.1", "I contest the exam"],
+    );
+    let place = fake_at_refused(
+        vault,
+        "t5",
+        &t(3),
+        &["record", "rust", "r1.3", "diagnostic", "--level", "1"],
+    );
+    assert!(place.contains("that message carried an appeal"), "{place}");
 }

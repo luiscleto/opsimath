@@ -36,7 +36,9 @@ pub fn path(root: &Path) -> PathBuf {
     root.join(".opsimath").join("sessions.json")
 }
 
-/// The entries, or none when the file does not exist yet.
+/// The entries of sessions that may still be open, or none when the file does not exist
+/// yet. An entry whose run is closed already, as a crash between closing the run and
+/// writing this file leaves, is left out, and the next write drops it.
 pub fn read(root: &Path) -> Result<Vec<Entry>> {
     let path = path(root);
     if !path.exists() {
@@ -44,7 +46,11 @@ pub fn read(root: &Path) -> Result<Vec<Entry>> {
     }
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+    let mut entries: Vec<Entry> =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    let runs = runs::kept(root)?;
+    entries.retain(|entry| !runs.iter().any(|run| run.is(entry) && run.closed.is_some()));
+    Ok(entries)
 }
 
 fn write(root: &Path, entries: &[Entry]) -> Result<()> {
@@ -57,15 +63,30 @@ fn lock(root: &Path) -> Result<File> {
 }
 
 /// Adds an entry, replacing any with the same host and id, keeps it as a new run, and
-/// returns the registry as written.
+/// returns the registry as written. The registry is written first: a crash before the run
+/// is kept leaves an entry `runs::all` still counts as an open run.
 pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
     let mut entries = read(root)?;
     entries.retain(|old| old.id != entry.id || old.host != entry.host);
-    runs::opened(root, &entry)?;
-    entries.push(entry);
+    entries.push(entry.clone());
     write(root, &entries)?;
+    runs::opened(root, &entry)?;
     Ok(entries)
+}
+
+/// Takes this host's session `id` out of the registry as opsi closes it, and closes its run
+/// at `now`, in one step under the lock.
+pub fn close(root: &Path, host: &str, id: &str, now: Time) -> Result<()> {
+    let _lock = lock(root)?;
+    let (closed, kept): (Vec<Entry>, Vec<Entry>) = read(root)?
+        .into_iter()
+        .partition(|entry| entry.id == id && entry.host == host);
+    if closed.is_empty() {
+        return Ok(());
+    }
+    runs::gone(root, &closed, now)?;
+    write(root, &kept)
 }
 
 /// This host's entry with the id `target`, else with the name `target`.

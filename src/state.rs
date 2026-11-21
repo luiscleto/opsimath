@@ -7,7 +7,7 @@ use chrono::Duration;
 use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::{Grade, Kind, Record};
+use crate::evidence::{self, Grade, Kind, Record};
 use crate::graph::node_key;
 use crate::schedule::{ReviewCard, Scheduler};
 use crate::vault::Topic;
@@ -203,16 +203,56 @@ impl State {
 }
 
 /// Whether an exam, review or teach-back had something to examine, as `opsi record` checks
-/// when it is recorded: a review needs a card, an exam level 3, a teach-back level 4. One
-/// that a strike left without it, because the teaching it examined was struck, counts for
-/// nothing and starts no module.
-fn examinable(kind: Kind, state: &NodeState) -> bool {
+/// when it is recorded: a review needs a card, an exam level 3, a teach-back level 4.
+fn examinable(kind: Kind, progress: &Progress, card: bool) -> bool {
     match kind {
-        Kind::Review => state.card.is_some(),
-        Kind::Gate => state.progress.level >= 3,
-        Kind::Teach => state.progress.level >= 4,
+        Kind::Review => card,
+        Kind::Gate => progress.level >= 3,
+        Kind::Teach => progress.level >= 4,
         _ => true,
     }
+}
+
+/// The records of a topic's log that count, the one view every command reads: those
+/// `evidence::counted` keeps, less each exam, review or teach-back that had nothing to
+/// examine. One whose teaching a strike took out counts for nothing anywhere: not in levels,
+/// the day, the week or an appeal, and it starts no module. Levels and cards do not depend
+/// on other topics, so one topic's log is enough.
+pub fn counting(log: &[Record]) -> Vec<Record> {
+    let counted = evidence::counted(log);
+    let rulings = appeal::rulings(&counted);
+    let mut order: Vec<usize> = (0..counted.len()).collect();
+    order.sort_by_key(|&index| counted[index].ts);
+    let mut nodes: BTreeMap<&str, (Progress, bool)> = BTreeMap::new();
+    let mut void = vec![false; counted.len()];
+    for index in order {
+        let logged = &counted[index];
+        if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
+            continue;
+        }
+        let Some(record) = appeal::as_counted(logged, &rulings) else {
+            continue;
+        };
+        let (progress, card) = nodes.entry(logged.node.as_str()).or_default();
+        if !examinable(record.kind, progress, *card) {
+            void[index] = true;
+            continue;
+        }
+        progress.apply(&record);
+        let placed = matches!(record.kind, Kind::Override | Kind::Diagnostic);
+        if placed && progress.level < 3 {
+            *card = false;
+        } else if progress.level >= 3 {
+            *card = true;
+        }
+    }
+    let mut kept = Vec::new();
+    for (record, void) in counted.iter().zip(void) {
+        if !void {
+            kept.push(record.clone());
+        }
+    }
+    kept
 }
 
 /// Replays every topic's log in time order. Topics replay together because a pass in one
@@ -256,9 +296,6 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         let Some(state) = nodes.get_mut(&key) else {
             continue;
         };
-        if !examinable(record.kind, state) {
-            continue;
-        }
         state.has_records = true;
         if record.kind == Kind::Lesson && state.first_lesson.is_none() {
             state.first_lesson = Some(record.ts);

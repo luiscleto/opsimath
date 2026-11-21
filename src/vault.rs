@@ -182,7 +182,7 @@ impl Vault {
             name: name.to_string(),
             dir,
             graph,
-            records: evidence::counted(&records),
+            records: crate::state::counting(&records),
             log: records,
         })
     }
