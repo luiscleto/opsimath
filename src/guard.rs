@@ -131,7 +131,16 @@ pub fn check_record(
     let mine: Vec<&Record> = topics
         .iter()
         .flat_map(|topic| topic.records.iter())
-        .filter(|earlier| earlier.session == run.id && earlier.ts >= run.started)
+        .filter(|earlier| {
+            // A record of the run's whose clock stepped back before its start still names
+            // a message of the run.
+            let names_one_of_ours = earlier
+                .message
+                .as_deref()
+                .and_then(|id| position(log, id))
+                .is_some_and(|at| channel::in_run(&log[at], run));
+            earlier.session == run.id && (earlier.ts >= run.started || names_one_of_ours)
+        })
         .collect();
     // Whether an earlier record rests on the latest message or a later one. A record with
     // no message, or one the log does not hold, is compared by time, strictly: the learner's

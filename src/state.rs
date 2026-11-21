@@ -230,14 +230,16 @@ pub fn counting(log: &[Record]) -> Vec<Record> {
         if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
             continue;
         }
-        let Some(record) = appeal::as_counted(logged, &rulings) else {
-            continue;
-        };
+        // Whether there was anything to examine comes first: a ruling cannot give an exam
+        // something to examine, and a set-aside exam is still one a strike can leave empty.
         let (progress, card) = nodes.entry(logged.node.as_str()).or_default();
-        if !examinable(record.kind, progress, *card) {
+        if !examinable(logged.kind, progress, *card) {
             void[index] = true;
             continue;
         }
+        let Some(record) = appeal::as_counted(logged, &rulings) else {
+            continue;
+        };
         progress.apply(&record);
         let placed = matches!(record.kind, Kind::Override | Kind::Diagnostic);
         if placed && progress.level < 3 {

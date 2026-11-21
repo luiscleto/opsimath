@@ -39,7 +39,8 @@ Environment:
   OPSI_ROLE     the agent role recording evidence, in a session opsi did not
                 start; refused when it differs in one it did
   OPSI_SESSION  the session id on records, in a session opsi did not start;
-                otherwise the id of the session opsi runs in, else \"manual\"
+                otherwise the id of the session opsi runs in, else \"manual\";
+                refused when it differs in one opsi started
   OPSI_NOW      an RFC 3339 time to use as now, for tests";
 
 #[derive(Parser)]
@@ -261,7 +262,8 @@ enum Command {
     Strike {
         /// The session's id, or the name of an open one
         session: String,
-        /// The start of the run to strike, when its id ran more than once
+        /// A time inside the run to strike, to the minute or second, when its id ran more
+        /// than once
         #[arg(long)]
         since: Option<String>,
         /// Why, in words the learner is told
@@ -318,7 +320,7 @@ enum NoteCommand {
     /// Write this session's note in <topic>/sessions/ from stdin, replacing its earlier version
     Session {
         topic: String,
-        /// The last part of the file name: a node or module id
+        /// The node or module id in the file name
         #[arg(long)]
         name: Option<String>,
     },
@@ -1998,7 +2000,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
                      `opsi sessions --past` lists"
                 );
             }
-            strike::resolve(&topics, &runs, target, since)?
+            strike::resolve(&topics, &runs, target, since, now)?
         }
     };
     // Which run the target is was decided once, by `strike::resolve`; these only ask it.

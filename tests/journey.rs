@@ -5324,7 +5324,7 @@ fn two_runs_of_one_id_on_one_day_keep_their_own_session_notes() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|run| run["run"] == "2026-11-14T19:40:00Z")
+        .filter(|run| run["run"] == "2026-11-14T19:40:00Z" || run["run"] == "2026-11-14T19:40:01Z")
         .map(|run| run["node"].as_str().unwrap())
         .collect();
     assert_eq!(nodes, vec!["r1.3", "r1.2"], "{past}");
@@ -5554,4 +5554,312 @@ fn refusals_say_what_happened() {
         &["record", "rust", "r1.3", "diagnostic", "--level", "1"],
     );
     assert!(place.contains("that message carried an appeal"), "{place}");
+}
+
+/// The fake world where t1 and t2 recorded something, so either can be struck.
+fn two_writers(vault: &Path) {
+    fake_world(vault);
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    append_log(
+        vault,
+        &[practice_line("2026-11-14T19:00:00Z", "r1.2", "t2", "q")],
+    );
+}
+
+fn write_resume(vault: &Path, caller: &str, text: &str) {
+    let output = fake_with_stdin(vault, caller, &["note", "resume", "rust"], text);
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn strike_at(vault: &Path, session: &str, minute: u32) -> String {
+    fake_at_ok(
+        vault,
+        "t5",
+        &format!("2026-11-14T20:{minute:02}:00+00:00"),
+        &["strike", session, "--reason", "x"],
+    )
+}
+
+#[test]
+fn striking_two_writers_in_order_puts_back_what_stood_before_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA\n");
+    write_resume(vault, "t2", "RB\n");
+    let first = strike_at(vault, "t1", 0);
+    assert!(
+        first.contains("changed after this session wrote it"),
+        "{first}"
+    );
+    assert_eq!(read(&resume), "# Resume\n\nRB\n");
+    strike_at(vault, "t2", 1);
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+}
+
+#[test]
+fn striking_two_interleaved_writers_puts_back_what_stood_before_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA1\n");
+    write_resume(vault, "t2", "RB\n");
+    write_resume(vault, "t1", "RA2\n");
+    strike_at(vault, "t1", 0);
+    assert_eq!(read(&resume), "# Resume\n\nRB\n");
+    strike_at(vault, "t2", 1);
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+}
+
+#[test]
+fn a_hand_edit_between_two_writes_of_a_struck_run_is_what_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA1\n");
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    write_resume(vault, "t1", "RA2\n");
+    strike_at(vault, "t1", 0);
+    assert_eq!(read(&resume), "# Resume\n\nMy own words.\n");
+}
+
+#[test]
+fn a_set_aside_exam_whose_teaching_is_struck_counts_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-05T09:30:00+00:00";
+    let mut lines = Vec::new();
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-02T09:0{minute}:00Z"),
+            "r1.1",
+            "t7",
+            question,
+        ));
+    }
+    lines.push(r#"{"ts":"2026-11-05T09:05:00Z","node":"r1.1","kind":"gate","grade":"again","grader":"examiner","session":"e1","role":"examiner"}"#.to_string());
+    lines.push(r#"{"ts":"2026-11-05T09:06:00Z","node":"r1.1","kind":"appeal","grader":"learner","session":"manual","note":"unfair","of":"2026-11-05T09:05:00Z"}"#.to_string());
+    lines.push(r#"{"ts":"2026-11-05T09:07:00Z","node":"r1.1","kind":"ruling","grader":"dean","session":"d1","role":"dean","note":"unfit","of":"2026-11-05T09:05:00Z","ruling":"set-aside"}"#.to_string());
+    lines.push(strike_line("2026-11-05T09:10:00Z", "t7"));
+    logged_vault(vault, now, &lines);
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
+    assert_eq!(plan["minutes_done"], 0, "{plan}");
+    assert_eq!(plan["results"], serde_json::json!([]), "{plan}");
+    let log: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "log", &["log", "--json"])).unwrap();
+    let exam = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "gate")
+        .unwrap();
+    assert_eq!(exam["void"], true, "{exam}");
+}
+
+#[test]
+fn a_registration_replaced_by_the_same_id_is_kept_as_a_closed_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    // t5 was registered before runs were kept; it claims the dean role an hour later.
+    let path = vault.join(".opsimath").join("sessions.json");
+    let text = read(&path).replace(
+        r#"{"id": "t5", "name": "opsi-dean", "role": "dean", "started": "2026-11-14T17:00:00+00:00"}"#,
+        r#"{"id": "t5", "name": "opsi-dean", "role": "tutor", "topic": "rust", "node": "r1.1", "started": "2026-11-14T10:00:00+00:00"}"#,
+    );
+    std::fs::write(&path, text).unwrap();
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T11:00:00+00:00",
+        &["role", "claim", "dean"],
+    );
+    let past: serde_json::Value = serde_json::from_str(&fake_at_ok(
+        vault,
+        "",
+        "2026-11-14T11:00:00+00:00",
+        &["sessions", "--past", "--json"],
+    ))
+    .unwrap();
+    let t5: Vec<(&str, &serde_json::Value)> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["id"] == "t5")
+        .map(|run| (run["role"].as_str().unwrap(), &run["closed"]))
+        .collect();
+    assert_eq!(
+        t5,
+        vec![
+            ("dean", &serde_json::Value::Null),
+            ("tutor", &serde_json::json!("2026-11-14T11:00:00Z"))
+        ],
+        "{past}"
+    );
+}
+
+#[test]
+fn two_runs_of_one_id_in_one_second_are_one_second_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let dean = ("t5", "opsi-dean", Some("idle"));
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let t = at_minute;
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.1"]);
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.1", "lesson"]);
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.2"]);
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        &t(50),
+        &[
+            "strike",
+            "t13z",
+            "--since",
+            "2026-11-14T19:40:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(struck.contains("rust/r1.1"), "{struck}");
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+}
+
+#[test]
+fn a_session_note_opsi_cannot_check_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    let wrote = fake_with_stdin(
+        vault,
+        "t1",
+        &["note", "session", "rust", "--name", "r1.1"],
+        "Taught.\n",
+    );
+    assert!(wrote.status.success(), "{wrote:?}");
+    // A note tracked before opsi kept fingerprints, then edited by hand.
+    let written = vault.join(".opsimath").join("written.jsonl");
+    let text: Vec<String> = read(&written)
+        .lines()
+        .map(|line| {
+            let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry.as_object_mut().unwrap().remove("hash");
+            entry.to_string()
+        })
+        .collect();
+    std::fs::write(&written, text.join("\n") + "\n").unwrap();
+    let notes = vault.join("rust").join("sessions");
+    let name = std::fs::read_dir(&notes)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    std::fs::write(notes.join(&name), "My own words.\n").unwrap();
+    let struck = with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert!(
+        struck.contains("opsi cannot tell whether the session note rust/sessions/"),
+        "{struck}"
+    );
+    assert_eq!(read(&notes.join(&name)), "My own words.\n");
+}
+
+#[test]
+fn a_grade_before_the_runs_start_by_a_stepped_clock_still_counts_against_its_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    // t1 began at 18:00; its clock steps back before that once the learner answers.
+    let ask = asked(vault, "t1", "2026-11-14T18:00:05+00:00", "Q");
+    fake_at_ok(
+        vault,
+        "t4",
+        "2026-11-14T18:00:10+00:00",
+        &["reply", &ask, "a"],
+    );
+    fake_at_ok(
+        vault,
+        "t1",
+        "2026-11-14T17:59:50+00:00",
+        &args(&practice_args("r1.1", "q1")),
+    );
+    let again = fake_at_refused(
+        vault,
+        "t1",
+        "2026-11-14T17:59:51+00:00",
+        &args(&practice_args("r1.1", "q2")),
+    );
+    assert!(again.contains("already carries a grade"), "{again}");
+}
+
+#[test]
+fn help_and_listings_say_what_is_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let help = with_fake_hc(vault, "", &["strike", "--help"]);
+    assert!(help.contains("A time inside the run to strike"), "{help}");
+    let help = with_fake_hc(vault, "", &["note", "session", "--help"]);
+    assert!(
+        help.contains("The node or module id in the file name"),
+        "{help}"
+    );
+    let help = with_fake_hc(vault, "", &["--help"]);
+    assert!(
+        help.contains("refused when it differs in one opsi started"),
+        "{help}"
+    );
+
+    // Runs listed for the dean read in the dean's offset.
+    write_runs(
+        vault,
+        &[
+            (
+                "t7",
+                "tutor",
+                "r1.1",
+                "2026-11-14T23:30:00Z",
+                Some("2026-11-14T23:40:00Z"),
+            ),
+            (
+                "t7",
+                "tutor",
+                "r1.2",
+                "2026-11-15T00:30:00Z",
+                Some("2026-11-15T00:40:00Z"),
+            ),
+        ],
+    );
+    append_log(vault, &[lesson_line("2026-11-14T23:31:00Z", "r1.1", "t7")]);
+    let listed = fake_at_refused(
+        vault,
+        "t5",
+        "2026-11-15T09:00:00+02:00",
+        &["strike", "t7", "--reason", "x"],
+    );
+    assert!(listed.contains("began Sun 2026-11-15 01:30"), "{listed}");
+    for role in ["tutor", "examiner"] {
+        let prompt = with_fake_hc(vault, "", &["role", "show", role]);
+        assert!(
+            prompt.contains("refuses them when they differ"),
+            "{role}: {prompt}"
+        );
+    }
 }

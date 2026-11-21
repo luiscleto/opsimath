@@ -97,6 +97,7 @@ pub fn resolve(
     runs: &[Run],
     session: &str,
     since: Option<(Time, Time)>,
+    now: Time,
 ) -> Result<Target> {
     let known: Vec<&Run> = runs.iter().filter(|run| run.entry.id == session).collect();
     if let Some((since, to)) = since {
@@ -158,7 +159,7 @@ pub fn resolve(
         text.push_str(&format!(
             "\n  --since {}  {}, {state}: {}",
             stamp(run.entry.started),
-            target.describe(run.entry.started),
+            target.describe(now),
             render::count(count, "record")
         ));
     }
@@ -274,15 +275,15 @@ pub fn take_back(
 ) -> Result<Vec<String>> {
     let written = note::written(&vault.root)?;
     let earlier = struck_runs(topics);
+    let struck_before = |entry: &Written| {
+        earlier
+            .iter()
+            .any(|run| run.takes(&entry.session, entry.ts))
+    };
     // What earlier strikes took back no longer stands, and a put-back only restores it.
     let standing: Vec<&Written> = written
         .iter()
-        .filter(|entry| {
-            !entry.put_back
-                && !earlier
-                    .iter()
-                    .any(|run| run.takes(&entry.session, entry.ts))
-        })
+        .filter(|entry| !entry.put_back && !struck_before(entry))
         .collect();
     let mine = |entry: &&Written| entry.session == target.session && target.covers(entry.ts, at);
     let mut said = Vec::new();
@@ -310,7 +311,20 @@ pub fn take_back(
             .collect();
         take_back_misconceptions(topic, &written, &here, &records, &mut said)?;
         move_session_notes(vault, topic, &standing, &mine, &mut said)?;
-        let put_back = put_back_resume(topic, &standing, &mine, &records, &mut said)?;
+        let resume = Resume {
+            written: written
+                .iter()
+                .filter(|entry| {
+                    entry.topic == topic.name && entry.file == "resume.md" && !entry.put_back
+                })
+                .collect(),
+            standing: standing
+                .iter()
+                .copied()
+                .filter(|entry| entry.file == "resume.md")
+                .collect(),
+        };
+        let put_back = put_back_resume(topic, &resume, &mine, &struck_before, &records, &mut said)?;
         if let Some((text, replaced)) = put_back {
             let mut entry = Written::new(at, by, &topic.name, "resume.md");
             entry.hash = Some(note::hash(&text));
@@ -460,10 +474,19 @@ fn move_session_notes(
         let Some(last) = standing.iter().rfind(|entry| entry.file == file) else {
             continue;
         };
-        if !mine(last) || still_holds(&from, last) == Some(false) {
+        let holds = still_holds(&from, last);
+        if !mine(last) || holds == Some(false) {
             said.push(format!(
                 "the session note {}/sessions/{name} changed after this session wrote it, so \
                  it stays; read it",
+                topic.name
+            ));
+            continue;
+        }
+        if holds.is_none() {
+            said.push(format!(
+                "opsi cannot tell whether the session note {}/sessions/{name} still holds what \
+                 this session wrote, so it stays; read it",
                 topic.name
             ));
             continue;
@@ -483,23 +506,29 @@ fn move_session_notes(
     Ok(())
 }
 
-/// Puts back the resume note when the run wrote the one that stands and the file still
-/// holds it: as it stood before the run's last writes in a row, so A, B, A gives back B's.
-/// Returns the text put back and the text it replaced.
+/// One topic's resume note writes, oldest first, put-backs left out: all of them, and those
+/// that still stand, without the writes of runs struck before.
+struct Resume<'a> {
+    written: Vec<&'a Written>,
+    standing: Vec<&'a Written>,
+}
+
+/// Puts back the resume note when the run wrote the one that stands and the file still holds
+/// it. It goes back past every struck writer in an unbroken chain, this run's writes and
+/// those of runs struck before, each write's `replaced` being the text the write before it
+/// wrote. It stops at the text of a session that is not struck, or at a text nobody recorded
+/// writing, such as a hand edit, and puts that back. Returns the text put back and the text
+/// it replaced.
 fn put_back_resume(
     topic: &Topic,
-    standing: &[&Written],
+    resume: &Resume,
     mine: &dyn Fn(&&Written) -> bool,
+    struck_before: &dyn Fn(&Written) -> bool,
     records: &[&Record],
     said: &mut Vec<String>,
 ) -> Result<Option<(String, String)>> {
     let path = topic.dir.join("resume.md");
-    let history: Vec<&Written> = standing
-        .iter()
-        .copied()
-        .filter(|entry| entry.file == "resume.md")
-        .collect();
-    let Some(last) = history.last() else {
+    let Some(last) = resume.standing.last() else {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         if !records.is_empty() && !text.is_empty() && text != vault::RESUME_TEMPLATE {
             said.push(format!(
@@ -510,7 +539,7 @@ fn put_back_resume(
         }
         return Ok(None);
     };
-    if !history.iter().any(mine) {
+    if !resume.standing.iter().any(mine) {
         return Ok(None);
     }
     let changed = format!(
@@ -536,9 +565,27 @@ fn put_back_resume(
             return Ok(None);
         }
     }
-    let series = history.iter().rev().take_while(|entry| mine(entry)).count();
-    let first = history[history.len() - series];
-    let Some(text) = first.replaced.clone() else {
+    let Some(mut at) = resume
+        .written
+        .iter()
+        .position(|entry| std::ptr::eq(*entry, *last))
+    else {
+        return Ok(None);
+    };
+    while at > 0 {
+        let before = resume.written[at - 1];
+        let struck = mine(&before) || struck_before(before);
+        // A write older than fingerprints is taken to follow on.
+        let follows = match (&resume.written[at].replaced, &before.hash) {
+            (Some(replaced), Some(hash)) => note::hash(replaced) == *hash,
+            _ => true,
+        };
+        if !struck || !follows {
+            break;
+        }
+        at -= 1;
+    }
+    let Some(text) = resume.written[at].replaced.clone() else {
         said.push(format!(
             "it wrote the current resume note of {0}, and opsi does not know what it \
              replaced: rewrite it with `opsi note resume {0}`",

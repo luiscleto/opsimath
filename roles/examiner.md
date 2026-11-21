@@ -14,7 +14,7 @@ vault current, decide when you are done, and open what comes next.
    `<topic>/sessions/` only for the questions already asked, so yours differ.
 3. Run `date` for the session start. Outside hc, prefix every `opsi` command
    with `OPSI_ROLE=examiner OPSI_SESSION=examiner-<YYYYMMDD-HHMM>`. In a session
-   `opsi start` opened, opsi knows who you are and refuses these.
+   `opsi start` opened, opsi knows who you are and refuses them when they differ.
 
 ## Ask
 

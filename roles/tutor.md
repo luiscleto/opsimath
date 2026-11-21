@@ -12,7 +12,7 @@ current, decide when you are done, and open what comes next.
 2. Run `date` and keep the time as the session start. Outside hc, prefix every
    `opsi` command with `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, so
    the engine can keep teaching and examining apart. In a session `opsi start`
-   opened, opsi knows who you are and refuses these.
+   opened, opsi knows who you are and refuses them when they differ.
 3. Record the lesson: `opsi record <topic> <node> lesson`
 
 ## Find out where the learner is

@@ -62,16 +62,18 @@ fn lock(root: &Path) -> Result<File> {
     vault::lock(root, "sessions")
 }
 
-/// Adds an entry, replacing any with the same host and id, keeps it as a new run, and
-/// returns the registry as written. The registry is written first: a crash before the run
-/// is kept leaves an entry `runs::all` still counts as an open run.
-pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
+/// Adds an entry, replacing any with the same host and id, keeps it as a new run and the
+/// one it replaces as closed, and returns the registry as written. The run is kept first,
+/// so when that fails the registry stays as it was; a crash between the two leaves the
+/// replaced entry, whose run is closed, which `read` leaves out.
+pub fn add(root: &Path, mut entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
-    let mut entries = read(root)?;
-    entries.retain(|old| old.id != entry.id || old.host != entry.host);
-    entries.push(entry.clone());
+    let (replaced, mut entries): (Vec<Entry>, Vec<Entry>) = read(root)?
+        .into_iter()
+        .partition(|old| old.id == entry.id && old.host == entry.host);
+    runs::opened(root, &mut entry, &replaced)?;
+    entries.push(entry);
     write(root, &entries)?;
-    runs::opened(root, &entry)?;
     Ok(entries)
 }
 
@@ -319,6 +321,18 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].role, "dean");
         assert_eq!(read(dir.path()).unwrap(), entries);
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_kept_leaves_the_registry_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        // The temporary file runs.json is written through cannot be made.
+        let blocked = format!("runs.json.{}.tmp", std::process::id());
+        std::fs::create_dir_all(root.join(".opsimath").join(blocked)).unwrap();
+        assert!(add(root, entry("t2", "tutor", Some("go"))).is_err());
+        assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
     }
 
     #[test]
