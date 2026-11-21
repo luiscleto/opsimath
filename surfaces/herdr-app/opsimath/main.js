@@ -89,8 +89,16 @@ function marks(t) {
     stale: { label: "fading", color: t.blocked },
     provisional: { label: "placed, unconfirmed", color: t.dim },
     locked: { label: "locked", color: t.dim },
+    under_appeal: { label: "under appeal", color: t.muted },
   };
 }
+
+// A graded record and where it stands on appeal, in the learner's words.
+const GRADED = { review: "review", gate: "exam", teach: "teach-back" };
+const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: passed", "set-aside": "set aside" };
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+// A result worth a line: one that did not pass and can be appealed, or one appealed.
+const contested = (result) => Boolean(result.appeal) || (!result.passed && result.appealable);
 
 const ROLES = { dean: "Dean", tutor: "Tutor", examiner: "Examiner" };
 const SAY = {
@@ -784,12 +792,19 @@ export default class Opsimath extends View {
       if (this.away < 40) this.toEnd();
     }
     const today = this.views.today.value;
+    // What this session graded today that did not pass or went to appeal.
+    const from = Date.parse(group.first.ts);
+    const to = Date.parse(last.ts) + 60000;
+    const graded = (today?.results ?? []).filter((r) => contested(r) && Date.parse(r.at) >= from && Date.parse(r.at) <= to);
+    const { title } = this.index();
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().h(1).bg(t.border))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${over} · ${stamp(last.ts)}`))
         .child(div().flex_1().h(1).bg(t.border)))
       .when(Boolean(today), (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
+        .when(graded.length > 0, (card) => card.child(v_flex().gap(4)
+          .children(graded.map((r) => this.result(r, t, `${capital(GRADED[r.kind])} on ${title(r.node)}`, "end")))))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
           .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
@@ -1163,13 +1178,66 @@ export default class Opsimath extends View {
   }
 
 
-  // A step done today: one quiet, ticked line.
+  // A step done today: one quiet, ticked line, and under it each of its results that did not
+  // pass or was appealed.
   doneRow(step, t) {
     const { what, title, done } = this.describe(step);
-    return h_flex().h(24).gap(10).items_center().text_color(t.dim)
-      .child(div().flex_none().w(18).text_size(12).child("✓"))
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(done ?? `${what} · ${title}`))
-      .child(div().flex_none().text_size(12).child(duration(step.minutes)));
+    const results = this.results(step);
+    const several = step.nodes.length > 1;
+    return v_flex()
+      .child(h_flex().h(24).gap(10).items_center().text_color(t.dim)
+        .child(div().flex_none().w(18).text_size(12).child("✓"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(done ?? `${what} · ${title}`))
+        .child(div().flex_none().text_size(12).child(duration(step.minutes))))
+      .when(results.length > 0, (el) => el.child(v_flex().ml(28).pb(4).gap(4)
+        .children(results.map((result) => this.result(result, t, several ? this.index().title(result.node) : null, "done")))));
+  }
+
+  // Today's contested results that a done step took.
+  results(step) {
+    const kind = step.kind === "reviews" ? "review" : step.kind;
+    return (this.views.today.value?.results ?? []).filter((r) => r.kind === kind && step.nodes.includes(r.node) && contested(r));
+  }
+
+  // One result: "not passed" with the way to appeal it, or where its appeal stands.
+  result(result, t, label, where) {
+    const said = result.appeal ? RULINGS[result.appeal] : "not passed";
+    const open = !result.appeal && !result.passed && result.appealable;
+    const failed = open && this.failed.appeal;
+    return v_flex().gap(4)
+      .child(h_flex().flex_wrap().gap(8).items_center()
+        .child(div().text_size(12).text_color(t.dim).whitespace_normal().child(label ? `${label} · ${said}` : capital(said)))
+        .when(open, (el) => el.child(this.starting.appeal
+          ? div().text_size(12).text_color(t.muted).child("Starting the dean…")
+          : action(`appeal-${where}-${result.node}-${result.at}`, "Appeal this result", t, (cx) => this.appeal(result, cx)))))
+      .when(Boolean(failed), (el) => el.child(line(`Could not start the dean: ${failed}`, t.blocked)));
+  }
+
+  // An appeal is the learner's to write: the box gets a draft addressed to the examiner, or
+  // the dean when no examiner is open, and the session files it once the learner sends it.
+  appeal(result, cx) {
+    const session = this.live("examiner") ?? this.live("dean");
+    if (!this.views.today.value?.channel) {
+      if (session) showSession(this.vault, session.id);
+      else this.start("appeal", ["dean"], cx);
+      return;
+    }
+    const draft = `I want to appeal the result of the ${GRADED[result.kind]} on ${this.index().title(result.node)}: `;
+    const typed = this.box.value().trim();
+    const text = typed ? `${typed}\n\n${draft}` : draft;
+    this.box.set_value(text);
+    this.box.set_selected_range({ start: text.length, end: text.length });
+    if (session) this.write(session.id, cx);
+    else this.start("appeal", ["dean"], cx);
+  }
+
+  // An appeal the dean has not ruled on: what was graded, the learner's objection, who rules.
+  appealed(item, t) {
+    const { title } = this.index();
+    return v_flex().gap(4).p(12).rounded(8).bg(t.raised + "80")
+      .child(kicker(`Under appeal · ${capital(GRADED[item.kind])} · ${title(item.node)}`, t))
+      .when(Boolean(item.objection), (el) => el.child(div().text_size(13).whitespace_normal().child(item.objection)))
+      .child(line("The dean rules on it.", t.dim));
   }
 
   noSubjects(t, brief = false) {
@@ -1226,6 +1294,8 @@ export default class Opsimath extends View {
     const progress = !spent ? `${duration(budget)} planned today`
       : spent < budget ? `${duration(spent)} of ${duration(budget)} done` : `${duration(spent)} done, all of today's ${duration(budget)}`;
     const showDone = done.length <= 3 || this.open.has("done-today");
+    // A folded list keeps in view the steps whose results need a word.
+    const marked = showDone ? [] : done.filter((step) => this.results(step).length);
     const showBeyond = this.open.has("beyond") ? beyond : beyond.slice(0, 3);
     const more = (key, open, label) => h_flex().id(key).h(24).mx(-6).px(6).gap(8).items_center().rounded(7)
       .cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
@@ -1250,8 +1320,11 @@ export default class Opsimath extends View {
         .child(div().text_size(12).text_color(t.muted).child(progress))
         .child(div().h(3).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(t.accent).w(`${Math.min(100, Math.round(100 * spent / Math.max(1, budget)))}%`))))
       .when(Boolean(this.dayFailed), (el) => el.child(line(`Could not change today's time: ${this.dayFailed}`, t.blocked)))
+      .children((today.appeals ?? []).map((item) => this.appealed(item, t)))
       .when(done.length > 0, (el) => el.child(v_flex()
-        .when(!showDone, (list) => list.child(more("done-today", false, `${plural(done.length, "step", "steps")} done today`)))
+        .when(!showDone, (list) => list.children(marked.map((step) => this.doneRow(step, t)))
+          .when(done.length > marked.length, (l) => l.child(more("done-today", false,
+            `${plural(done.length - marked.length, marked.length ? "more step" : "step", marked.length ? "more steps" : "steps")} done today`))))
         .when(showDone, (list) => list.children(done.map((step) => this.doneRow(step, t)))
           .when(done.length > 3, (l) => l.child(more("done-today", true, "Fold the steps done today"))))))
       .when(Boolean(finished), (el) => el.child(finished))

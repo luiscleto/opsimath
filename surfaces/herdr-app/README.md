@@ -12,8 +12,14 @@ From the top:
 - **Today** is the day's agenda across subjects, as `opsi today` orders and
   sizes it. Four choices set the day's time (30 min, 45 min, 1 h, 2 h) with
   `opsi today --minutes`, which holds for the rest of the day; a line and a
-  bar show how much is done. Steps done today come first, ticked and quiet;
-  more than three fold into one row. Today's open steps are numbered, and
+  bar show how much is done. An appeal the dean has not ruled on comes
+  first, with the learner's objection. Steps done today follow, ticked and
+  quiet; more than three fold into one row, except those with a result to
+  name. Under a done step, each result of today that did not pass has
+  Appeal this result, which puts a draft in the reply box addressed to the
+  examiner, or the dean when no examiner is open, for the learner to finish
+  and send; an appealed result says "under appeal", "appeal upheld",
+  "regraded: passed" or "set aside". Today's open steps are numbered, and
   steps beyond the day's time follow under "If you have more time", still
   startable. Each open step is a row with a small Start that opens into a
   card with its length, an explainer, what to read first as links, and its
@@ -32,7 +38,8 @@ From the top:
   not deadlines. It is not shown when nothing is dated.
 - **Subjects** has one row per subject with its progress and next lesson.
   A row opens to that subject's next lesson, every lesson with a bar for its
-  level and, for one that waits for its exam, from when, and the notes the
+  level and, for one that waits for its exam, from when, a lesson under
+  appeal marked so, and the notes the
   last session of that subject left.
 - A subject can be paused from its open row ("Pause this subject…") or from
   a lesson of the day ("Not today…"): not today, next week, until a day
@@ -72,7 +79,9 @@ only while the learner is at the end; otherwise a "New messages" button jumps
 there.
 
 When the current session closes and no question waits, its messages stay, and
-under them a line says it is over, followed by the next thing the plan offers:
+under them a line says it is over, followed by a card with what the session
+graded today that did not pass or went to appeal, as under Today, and the next
+thing the plan offers:
 the day's first open step without its reading, with its button and a link to
 the plan. When only steps beyond the day's time are left, it says so and
 offers the first of them, and when nothing can be started today, a line names
