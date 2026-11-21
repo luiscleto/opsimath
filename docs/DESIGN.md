@@ -35,13 +35,16 @@ record counts once it is in the log, even if `state.json` then fails to update.
 A host gives a closed session's id to later sessions, so opsi keeps each run:
 one id from its start to its close. A strike is the dean's line against one run,
 and replay ignores that run's records from its start (`since`) to its end
-(`until`) or the strike. opsi also closes the run if it is open, puts back the
-resume note it replaced if it wrote the current one, removes the misconceptions
-and moves to `.opsimath/struck/<topic>/` the session notes that opsi recorded it
-writing, and marks its messages struck. A misconception line opsi has no record
-of stays, and those the run could have written are listed for the dean. An
-appeal the run filed goes with it while still open; once ruled, the ruling
-stands.
+(`until`) or the strike. opsi also closes the run if it is open, removes the
+misconceptions it wrote, and marks its messages struck. It puts back the resume
+note as it stood before the run's last writes, and moves to
+`.opsimath/struck/<topic>/` each session note the run wrote last, never over a
+note struck before. Either happens only while the file still holds the run's
+text: a note changed since, by hand or by a later session, stays, and the
+strike says so. A put-back is recorded like any other write. A misconception
+line opsi has no record of stays, and those the run could have written are
+listed for the dean. An appeal the run filed goes with it while still open;
+once ruled, the ruling stands.
 
 ## A level is derived, not awarded
 
@@ -126,8 +129,10 @@ question-only teaching loses, and sets a problem first for one who has a model.
 - a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
 - a `review` targets a node with no card, or a `teach` a node below level 4
 
-An exam, review or teach check counts only where it could have been recorded,
-so one whose node lost its level or card to a strike counts for nothing.
+An exam, review or teach check counts only where it could have been recorded.
+One whose node lost its level or card to a strike counts in no view: not in
+levels, the day, the week or an appeal. `opsi log` marks it "counts for
+nothing", and its JSON `"void": true`.
 
 An agent with a shell can still record false evidence. The engine stops drift
 and leniency, not sabotage, and every line names its grader and session.
@@ -236,8 +241,9 @@ strikes are not study.
     .opsimath/messages.jsonl   what sessions told and asked the learner, and replies
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes
-    .opsimath/written.jsonl    who wrote each note and misconception, and the
-                               resume text each resume note replaced
+    .opsimath/written.jsonl    who wrote each note and misconception, a
+                               fingerprint of each note, the resume text each
+                               resume note replaced, and what strikes put back
     .opsimath/struck/<topic>/  the notes of struck sessions
     <topic>/
       brief.md                 goal, background, constraints, time pattern
@@ -247,7 +253,7 @@ strikes are not study.
       misconceptions.md        wrong models, in the learner's words
       resume.md                where the learner left off
       labs/<node>/             task, scaffold, checker, the learner's work
-      sessions/                one note per session, date-role-node-session.md
+      sessions/                one note per session, named as in Layers
 
 ## Roles
 
@@ -308,13 +314,19 @@ registry with the host's live list and changes neither. `opsi start` and
 before asking the host, so a session registered meanwhile stays. A host answer
 opsi cannot trust, such as one that omits the session opsi runs in, is an error,
 never an empty list. A session that starts but cannot be registered is closed.
+A session opsi closes leaves `sessions.json` in the same step that closes its
+run.
 Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
 `strike`, `note`, `start` and `end`, and write the resume note, session notes
 and misconceptions only through `note`. Only the dean, tutor and examiner write
 the resume note, since they talk to the learner; builders and scouts leave
 theirs in their session note, then close their own session with `opsi end`,
-which refuses until that note is written. `opsi sessions --past` lists recent
-runs, closed ones too, with what each recorded. The run's start is `run` in
+which refuses until that note is written. A session opsi started names its note
+`date-HHMMSS-role-node-session.md`, by the run's start, so each run keeps a note
+of its own; any other session writes `date-role-node-session.md`.
+`opsi sessions --past` lists recent runs, closed ones too, with what each
+recorded. A run opsi did not see end shows as ended once the host no longer
+lists it, and `open` in its JSON says which. The run's start is `run` in
 `sessions` and `messages` JSON, and `opsi log --json` gives each record's
 `session`.
 

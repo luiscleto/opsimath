@@ -131,8 +131,9 @@ opsimath up when you ask.
     opsi strike <id-or-name> [--since T] --reason TEXT
                                           the dean strikes one run of a session: its
                                           records stop counting, its notes are taken
-                                          back; --since names the run's start when
-                                          its id ran more than once
+                                          back; --since, a time inside the run to
+                                          the minute or second, names it when its
+                                          id ran more than once
     opsi note resume <topic>              replace resume.md from stdin, at most
                                           8 lines (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
