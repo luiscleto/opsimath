@@ -20,4 +20,5 @@ pub mod schedule;
 pub mod session;
 pub mod setup;
 pub mod state;
+pub mod strike;
 pub mod vault;

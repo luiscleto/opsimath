@@ -105,7 +105,7 @@ impl Progress {
                 }
             }
             // Their effect is on the record they concern, which replay applies.
-            Kind::Appeal | Kind::Ruling => {}
+            Kind::Appeal | Kind::Ruling | Kind::Strike => {}
             Kind::Override => {
                 // Level 5 is level 4 held up by a teach-back and a long hold, so a failed
                 // exam or review takes an override to 5 back to 4 as it does an earned 5.
@@ -363,6 +363,7 @@ mod tests {
             note: None,
             of: None,
             ruling: None,
+            struck: None,
         }
     }
 
@@ -671,6 +672,7 @@ mod tests {
             dir: std::path::PathBuf::from("t"),
             graph: toml::from_str::<Graph>(graph).unwrap(),
             records,
+            log: Vec::new(),
         }
     }
 

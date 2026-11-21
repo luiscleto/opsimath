@@ -4,9 +4,11 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
 use crate::graph;
+use crate::jsonl;
 use crate::registry::Entry;
 
 /// The most lines a resume note may hold, so `opsi today` shows all of it.
@@ -152,6 +154,35 @@ pub fn misconception_line(now: Time, node: &str, words: &str) -> Result<String> 
         "- {} {node}: \"{words}\"\n",
         now.format("%Y-%m-%d")
     ))
+}
+
+/// Who wrote a line of a topic's notes: the resume note or a misconception. A strike
+/// takes back what one session wrote, and only this says which session that was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Written {
+    pub ts: Time,
+    pub session: String,
+    pub topic: String,
+    /// `resume.md` or `misconceptions.md`.
+    pub file: String,
+    /// For a misconception, the line as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
+fn written_path(root: &Path) -> std::path::PathBuf {
+    root.join(".opsimath").join("written.jsonl")
+}
+
+/// Records who wrote to a topic's notes. The caller holds the `notes` lock.
+pub fn track(root: &Path, written: &Written) -> Result<()> {
+    jsonl::append(&written_path(root), written)?;
+    Ok(())
+}
+
+/// Everything `track` recorded, oldest first.
+pub fn written(root: &Path) -> Result<Vec<Written>> {
+    jsonl::read(&written_path(root))
 }
 
 /// Appends one line, starting it on a line of its own.

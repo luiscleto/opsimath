@@ -1137,6 +1137,7 @@ mod tests {
             note: None,
             of: None,
             ruling: None,
+            struck: None,
         }
     }
 
@@ -1165,6 +1166,7 @@ mod tests {
             dir: std::path::PathBuf::from("/nonexistent"),
             graph: toml::from_str::<Graph>(graph_text).unwrap(),
             records,
+            log: Vec::new(),
         }
     }
 

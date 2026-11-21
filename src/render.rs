@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::{Grade, Grader, Kind, Record, Ruling};
+use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{Hold, node_key};
 use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
 use crate::state::{NodeState, State};
@@ -694,6 +694,12 @@ pub struct LogEntry {
     /// For an appealed exam, review or teach-back: `open`, or the ruling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appeal: Option<&'static str>,
+    /// For a strike: the session it strikes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikes: Option<String>,
+    /// The record's session was struck, so it counts for nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub struck: bool,
 }
 
 /// Records paired with their topic name, oldest first, from index `from` on. The records
@@ -708,14 +714,20 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
     }
     let mut entries = Vec::new();
     for (topic, record) in records.iter().skip(from) {
-        let appeal = by_topic
+        let log = by_topic
             .iter()
             .find(|(name, _)| name == topic)
-            .and_then(|(_, list)| appeal::of_record(list, record))
-            .map(|item| item.outcome().map_or("open", Ruling::name));
+            .map_or(&[][..], |(_, list)| list.as_slice());
+        let appeal =
+            appeal::of_record(log, record).map(|item| item.outcome().map_or("open", Ruling::name));
+        // A strike concerns the topic's log, not a node.
+        let node = match record.node.as_str() {
+            "" => topic.clone(),
+            node => format!("{topic}/{node}"),
+        };
         entries.push(LogEntry {
             ts: record.ts.with_timezone(now.offset()),
-            node: format!("{topic}/{}", record.node),
+            node,
             kind: record.kind.name(),
             grade: record.grade.map(|grade| grade.name()),
             level: record.level,
@@ -725,6 +737,8 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
             of: record.of.map(|of| of.with_timezone(now.offset())),
             ruling: record.ruling.map(Ruling::name),
             appeal,
+            strikes: record.struck.clone(),
+            struck: evidence::is_struck(log, record),
         });
     }
     entries
@@ -768,6 +782,9 @@ const NOTE_WIDTH: usize = 72;
 /// appealed record stands and what an appeal or ruling concerns.
 fn outcome(entry: &LogEntry) -> String {
     let mut parts = Vec::new();
+    if let Some(session) = &entry.strikes {
+        parts.push(format!("session {session}"));
+    }
     if let Some(ruling) = entry.ruling {
         parts.push(
             Ruling::parse(ruling)
@@ -794,6 +811,9 @@ fn outcome(entry: &LogEntry) -> String {
             Ruling::parse(ruling).map_or(ruling, Ruling::word)
         )),
         None => {}
+    }
+    if entry.struck {
+        parts.push("struck".to_string());
     }
     parts.join(", ")
 }

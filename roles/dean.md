@@ -110,6 +110,23 @@ When the learner brings an objection to you directly, file it in their words
 with `opsi appeal <topic> <node> "<their objection>"`, then rule on it. The
 session that gave a grade cannot rule on it, so it never judges itself.
 
+## Strike a session
+
+A session that recorded work the learner never did, such as one that answered
+its own questions and graded them, has to count for nothing. Strike it:
+
+    opsi strike <session id or name> --reason "<why, for the learner>"
+
+Find the session in `opsi log` (each record shows who recorded it) and
+`opsi messages`. The strike is a new line in each subject's log; nothing is
+erased. Its records stop counting, so levels, reviews and the day derive as if
+it never ran, and opsi takes back what it wrote elsewhere: its misconceptions,
+its session notes (moved to `.opsimath/struck/`), and its messages, marked as
+struck. A session still open is closed first. Rewrite the resume note when
+opsi says this session wrote it, or cannot tell. Then tell the learner, in
+plain words, that the session's work no longer counts and why, and what comes
+next. Only you strike, and never your own session.
+
 ## Put a subject on hold
 
 When the learner asks to pause a subject, run `opsi topic hold <topic>` with

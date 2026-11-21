@@ -55,7 +55,7 @@ pub fn default_grader(kind: Kind) -> Grader {
     match kind {
         Kind::Review | Kind::Gate | Kind::Teach => Grader::Examiner,
         Kind::Override | Kind::Appeal => Grader::Learner,
-        Kind::Diagnostic | Kind::Ruling => Grader::Dean,
+        Kind::Diagnostic | Kind::Ruling | Kind::Strike => Grader::Dean,
         Kind::Lesson | Kind::Practice | Kind::Lab => Grader::Tutor,
     }
 }
@@ -86,6 +86,7 @@ fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
         Kind::Override => "the learner, by hand".to_string(),
         Kind::Appeal => "the dean, a tutor or an examiner: `opsi appeal`".to_string(),
         Kind::Ruling => "the dean: `opsi rule`".to_string(),
+        Kind::Strike => "the dean: `opsi strike`".to_string(),
     }
 }
 
@@ -145,6 +146,7 @@ pub fn build(request: Request, source: &Source, now: Time) -> Record {
         note: request.note,
         of: None,
         ruling: None,
+        struck: None,
     }
 }
 
@@ -383,7 +385,12 @@ fn check_shape(record: &Record) -> Result<()> {
     let kind = record.kind.name();
     let takes_grade = !matches!(
         record.kind,
-        Kind::Lesson | Kind::Override | Kind::Diagnostic | Kind::Appeal | Kind::Ruling
+        Kind::Lesson
+            | Kind::Override
+            | Kind::Diagnostic
+            | Kind::Appeal
+            | Kind::Ruling
+            | Kind::Strike
     );
     match (takes_grade, record.grade) {
         (false, Some(_)) => bail!("a {kind} takes no grade"),
@@ -507,6 +514,7 @@ module = "m"
             note: None,
             of: None,
             ruling: None,
+            struck: None,
         }
     }
 
@@ -526,6 +534,7 @@ module = "m"
             dir: std::path::PathBuf::from("t"),
             graph: toml::from_str::<Graph>(GRAPH).unwrap(),
             records,
+            log: Vec::new(),
         };
         let config = Config::default();
         let topics = vec![topic];
@@ -579,6 +588,7 @@ module = "m"
             dir: std::path::PathBuf::from("t"),
             graph: toml::from_str::<Graph>(GRAPH).unwrap(),
             records: Vec::new(),
+            log: Vec::new(),
         };
         let config = Config::default();
         let topics = vec![topic];

@@ -12,6 +12,8 @@ use crate::jsonl;
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub ts: Time,
+    /// Empty only on a strike, which concerns a session, not a node.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub node: String,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,6 +37,9 @@ pub struct Record {
     /// For a ruling: what the dean decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruling: Option<Ruling>,
+    /// For a strike: the session whose records in this log count for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub struck: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -52,6 +57,8 @@ pub enum Kind {
     Appeal,
     /// The dean's ruling on an appeal, which amends how the appealed record counts.
     Ruling,
+    /// The dean strikes one session: none of its records in this log count.
+    Strike,
 }
 
 /// What the dean decides on an appeal.
@@ -143,6 +150,7 @@ impl Kind {
             Kind::Override => "override",
             Kind::Appeal => "appeal",
             Kind::Ruling => "ruling",
+            Kind::Strike => "strike",
         }
     }
 
@@ -225,6 +233,24 @@ impl Record {
 /// crash mid-write leaves, is ignored with a warning unless it holds a whole record.
 pub fn read_log(path: &Path) -> Result<Vec<Record>> {
     jsonl::read(path)
+}
+
+/// The records of a log that count: all but the strikes, and the records of each struck
+/// session up to the strike that struck it.
+pub fn counted(log: &[Record]) -> Vec<Record> {
+    log.iter()
+        .filter(|record| record.kind != Kind::Strike && !is_struck(log, record))
+        .cloned()
+        .collect()
+}
+
+/// Whether a strike in `log` takes `record` out of what counts.
+pub fn is_struck(log: &[Record], record: &Record) -> bool {
+    log.iter().any(|strike| {
+        strike.kind == Kind::Strike
+            && strike.struck.as_deref() == Some(record.session.as_str())
+            && record.ts <= strike.ts
+    })
 }
 
 /// Appends one record as a single write. The caller holds the log lock. An unfinished last

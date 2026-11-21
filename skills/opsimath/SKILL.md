@@ -94,6 +94,10 @@ counts once, so a rerun gives feedback but adds nothing.
   A ruling is upheld (the grade stands), regraded (it counts as passed) or
   set-aside (it counts for nothing). It is a new log line; the log is never
   rewritten. Until the ruling, the lesson is out of the day.
+- The dean can strike a session that recorded work the learner never did:
+  `opsi strike` adds a line to each subject's log it wrote to, and replay then
+  ignores all its records. opsi also takes back its misconceptions and session
+  notes, and marks its messages struck.
 - Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
   derives levels from the log, so a hand edit corrupts the learner's record.
 - Evidence goes in only through `opsi record` and `opsi check`. If `opsi`
@@ -144,6 +148,8 @@ counts once, so a rerun gives feedback but adds nothing.
                                           teach-back grade, in the learner's words
     opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
                                           the dean's ruling on the open appeal
+    opsi strike <session> --reason TEXT   the dean makes one session's work count
+                                          for nothing, by a new log line
     opsi note resume <topic>              replace resume.md from stdin, at most 8 lines
                                           (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin

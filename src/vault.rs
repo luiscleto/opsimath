@@ -67,7 +67,10 @@ pub struct Topic {
     pub name: String,
     pub dir: PathBuf,
     pub graph: Graph,
+    /// The records that count: the log without struck sessions and their strikes.
     pub records: Vec<Record>,
+    /// Every line of `log.jsonl`, struck or not.
+    pub log: Vec<Record>,
 }
 
 impl Topic {
@@ -179,7 +182,8 @@ impl Vault {
             name: name.to_string(),
             dir,
             graph,
-            records,
+            records: evidence::counted(&records),
+            log: records,
         })
     }
 

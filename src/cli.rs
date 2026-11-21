@@ -15,7 +15,7 @@ use crate::appeal;
 use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
-use crate::evidence::{Grade, Grader, Kind, Record, Ruling};
+use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
@@ -27,6 +27,7 @@ use crate::resources;
 use crate::session::{self, Decision};
 use crate::setup;
 use crate::state;
+use crate::strike;
 use crate::vault::{self, Scaffold, Topic, Vault};
 
 const ENVIRONMENT_HELP: &str = "\
@@ -253,6 +254,14 @@ enum Command {
     },
     /// End this session, for a builder or scout whose session note is written
     End,
+    /// Strike a session: none of its records count, and its notes are taken back (the dean)
+    Strike {
+        /// The session's id or name
+        session: String,
+        /// Why, in words the learner is told
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// List the live agent sessions of this vault
     Sessions {
         #[command(subcommand)]
@@ -521,6 +530,7 @@ pub fn run() -> Result<i32> {
             }) => config_role(&role, command.as_deref(), default),
         },
         Command::End => end_session(),
+        Command::Strike { session, reason } => strike_command(&session, reason),
         Command::Sessions { command, json } => match command {
             None => sessions(json),
             Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
@@ -1079,6 +1089,7 @@ fn appeal_command(topic: &str, node: &str, objection: Option<String>) -> Result<
         note: Some(objection.trim().to_string()),
         of: latest.map(|record| record.ts),
         ruling: None,
+        struck: None,
     };
     let outcome = record::append(&vault, topic, &record, now)?;
     for warning in &outcome.warnings {
@@ -1117,6 +1128,7 @@ fn rule_command(topic: &str, node: &str, ruling: &str, reason: Option<String>) -
         note: reason.map(|reason| reason.trim().to_string()),
         of: open.map(|open| open.of.ts),
         ruling: Some(ruling),
+        struck: None,
     };
     let outcome = record::append(&vault, topic, &record, now)?;
     if let Some(open) = open {
@@ -1258,7 +1270,7 @@ fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
     let now = clock::now()?;
     let mut entries = Vec::new();
     for topic in select(&topics, only)? {
-        for record in &topic.records {
+        for record in &topic.log {
             entries.push((topic.name.clone(), record.clone()));
         }
     }
@@ -1283,7 +1295,18 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             record::check_role_name(role.as_deref())?;
             note::check_resume_role(role.as_deref(), &topic.name)?;
             let text = note::resume_text(&read_stdin("note")?)?;
+            let _lock = vault::lock(&vault.root, "notes")?;
             vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
+            note::track(
+                &vault.root,
+                &note::Written {
+                    ts: now,
+                    session: source(&vault)?.session,
+                    topic: topic.name.clone(),
+                    file: "resume.md".to_string(),
+                    line: None,
+                },
+            )?;
             println!("wrote {}/resume.md", topic.name);
         }
         NoteCommand::Session { topic, name } => {
@@ -1317,9 +1340,20 @@ fn note_command(command: NoteCommand) -> Result<i32> {
                 bail!("subject {} has no lesson {node:?}", topic.name);
             }
             let line = note::misconception_line(now, &node, &words.join(" "))?;
-            // The append reads the file's end first, so two at once could join lines.
-            let _lock = vault::lock(&vault.root, "misconceptions")?;
+            // The append reads the file's end first, so two at once could join lines, and
+            // the record of who wrote it is appended under the same lock.
+            let _lock = vault::lock(&vault.root, "notes")?;
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
+            note::track(
+                &vault.root,
+                &note::Written {
+                    ts: now,
+                    session: source(&vault)?.session,
+                    topic: topic.name.clone(),
+                    file: "misconceptions.md".to_string(),
+                    line: Some(line.trim_end().to_string()),
+                },
+            )?;
             println!("added a misconception for {}/{node}", topic.name);
         }
     }
@@ -1404,7 +1438,16 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
     let log = channel::read(&vault.root)?;
     let host = host::find();
     let reachable = channel::reachable(&vault.root, host.as_deref())?;
-    let views = channel::select(&log, session, after, reachable.as_deref())?;
+    let mut views = channel::select(&log, session, after, reachable.as_deref())?;
+    let mut strikes = Vec::new();
+    for topic in vault.load_topics()? {
+        for line in topic.log.iter().filter(|line| line.kind == Kind::Strike) {
+            if let Some(session) = &line.struck {
+                strikes.push((session.clone(), line.ts));
+            }
+        }
+    }
+    channel::mark_struck(&mut views, &strikes);
     if json {
         print_json(&views)?;
     } else {
@@ -1833,6 +1876,109 @@ fn show_open(
     }
     if view.shown || !to_front {
         close_caller(host, caller, json)?;
+    }
+    Ok(0)
+}
+
+fn strike_command(target: &str, reason: Option<String>) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let by = source(&vault)?;
+    let host = host::find();
+    let entry = match host.as_deref() {
+        Some(host) => registry::find(&vault.root, host, target)?,
+        None => None,
+    };
+    let session = entry
+        .as_ref()
+        .map_or(target.to_string(), |entry| entry.id.clone());
+    if by.role.as_deref() != Some("dean") || by.session == session {
+        bail!("only the dean strikes a session, and never its own");
+    }
+    let Some(reason) = reason.map(|reason| reason.trim().to_string()) else {
+        bail!("a strike needs --reason, which the learner is told");
+    };
+    if reason.is_empty() {
+        bail!("a strike needs --reason, which the learner is told");
+    }
+    let found = strike::find(&vault.load_topics()?, &session);
+    if found.is_empty() {
+        bail!(
+            "session {session} recorded nothing in this vault, so there is nothing to strike; \
+             its messages and notes stand"
+        );
+    }
+    if found.iter().all(|found| found.counted == 0) {
+        bail!("session {session} is struck already");
+    }
+
+    // A session still open would go on writing after the strike, so it closes first.
+    if let (Some(host), Some(entry)) = (host.as_deref(), &entry) {
+        let live = Sessions::load(&vault.root, host)?;
+        if live.entries.iter().any(|live| live.id == entry.id) {
+            host.close(&entry.id)
+                .with_context(|| format!("closing {} before striking it", entry.name))?;
+            println!("closed {}, which was still open", entry.name);
+        }
+    }
+
+    let lock = vault::lock(&vault.root, "log")?;
+    let topics = vault.load_topics()?;
+    let found = strike::find(&topics, &session);
+    for found in found.iter().filter(|found| found.counted > 0) {
+        let path = vault.root.join(&found.topic).join("log.jsonl");
+        if let Some(repaired) =
+            evidence::append(&path, &strike::line(&session, &reason, &by.session, now))?
+        {
+            eprintln!("warning: {repaired}");
+        }
+        println!(
+            "struck session {session}: {} in {} no longer count",
+            render::count(found.counted, "record"),
+            found.topic
+        );
+    }
+    drop(lock);
+
+    let _notes = vault::lock(&vault.root, "notes")?;
+    let written = note::written(&vault.root)?;
+    for found in &found {
+        let Some(topic) = topics.iter().find(|topic| topic.name == found.topic) else {
+            continue;
+        };
+        let removed = strike::remove_misconceptions(topic, &session, &written)?;
+        if removed > 0 {
+            println!(
+                "removed {} it wrote from {}/misconceptions.md",
+                render::count(removed, "misconception"),
+                topic.name
+            );
+        }
+        let moved = strike::move_session_notes(&vault, topic, &session)?;
+        if moved > 0 {
+            println!(
+                "moved {} it wrote to .opsimath/struck/{}/",
+                render::count(moved, "session note"),
+                topic.name
+            );
+        }
+        match strike::wrote_resume(topic, &session, &written) {
+            Some(true) => println!(
+                "it wrote the current resume note of {0}: rewrite it with `opsi note resume {0}`",
+                topic.name
+            ),
+            Some(false) => {}
+            None => println!(
+                "opsi does not know who wrote the resume note of {0}: read it, and rewrite it \
+                 with `opsi note resume {0}` if this session did",
+                topic.name
+            ),
+        }
+    }
+    let topics = vault.load_topics()?;
+    let state = state::derive(&topics, &vault.config, now);
+    if let Err(err) = render::write_state(&vault, &topics, &state, now) {
+        eprintln!("warning: could not write the state file: {err:#}");
     }
     Ok(0)
 }

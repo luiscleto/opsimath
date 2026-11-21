@@ -3828,3 +3828,140 @@ fn a_scouts_start_reports_the_title_it_opens_with() {
     let started: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(started["title"], "Scout rust");
 }
+
+/// Runs opsi from terminal `caller` with `stdin` as its input.
+fn fake_with_stdin(vault: &Path, caller: &str, args: &[&str], stdin: &str) -> Output {
+    let mut child = fake_command(vault, caller, args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// What `opsi` derives for the learner: the map and the day, as JSON.
+fn derived(vault: &Path) -> (serde_json::Value, serde_json::Value) {
+    let map = serde_json::from_str(&with_fake_hc(vault, "", &["map", "--json"])).unwrap();
+    let mut today: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["today", "--json"])).unwrap();
+    // Resume notes are the dean's to rewrite after a strike, so they are compared apart.
+    today["resumes"] = serde_json::Value::Null;
+    (map, today)
+}
+
+#[test]
+fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    open_channel(vault);
+    let fake = vault.join("fake-hc");
+    let misconceptions = vault.join("rust").join("misconceptions.md");
+    let before = derived(vault);
+    let notes_before = read(&misconceptions);
+
+    // t1, the tutor, teaches nobody: it says, records and notes on its own.
+    with_fake_hc(vault, "t1", &["say", "Let us start."]);
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    for question in ["q1", "q2", "q3"] {
+        with_fake_hc(
+            vault,
+            "t1",
+            &[
+                "record",
+                "rust",
+                "r1.1",
+                "practice",
+                "pass",
+                "--question",
+                question,
+            ],
+        );
+    }
+    with_fake_hc(
+        vault,
+        "t1",
+        &["note", "misconception", "rust", "r1.1", "a move copies"],
+    );
+    let wrote = fake_with_stdin(
+        vault,
+        "t1",
+        &["note", "session", "rust", "--name", "r1.1"],
+        "Taught.\n",
+    );
+    assert!(wrote.status.success(), "{wrote:?}");
+    assert_ne!(derived(vault), before);
+
+    let tutor = fake_refused(vault, "t2", &["strike", "t1", "--reason", "x"]);
+    assert!(tutor.contains("only the dean strikes a session"), "{tutor}");
+    let own = fake_refused(vault, "t1", &["strike", "t1", "--reason", "x"]);
+    assert!(own.contains("only the dean strikes a session"), "{own}");
+    let bare = fake_refused(vault, "t5", &["strike", "t1"]);
+    assert!(bare.contains("a strike needs --reason"), "{bare}");
+    let nothing = fake_refused(vault, "t5", &["strike", "t2", "--reason", "x"]);
+    assert!(
+        nothing.contains("session t2 recorded nothing in this vault"),
+        "{nothing}"
+    );
+
+    let struck = with_fake_hc(
+        vault,
+        "t5",
+        &[
+            "strike",
+            "opsi-tutor-rust",
+            "--reason",
+            "it answered for the learner",
+        ],
+    );
+    assert_eq!(
+        struck,
+        "closed opsi-tutor-rust, which was still open\n\
+         struck session t1: 4 records in rust no longer count\n\
+         removed 1 misconception it wrote from rust/misconceptions.md\n\
+         moved 1 session note it wrote to .opsimath/struck/rust/\n\
+         opsi does not know who wrote the resume note of rust: read it, and rewrite it with \
+         `opsi note resume rust` if this session did\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t1\n");
+    let line: serde_json::Value = serde_json::from_str(
+        read(&vault.join("rust").join("log.jsonl"))
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(line["kind"], "strike");
+    assert_eq!(line["struck"], "t1");
+    assert_eq!(line["note"], "it answered for the learner");
+    assert_eq!(line["role"], "dean");
+    assert_eq!(line.get("node"), None);
+
+    assert_eq!(
+        derived(vault),
+        before,
+        "levels, cards and the day as before t1"
+    );
+    assert_eq!(read(&misconceptions), notes_before);
+    let sessions = std::fs::read_dir(vault.join("rust").join("sessions")).unwrap();
+    assert_eq!(sessions.count(), 0);
+
+    let log: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["log", "--json"])).unwrap();
+    let entries = log.as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert!(entries[..4].iter().all(|entry| entry["struck"] == true));
+    assert_eq!(entries[4]["kind"], "strike");
+    assert_eq!(entries[4]["node"], "rust");
+    let text = with_fake_hc(vault, "", &["log", "-n", "2"]);
+    assert!(text.contains("practice  good, struck"), "{text}");
+    assert!(text.contains("strike    session t1"), "{text}");
+    let messages: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["messages", "--json"])).unwrap();
+    assert_eq!(messages[0]["struck"], true);
+
+    let twice = fake_refused(vault, "t5", &["strike", "t1", "--reason", "again"]);
+    assert!(twice.contains("session t1 is struck already"), "{twice}");
+}

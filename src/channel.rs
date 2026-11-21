@@ -631,6 +631,18 @@ pub struct MessageView {
     pub unconfirmed: Option<Option<bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
+    /// Its session was struck by the dean, so what it said counts for nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub struck: bool,
+}
+
+/// Marks the messages of each struck session, sent up to the strike, as struck.
+pub fn mark_struck(views: &mut [MessageView], strikes: &[(String, Time)]) {
+    for view in views {
+        view.struck = strikes
+            .iter()
+            .any(|(session, at)| *session == view.message.session && view.message.ts <= *at);
+    }
 }
 
 /// The messages of one session or all, after the message `after` if given. A message
@@ -681,6 +693,7 @@ pub fn select(
             message,
             unconfirmed,
             state,
+            struck: false,
         });
     }
     Ok(views)
