@@ -22,7 +22,7 @@ pub struct Run {
     pub closed: Option<Time>,
 }
 
-fn path(root: &Path) -> PathBuf {
+pub fn path(root: &Path) -> PathBuf {
     root.join(".opsimath").join("runs.json")
 }
 
@@ -137,10 +137,15 @@ pub fn holds_time(runs: &[Run], run: &Run) -> bool {
     })
 }
 
-/// Whether `run` is the newest run of its id.
+/// Whether `run` is the newest unclosed run of its id. A run closed later than it began,
+/// after the clock stepped back, does not count against it.
 pub fn latest(runs: &[Run], run: &Run) -> bool {
     runs.iter()
-        .rfind(|other| other.entry.id == run.entry.id && other.entry.host == run.entry.host)
+        .rfind(|other| {
+            other.entry.id == run.entry.id
+                && other.entry.host == run.entry.host
+                && other.closed.is_none()
+        })
         .is_some_and(|newest| std::ptr::eq(newest, run))
 }
 

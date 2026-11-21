@@ -6028,3 +6028,125 @@ fn new_2c_a_write_without_what_it_replaced_overwrites_nothing() {
     assert!(c.contains("opsi cannot tell"), "{c}");
     assert_eq!(read(&resume), "# Resume\n\nRC\n");
 }
+
+#[test]
+fn an_unstruck_write_without_a_fingerprint_does_not_stop_the_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    as_before_fingerprints(vault, "t5", false);
+    write_resume(vault, "t1", "RA\n");
+    let struck = strike_at(vault, "t1", 0);
+    assert!(
+        struck.contains("put back the resume note of rust"),
+        "{struck}"
+    );
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+
+    // A hand edit over the struck text stays, and the strike says it changed.
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    as_before_fingerprints(vault, "t5", false);
+    write_resume(vault, "t1", "RA\n");
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    let struck = strike_at(vault, "t1", 0);
+    assert!(
+        struck.contains("changed after this session wrote it"),
+        "{struck}"
+    );
+    assert_eq!(read(&resume), "# Resume\n\nMy own words.\n");
+}
+
+#[test]
+fn a_walk_back_to_the_text_the_file_holds_writes_nothing() {
+    for (first, dean, second, third) in [("X", "R0", "X", Some("R0")), ("R0", "R1", "R1", None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        two_writers(vault);
+        let resume = vault.join("rust").join("resume.md");
+        write_resume(vault, "t1", &format!("{first}\n"));
+        write_resume(vault, "t5", &format!("{dean}\n"));
+        write_resume(vault, "t2", &format!("{second}\n"));
+        if let Some(third) = third {
+            write_resume(vault, "t2", &format!("{third}\n"));
+        }
+        strike_at(vault, "t2", 0);
+        assert_eq!(read(&resume), format!("# Resume\n\n{dean}\n"));
+        let written = vault.join(".opsimath").join("written.jsonl");
+        let before = read(&written).lines().count();
+        let struck = strike_at(vault, "t1", 1);
+        assert!(!struck.contains("put back"), "{struck}");
+        assert!(
+            struck.contains("already holds the text that stood before any struck session's"),
+            "{struck}"
+        );
+        assert_eq!(read(&written).lines().count(), before);
+        assert_eq!(read(&resume), format!("# Resume\n\n{dean}\n"));
+    }
+}
+
+#[test]
+fn a_live_run_begun_after_the_clock_stepped_back_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    add_live(&vault.join("fake-hc"), "t8", "opsi-tutor-t8", Some("idle"));
+    write_runs(
+        vault,
+        &[
+            (
+                "t8",
+                "tutor",
+                "r1.1",
+                "2026-11-14T19:40:00Z",
+                Some("2026-11-14T19:35:00Z"),
+            ),
+            ("t8", "tutor", "r1.2", "2026-11-14T19:35:00Z", None),
+        ],
+    );
+    let past = fake_at_ok(
+        vault,
+        "",
+        "2026-11-14T19:35:05+00:00",
+        &["sessions", "--past"],
+    );
+    let live = past
+        .lines()
+        .find(|line| line.contains("rust/r1.2"))
+        .unwrap();
+    assert!(live.contains(", open:"), "{past}");
+}
+
+#[test]
+fn striking_a_dean_that_only_put_a_note_back_says_nothing_of_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    write_resume(vault, "t2", "R0\n");
+    write_resume(vault, "t1", "RA\n");
+    strike_at(vault, "t1", 0);
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T20:05:00+00:00",
+        &["record", "rust", "r1.3", "diagnostic", "--level", "1"],
+    );
+    fake_at_ok(
+        vault,
+        "t4",
+        "2026-11-14T20:06:00+00:00",
+        &["role", "claim", "dean"],
+    );
+    let struck = fake_at_ok(
+        vault,
+        "t4",
+        "2026-11-14T20:10:00+00:00",
+        &["strike", "t5", "--reason", "x"],
+    );
+    assert!(!struck.contains("resume note"), "{struck}");
+}

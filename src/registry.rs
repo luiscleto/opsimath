@@ -72,25 +72,34 @@ fn lock(root: &Path) -> Result<File> {
 ///    since its run is closed, and the new session unregistered, as a failed start does.
 /// 2. `sessions.json` gets the new entry. A crash here leaves it registered with no run, and
 ///    `runs::all` counts a registered entry as an open run, so a later close records it.
-/// 3. `runs.json` gets the new run. If that write fails, `sessions.json` goes back to what
-///    it held, so a start that fails leaves no registration behind.
+/// 3. `runs.json` gets the new run.
+///
+/// If step 2 or 3 fails, both files go back to what they held, so a replaced session that
+/// stays open stays registered, and a start that fails leaves no registration behind.
 pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
-    let previous = std::fs::read_to_string(path(root)).ok();
+    let before = [path(root), runs::path(root)].map(|path| {
+        let text = std::fs::read_to_string(&path).ok();
+        (path, text)
+    });
     let (replaced, mut entries): (Vec<Entry>, Vec<Entry>) = read(root)?
         .into_iter()
         .partition(|old| old.id == entry.id && old.host == entry.host);
     let replaced: Vec<Entry> = replaced.into_iter().filter(|old| *old != entry).collect();
     runs::gone(root, &replaced, entry.started)?;
     entries.push(entry.clone());
-    write(root, &entries)?;
-    if let Err(err) = runs::opened(root, &entry) {
-        let restored = match &previous {
-            Some(text) => vault::write_atomic(&path(root), text),
-            None => std::fs::remove_file(path(root)).context("removing the registry"),
-        };
-        if let Err(restore) = restored {
-            eprintln!("could not put {} back: {restore:#}", path(root).display());
+    let written = write(root, &entries).and_then(|()| runs::opened(root, &entry));
+    if let Err(err) = written {
+        for (path, text) in &before {
+            let restored = match text {
+                Some(text) => vault::write_atomic(path, text),
+                None if path.exists() => std::fs::remove_file(path)
+                    .with_context(|| format!("removing {}", path.display())),
+                None => Ok(()),
+            };
+            if let Err(restore) = restored {
+                eprintln!("could not put {} back: {restore:#}", path.display());
+            }
         }
         return Err(err);
     }
@@ -387,6 +396,28 @@ mod tests {
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
         assert!(add(root, dean).is_err());
+        assert_eq!(
+            std::fs::read_to_string(path(root)).unwrap(),
+            sessions_before
+        );
+        assert_eq!(read(root).unwrap()[0].role, "tutor");
+    }
+
+    #[test]
+    fn a_replacement_whose_registry_cannot_be_written_leaves_both_files_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
+        let sessions_before = std::fs::read_to_string(path(root)).unwrap();
+        block(root, "sessions.json");
+        let mut dean = entry("t1", "dean", None);
+        dean.started += chrono::Duration::hours(1);
+        assert!(add(root, dean).is_err());
+        assert_eq!(
+            std::fs::read_to_string(runs_path(root)).unwrap(),
+            runs_before
+        );
         assert_eq!(
             std::fs::read_to_string(path(root)).unwrap(),
             sessions_before
