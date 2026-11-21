@@ -1341,6 +1341,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             };
             vault::write_atomic(&path, &text)?;
             let mut written = note::Written::new(now, &who.session, &topic.name, "resume.md");
+            written.run = who.run.as_ref().map(|run| run.started);
             written.replaced = Some(replaced);
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
@@ -1362,6 +1363,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             let tracked = format!("{}{file}", note::SESSIONS);
             let mut written = note::Written::new(now, &who.session, &topic.name, &tracked);
+            written.run = who.run.as_ref().map(|run| run.started);
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
             println!("wrote {}/sessions/{file}", topic.name);
@@ -1387,6 +1389,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
             let mut written =
                 note::Written::new(now, &who.session, &topic.name, "misconceptions.md");
+            written.run = who.run.as_ref().map(|run| run.started);
             written.line = Some(line.trim_end().to_string());
             note::track(&vault.root, &written)?;
             println!("added a misconception for {}/{node}", topic.name);
@@ -2072,7 +2075,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
     drop(lock);
 
     let notes = vault::lock(&vault.root, "notes")?;
-    for line in strike::take_back(&vault, &topics, &target, now, &by.session)? {
+    for line in strike::take_back(&vault, &topics, &target, now, &by)? {
         println!("{line}");
     }
     drop(notes);
@@ -2107,12 +2110,16 @@ fn end_session() -> Result<i32> {
         );
     }
     let topic = entry.topic.as_deref().unwrap_or_default();
-    // Only a note of this run counts: the host may have given its id to an earlier one.
+    // Only a note of this run counts: the host may have given its id to an earlier one. The
+    // run a note records says so; a note from before notes recorded it goes by its time.
     let written = note::written(&vault.root)?.into_iter().any(|written| {
         written.session == entry.id
             && written.topic == topic
             && written.file.starts_with(note::SESSIONS)
-            && written.ts >= entry.started
+            && match written.run {
+                Some(run) => run == entry.started,
+                None => written.ts >= entry.started,
+            }
     });
     if !written {
         let name = match entry.node.as_deref() {

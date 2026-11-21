@@ -165,6 +165,10 @@ pub fn misconception_line(now: Time, node: &str, words: &str) -> Result<String> 
 pub struct Written {
     pub ts: Time,
     pub session: String,
+    /// The start of the registered run that wrote it, which with `session` names the run,
+    /// whatever the clock said. None for a session opsi did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Time>,
     pub topic: String,
     /// `resume.md`, `misconceptions.md` or `sessions/<file>`, in the topic's folder.
     pub file: String,
@@ -215,6 +219,7 @@ impl Written {
         Written {
             ts,
             session: session.to_string(),
+            run: None,
             topic: topic.to_string(),
             file: file.to_string(),
             line: None,

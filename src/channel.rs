@@ -667,6 +667,15 @@ impl Struck {
         self.takes(&message.session, message.ts)
     }
 
+    /// Whether a write of `session` falls in the struck run: by the run it records, when it
+    /// and the strike both name one, else by its time.
+    pub fn takes_write(&self, session: &str, run: Option<Time>, ts: Time) -> bool {
+        match (run, self.since) {
+            (Some(run), Some(since)) => session == self.session && run == since,
+            _ => self.takes(session, ts),
+        }
+    }
+
     /// Whether what `session` did at `ts` falls in the struck run.
     pub fn takes(&self, session: &str, ts: Time) -> bool {
         session == self.session && self.since.is_none_or(|since| since <= ts) && ts <= self.until

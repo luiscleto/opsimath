@@ -263,22 +263,32 @@ pub fn line(target: &Target, reason: &str, by: &str, now: Time) -> Record {
 
 /// Takes back, in every topic, what opsi recorded that the run wrote: its misconception
 /// lines, its session notes, which move to `.opsimath/struck/<topic>/`, and the resume note,
-/// which gets back what stood before the run's last writes to it. A note that changed since
-/// the run wrote it, by hand or by a later session, stays, and a line says so. A
-/// misconception line opsi has no record of stays too, and those the run could have written
-/// are named for the dean to read. `by` is the dean's session, which a put-back is written
-/// as. Returns what was done, a line each. The caller holds the `notes` lock, and `topics`
-/// hold the strikes before this one.
+/// which goes back by `undo`. A note whose state is not a struck session's stays, and a line
+/// says so. A misconception line opsi has no record of stays too, and those the run could
+/// have written are named for the dean to read. `by` is the dean, whose session and run a
+/// put-back is written as. Returns what was done, a line each. The caller holds the `notes`
+/// lock, and `topics` hold the strikes before this one.
 pub fn take_back(
     vault: &Vault,
     topics: &[Topic],
     target: &Target,
     at: Time,
-    by: &str,
+    by: &record::Source,
 ) -> Result<Vec<String>> {
     let written = note::written(&vault.root)?;
     let earlier = struck_runs(topics);
-    let mine = |entry: &&Written| entry.session == target.session && target.covers(entry.ts, at);
+    // A write is the struck run's by the run it records; one from before writes recorded
+    // their run, or from a session opsi did not start, goes by its time.
+    let mine = |entry: &&Written| {
+        entry.session == target.session
+            && match entry.run {
+                Some(run) => target
+                    .run
+                    .as_ref()
+                    .is_some_and(|target| target.entry.started == run),
+                None => target.covers(entry.ts, at),
+            }
+    };
     // A write no longer counts once its run is struck: this one, or one struck before.
     // A write is struck by this strike, at `at`, or by one before; as of a time, by the
     // strikes made by then.
@@ -287,7 +297,7 @@ pub fn take_back(
         (mine(&entry) && by_then(at))
             || earlier
                 .iter()
-                .any(|run| by_then(run.at) && run.takes(&entry.session, entry.ts))
+                .any(|run| by_then(run.at) && run.takes_write(&entry.session, entry.run, entry.ts))
     };
     let mut said = Vec::new();
     for topic in topics {
@@ -315,7 +325,8 @@ pub fn take_back(
         move_session_notes(vault, topic, &in_topic, &here, &struck, &mut said)?;
         let put_back = put_back_resume(topic, &in_topic, &here, &struck, &records, &mut said)?;
         if let Some((text, replaced, restores)) = put_back {
-            let mut entry = Written::new(at, by, &topic.name, "resume.md");
+            let mut entry = Written::new(at, &by.session, &topic.name, "resume.md");
+            entry.run = by.run.as_ref().map(|run| run.started);
             entry.hash = Some(note::hash(&text));
             entry.replaced = Some(replaced);
             entry.put_back = true;

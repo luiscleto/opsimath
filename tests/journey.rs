@@ -6206,3 +6206,82 @@ fn a_note_that_holds_what_it_would_go_back_to_says_so() {
         "{struck}"
     );
 }
+
+#[test]
+fn notes_written_after_the_clock_stepped_back_before_the_run_began_are_the_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let resume = vault.join("rust").join("resume.md");
+    let misconceptions = vault.join("rust").join("misconceptions.md");
+    let at = |time: &str| format!("2026-11-14T{time}+00:00");
+    let wrote = fake_at_stdin(
+        vault,
+        "t5",
+        &at("17:40:00"),
+        &["note", "resume", "rust"],
+        "R0\n",
+    );
+    assert!(wrote.status.success(), "{wrote:?}");
+    let before = (read(&resume), read(&misconceptions));
+    // t1 began at 18:00; its clock steps back ten minutes before it writes its notes.
+    let stepped = at("17:50:00");
+    for (args, stdin) in [
+        (vec!["note", "resume", "rust"], "RA\n"),
+        (
+            vec!["note", "session", "rust", "--name", "r1.1"],
+            "Taught.\n",
+        ),
+    ] {
+        let output = fake_at_stdin(vault, "t1", &stepped, &args, stdin);
+        assert!(output.status.success(), "{output:?}");
+    }
+    fake_at_ok(
+        vault,
+        "t1",
+        &stepped,
+        &["note", "misconception", "rust", "r1.1", "a move copies"],
+    );
+    fake_at_ok(
+        vault,
+        "t1",
+        &at("18:05:00"),
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let written = read(&vault.join(".opsimath").join("written.jsonl"));
+    let first: serde_json::Value = serde_json::from_str(written.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(first["run"], "2026-11-14T18:00:00Z", "{written}");
+
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        &at("19:00:00"),
+        &["strike", "t1", "--reason", "x"],
+    );
+    assert!(
+        struck.contains("put back the resume note of rust"),
+        "{struck}"
+    );
+    assert!(struck.contains("moved 1 session note"), "{struck}");
+    assert!(struck.contains("removed 1 misconception"), "{struck}");
+    assert_eq!((read(&resume), read(&misconceptions)), before);
+
+    // A builder's note written with its clock stepped back is still its run's note.
+    let path = vault.join(".opsimath").join("sessions.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    entries.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "t4", "name": "opsi-examiner-rust-3", "role": "builder", "topic": "rust",
+        "node": "r1.4", "started": "2026-11-14T18:30:00+00:00"
+    }));
+    std::fs::write(&path, entries.to_string()).unwrap();
+    let note = fake_at_stdin(
+        vault,
+        "t4",
+        &at("18:20:00"),
+        &["note", "session", "rust"],
+        "Lab.\n",
+    );
+    assert!(note.status.success(), "{note:?}");
+    let ended = fake_at_ok(vault, "t4", &at("18:21:00"), &["end"]);
+    assert_eq!(ended, "this session closes now\n");
+}
