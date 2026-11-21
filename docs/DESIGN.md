@@ -362,9 +362,10 @@ its id as `message`. One message carries one grade. Placements share a message
 until the dean posts again or files an appeal on it. Appeals share one, which
 must come after the result each contests. Misconception notes share one too. A
 tutor's or examiner's resume note waits until the learner has spoken to the
-run. Some things stay open: `opsi check`, since the checker grades; session
-notes, which say what the session did; a session that hides its host id, which
-records as one opsi did not start; and everything with the channel off.
+run. Some things stay open: a tutor's `lesson` record for its own node;
+`opsi check`, since the checker grades; session notes, which say what the
+session did; a session that hides its host id, which records as one opsi did
+not start; and everything with the channel off.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin
