@@ -112,20 +112,56 @@ pub fn resolve(
         .iter()
         .filter(|run| run.entry.id == session && runs::holds_time(runs, run))
         .collect();
+    let records = recorded(topics, session);
     if let Some((since, to)) = since {
-        match runs::within(runs, session, since, to).as_slice() {
-            [] => {}
-            [run] => return Ok(Target::of_run(runs, run)),
-            several => {
-                let starts: Vec<String> =
-                    several.iter().map(|run| stamp(run.entry.started)).collect();
-                bail!(
-                    "{} runs of session {session} fall in that minute, begun at {}; give the \
-                     one to strike to the second with --since",
-                    several.len(),
-                    starts.join(" and ")
-                );
+        let in_span = |start: &Time| since <= *start && *start <= to;
+        // A run's recorded start names it first, whatever its close.
+        let begun: Vec<&Run> = known
+            .iter()
+            .copied()
+            .filter(|run| in_span(&run.entry.started))
+            .collect();
+        // Then a run opsi has no entry for, by the start its records name.
+        let mut named: Vec<Time> = Vec::new();
+        for (_, record) in &records {
+            if let Some(start) = record.run
+                && in_span(&start)
+                && !runs
+                    .iter()
+                    .any(|run| run.entry.id == session && run.entry.started == start)
+                && !named.contains(&start)
+            {
+                named.push(start);
             }
+        }
+        let matched: Vec<&Run> = match (begun.as_slice(), named.as_slice()) {
+            ([], []) => runs::within(runs, session, since, to),
+            _ => begun.clone(),
+        };
+        if matched.len() + named.len() > 1 {
+            let mut starts: Vec<Time> = matched.iter().map(|run| run.entry.started).collect();
+            starts.extend(&named);
+            starts.sort();
+            let starts: Vec<String> = starts.into_iter().map(stamp).collect();
+            bail!(
+                "{} runs of session {session} fall in that minute, begun at {}; give the \
+                 one to strike to the second with --since",
+                starts.len(),
+                starts.join(" and ")
+            );
+        }
+        if let [run] = matched.as_slice() {
+            return Ok(Target::of_run(runs, run));
+        }
+        if let [start] = named.as_slice() {
+            // Known only by the start its lines name, it ends before it begins, so the
+            // strike takes no line by its time.
+            return Ok(Target {
+                session: session.to_string(),
+                since: *start,
+                until: Some(*start - Duration::seconds(1)),
+                run: None,
+            });
         }
         let until = known
             .iter()
@@ -139,7 +175,6 @@ pub fn resolve(
             run: None,
         });
     }
-    let records = recorded(topics, session);
     let unknown: Vec<&(&str, &Record)> = records
         .iter()
         .filter(|(_, record)| runs::of_line(runs, session, record.run, record.ts).is_none())
@@ -175,11 +210,36 @@ pub fn resolve(
             render::count(count, "record")
         ));
     }
-    if !unknown.is_empty() {
+    // Records that name a run opsi has no entry for, by that run's start.
+    let mut named: Vec<Time> = Vec::new();
+    for (_, record) in &unknown {
+        if let Some(start) = record.run
+            && !named.contains(&start)
+        {
+            named.push(start);
+        }
+    }
+    for start in &named {
+        let count = unknown
+            .iter()
+            .filter(|(_, record)| record.run == Some(*start))
+            .count();
+        text.push_str(&format!(
+            "\n  --since {}  a run opsi has no entry for, that began {}: {}",
+            stamp(*start),
+            record::when(*start, now),
+            render::count(count, "record")
+        ));
+    }
+    let timed: Vec<&&(&str, &Record)> = unknown
+        .iter()
+        .filter(|(_, record)| record.run.is_none())
+        .collect();
+    if !timed.is_empty() {
         text.push_str(
             "\n  records from runs opsi has no start for; give the time of a run's first record:",
         );
-        for (topic, record) in unknown {
+        for (topic, record) in timed {
             text.push_str(&format!(
                 "\n    {}  {topic}/{} {}",
                 stamp(record.ts),
@@ -530,6 +590,9 @@ enum Owner {
     Write(usize),
     /// A hand edit, or the state at this index: it counts only if that state does.
     Maybe(usize),
+    /// A hand edit, or the state of the note's write at this place: it counts only while
+    /// that write is not struck.
+    MaybeWrite(usize),
     /// Whoever's the state at this index is.
     Same(usize),
     /// opsi cannot tell.
@@ -552,11 +615,16 @@ fn owners(states: &[State], writes: &[&Written], struck: &StruckBy) -> Vec<Owner
                 Some(Restores::Write(write)) if write < place && !writes[write].put_back => {
                     Owner::Write(write)
                 }
+                Some(Restores::Maybe(write)) if write < place && !writes[write].put_back => {
+                    Owner::MaybeWrite(write)
+                }
                 Some(_) => Owner::Unknown,
                 None => {
                     let as_of = Some(writes[place].ts);
                     match restored(&owners, writes, struck, as_of, at) {
-                        Some(back) if states[back].hash == state.hash => Owner::Same(back),
+                        Some(back) if state.hash.is_some() && states[back].hash == state.hash => {
+                            Owner::Same(back)
+                        }
                         _ => Owner::Unknown,
                     }
                 }
@@ -582,6 +650,7 @@ fn counts(
         Owner::Maybe(before) => {
             counts(owners, writes, struck, as_of, before).filter(|counts| *counts)
         }
+        Owner::MaybeWrite(place) => (!struck(writes[place], as_of)).then_some(true),
         Owner::Same(back) => counts(owners, writes, struck, as_of, back),
         Owner::Unknown => None,
     }
@@ -608,8 +677,15 @@ fn restores(owners: &[Owner], at: usize) -> Restores {
     match owners[at] {
         Owner::Nobody => Restores::Nobody,
         Owner::Write(place) => Restores::Write(place),
+        Owner::MaybeWrite(place) => Restores::Maybe(place),
         Owner::Same(back) => restores(owners, back),
-        Owner::Maybe(_) | Owner::Unknown => Restores::Unknown,
+        // Either a hand edit, which is nobody's, or the state before it.
+        Owner::Maybe(before) => match restores(owners, before) {
+            Restores::Write(place) | Restores::Maybe(place) => Restores::Maybe(place),
+            Restores::Nobody => Restores::Nobody,
+            Restores::Unknown => Restores::Unknown,
+        },
+        Owner::Unknown => Restores::Unknown,
     }
 }
 
@@ -893,6 +969,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_put_back_of_an_unstruck_old_write_or_a_hand_edit_keeps_both_readings() {
+        let t = |second: i64| at("2026-11-14T20:00:00Z") + Duration::seconds(second);
+        let mut old = write("t5", "R5", "template", t(0));
+        old.hash = None;
+        let mut writes = vec![old, write("t1", "R1", "R5", t(1))];
+        let struck_now = |sessions: &'static [&'static str]| {
+            move |written: &Written, _: Option<Time>| sessions.contains(&written.session.as_str())
+        };
+        let all: Vec<&Written> = writes.iter().collect();
+        let Undo::PutBack(text, restores) = undo(&all, "R1", &struck_now(&["t1"])) else {
+            panic!("t1's note stays");
+        };
+        assert_eq!((text.as_str(), restores), ("R5", Restores::Maybe(0)));
+        let mut back = old_put_back("R5", "R1", t(2));
+        back.restores = Some(restores);
+        writes.push(back);
+        writes.push(write("t2", "R2", "R5", t(3)));
+        let all: Vec<&Written> = writes.iter().collect();
+        assert_eq!(
+            undo(&all, "R2", &struck_now(&["t1", "t2"])),
+            Undo::PutBack("R5".to_string(), Restores::Maybe(0))
+        );
+        // Once t5 is struck, the state could be its, so opsi cannot tell.
+        assert_eq!(
+            undo(&all, "R2", &struck_now(&["t1", "t2", "t5"])),
+            Undo::CannotTell
+        );
+    }
+
     /// A put-back recorded before put-backs said whose state they restored.
     fn old_put_back(text: &str, replaced: &str, ts: Time) -> Written {
         let mut back = write("dean", text, replaced, ts);
@@ -1016,13 +1122,19 @@ mod tests {
     #[test]
     fn a_strike_puts_back_what_the_history_of_the_note_says() {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
-        let (mut put_backs, mut stays) = (0, 0);
-        for _ in 0..600 {
+        let (mut put_backs, mut stays, mut cannot_tell) = (0, 0, 0);
+        // Writers 0 and 1 are two runs of one session id, begun a minute apart; 2 another.
+        let session = |writer: usize| ["a", "a", "b"][writer];
+        let run_of = |writer: usize| at("2026-11-14T18:00:00Z") + Duration::minutes(writer as i64);
+        for _ in 0..800 {
             let mut writes: Vec<Written> = Vec::new();
             let mut file = "template".to_string();
             let mut states: Vec<(String, By)> = vec![(file.clone(), By::Template)];
             let mut struck: [Option<Time>; 3] = [None; 3];
             let mut fresh = 0;
+            // With a write without a fingerprint, opsi may say it cannot tell, but whatever it
+            // puts back must be what the model says.
+            let mut unfingerprinted = false;
             // The clock repeats seconds and sometimes steps back, strikes included.
             let mut now = at("2026-11-14T19:00:00Z");
             for _ in 0..(4 + dice.roll(24)) {
@@ -1035,7 +1147,13 @@ mod tests {
                 match dice.roll(4) {
                     0 | 1 if struck[run].is_none() => {
                         let text = draw(&mut dice, &mut fresh, &file);
-                        writes.push(write(&run.to_string(), &text, &file, now));
+                        let mut written = write(session(run), &text, &file, now);
+                        written.run = Some(run_of(run));
+                        if dice.roll(12) == 0 {
+                            written.hash = None;
+                            unfingerprinted = true;
+                        }
+                        writes.push(written);
                         file = text;
                         states.push((file.clone(), By::Run(run)));
                     }
@@ -1054,10 +1172,15 @@ mod tests {
                     3 if struck[run].is_none() => {
                         struck[run] = Some(now);
                         let is_struck = |written: &Written, as_of: Option<Time>| {
-                            written.session.parse::<usize>().is_ok_and(|run| {
-                                struck[run]
-                                    .is_some_and(|when| as_of.is_none_or(|as_of| when <= as_of))
-                            })
+                            (0..3)
+                                .find(|writer| {
+                                    written.session == session(*writer)
+                                        && written.run == Some(run_of(*writer))
+                                })
+                                .is_some_and(|writer| {
+                                    struck[writer]
+                                        .is_some_and(|when| as_of.is_none_or(|as_of| when <= as_of))
+                                })
                         };
                         let all: Vec<&Written> = writes.iter().collect();
                         let undone = undo(&all, &file, &is_struck);
@@ -1088,6 +1211,7 @@ mod tests {
                                 states.push((file.clone(), By::PutBack(owner)));
                                 put_backs += 1;
                             }
+                            (Undo::CannotTell, _) if unfingerprinted => cannot_tell += 1,
                             (undone, expected) => {
                                 panic!("code {undone:?}, model {expected:?}: {states:?}")
                             }
@@ -1097,6 +1221,9 @@ mod tests {
                 }
             }
         }
-        assert!(put_backs > 100 && stays > 100, "{put_backs} {stays}");
+        assert!(
+            put_backs > 100 && stays > 100 && cannot_tell > 10,
+            "{put_backs} {stays} {cannot_tell}"
+        );
     }
 }

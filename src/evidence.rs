@@ -274,18 +274,20 @@ fn ruled_on(log: &[Record], appeal: &Record) -> bool {
 }
 
 /// Whether a strike in `log` takes `record` out of what counts: a record of the struck
-/// run. When the record names its run and the strike its run's start, they match on that,
-/// whatever the clock said. Otherwise by time: a record of the struck session from the
-/// start of its run, when the strike names one, to the run's end or the strike.
+/// run. A record that names its run matches the strike's run start when the strike names
+/// one, whatever the clock said; a strike from before strikes named a run takes every run
+/// that began by its end. A record that names no run goes by time: from the start of the
+/// struck run, when the strike names one, to the run's end or the strike.
 pub fn is_struck(log: &[Record], record: &Record) -> bool {
     log.iter().any(|strike| {
+        let end = strike.until.map_or(strike.ts, |until| until.min(strike.ts));
         strike.kind == Kind::Strike
             && strike.struck.as_deref() == Some(record.session.as_str())
             && match (record.run, strike.since) {
                 (Some(run), Some(since)) => run == since,
-                _ => {
-                    strike.since.is_none_or(|since| since <= record.ts)
-                        && record.ts <= strike.until.map_or(strike.ts, |until| until.min(strike.ts))
+                (Some(run), None) => run <= end,
+                (None, _) => {
+                    strike.since.is_none_or(|since| since <= record.ts) && record.ts <= end
                 }
             }
     })

@@ -165,17 +165,24 @@ pub fn of<'a>(runs: &'a [Run], session: &str, ts: Time) -> Option<&'a Run> {
     within(runs, session, ts, ts).pop()
 }
 
-/// The last moment of a run that has ended: its close, and before the next run of its id.
+/// The last moment of a run that has ended: its close, which a clock stepped back can put
+/// before its start, so never before the start. A run opsi did not see close ends before the
+/// next run of its id, unless that run had closed before this one began.
 pub fn end(runs: &[Run], run: &Run) -> Option<Time> {
-    let next = runs
-        .iter()
-        .filter(|other| other.entry.id == run.entry.id && other.entry.started > run.entry.started)
-        .map(|other| other.entry.started - Duration::seconds(1))
-        .min();
-    match (run.closed, next) {
-        (Some(closed), Some(next)) => Some(closed.min(next)),
-        (closed, next) => closed.or(next),
+    if let Some(closed) = run.closed {
+        return Some(closed.max(run.entry.started));
     }
+    runs.iter()
+        .filter(|other| {
+            other.entry.id == run.entry.id
+                && other.entry.host == run.entry.host
+                && other.entry.started > run.entry.started
+                && other
+                    .closed
+                    .is_none_or(|closed| closed >= run.entry.started)
+        })
+        .map(|other| other.entry.started - Duration::seconds(1))
+        .min()
 }
 
 #[cfg(test)]
@@ -209,7 +216,7 @@ mod tests {
         let runs = all(root).unwrap();
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0].closed, Some(at(10)));
-        assert_eq!(end(&runs, &runs[0]), Some(at(10) - Duration::seconds(1)));
+        assert_eq!(end(&runs, &runs[0]), Some(at(10)));
         assert_eq!(of(&runs, "t1", at(5)), Some(&runs[0]));
         assert_eq!(of(&runs, "t1", at(10)), Some(&runs[2]));
         assert_eq!(of(&runs, "t1", at(0) - Duration::seconds(1)), None);

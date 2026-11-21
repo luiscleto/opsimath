@@ -63,7 +63,10 @@ fn lock(root: &Path) -> Result<File> {
 }
 
 /// Adds an entry, replacing any with the same host and id, keeps it as a new run and the
-/// one it replaces as closed, and returns the registry as written.
+/// one it replaces as closed, and returns the registry as written. A run's start names it on
+/// every line it writes, so no two runs of one host and id share a start: a registration in
+/// a second another run of the id began in begins in the next free second. The very same
+/// registration again changes nothing.
 ///
 /// Two files change, in this order, and a crash at any point leaves what the next command
 /// reads right:
@@ -77,16 +80,27 @@ fn lock(root: &Path) -> Result<File> {
 /// If step 2 or 3 fails, the files the steps before it changed go back to what they held,
 /// so a replaced session that stays open stays registered, and a start that fails leaves no
 /// registration behind. A file that cannot be put back is named in the error.
-pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
+pub fn add(root: &Path, mut entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
+    let registered = read(root)?;
+    if registered.contains(&entry) {
+        return Ok(registered);
+    }
+    let taken: Vec<Time> = runs::all(root)?
+        .into_iter()
+        .filter(|run| run.entry.id == entry.id && run.entry.host == entry.host)
+        .map(|run| run.entry.started)
+        .collect();
+    while taken.contains(&entry.started) {
+        entry.started += chrono::Duration::seconds(1);
+    }
     let before = [path(root), runs::path(root)].map(|path| {
         let text = std::fs::read_to_string(&path).ok();
         (path, text)
     });
-    let (replaced, mut entries): (Vec<Entry>, Vec<Entry>) = read(root)?
+    let (replaced, mut entries): (Vec<Entry>, Vec<Entry>) = registered
         .into_iter()
         .partition(|old| old.id == entry.id && old.host == entry.host);
-    let replaced: Vec<Entry> = replaced.into_iter().filter(|old| *old != entry).collect();
     runs::gone(root, &replaced, entry.started)?;
     // The files a step changed; a write that failed changed nothing.
     let mut changed = Vec::new();

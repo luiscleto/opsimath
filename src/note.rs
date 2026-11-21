@@ -199,6 +199,9 @@ pub enum Restores {
     /// The state a session's write made: the write's place among the writes to the same
     /// note, counted from 0.
     Write(usize),
+    /// Either the state the write at this place made or a hand edit after it, which opsi
+    /// cannot tell apart; it counts while that write is not struck.
+    Maybe(usize),
     /// opsi could not tell whose it was.
     Unknown,
 }

@@ -196,7 +196,12 @@ fn ask_state(log: &[Message], index: usize) -> AskState {
                 reply: later.id.clone(),
             };
         }
-        if later.kind == Kind::Ask && later.session == ask.session {
+        // A question of a later run of the id replaces nothing of this one's.
+        let same_run = match (later.run, ask.run) {
+            (Some(later_run), Some(run)) => later_run == run,
+            _ => true,
+        };
+        if later.kind == Kind::Ask && later.session == ask.session && same_run {
             return AskState::Superseded {
                 by: later.id.clone(),
             };
@@ -312,7 +317,9 @@ pub fn reply(
         }
         let refusal = match recipient(root, host, &log, index) {
             Ok((host, entry, seen)) => {
-                let reply = reply_message(ask, text, now);
+                // A question from before messages named their run takes the one it reaches.
+                let mut reply = reply_message(ask, text, now);
+                reply.run = reply.run.or(Some(entry.started));
                 let typed = delivered_text(ask, text);
                 let reply = deliver(root, host, &entry, reply, &typed, &seen, deadline)?;
                 return Ok(delivery(&reply));
@@ -684,7 +691,9 @@ impl Struck {
     pub fn takes_write(&self, session: &str, run: Option<Time>, ts: Time) -> bool {
         match (run, self.since) {
             (Some(run), Some(since)) => session == self.session && run == since,
-            _ => self.takes(session, ts),
+            // A strike from before strikes named a run takes the runs begun by its end.
+            (Some(run), None) => session == self.session && run <= self.until,
+            (None, _) => self.takes(session, ts),
         }
     }
 

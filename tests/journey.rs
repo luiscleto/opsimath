@@ -5324,7 +5324,7 @@ fn two_runs_of_one_id_on_one_day_keep_their_own_session_notes() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|run| run["run"] == "2026-11-14T19:40:00Z")
+        .filter(|run| run["run"] == "2026-11-14T19:40:00Z" || run["run"] == "2026-11-14T19:40:01Z")
         .map(|run| run["node"].as_str().unwrap())
         .collect();
     assert_eq!(nodes, vec!["r1.3", "r1.2"], "{past}");
@@ -5706,7 +5706,7 @@ fn a_registration_replaced_by_the_same_id_is_kept_as_a_closed_run() {
 }
 
 #[test]
-fn of_two_runs_of_one_id_begun_in_one_second_the_newer_holds_it() {
+fn two_runs_of_one_id_registered_in_one_second_are_each_their_own() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     channel_world(vault);
@@ -5717,26 +5717,39 @@ fn of_two_runs_of_one_id_begun_in_one_second_the_newer_holds_it() {
     let t = at_minute;
     set_live(&fake, &[learner, dean]);
     fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.1"]);
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.1", "lesson"]);
+    let answered = asked(vault, "t13z", &t(40), "Ready?");
+    fake_at_ok(vault, "t4", &t(40), &["reply", &answered, "yes"]);
+    let open = asked(vault, "t13z", &t(40), "Which part?");
+    // The host gives the id to a new session in the same second.
     set_live(&fake, &[learner, dean]);
     fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.2"]);
     set_live(&fake, &[learner, dean, tutor]);
-    // The newer run begins when it was registered, and what it does in that second is its.
-    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.2", "lesson"]);
-    let question = asked(vault, "t13z", &t(40), "Ready?");
-    let past = fake_at_ok(vault, "", &t(40), &["sessions", "--past"]);
-    let newer = past
-        .lines()
-        .find(|line| line.contains("rust/r1.2"))
+    let sessions: serde_json::Value =
+        serde_json::from_str(&fake_at_ok(vault, "", &t(40), &["sessions", "--json"])).unwrap();
+    let newer = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == "t13z")
         .unwrap();
+    assert_eq!(newer["run"], "2026-11-14T19:40:01Z", "{sessions}");
+
+    // The newer run has heard nothing from the learner and has no question open.
+    let grade = fake_at_refused(vault, "t13z", &t(40), &args(&practice_args("r1.2", "q1")));
     assert!(
-        newer.contains("19:40, open: 1 record in rust, 1 message"),
-        "{past}"
+        grade.contains("the learner has said nothing to this session"),
+        "{grade}"
     );
-    assert_eq!(
-        fake_at_ok(vault, "t4", &t(50), &["reply", &question, "yes"]),
-        "delivered\n"
-    );
-    let struck = fake_at_ok(
+    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.2", "lesson"]);
+    let later = asked(vault, "t13z", &t(40), "Who owns a borrow?");
+    let messages = messages_json(vault);
+    assert_eq!(message(&messages, &open)["state"], "closed", "{messages:?}");
+    assert_eq!(message(&messages, &later)["state"], "open");
+
+    // Each run is struck alone.
+    let first = fake_at_ok(
         vault,
         "t5",
         &t(50),
@@ -5749,14 +5762,12 @@ fn of_two_runs_of_one_id_begun_in_one_second_the_newer_holds_it() {
             "x",
         ],
     );
-    assert!(struck.contains("rust/r1.2"), "{struck}");
-    assert!(
-        struck.contains("1 record in rust no longer counts"),
-        "{struck}"
-    );
-    // The older run, closed in the second it began, holds nothing and cannot be named.
-    let listed = fake_at_refused(vault, "t5", &t(51), &["strike", "t13z", "--reason", "x"]);
-    assert!(!listed.contains("rust/r1.1"), "{listed}");
+    assert!(first.contains("rust/r1.1"), "{first}");
+    assert!(map_line(vault, &t(51), "r1.1").contains("0/5"));
+    assert!(map_line(vault, &t(51), "r1.2").contains("1/5"));
+    let messages = messages_json(vault);
+    assert_eq!(message(&messages, &answered)["struck"], true);
+    assert_eq!(message(&messages, &later).get("struck"), None);
 }
 
 #[test]
@@ -6411,4 +6422,146 @@ fn a_log_without_runs_derives_as_one_with_them() {
     let without = derive(false);
     assert_eq!(without, derive(true));
     assert!(without[2].contains(r#""struck": true"#), "{}", without[2]);
+}
+
+#[test]
+fn a_strike_without_since_takes_no_run_that_began_after_it() {
+    let now = "2026-11-14T20:00:00+00:00";
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    logged_vault(
+        vault,
+        now,
+        &[
+            strike_line("2026-11-14T19:10:00Z", "t1"),
+            r#"{"ts":"2026-11-14T19:05:00Z","node":"r1.2","kind":"lesson","grader":"tutor","session":"t1","role":"tutor","run":"2026-11-14T19:20:00Z"}"#.to_string(),
+        ],
+    );
+    assert!(map_line(vault, now, "r1.2").contains("1/5"));
+    let messages = vault.join(".opsimath").join("messages.jsonl");
+    std::fs::create_dir_all(messages.parent().unwrap()).unwrap();
+    std::fs::write(
+        &messages,
+        r#"{"id":"m1","ts":"2026-11-14T19:05:00Z","session":"t1","role":"tutor","kind":"say","text":"hi","run":"2026-11-14T19:20:00Z"}"#.to_string() + "\n",
+    )
+    .unwrap();
+    let listed: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "x", &["messages", "--json"])).unwrap();
+    assert_eq!(listed[0].get("struck"), None, "{listed}");
+}
+
+#[test]
+fn since_finds_a_run_by_its_recorded_start_whatever_its_close() {
+    let now = "2026-11-14T20:00:00+00:00";
+    for second_closed in [None, Some("2026-11-14T19:36:00Z")] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        fake_world(vault);
+        add_live(&vault.join("fake-hc"), "t8", "opsi-tutor-t8", Some("idle"));
+        // The first run closed by a clock that had stepped back before it began.
+        write_runs(
+            vault,
+            &[
+                (
+                    "t8",
+                    "tutor",
+                    "r1.1",
+                    "2026-11-14T19:40:17Z",
+                    Some("2026-11-14T19:35:00Z"),
+                ),
+                ("t8", "tutor", "r1.2", "2026-11-14T19:35:10Z", second_closed),
+            ],
+        );
+        append_log(
+            vault,
+            &[
+                r#"{"ts":"2026-11-14T19:41:00Z","node":"r1.1","kind":"lesson","grader":"tutor","session":"t8","role":"tutor","run":"2026-11-14T19:40:17Z"}"#.to_string(),
+                r#"{"ts":"2026-11-14T19:42:00Z","node":"r1.2","kind":"lesson","grader":"tutor","session":"t8","role":"tutor","run":"2026-11-14T19:35:10Z"}"#.to_string(),
+            ],
+        );
+        let struck = fake_at_ok(
+            vault,
+            "t5",
+            now,
+            &[
+                "strike",
+                "t8",
+                "--since",
+                "2026-11-14 19:40",
+                "--reason",
+                "x",
+            ],
+        );
+        assert!(struck.contains("rust/r1.1"), "{struck}");
+        assert!(!struck.contains("closed opsi-tutor-t8"), "{struck}");
+        assert!(
+            map_line(vault, now, "r1.2").contains("1/5"),
+            "{second_closed:?}"
+        );
+    }
+}
+
+#[test]
+fn records_of_a_run_opsi_has_no_entry_for_are_struck_by_the_start_they_name() {
+    let now = "2026-11-14T20:00:00+00:00";
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    append_log(
+        vault,
+        &[
+            r#"{"ts":"2026-11-14T18:05:00Z","node":"r1.1","kind":"lesson","grader":"tutor","session":"t1","role":"tutor","run":"2026-11-14T18:00:00Z"}"#.to_string(),
+            r#"{"ts":"2026-11-14T19:05:00Z","node":"r1.2","kind":"lesson","grader":"tutor","session":"t1","role":"tutor","run":"2026-11-14T19:00:00Z"}"#.to_string(),
+        ],
+    );
+    let listed = fake_at_refused(vault, "t5", now, &["strike", "t1", "--reason", "x"]);
+    assert!(listed.contains("--since 2026-11-14T19:00:00Z"), "{listed}");
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        now,
+        &[
+            "strike",
+            "t1",
+            "--since",
+            "2026-11-14T19:00:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(!struck.contains("closed opsi-tutor-rust"), "{struck}");
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+    assert!(map_line(vault, now, "r1.2").contains("0/5"));
+    assert!(map_line(vault, now, "r1.1").contains("1/5"));
+}
+
+#[test]
+fn a_reply_to_an_old_question_names_the_run_it_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    // t1 began 18:00 and asked before messages named their run.
+    let messages = vault.join(".opsimath").join("messages.jsonl");
+    std::fs::write(
+        &messages,
+        r#"{"id":"m1","ts":"2026-11-14T18:30:00Z","session":"t1","role":"tutor","topic":"rust","kind":"ask","text":"Q?"}"#.to_string() + "\n",
+    )
+    .unwrap();
+    // The learner's clock has stepped back before the run began.
+    let reply = fake_at_ok(
+        vault,
+        "t4",
+        "2026-11-14T17:55:00+00:00",
+        &["reply", "m1", "an answer"],
+    );
+    assert_eq!(reply, "delivered\n");
+    fake_at_ok(
+        vault,
+        "t1",
+        "2026-11-14T17:56:00+00:00",
+        &args(&practice_args("r1.1", "q1")),
+    );
 }
