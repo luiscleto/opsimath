@@ -13,23 +13,26 @@ From the top:
   sizes it. Four choices set the day's time (30 min, 45 min, 1 h, 2 h) with
   `opsi today --minutes`, which holds for the rest of the day; a line and a
   bar show how much is done. An appeal the dean has not ruled on comes
-  first, with the learner's objection. Steps done today follow, ticked and
-  quiet; more than three fold into one row, except those with a result to
-  name. Under a done step, each result of today that did not pass has
-  Appeal this result, which puts a draft in the reply box addressed to the
-  examiner, or the dean when no examiner is open, for the learner to finish
-  and send; an appealed result says "under appeal", "appeal upheld",
-  "regraded: passed" or "set aside". Today's open steps are numbered, and
-  steps beyond the day's time follow under "If you have more time", still
-  startable. Each open step is a row with a small Start that opens into a
-  card with its length, an explainer, what to read first as links, and its
-  Start button; today's steps keep their number in the left column, and the
-  others a chevron. The first step of today starts open, and the panel
-  remembers which ones the learner opened. A lesson begun today stays among
-  today's steps, marked started, with Continue lesson once its tutor has
-  closed. A step that the session of the step above also takes says so and
-  has no button, and a new lesson past the daily limit says it waits for
-  tomorrow. When nothing is left for today, a card says the day is done.
+  first, with the learner's objection, and an appeal ruled today on an
+  earlier result, with the ruling and the dean's reason. Steps done today
+  follow, ticked and quiet; more than three fold into one row, except those
+  with a result to name. Under a done step, each result of today that did
+  not pass has Appeal this result, which puts a draft in the reply box
+  addressed to the examiner, or the dean when no examiner is open, for the
+  learner to finish and send; an appealed result says "under appeal",
+  "appeal upheld", "regraded: passed" or "set aside", with the dean's reason
+  once ruled. Today's open steps follow, numbered when there are two or more;
+  a lone step's card takes the full width. Steps beyond the day's time follow
+  under "If you have more time", still startable. Each open step is a row
+  with a small Start that opens into a card with its length, an explainer,
+  what to read first as links, and its Start button; today's steps keep
+  their number in the left column, and the others a chevron. The first step
+  of today starts open, and the panel remembers which ones the learner
+  opened. A lesson begun today stays among today's steps, marked started,
+  with Continue lesson once its tutor has closed. A step that the session of
+  the step above also takes says so and has no button. New lessons past the
+  daily limit come last, under "Waits for tomorrow", with their reading and
+  no button. When nothing is left for today, a card says the day is done.
   Warnings, and the subjects on hold, follow in one line each.
 - **Coming up** lists the reviews and exams that open in the next two weeks,
   earliest first: a review by its day, an exam by its day and time, in local
@@ -39,8 +42,8 @@ From the top:
 - **Subjects** has one row per subject with its progress and next lesson.
   A row opens to that subject's next lesson, every lesson with a bar for its
   level and, for one that waits for its exam, from when, a lesson under
-  appeal marked so, and the notes the
-  last session of that subject left.
+  appeal marked so, an earlier result that did not pass with Appeal this
+  result, and the notes the last session of that subject left.
 - A subject can be paused from its open row ("Pause this subject…") or from
   a lesson of the day ("Not today…"): not today, next week, until a day
   picked on a month, or on hold until resumed, with `opsi topic hold`. A
@@ -64,7 +67,11 @@ the dean switches to Conversation.
 Conversation reads like a chat. The current session's messages fill the pane,
 newest at the bottom; each earlier session is one row (who, lesson, date,
 message count) that opens on click. The current session is the one the
-learner picked, else the one that asked a question, else the last to speak. A long session shows its last 60 messages
+learner picked, else the one that asked a question, else the last to speak.
+What a session the dean struck from the record said folds behind one quiet
+line, "A tutor session on Sat 18:52 was struck from the record · Show"; a
+struck session is never written to, never the current session, and never
+picks the tab or the card that ends a conversation. A long session shows its last 60 messages
 and a row that adds 60 more. Each run of messages starts with the speaker and
 the time; the learner's are "You", on the right. Sessions' text keeps its
 paragraphs, lists, bold, italics, headings and links; code blocks and backtick
@@ -80,8 +87,8 @@ there.
 
 When the current session closes and no question waits, its messages stay, and
 under them a line says it is over, followed by a card with what the session
-graded today that did not pass or went to appeal, as under Today, and the next
-thing the plan offers:
+graded that did not pass or went to appeal, and for a dean the appeals it
+ruled, with the reason, as under Today; then the next thing the plan offers:
 the day's first open step without its reading, with its button and a link to
 the plan. When only steps beyond the day's time are left, it says so and
 offers the first of them, and when nothing can be started today, a line names
