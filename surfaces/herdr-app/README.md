@@ -71,8 +71,9 @@ learner picked, else the one that asked a question, else the last to speak.
 What a session the dean struck from the record said folds behind one quiet
 line, "A tutor session on Mon 16 Nov at 18:52 was struck from the record ·
 Show"; it is never the current session, and never picks the tab or the card
-that ends a conversation. A session opsi has open is not struck, even when an
-earlier session under the same terminal id was. A long session shows its last
+that ends a conversation. A terminal id that comes back for a later session
+starts a row of its own, and a session opsi has open is not struck, even when
+an earlier session under the same id was. A long session shows its last
 60 messages and a row that adds 60 more. Each run of messages starts with the speaker and
 the time; the learner's are "You", on the right. Sessions' text keeps its
 paragraphs, lists, bold, italics, headings and links; code blocks and backtick

@@ -734,19 +734,22 @@ export default class Opsimath extends View {
       .child(tab("plan", "Plan"));
   }
 
-  // Messages by session, in the order the sessions first spoke. A terminal id comes back for
-  // a later session, so what was said under it before the latest session seen with it started
-  // belongs to an earlier one. What a struck session said up to its strike is a group of its own.
+  // Messages by run, in the order the runs first spoke: a run is one session id from its start
+  // to its close, and a terminal id comes back for a later session. A message whose run opsi
+  // does not give goes by the start of the latest session seen under its id: what was said
+  // before it belongs to an earlier one. What a struck run said is a group of its own.
   sessionsOf(messages) {
-    for (const s of this.views.sessions.value ?? []) this.began.set(s.id, Date.parse(s.started));
+    for (const s of this.views.sessions.value ?? []) this.began.set(s.id, Date.parse(s.run ?? s.started));
     const groups = new Map();
     const struck = new Map();
     for (const message of messages) {
-      const earlier = Date.parse(message.ts) < this.began.get(message.session);
-      const key = message.struck ? (struck.get(message.session) ?? `${message.session}:struck:${message.id}`)
-        : earlier ? `${message.session}:earlier` : message.session;
+      const run = message.run ? Date.parse(message.run) : null;
+      const earlier = !run && Date.parse(message.ts) < this.began.get(message.session);
+      const at = run ? `${message.session}@${run}` : earlier ? `${message.session}:earlier` : message.session;
+      const key = !message.struck ? at
+        : run ? `${at}:struck` : struck.get(message.session) ?? `${message.session}:struck:${message.id}`;
       struck.set(message.session, message.struck ? key : null);
-      if (!groups.has(key)) groups.set(key, { id: message.session, first: message, messages: [], struck: Boolean(message.struck), earlier });
+      if (!groups.has(key)) groups.set(key, { id: message.session, run, first: message, messages: [], struck: Boolean(message.struck), earlier });
       groups.get(key).messages.push(message);
     }
     return [...groups.values()];
@@ -760,7 +763,10 @@ export default class Opsimath extends View {
     // The picked session, else one that waits for an answer, else the last to say anything.
     const spoke = messages.findLast((m) => !m.struck)?.session;
     const shown = this.picked()?.id ?? (target?.question ? target.id : spoke ?? target?.id);
-    const current = groups.find((g) => g.id === shown && !g.struck && !g.earlier);
+    // A live session's own run, else the latest run of the id.
+    const live = (this.views.sessions.value ?? []).find((s) => s.id === shown);
+    const runs = groups.filter((g) => g.id === shown && !g.struck && !g.earlier);
+    const current = live?.run ? runs.find((g) => g.run === Date.parse(live.run)) : runs.at(-1);
     const { subject } = this.index();
     const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
     const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
@@ -817,15 +823,20 @@ export default class Opsimath extends View {
       if (this.away < 40) this.toEnd();
     }
     const today = this.views.today.value;
-    // What this session graded that did not pass or went to appeal, and what it ruled. An
-    // older opsi names no session, so its time stands in; an earlier session under the same
-    // id graded before this one started.
+    // What this run graded that did not pass or went to appeal, and what it ruled: by its id
+    // between its start and the next run's. An older opsi that names no grader or no ruler
+    // leaves its time to stand in.
     const from = Date.parse(group.first.ts);
     const to = Date.parse(last.ts) + 60000;
     const during = (ts) => Boolean(ts) && Date.parse(ts) >= from && Date.parse(ts) <= to;
-    const since = this.began.get(group.id) ?? -Infinity;
+    const start = group.run ?? this.began.get(group.id) ?? -Infinity;
+    const next = Math.min(...[...(this.views.messages.value ?? []).filter((m) => m.session === group.id),
+      ...(this.views.sessions.value ?? []).filter((s) => s.id === group.id)]
+      .map((x) => Date.parse(x.run)).filter((run) => run > start), Infinity);
+    const inRun = (ts) => Boolean(ts) && Date.parse(ts) >= start && Date.parse(ts) < next;
     const graded = (today?.results ?? []).filter((r) => contested(r)
-      && ((r.session ? r.session === group.id && Date.parse(r.at) >= since : during(r.at)) || (role === "dean" && during(r.ruled))));
+      && ((r.session ? r.session === group.id && inRun(r.at) : during(r.at))
+        || (r.ruled_by !== undefined ? r.ruled_by === group.id && inRun(r.ruled) : role === "dean" && during(r.ruled))));
     const { title } = this.index();
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
