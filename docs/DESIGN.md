@@ -23,36 +23,43 @@ diagnostic a placement check, the focus next, stale fading, provisional
 *Every command recomputes state from the logs. `state.json` is output only.*
 
 Each line of a topic's `log.jsonl` is one piece of evidence: the node, the kind,
-the grade, whether the learner had help, who graded it, the session, and with
-the channel on, the learner's message it rests on (`message`). Appeals and
-rulings are lines too, naming the record they concern by its time (`of`). A
-ruling changes how that one record counts. Nothing rewrites the log, so every
-level traces back to the lines that produced it. One record at a time is
-checked and appended, under a lock, as a single write. An unfinished last line,
-as a crash leaves, is skipped with a warning, and the next record removes it. A
-record counts once it is in the log, even if `state.json` then fails to update.
+the grade, whether the learner had help, who graded it, the session, its run
+(`run`) when opsi started the session, and with the channel on, the learner's
+message it rests on (`message`). Appeals and rulings are lines too, naming the
+record they concern by its time (`of`). A ruling changes how that one record
+counts. Nothing rewrites the log, so every level traces back to the lines that
+produced it. One record at a time is checked and appended, under a lock, as a
+single write. An unfinished last line, as a crash leaves, is skipped with a
+warning, and the next record removes it. A record counts once it is in the log,
+even if `state.json` then fails to update.
 
 A host gives a closed session's id to later sessions, so opsi keeps each run:
-one id from its start to its close. A strike is the dean's line against one run,
-and replay ignores that run's records from its start (`since`) to its end
-(`until`) or the strike. opsi also closes the run if it is open, removes the
-misconceptions it wrote, and marks its messages struck. A strike takes notes
-back by their states, rebuilt from each note's writes in order. A state belongs
-to the session whose write made it, or to nobody for the template or a hand
-edit. opsi sees a hand edit where a write replaced a text the write before did
-not write, or where the file holds something other than the last write's text. A
-strike's put-back is recorded too, and its state belongs to whoever owned the
-state it put back. If the resume note holds a struck session's state, it goes
-back to the latest earlier state that is nobody's or a session's not struck.
-When the note already holds that text, nothing is written, and the strike says
-so. A session note in a struck session's state moves to
-`.opsimath/struck/<topic>/` instead, never over a note struck before. A note
-whose state is not a struck session's stays, and the strike says that it
-changed. A write without a fingerprint, or without a record of what it replaced,
-leaves opsi unable to tell only where it decides the answer; then opsi leaves
-the note alone and says so. A misconception line opsi has no record of stays,
-and those the run could have written are listed for the dean. An appeal the run
-filed goes with it while still open; once ruled, the ruling stands.
+one id from its start to its close. Each log record, message and note write from
+a session opsi started names its run by the run's start. What a run did is its
+by the run each line names, not by the clock. Lines from before runs were named
+carry none and go by their time. A strike is the dean's line against one run and
+holds the run's start as `since`. Replay ignores the run's records, and opsi
+marks its messages struck; a line without a run is the run's from `since` to the
+run's end (`until`) or the strike. opsi also closes the run if it is open and
+removes the misconceptions it wrote. A strike takes notes back by their states,
+rebuilt from each note's writes in order. A state belongs to the session whose
+write made it, or to nobody for the template or a hand edit. opsi sees a hand
+edit where a write replaced a text the write before did not write, or where the
+file holds something other than the last write's text. A strike's put-back is
+recorded too, with whose state it put back (`restores`), and its state is that
+owner's. A put-back from before `restores` was kept is worked out once from its
+strike, and opsi cannot tell whose it is when the text found is not the one put
+back. If the resume note holds a struck session's state, it goes back to the
+latest earlier state that is nobody's or a session's not struck. When the note
+already holds that text, nothing is written, and the strike says so. A session
+note in a struck session's state moves to `.opsimath/struck/<topic>/` instead,
+never over a note struck before. A note whose state is not a struck session's
+stays, and the strike says that it changed. A write without a fingerprint, or
+without a record of what it replaced, leaves opsi unable to tell only where it
+decides the answer; then opsi leaves the note alone and says so. A misconception
+line opsi has no record of stays, and those the run could have written are
+listed for the dean. An appeal the run filed goes with it while still open; once
+ruled, the ruling stands.
 
 ## A level is derived, not awarded
 
@@ -246,18 +253,20 @@ strikes are not study.
     AGENTS.md, CLAUDE.md       instructions for any agent that opens the vault
     .opsimath/state.json       derived, rewritten on every change, git-ignored
     .opsimath/sessions.json    sessions: role, topic, node, host, host id
-    .opsimath/messages.jsonl   what sessions told and asked the learner, and replies
+    .opsimath/messages.jsonl   what sessions told and asked the learner, and
+                               replies, each naming its run
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes
-    .opsimath/written.jsonl    who wrote each note and misconception, a
-                               fingerprint of each note, the resume text each
-                               resume note replaced, and what strikes put back
+    .opsimath/written.jsonl    who wrote each note and misconception and in
+                               which run, a fingerprint of each note, the text
+                               each resume note replaced, and what strikes put
+                               back with whose state each was
     .opsimath/struck/<topic>/  the notes of struck sessions
     <topic>/
       brief.md                 goal, background, constraints, time pattern
       graph.toml               title, hold, modules and nodes, in teaching order
       resources.md             vetted sources per node, listed by `opsi resources`
-      log.jsonl                evidence, append-only
+      log.jsonl                evidence, append-only, each line naming its run
       misconceptions.md        wrong models, in the learner's words
       resume.md                where the learner left off
       labs/<node>/             task, scaffold, checker, the learner's work
@@ -338,7 +347,7 @@ of its own; any other session writes `date-role-node-session.md`.
 `opsi sessions --past` lists recent runs, closed ones too, with what each
 recorded. A run opsi did not see end shows as ended once the host no longer
 lists it, and `open` in its JSON says which. The run's start is `run` in
-`sessions` and `messages` JSON, and `opsi log --json` gives each record's
+`sessions` and `messages` JSON too, and `opsi log --json` gives each record's
 `session`.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
@@ -375,7 +384,8 @@ stopped, so `opsi messages --json` shows it with `"delivered": null`, never
 as not sent. `opsi messages --after <id>` returns a message again, in its
 latest state, when its outcome lands or a strike marks it after the cursor.
 With the channel on, opsi also gates each run on what the learner sent it, by
-the order of the message log. opsi knows that the learner spoke, not what they
+the order of the message log; a run's messages and records are its by the run
+they name. opsi knows that the learner spoke, not what they
 said. After an ask, a run posts again only once the learner has replied, told
 or poked. While its question is open, nothing that rests on the learner is
 accepted: a grade (practice, a lab recorded by hand, review, gate, teach
