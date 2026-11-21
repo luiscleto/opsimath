@@ -19,7 +19,9 @@ From the top:
   card with its length, an explainer, what to read first as links, and its
   Start button; today's steps keep their number in the left column, and the
   others a chevron. The first step of today starts open, and the panel
-  remembers which ones the learner opened. A step that the session of the step above also takes says so and
+  remembers which ones the learner opened. A lesson begun today stays among
+  today's steps, marked started, with Continue lesson once its tutor has
+  closed. A step that the session of the step above also takes says so and
   has no button, and a new lesson past the daily limit says it waits for
   tomorrow. When nothing is left for today, a card says the day is done.
   Warnings, and the subjects on hold, follow in one line each.

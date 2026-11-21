@@ -104,11 +104,10 @@ const SAY = {
 const subjectOf = (key) => key.split("/")[0];
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
+// A warning in the learner's words. A kind the panel does not know shows opsi's own text.
 function plain(warning, subject = (name) => name) {
-  const busy = /^(\d+) parts are in progress(?: in (.+) \([^()]*\))?/.exec(warning);
-  if (!busy) return warning;
-  const where = busy[2] ? `${subject(busy[2])}` : "your subjects";
-  return `You have ${busy[1]} parts of ${where} open at once. Finishing one before starting another works better.`;
+  if (warning.kind !== "active_modules") return warning.text;
+  return `You have ${warning.modules.length} parts of ${subject(warning.topic)} open at once. Finishing one before starting another works better.`;
 }
 
 // Minutes in the learner's words: "45 min", "1 h", "1 h 30 min".
@@ -118,6 +117,9 @@ function duration(minutes) {
   if (!hours) return `${minutes} min`;
   return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }
+
+// A step's length, and that it is under way when it began today.
+const length = (step) => (step.started ? `${duration(step.minutes)}, started` : duration(step.minutes));
 
 // The time choices for a day, in minutes.
 const DAY = [30, 45, 60, 120];
@@ -970,28 +972,24 @@ export default class Opsimath extends View {
     cx.notify();
   }
 
-  // Titles of lessons and course parts by "subject/id", and each lesson's level.
+  // Titles of lessons and course parts by "subject/id", and of subjects by name.
   index() {
     const titles = new Map(Object.entries(this.views.today.value?.titles ?? {}));
     const subjects = new Map(Object.entries(this.views.today.value?.topic_titles ?? {}));
-    const levels = new Map();
     for (const topic of this.views.map.value ?? []) {
       if (topic.title) subjects.set(topic.name, topic.title);
       for (const module of topic.modules) {
         titles.set(`${topic.name}/${module.id}`, module.title);
-        for (const node of module.nodes) {
-          titles.set(`${topic.name}/${node.id}`, node.title);
-          levels.set(`${topic.name}/${node.id}`, node.level);
-        }
+        for (const node of module.nodes) titles.set(`${topic.name}/${node.id}`, node.title);
       }
     }
-    return { title: (key) => titles.get(key) ?? key, level: (key) => levels.get(key), subject: (name) => subjects.get(name) ?? name };
+    return { title: (key) => titles.get(key) ?? key, subject: (name) => subjects.get(name) ?? name };
   }
 
-  // A tutor is the one for this lesson: a tutor for another lesson of the subject is replaced
-  // when this one starts.
+  // A vault has one dean and one examiner. A tutor is the one for this lesson: a tutor for
+  // another lesson of the subject is replaced when this one starts.
   live(role, topic, node) {
-    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || s.topic === topic)
+    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || role === "examiner" || s.topic === topic)
       && (role !== "tutor" || !node || s.node === node)) ?? null;
   }
 
@@ -1036,7 +1034,7 @@ export default class Opsimath extends View {
 
   // A lesson or placement check: what it is, what to read first, and how to start it.
   lesson(today, focus, t, brief = false) {
-    const { title, level, subject: named } = this.index();
+    const { title, subject: named } = this.index();
     const subject = subjectOf(focus.node);
     if (focus.kind === "diagnostic") {
       return v_flex().gap(10)
@@ -1049,15 +1047,17 @@ export default class Opsimath extends View {
     const reading = brief ? null : this.section(this.reading[focus.node] ?? {}, "Reading", (items) => (items.length
       ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t))
       : null), t);
-    const waits = level(focus.node) === 0 && today.new_today >= today.new_per_day;
+    const step = (today.agenda ?? []).find((s) => s.kind === "lesson" && s.nodes[0] === focus.node);
+    const waits = Boolean(step?.daily_limit);
     return v_flex().gap(10)
       .child(v_flex().gap(2)
-        .child(kicker(`Lesson · ${named(subject)}`, t))
+        .child(kicker(step?.started ? `Lesson · ${named(subject)} · started` : `Lesson · ${named(subject)}`, t))
         .child(div().text_size(15).font_semibold().whitespace_normal().child(title(focus.node))))
       .when(Boolean(reading), (el) => el.child(reading))
       .child(waits
         ? line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted)
-        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1], start: "Start lesson", go: "Go to lesson", brief }));
+        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1],
+          start: step?.started ? "Continue lesson" : "Start lesson", go: "Go to lesson", brief }));
   }
 
   // What one step of the day's agenda is, in the learner's words.
@@ -1081,13 +1081,12 @@ export default class Opsimath extends View {
     if (step.kind === "diagnostic") {
       return { what: `Placement check · ${named}`, title: title(step.module), label: "Start placement check", go: "Go to the dean", say: SAY.placement };
     }
-    return { what: `Lesson · ${named}`, title: title(node), label: "Start lesson", go: "Go to lesson" };
+    return { what: `Lesson · ${named}`, title: title(node), label: step.started ? "Continue lesson" : "Start lesson", go: "Go to lesson" };
   }
 
   // A new lesson past the day's limit of new lessons waits for tomorrow.
   waits(step) {
-    const today = this.views.today.value;
-    return step.kind === "lesson" && this.index().level(step.nodes[0]) === 0 && today.new_today >= today.new_per_day;
+    return Boolean(step.daily_limit);
   }
 
   // How to start a step: its `opsi start` arguments, or a note that the session of the step
@@ -1100,7 +1099,8 @@ export default class Opsimath extends View {
     }
     if (!step.start) return line("In the same session as above.", t.dim);
     const [role, topic, node] = step.start;
-    return this.work(t, { key: `step:${step.start.join(" ")}`, role, topic: role === "dean" ? undefined : topic, node, args: step.start,
+    const key = role === "tutor" ? `step:${step.start.join(" ")}` : `step:${role}`;
+    return this.work(t, { key, role, topic: role === "tutor" ? topic : undefined, node, args: step.start,
       start: label, go, brief, small });
   }
 
@@ -1112,7 +1112,7 @@ export default class Opsimath extends View {
     const reading = brief || step.kind !== "lesson" ? null : this.section(this.reading[node] ?? {}, "Reading", (items) => (items.length
       ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t, { key: `${step.status}-` }))
       : null), t);
-    const head = kicker(`${what} · ${duration(step.minutes)}`, t);
+    const head = kicker(`${what} · ${length(step)}`, t);
     return v_flex().gap(10)
       .child(v_flex().gap(2)
         .child(fold
@@ -1155,7 +1155,7 @@ export default class Opsimath extends View {
       .child(beyond ? left : left.pt(1))
       .child(v_flex().id(`row-${key}`).flex_1().min_w(0).gap(1).cursor_pointer().on_click((_e, cx) => flip(cx))
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate().child(`${what} · ${duration(step.minutes)}`))
+          .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate().child(`${what} · ${length(step)}`))
           .when(!beyond, (el) => el.child(chevron(false, t))))
         .child(div().whitespace_normal().child(title))
         .when(shared, (el) => el.child(this.control(step, t, { small: true }))))
@@ -1261,7 +1261,7 @@ export default class Opsimath extends View {
         .children(showBeyond.map((step) => this.stepItem(step, "", t)))
         .when(beyond.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
           this.open.has("beyond") ? "Show fewer" : `Show ${beyond.length - 3} more`)))))
-      .children(today.warnings.map((w) => line(plain(w, subject), t.muted)))
+      .children((today.warning_items ?? []).map((w) => line(plain(w, subject), t.muted)))
       .when((today.held ?? []).length > 0, (el) => el.child(line(`On hold: ${today.held.map((h) => (h.until
         ? `${subject(h.topic)} until ${calendarDay(localDay(h.until)).replace(/^Tomorrow/, "tomorrow")}` : subject(h.topic))).join(", ")}.`, t.dim)));
   }
