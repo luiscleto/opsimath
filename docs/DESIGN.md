@@ -18,21 +18,30 @@ diagnostic a placement check, the focus next, stale fading, provisional
 
 ## Evidence is the only input
 
-![opsi record, check, override, appeal and rule pass the recording rules into log.jsonl, which is replayed into levels and review cards](img/evidence.svg)
+![opsi record, check, override, appeal, rule and strike pass the recording rules into log.jsonl, which is replayed into levels and review cards](img/evidence.svg)
 
 *Every command recomputes state from the logs. `state.json` is output only.*
 
 Each line of a topic's `log.jsonl` is one piece of evidence: the node, the kind,
-the grade, whether the learner had help, who graded it, and the session. Appeals
-and rulings are lines too, naming the record they concern by its time (`of`). A
-ruling changes how that one record counts. A strike, the dean's line against one
-session, makes replay ignore every record of that session up to it; opsi also
-closes the session, removes the misconceptions it wrote and moves its session
-notes to `.opsimath/struck/<topic>/`. Nothing rewrites the log, so every level
-traces back to the lines that produced it. One record at a time is checked and
-appended, under a lock, as a single write. An unfinished last line, as a crash
-leaves, is skipped with a warning, and the next record removes it. A record
-counts once it is in the log, even if `state.json` then fails to update.
+the grade, whether the learner had help, who graded it, the session, and with
+the channel on, the learner's message it rests on (`message`). Appeals and
+rulings are lines too, naming the record they concern by its time (`of`). A
+ruling changes how that one record counts. Nothing rewrites the log, so every
+level traces back to the lines that produced it. One record at a time is
+checked and appended, under a lock, as a single write. An unfinished last line,
+as a crash leaves, is skipped with a warning, and the next record removes it. A
+record counts once it is in the log, even if `state.json` then fails to update.
+
+A host gives a closed session's id to later sessions, so opsi keeps each run:
+one id from its start to its close. A strike is the dean's line against one run,
+and replay ignores that run's records from its start (`since`) to its end
+(`until`) or the strike. opsi also closes the run if it is open, puts back the
+resume note it replaced if it wrote the current one, removes the misconceptions
+and moves to `.opsimath/struck/<topic>/` the session notes that opsi recorded it
+writing, and marks its messages struck. A misconception line opsi has no record
+of stays, and those the run could have written are listed for the dean. An
+appeal the run filed goes with it while still open; once ruled, the ruling
+stands.
 
 ## A level is derived, not awarded
 
@@ -109,10 +118,16 @@ question-only teaching loses, and sets a problem first for one who has a model.
 - a `practice` has no `--question`, since the question tells tasks apart
 - a record by hand claims `--grader machine`
 - a `review`, `gate` or `teach` is `--assisted` (help means the grade is `again`)
-- a `gate` or `teach` comes from a session that taught, practised or ran the lab
+- a `gate` or `teach` comes from the run that taught, practised or ran the lab
   check for that node
+- a tutor opsi started records a `lesson` outside its own node
+- inside a session opsi started, `OPSI_SESSION` or `OPSI_ROLE` differs from it,
+  since those name sessions opsi did not start
 - a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
 - a `review` targets a node with no card, or a `teach` a node below level 4
+
+An exam, review or teach check counts only where it could have been recorded,
+so one whose node lost its level or card to a strike counts for nothing.
 
 An agent with a shell can still record false evidence. The engine stops drift
 and leniency, not sabotage, and every line names its grader and session.
@@ -165,9 +180,10 @@ lesson, practice or lab is oldest goes first, and a topic never taught goes
 before all of them. Several subjects then move together instead of one at a
 time. A node under appeal is out of the day until the dean rules. `today` lists
 open appeals before the steps. Its JSON gives today's grades, today's rulings
-with their reason, and every lesson's latest result that did not pass and can
-still be appealed; the text lists the rulings under "Rulings today" and marks a
-result that can still be appealed.
+with their reason and the dean session that ruled (`ruled_by`), and every
+lesson's latest result that did not pass and can still be appealed; the text
+lists the rulings under "Rulings today" and marks a result that can still be
+appealed.
 
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
@@ -219,7 +235,9 @@ strikes are not study.
     .opsimath/sessions.json    sessions: role, topic, node, host, host id
     .opsimath/messages.jsonl   what sessions told and asked the learner, and replies
     .opsimath/day.json         the minutes the learner gave for today
-    .opsimath/written.jsonl    who wrote each resume note and misconception
+    .opsimath/runs.json        every run opsi registered, kept after it closes
+    .opsimath/written.jsonl    who wrote each note and misconception, and the
+                               resume text each resume note replaced
     .opsimath/struck/<topic>/  the notes of struck sessions
     <topic>/
       brief.md                 goal, background, constraints, time pattern
@@ -295,7 +313,10 @@ Agent sessions call back into `opsi` with `record`, `check`, `appeal`, `rule`,
 and misconceptions only through `note`. Only the dean, tutor and examiner write
 the resume note, since they talk to the learner; builders and scouts leave
 theirs in their session note, then close their own session with `opsi end`,
-which refuses until that note is written.
+which refuses until that note is written. `opsi sessions --past` lists recent
+runs, closed ones too, with what each recorded. The run's start is `run` in
+`sessions` and `messages` JSON, and `opsi log --json` gives each record's
+`session`.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with
@@ -329,14 +350,21 @@ terminal. Each send is logged just before it starts and again, under the same
 id, with how it went. One with no second line was cut short when opsi
 stopped, so `opsi messages --json` shows it with `"delivered": null`, never
 as not sent. `opsi messages --after <id>` returns a message again, in its
-latest state, when its outcome lands after the cursor.
-With the channel on, opsi also gates on what the learner sent. After an ask, a
-session posts again only once the learner has spoken to it, by a reply, tell or
-poke. A record that grades the learner (practice, a lab recorded by hand,
-review, gate, teach check, diagnostic) or an appeal needs a reply or tell
-delivered to that session since its previous one, or since it began;
-placements in a row share their answers. `opsi check` is not gated, since the
-checker grades. A misconception note needs the same.
+latest state, when its outcome lands or a strike marks it after the cursor.
+With the channel on, opsi also gates each run on what the learner sent it, by
+the order of the message log. opsi knows that the learner spoke, not what they
+said. After an ask, a run posts again only once the learner has replied, told
+or poked. While its question is open, nothing that rests on the learner is
+accepted: a grade (practice, a lab recorded by hand, review, gate, teach
+check), a placement, an appeal, a misconception note. Each needs a reply or
+tell sent to the run, and a grade, placement or appeal stores
+its id as `message`. One message carries one grade. Placements share a message
+until the dean posts again or files an appeal on it. Appeals share one, which
+must come after the result each contests. Misconception notes share one too. A
+tutor's or examiner's resume note waits until the learner has spoken to the
+run. Some things stay open: `opsi check`, since the checker grades; session
+notes, which say what the session did; a session that hides its host id, which
+records as one opsi did not start; and everything with the channel off.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin

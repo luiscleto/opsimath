@@ -128,8 +128,11 @@ opsimath up when you ask.
                                           teach-back, if it did not pass
     opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
                                           the dean's ruling on that appeal
-    opsi strike <session> --reason TEXT   the dean strikes a session: its records
-                                          stop counting, its notes are taken back
+    opsi strike <id-or-name> [--since T] --reason TEXT
+                                          the dean strikes one run of a session: its
+                                          records stop counting, its notes are taken
+                                          back; --since names the run's start when
+                                          its id ran more than once
     opsi note resume <topic>              replace resume.md from stdin, at most
                                           8 lines (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
@@ -147,6 +150,8 @@ opsimath up when you ask.
                                           open a session; the examiner's topic is
                                           optional, and a scout's [node] is a module
     opsi sessions                         live sessions in this vault
+    opsi sessions --past [-n N]           recent sessions, closed ones too, with
+                                          what each recorded
     opsi end                              a builder or scout closes its own session,
                                           once its note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
@@ -181,8 +186,10 @@ grade you, until you have answered it. It is off by default, and then `say`,
 
     OPSI_VAULT    the vault, unless --vault names one; otherwise the nearest
                   opsimath.toml upward
-    OPSI_ROLE     the role recording evidence
-    OPSI_SESSION  the session id on records; otherwise the session opsi runs in, else "manual"
+    OPSI_ROLE     the role on records, in a session opsi did not start
+    OPSI_SESSION  the session on records, in a session opsi did not start;
+                  otherwise the host's id for it, else "manual". In a session
+                  opsi started, both are refused unless they match it
     OPSI_NOW      an RFC 3339 time to use as now, for tests and demos
 
 ## Roadmap
