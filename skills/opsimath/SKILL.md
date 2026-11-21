@@ -49,7 +49,7 @@ instead of working around it.
 2. Then do one of these:
    - Become the dean in place: `cd <dir>`, run `opsi role claim dean`, then
      `opsi role show dean`, and follow that prompt exactly. Outside hc,
-     `claim` prints an environment prefix to put before every `opsi record`.
+     `claim` prints an environment prefix to put before every `opsi` command.
    - Open a separate dean: add `--start` to `opsi init`, or run
      `opsi start dean` inside the vault. It opens a tab titled `Dean`, or
      prints an `hc attach` line. Tell the person where to find it.
@@ -121,8 +121,10 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi topic resume <name>              end a topic's hold
     opsi graph lint [topic]               check graph.toml
     opsi map [topic]                      levels per node
-    opsi today [--minutes N | --hours H]  the day in order, sized to the minutes given
-                                          for it, and what opens in the next 14 days
+    opsi today [--minutes N | --hours H | --more N]
+                                          the day in order, sized to the minutes given
+                                          for it, and what opens in the next 14 days;
+                                          --more adds N minutes from now to those done
     opsi week                             this week's slots (fixed profile)
     opsi due                              nodes due for review
     opsi resources <topic> [node]         sources listed for each node
@@ -131,7 +133,7 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the node's checker
     opsi override <topic> <node> <level> --note TEXT
-    opsi note resume <topic>              replace resume.md with stdin, 8 lines
+    opsi note resume <topic>              replace resume.md from stdin, at most 8 lines
                                           (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
     opsi note misconception <topic> <node> <words>
@@ -141,9 +143,13 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi role list | show <role>          role prompts
     opsi role claim dean                  make this session the dean
     opsi roles install [--dry-run] [--overwrite]
-                                          write hc templates for the roles
+                                          write hc templates for the roles, from
+                                          inside a vault
     opsi start dean [--dry-run]           open the dean, or show it if open
     opsi start <role> <topic> [node] [--dry-run] [--with A]
+                                          a tutor or builder for a node, a scout for
+                                          a module; the vault's one examiner takes
+                                          the topic optionally
     opsi sessions                         live sessions in this vault
     opsi sessions focus <id-or-name>      show a session and focus its pane
     opsi say [text]                       tell the learner something, from a session
@@ -159,5 +165,7 @@ counts once, so a rerun gives feedback but adds nothing.
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.
+`say`, `ask`, `reply`, `tell` and `poke` work only with `[learner] channel = true`,
+and only for the dean, tutors and examiners.
 `--vault <dir>`, before or after any command, names the vault and outranks
 `OPSI_VAULT`.

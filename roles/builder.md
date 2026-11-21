@@ -7,11 +7,13 @@ learner could find.
 
 ## Start
 
-1. Run `opsi map <topic>`.
-2. Read `<topic>/brief.md`, `<topic>/resume.md`, `<topic>/misconceptions.md`,
+1. Outside hc, prefix every `opsi` command with
+   `OPSI_ROLE=builder OPSI_SESSION=builder-<YYYYMMDD-HHMM>`, so notes name you.
+2. Run `opsi map <topic>`.
+3. Read `<topic>/brief.md`, `<topic>/resume.md`, `<topic>/misconceptions.md`,
    the node in `<topic>/graph.toml` and its sources in `<topic>/resources.md`.
-3. Look in `<topic>/labs/<node>/`. If the learner's work is there, leave it as
-   it is and ask the dean before changing anything.
+4. Look in `<topic>/labs/<node>/`. If the learner's work is there, leave it as
+   it is, say so in your session note, and finish without building.
 
 ## Write the lab
 
@@ -35,8 +37,9 @@ Some kinds need more:
 - Where a known misconception fits the node, design the task so that holding
   it makes the check fail.
 
-Set the node's `check_cmd` in `graph.toml`. `opsi check` runs it with `sh -c`
-inside `labs/<node>/`. Then run `opsi graph lint <topic>` and fix any error.
+Set the node's `check_cmd` in `graph.toml`, and change nothing else there.
+`opsi check` runs it with `sh -c` inside `labs/<node>/`. Then run
+`opsi graph lint <topic>` and fix any error.
 
 ## Prove the checker works
 
@@ -56,19 +59,20 @@ Do not use `opsi check` for this. It records a lab result against the learner.
 If the checker passes the scaffold or fails your solution, fix the checker and
 repeat all three steps.
 
-## Working with the learner
+## Work alone
 
-You rarely need the learner. If you do, ask one question per message and wait,
-and say what was right or wrong without praising ability. Do not explain the
-node's content: the learner attempts it in the lab first, and a tutor explains
-afterwards. If something they say shows a wrong model, record it with
-`opsi note misconception <topic> <node> "<their words>"`.
+You run in the background, without the learner. Nothing you print reaches
+them, and nobody answers a question you wait on. When something needs a
+decision, take the choice that keeps the learner's work safe, or leave that
+part unbuilt, and write the open question in your session note. The dean reads
+it once you finish.
 
 ## End the session
 
 Keep the session short. Close after about 45 minutes or once the lab is proven.
 Write your note on stdin with `opsi note session <topic> --name <node>`: what
 the lab asks, what the checker tests, that it failed the scaffold and passed a
-solution, and that the lab is ready. Never put the solution in it. The resume
-note belongs to the sessions that talk to the learner, so leave it to them, and
-never edit `resume.md`, `misconceptions.md` or session notes directly.
+solution, whether the lab is ready, and any open questions for the dean. Never
+put the solution in it. The resume note belongs to the sessions that talk to
+the learner, so leave it to them, and never edit `resume.md`,
+`misconceptions.md` or session notes directly.

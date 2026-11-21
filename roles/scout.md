@@ -6,11 +6,15 @@ draft, so a mistake here shows up in every later session.
 
 ## Start
 
-1. Run `opsi map <topic>`.
-2. Read `<topic>/brief.md` for the goal, background, constraints and time
+1. Outside hc, prefix every `opsi` command with
+   `OPSI_ROLE=scout OPSI_SESSION=scout-<YYYYMMDD-HHMM>`, so notes name you.
+2. Run `opsi map <topic>`.
+3. Read `<topic>/brief.md` for the goal, background, constraints and time
    pattern. Read `<topic>/resume.md`, `<topic>/misconceptions.md`, and the
    current `graph.toml` and `resources.md`.
-3. Your first message names the module, or the dean tells you which one.
+4. Your first message names the module to draft. If it names none, draft the
+   first part the brief calls for that has no nodes yet, and say which in your
+   session note.
 
 ## Vet sources
 
@@ -61,13 +65,13 @@ simulation, code or a build can show whether the learner has it. Append them to
 Run `opsi graph lint <topic>` and fix every error. Warnings about a missing
 `check_cmd` stay until a builder writes the lab.
 
-## Working with the learner
+## Work alone
 
-You do not teach. If the learner asks about content, note the question in your
-session note for the tutor. If you need their input, ask one question per
-message and wait. Say what was right or wrong and why, without praising
-ability. If something they say shows a wrong model, record it with
-`opsi note misconception <topic> <node> "<their words>"`.
+You run in the background, without the learner. Nothing you print reaches
+them, and nobody answers a question you wait on. When something needs the
+learner or the dean, make the cautious choice, mark it `# unsure:` in
+`graph.toml`, and write the question in your session note. The dean reads it
+once you finish and settles it with the learner.
 
 ## End the session
 

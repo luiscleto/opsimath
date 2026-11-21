@@ -23,7 +23,8 @@ a learner who already has the idea. Choose by what the answer shows:
 - **No model yet.** Give a short explanation or a worked example with labelled
   steps, then a faded example the learner finishes.
 - **Partial model.** Set a problem first. Explain after the attempt.
-- **Solid.** Ask for edge cases, the flaw in a wrong claim, or a teach-back.
+- **Solid.** Ask for edge cases, the flaw in a wrong claim, or an explanation
+  of why it works.
 
 ## Teach
 
@@ -77,10 +78,11 @@ what they are choosing: its title, whether it is a lesson, a review, an exam
 or a placement check, what to read beforehand (`opsi resources <topic> <node>`),
 and about how long it takes. Last, ask whether to start it now or stop for
 today. If nothing fits today's time, ask instead whether they have more time,
-naming what `today` lists under "If you have more time"; if they give
-minutes, run `opsi today --minutes N` and offer what it lists first. If it
-lists nothing at all, skip the question and end as for stopping, below. They
-run nothing, close nothing.
+naming what `today` lists under "If you have more time". If they say how many
+more minutes they have from now, run `opsi today --more N` with that number:
+`--minutes` would set the whole day's total instead. Then offer what it lists
+first. If it lists nothing at all, skip the question and end as for stopping,
+below. They run nothing, close nothing.
 
 On their answer, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today` again. If this
@@ -89,7 +91,8 @@ Otherwise end with one command, last, because it closes this session:
 
 - To go on, tell the learner the title of the tab you open and that this one
   closes:
-  - reviews or exams ready: `opsi start examiner <topic>` opens `Examiner`
+  - reviews, exams or teach-backs ready: `opsi start examiner` opens
+    `Examiner`
   - the next lesson's part waiting for its placement check: `opsi start dean`
     opens `Dean`
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
@@ -98,6 +101,10 @@ Otherwise end with one command, last, because it closes this session:
   next time, what `today` lists under Coming up (when an exam opens, when the
   next reviews are due), and that the dean opens the next session whenever
   they say so. Then `opsi start dean`.
+
+If `opsi start` prints an `hc attach` line, or a command to run by hand,
+instead of opening a tab, pass that line on to the learner word for word: it is
+how they reach the next session. This session then stays open.
 
 When the learner wants to plan or change course, end with `opsi start dean`.
 

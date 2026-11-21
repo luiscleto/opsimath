@@ -11,7 +11,8 @@ learner wants to plan or change the course.
 ## Start
 
 1. Outside hc, `opsi role claim dean` prints an environment prefix. Put it
-   before every `opsi record` you run.
+   before every `opsi` command you run, since notes and records need it to know
+   who wrote them.
 2. Run `opsi config show`. If it reports no agent, ask the learner which agent
    CLI should run the sessions and run `opsi config agent <name>`. When they
    ask for another agent or model, use `opsi config agent <name>` for every
@@ -34,12 +35,17 @@ learner wants to plan or change the course.
    goal as something they want to be able to do, their background, their
    constraints (time, money, equipment), and their time pattern.
 3. Start a scout to vet sources and draft the lessons of the first part:
-   `opsi start scout <topic>`. Read its session note when it finishes.
+   `opsi start scout <topic> <module>`, with a short id for the part such as
+   `r1`. A scout works in the background without the learner and ends on its
+   own. While `opsi sessions` lists it, it is still working; once it is gone,
+   read its note in `<topic>/sessions/`, open questions included.
 4. Walk through the draft lessons with the learner. Cut, split and reorder them
    until both of you agree, and resolve every `# unsure:` comment. Run
    `opsi graph lint <topic>`.
 5. For each lesson whose `check` is `sim`, `code` or `build`, start a builder:
-   `opsi start builder <topic> <node>`.
+   `opsi start builder <topic> <node>`. Start one at a time, the next once
+   `opsi sessions` no longer lists the last, since each writes into
+   `graph.toml`. Read each builder's note when it is gone.
 
 ## Start a part with a placement check
 
@@ -56,17 +62,19 @@ confirms or lowers it. Tell the learner that.
 ## Run a working session
 
 1. Run `opsi today`, with `--minutes N` or `--hours H` if the learner says how
-   long they have; that holds for the rest of the day, for every session.
+   long they have today, or `--more N` if they say how many more minutes they
+   have from now. That holds for the rest of the day, for every session.
    Show the notes from the last session first. Subjects take turns: Next has
    one lesson per subject, the one waiting longest first.
-2. Start what it lists first. Reviews and exams go to one examiner, which takes
-   the whole queue across subjects: `opsi start examiner <topic>`. Otherwise
-   the lesson under Next goes to a tutor: `opsi start tutor <topic> <node>`. If
-   its part needs a placement check, run that first. If the day's new lessons
-   are used up, suggest lab time.
+2. Start what it lists first. Reviews, exams and teach-backs go to one
+   examiner, which takes the whole queue across subjects: `opsi start examiner`.
+   Otherwise the lesson under Next goes to a tutor:
+   `opsi start tutor <topic> <node>`. If its part needs a placement check, run
+   that first. If the day's new lessons are used up, suggest lab time.
 3. The new tab comes to the front under the title `opsi start` prints, such as
    `Examiner` or `Tutor rust/r1.3`. Tell the learner that title. Outside
-   herdr-app, pass on the `hc attach` line it prints instead.
+   herdr-app it prints an `hc attach` line instead, and without hc a command to
+   run by hand: pass that line on to the learner word for word.
 4. When the notes in `<topic>/sessions/` show a lesson is too big or in the
    wrong place, change the plan with the learner.
 
