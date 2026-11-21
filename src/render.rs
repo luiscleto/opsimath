@@ -684,6 +684,8 @@ pub struct LogEntry {
     pub assisted: bool,
     /// The role that recorded it, marked when a checker gave the verdict.
     pub by: String,
+    /// The session that recorded it, which `opsi strike` takes.
+    pub session: String,
     pub note: Option<String>,
     /// For an appeal or a ruling: the time of the record it concerns, in the offset of now.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -697,6 +699,12 @@ pub struct LogEntry {
     /// For a strike: the session it strikes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strikes: Option<String>,
+    /// For a strike: when the run it strikes began, in the offset of now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Time>,
+    /// For a strike: when the run it strikes ended, if before the strike.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
     /// The record's session was struck, so it counts for nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub struck: bool,
@@ -712,14 +720,21 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
             None => by_topic.push((topic.as_str(), vec![record.clone()])),
         }
     }
+    let counted: Vec<Vec<Record>> = by_topic
+        .iter()
+        .map(|(_, log)| evidence::counted(log))
+        .collect();
     let mut entries = Vec::new();
     for (topic, record) in records.iter().skip(from) {
-        let log = by_topic
-            .iter()
-            .find(|(name, _)| name == topic)
-            .map_or(&[][..], |(_, list)| list.as_slice());
-        let appeal =
-            appeal::of_record(log, record).map(|item| item.outcome().map_or("open", Ruling::name));
+        let index = by_topic.iter().position(|(name, _)| name == topic);
+        let log = index.map_or(&[][..], |index| by_topic[index].1.as_slice());
+        let struck = evidence::is_struck(log, record);
+        // A struck record is under no appeal: its appeal went with it.
+        let appeal = match (struck, index) {
+            (false, Some(index)) => appeal::of_record(&counted[index], record)
+                .map(|item| item.outcome().map_or("open", Ruling::name)),
+            _ => None,
+        };
         // A strike concerns the topic's log, not a node.
         let node = match record.node.as_str() {
             "" => topic.clone(),
@@ -733,12 +748,15 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
             level: record.level,
             assisted: record.assisted,
             by: recorded_by(record),
+            session: record.session.clone(),
             note: record.note.clone(),
             of: record.of.map(|of| of.with_timezone(now.offset())),
             ruling: record.ruling.map(Ruling::name),
             appeal,
             strikes: record.struck.clone(),
-            struck: evidence::is_struck(log, record),
+            since: record.since.map(|since| since.with_timezone(now.offset())),
+            until: record.until.map(|until| until.with_timezone(now.offset())),
+            struck,
         });
     }
     entries
@@ -783,7 +801,13 @@ const NOTE_WIDTH: usize = 72;
 fn outcome(entry: &LogEntry) -> String {
     let mut parts = Vec::new();
     if let Some(session) = &entry.strikes {
-        parts.push(format!("session {session}"));
+        match entry.since {
+            Some(since) => parts.push(format!(
+                "session {session} from {}",
+                since.format("%Y-%m-%d %H:%M")
+            )),
+            None => parts.push(format!("session {session}")),
+        }
     }
     if let Some(ruling) = entry.ruling {
         parts.push(
@@ -912,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn the_log_names_the_role_not_the_session() {
+    fn the_log_text_names_the_role_and_the_json_the_session_too() {
         let lines = [
             r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":1,"grader":"tutor","session":"t2f","role":"dean","note":"guessed"}"#,
             r#"{"ts":"2026-11-14T00:46:00Z","node":"r1.1","kind":"lab","grade":"good","assisted":true,"grader":"machine","session":"t13z","role":"tutor"}"#,
@@ -934,6 +958,7 @@ mod tests {
                 "level": null,
                 "assisted": true,
                 "by": "tutor, machine-checked",
+                "session": "t13z",
                 "note": null
             })
         );

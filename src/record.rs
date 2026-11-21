@@ -14,28 +14,58 @@ use crate::registry::Entry;
 use crate::state::{self, State};
 use crate::vault::{self, Topic, Vault};
 
-/// Who is recording: from `OPSI_SESSION` or the host's session, and `OPSI_ROLE`.
+/// Who is recording: the session opsi registered for the host's session this process runs
+/// in, else `OPSI_SESSION` and `OPSI_ROLE`, else the learner by hand.
 pub struct Source {
     pub session: String,
     pub role: Option<String>,
+    /// The registered run this process belongs to.
+    pub run: Option<Entry>,
+    /// The host's id for the session this process runs in, registered or not.
+    pub current: Option<String>,
 }
 
 impl Source {
-    /// The role is `OPSI_ROLE`, else the role registered for the current session; the
-    /// session is `OPSI_SESSION`, else the current session's id, else "manual".
+    /// A registered session is who it was registered as: `OPSI_SESSION` and `OPSI_ROLE`
+    /// name sessions opsi did not start, so inside one they may only agree with it. Outside
+    /// one, the session is `OPSI_SESSION`, else the host's id for it, else "manual".
     pub fn resolve(
         opsi_session: Option<String>,
         opsi_role: Option<String>,
         current: Option<String>,
         registered: Option<&Entry>,
-    ) -> Source {
-        let role = opsi_role.or_else(|| registered.map(|entry| entry.role.clone()));
-        let session = match (opsi_session, current) {
+    ) -> Result<Source> {
+        if let Some(entry) = registered {
+            let other_session = opsi_session
+                .as_ref()
+                .filter(|session| **session != entry.id);
+            let other_role = opsi_role.as_ref().filter(|role| **role != entry.role);
+            if other_session.is_some() || other_role.is_some() {
+                bail!(
+                    "this is session {} of this vault; OPSI_SESSION and OPSI_ROLE are for \
+                     sessions opsi did not start, so unset them here",
+                    entry.id
+                );
+            }
+            return Ok(Source {
+                session: entry.id.clone(),
+                role: Some(entry.role.clone()),
+                run: Some(entry.clone()),
+                current,
+            });
+        }
+        check_role_name(opsi_role.as_deref())?;
+        let session = match (opsi_session, &current) {
             (Some(session), _) => session,
-            (None, Some(id)) => id,
+            (None, Some(id)) => id.clone(),
             (None, None) => MANUAL_SESSION.to_string(),
         };
-        Source { session, role }
+        Ok(Source {
+            session,
+            role: opsi_role,
+            run: None,
+            current,
+        })
     }
 }
 
@@ -148,20 +178,29 @@ pub fn build(request: Request, source: &Source, now: Time) -> Record {
         of: None,
         ruling: None,
         struck: None,
+        message: None,
+        since: None,
+        until: None,
     }
 }
 
 pub const MANUAL_SESSION: &str = "manual";
 
-/// Checks `record` for `topic` against the state the logs give before it. Returns notes for
-/// the learner about checks that could not run.
+/// Checks `record` for `topic` against the state the logs give before it. `run_start` is
+/// when the registered run recording it began: a host reuses ids, so only records of the
+/// session from then on are the same session's. Returns notes for the learner about checks
+/// that could not run.
 pub fn validate(
     topics: &[Topic],
     state: &State,
     config: &Config,
     topic: &str,
     record: &Record,
+    run_start: Option<Time>,
 ) -> Result<Vec<String>> {
+    let same_session = |earlier: &Record| {
+        earlier.session == record.session && run_start.is_none_or(|start| earlier.ts >= start)
+    };
     let mut notes = Vec::new();
     let Some(topic_data) = topics.iter().find(|t| t.name == topic) else {
         bail!("no subject {topic:?} in this vault; `opsi map` lists the subjects");
@@ -177,7 +216,9 @@ pub fn validate(
     let key = node_key(topic, &record.node);
     match record.kind {
         Kind::Appeal => return check_appeal(&topic_data.records, &key, record).map(|_| notes),
-        Kind::Ruling => return check_ruling(&topic_data.records, &key, record).map(|_| notes),
+        Kind::Ruling => {
+            return check_ruling(&topic_data.records, &key, record, &same_session).map(|_| notes);
+        }
         kind if kind.is_exam() => {
             // An appeal and its ruling name a result by its time, so it must be the only
             // one of the lesson at that time.
@@ -225,7 +266,7 @@ pub fn validate(
     } else if separate_session {
         for earlier in &topic_data.records {
             let taught_here = matches!(earlier.kind, Kind::Lesson | Kind::Practice | Kind::Lab);
-            if taught_here && earlier.node == record.node && earlier.session == record.session {
+            if taught_here && earlier.node == record.node && same_session(earlier) {
                 bail!(
                     "session {} taught {} (a {} record), so it cannot also record its {kind}. \
                      Run the {kind} from a fresh examiner session",
@@ -279,6 +320,28 @@ pub fn validate(
         _ => {}
     }
     Ok(notes)
+}
+
+/// A tutor opsi started teaches one lesson, so it records the lesson only there.
+fn check_own_lesson(run: &Entry, topic: &str, record: &Record) -> Result<()> {
+    if run.role != "tutor" || record.kind != Kind::Lesson {
+        return Ok(());
+    }
+    let own_topic = run.topic.as_deref() == Some(topic);
+    let own_node = run.node.as_deref().is_none_or(|node| node == record.node);
+    if own_topic && own_node {
+        return Ok(());
+    }
+    let place = match (&run.topic, &run.node) {
+        (Some(topic), Some(node)) => format!("{topic}/{node}"),
+        (Some(topic), None) => topic.clone(),
+        _ => "no subject".to_string(),
+    };
+    bail!(
+        "this tutor teaches {place}, so it records a lesson only there; another lesson goes \
+         to its own tutor: `opsi start tutor {topic} {}`",
+        record.node
+    );
 }
 
 /// A record's time as the learner reads it, in the offset of `now`.
@@ -345,7 +408,12 @@ fn check_appeal(records: &[Record], key: &str, record: &Record) -> Result<()> {
 
 /// A ruling comes from the dean, on the node's open appeal, with a reason, and never from
 /// the session that gave the grade.
-fn check_ruling(records: &[Record], key: &str, record: &Record) -> Result<()> {
+fn check_ruling(
+    records: &[Record],
+    key: &str,
+    record: &Record,
+    same_session: &dyn Fn(&Record) -> bool,
+) -> Result<()> {
     if record.role.as_deref() != Some("dean") {
         bail!("only the dean rules on an appeal");
     }
@@ -362,7 +430,7 @@ fn check_ruling(records: &[Record], key: &str, record: &Record) -> Result<()> {
     if record.ruling.is_none() {
         bail!("a ruling is upheld, regraded or set-aside");
     }
-    if record.session == open.of.session {
+    if same_session(open.of) {
         bail!(
             "session {} graded it, so it cannot rule on the appeal; a dean session that did \
              not grade it rules",
@@ -443,15 +511,31 @@ pub struct Outcome {
 
 /// Validates and appends under the vault's log lock, so validation sees the log it appends
 /// to. Then rewrites the state file; failing that is only a warning, since the record is in.
-pub fn append(vault: &Vault, topic: &str, record: &Record, now: Time) -> Result<Outcome> {
+/// Checks and appends `record`, from the registered run `run` if it comes from one. With
+/// the learner channel on, a record that rests on the learner names the message it rests on.
+pub fn append(
+    vault: &Vault,
+    topic: &str,
+    record: &Record,
+    now: Time,
+    run: Option<&Entry>,
+) -> Result<Outcome> {
     let mut warnings = Vec::new();
+    let mut record = record.clone();
     let lock = vault::lock(&vault.root, "log")?;
     let mut topics = vault.load_topics()?;
     let before = state::derive(&topics, &vault.config, now);
-    let notes = validate(&topics, &before, &vault.config, topic, record)?;
-    guard::check_record(&vault.root, vault.config.learner.channel, &topics, record)?;
+    let run_start = run.map(|run| run.started);
+    let notes = validate(&topics, &before, &vault.config, topic, &record, run_start)?;
+    if let Some(run) = run {
+        check_own_lesson(run, topic, &record)?;
+        if vault.config.learner.channel {
+            let messages = crate::channel::read(&vault.root)?;
+            record.message = guard::check_record(&messages, &topics, topic, &record, run)?;
+        }
+    }
     let log = vault.root.join(topic).join("log.jsonl");
-    if let Some(repaired) = evidence::append(&log, record)? {
+    if let Some(repaired) = evidence::append(&log, &record)? {
         warnings.push(repaired);
     }
     drop(lock);
@@ -517,6 +601,9 @@ module = "m"
             of: None,
             ruling: None,
             struck: None,
+            message: None,
+            since: None,
+            until: None,
         }
     }
 
@@ -541,7 +628,7 @@ module = "m"
         let config = Config::default();
         let topics = vec![topic];
         let state = state::derive(&topics, &config, record.ts);
-        validate(&topics, &state, &config, "t", record)
+        validate(&topics, &state, &config, "t", record, None)
     }
 
     fn refusal(records: Vec<Record>, record: &Record) -> String {
@@ -553,7 +640,7 @@ module = "m"
     }
 
     #[test]
-    fn source_prefers_env_then_the_registered_session() {
+    fn a_registered_session_is_who_it_was_registered_as() {
         let registered = Entry {
             id: "t7".to_string(),
             host: "fake".to_string(),
@@ -563,21 +650,32 @@ module = "m"
             node: None,
             started: at(1, 9),
         };
-        let source = Source::resolve(some("s1"), some("tutor"), some("t7"), Some(&registered));
+        let refused = Source::resolve(some("s1"), None, some("t7"), Some(&registered));
+        let error = refused.err().unwrap().to_string();
+        assert!(
+            error.contains("this is session t7 of this vault"),
+            "{error}"
+        );
+        assert!(Source::resolve(None, some("tutor"), some("t7"), Some(&registered)).is_err());
+
+        let agreeing = Source::resolve(some("t7"), some("examiner"), some("t7"), Some(&registered));
+        let source = agreeing.unwrap();
+        assert_eq!(source.session, "t7");
+        assert_eq!(source.role.as_deref(), Some("examiner"));
+        assert_eq!(source.run, Some(registered));
+
+        let source = Source::resolve(some("s1"), some("tutor"), some("t8"), None).unwrap();
         assert_eq!(source.session, "s1");
         assert_eq!(source.role.as_deref(), Some("tutor"));
 
-        let source = Source::resolve(None, None, some("t7"), Some(&registered));
-        assert_eq!(source.session, "t7");
-        assert_eq!(source.role.as_deref(), Some("examiner"));
-
-        let source = Source::resolve(None, None, some("t8"), None);
+        let source = Source::resolve(None, None, some("t8"), None).unwrap();
         assert_eq!(source.session, "t8");
         assert_eq!(source.role, None);
 
-        let source = Source::resolve(None, None, None, None);
+        let source = Source::resolve(None, None, None, None).unwrap();
         assert_eq!(source.session, MANUAL_SESSION);
         assert_eq!(source.role, None);
+        assert!(Source::resolve(None, some("tuter"), None, None).is_err());
     }
 
     #[test]
@@ -595,7 +693,7 @@ module = "m"
         let config = Config::default();
         let topics = vec![topic];
         let state = state::derive(&topics, &config, at(1, 9));
-        assert!(validate(&topics, &state, &config, "nope", &ok).is_err());
+        assert!(validate(&topics, &state, &config, "nope", &ok, None).is_err());
 
         let mut unknown = ok.clone();
         unknown.node = "zz".to_string();
@@ -661,6 +759,24 @@ module = "m"
         assert!(refusal(records.clone(), &teach).contains("session tutor-1 taught a"));
         let teach = rec(at(3, 9), Kind::Teach, Some(Grade::Good), "exam-2");
         assert_eq!(check(records, &teach).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rule_4_holds_within_one_run_of_a_reused_id() {
+        // The host gave the tutor's id to an examiner that began a day later.
+        let records = level_3_on_day_1();
+        let gate = rec(at(2, 9), Kind::Gate, Some(Grade::Good), "tutor-1");
+        let topics = vec![Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::from("t"),
+            graph: toml::from_str::<Graph>(GRAPH).unwrap(),
+            records,
+            log: Vec::new(),
+        }];
+        let config = Config::default();
+        let state = state::derive(&topics, &config, gate.ts);
+        assert!(validate(&topics, &state, &config, "t", &gate, Some(at(2, 8))).is_ok());
+        assert!(validate(&topics, &state, &config, "t", &gate, Some(at(1, 8))).is_err());
     }
 
     #[test]

@@ -40,6 +40,17 @@ pub struct Record {
     /// For a strike: the session whose records in this log count for nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub struck: Option<String>,
+    /// For a grade, placement or appeal from a session with the learner channel on: the id of
+    /// the learner's message it rests on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// For a strike: when the struck run began. Without it, the strike takes every earlier
+    /// record of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Time>,
+    /// For a strike: when the struck run ended, if it ended before the strike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -235,21 +246,37 @@ pub fn read_log(path: &Path) -> Result<Vec<Record>> {
     jsonl::read(path)
 }
 
-/// The records of a log that count: all but the strikes, and the records of each struck
-/// session up to the strike that struck it.
+/// The records of a log that count: all but the strikes and the records each strike takes.
+/// An appeal the dean ruled on stays with its ruling: the ruling is the dean's, and a strike
+/// of the session that filed the appeal takes back only an appeal still open.
 pub fn counted(log: &[Record]) -> Vec<Record> {
     log.iter()
-        .filter(|record| record.kind != Kind::Strike && !is_struck(log, record))
+        .filter(|record| {
+            record.kind != Kind::Strike && (!is_struck(log, record) || ruled_on(log, record))
+        })
         .cloned()
         .collect()
 }
 
-/// Whether a strike in `log` takes `record` out of what counts.
+fn ruled_on(log: &[Record], appeal: &Record) -> bool {
+    appeal.kind == Kind::Appeal
+        && log.iter().any(|ruling| {
+            ruling.kind == Kind::Ruling
+                && ruling.node == appeal.node
+                && ruling.of == appeal.of
+                && !is_struck(log, ruling)
+        })
+}
+
+/// Whether a strike in `log` takes `record` out of what counts: a record of the struck
+/// session from the start of its run, when the strike names one, to the run's end or the
+/// strike.
 pub fn is_struck(log: &[Record], record: &Record) -> bool {
     log.iter().any(|strike| {
         strike.kind == Kind::Strike
             && strike.struck.as_deref() == Some(record.session.as_str())
-            && record.ts <= strike.ts
+            && strike.since.is_none_or(|since| since <= record.ts)
+            && record.ts <= strike.until.map_or(strike.ts, |until| until.min(strike.ts))
     })
 }
 

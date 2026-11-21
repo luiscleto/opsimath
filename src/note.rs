@@ -57,19 +57,19 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// From the registered session, else from `OPSI_ROLE` and now. `OPSI_ROLE` wins over the
-    /// registered role, as it does on records, and `--name` over the registered node.
+    /// From the registered session, else from `OPSI_ROLE` and now. `--name` wins over the
+    /// registered node.
     /// `current` is the host's id for the session this process runs in, looked up in the
     /// registry for `entry`.
     pub fn resolve(
         entry: Option<&Entry>,
         current: Option<&str>,
-        opsi_role: Option<String>,
+        role: Option<String>,
         name: Option<String>,
         session: &str,
         now: Time,
     ) -> Result<Writer> {
-        let Some(role) = opsi_role.or_else(|| entry.map(|entry| entry.role.clone())) else {
+        let Some(role) = role.or_else(|| entry.map(|entry| entry.role.clone())) else {
             match current {
                 Some(id) => bail!(
                     "this session ({id}) is not a session of this vault: \
@@ -156,19 +156,38 @@ pub fn misconception_line(now: Time, node: &str, words: &str) -> Result<String> 
     ))
 }
 
-/// Who wrote a line of a topic's notes: the resume note or a misconception. A strike
-/// takes back what one session wrote, and only this says which session that was.
+/// Who wrote a topic's notes: the resume note, a session note or a misconception. A strike
+/// takes back what one run wrote, and only this says which run that was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Written {
     pub ts: Time,
     pub session: String,
     pub topic: String,
-    /// `resume.md` or `misconceptions.md`.
+    /// `resume.md`, `misconceptions.md` or `sessions/<file>`, in the topic's folder.
     pub file: String,
     /// For a misconception, the line as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// For a resume note, the text it replaced, so a strike can put it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
 }
+
+impl Written {
+    pub fn new(ts: Time, session: &str, topic: &str, file: &str) -> Written {
+        Written {
+            ts,
+            session: session.to_string(),
+            topic: topic.to_string(),
+            file: file.to_string(),
+            line: None,
+            replaced: None,
+        }
+    }
+}
+
+/// The folder of a topic's session notes, as `Written::file` names them.
+pub const SESSIONS: &str = "sessions/";
 
 fn written_path(root: &Path) -> std::path::PathBuf {
     root.join(".opsimath").join("written.jsonl")

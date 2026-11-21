@@ -117,12 +117,26 @@ pub fn read(root: &Path) -> Result<Vec<Message>> {
     jsonl::read(&path(root))
 }
 
+/// Whether `message` belongs to the run `entry`: its session, from the run's start on.
+pub fn in_run(message: &Message, entry: &Entry) -> bool {
+    message.session == entry.id && message.ts >= entry.started
+}
+
 /// Appends the message under the log lock, with the next free id unless it has one, and
 /// returns it as written.
-fn append(root: &Path, mut message: Message) -> Result<Message> {
+fn append(root: &Path, message: Message) -> Result<Message> {
+    append_checked(root, message, None)
+}
+
+/// `append`, for a post of the run `poster`: under the same lock, refused while its
+/// question waits for the learner.
+fn append_checked(root: &Path, mut message: Message, poster: Option<&Entry>) -> Result<Message> {
     let _lock = vault::lock(root, "messages")?;
     let path = path(root);
     let log: Vec<Message> = jsonl::read(&path)?;
+    if let Some(run) = poster {
+        crate::guard::check_post(&log, run)?;
+    }
     if message.id.is_empty() {
         message.id = next_id(&log);
     }
@@ -180,11 +194,11 @@ fn ask_state(log: &[Message], index: usize) -> AskState {
     AskState::Open
 }
 
-/// The id of the session's open question, if it has one.
-pub fn open_question(log: &[Message], session: &str) -> Option<String> {
+/// The id of the run's open question, if it has one.
+pub fn open_question(log: &[Message], run: &Entry) -> Option<String> {
     let index = log
         .iter()
-        .rposition(|message| message.kind == Kind::Ask && message.session == session)?;
+        .rposition(|message| message.kind == Kind::Ask && in_run(message, run))?;
     if ask_state(log, index) == AskState::Open {
         Some(log[index].id.clone())
     } else {
@@ -242,8 +256,7 @@ pub fn post(
             kind.name()
         );
     }
-    crate::guard::check_post(&read(root)?, entry)?;
-    append(root, Message::new(entry, kind, text, now))
+    append_checked(root, Message::new(entry, kind, text, now), Some(entry))
 }
 
 /// What `opsi reply` did.
@@ -609,7 +622,7 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         }
         Err(Refusal::Other(reason)) => bail!("{reason}"),
     };
-    let text = match open_question(&read(root)?, &entry.id) {
+    let text = match open_question(&read(root)?, &entry) {
         Some(_) => POKE_ASKED,
         None => POKE_UNASKED,
     };
@@ -632,29 +645,49 @@ pub struct MessageView {
     pub unconfirmed: Option<Option<bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
-    /// Its session was struck by the dean, so what it said counts for nothing.
+    /// The start of the run of its session it belongs to, when opsi knows it: a host gives
+    /// a closed session's id to later ones.
+    pub run: Option<Time>,
+    /// Its run was struck by the dean, so what it said counts for nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub struck: bool,
 }
 
-/// Marks the messages of each struck session, sent up to the strike, as struck.
-pub fn mark_struck(views: &mut [MessageView], strikes: &[(String, Time)]) {
+/// One struck run: the session, when the run began if the strike says, its last moment,
+/// and when it was struck.
+pub struct Struck {
+    pub session: String,
+    pub since: Option<Time>,
+    pub until: Time,
+    pub at: Time,
+}
+
+impl Struck {
+    pub fn covers(&self, message: &Message) -> bool {
+        message.session == self.session
+            && self.since.is_none_or(|since| since <= message.ts)
+            && message.ts <= self.until
+    }
+}
+
+/// Marks the messages of each struck run as struck.
+pub fn mark_struck(views: &mut [MessageView], strikes: &[Struck]) {
     for view in views {
-        view.struck = strikes
-            .iter()
-            .any(|(session, at)| *session == view.message.session && view.message.ts <= *at);
+        view.struck = strikes.iter().any(|strike| strike.covers(&view.message));
     }
 }
 
 /// The messages of one session or all, after the message `after` if given. A message
 /// begun before that, `after` too, comes again in its latest state while a line about it
 /// lies after the first line of `after`, as the outcome of a send pending at the cursor
-/// does, so no outcome is lost; a reader replaces messages by id. An open ask whose
-/// session is not among `reachable` shows as closed.
+/// does, and when its id is among `again`, as a message struck since is; no outcome is
+/// lost, and a reader replaces messages by id. An open ask whose session is not among
+/// `reachable` shows as closed.
 pub fn select(
     log: &[Message],
     session: Option<&str>,
     after: Option<&str>,
+    again: &[String],
     reachable: Option<&[Entry]>,
 ) -> Result<Vec<MessageView>> {
     let start = match after {
@@ -667,7 +700,8 @@ pub fn select(
     let mut views = Vec::new();
     for (index, first) in log.iter().enumerate() {
         let earlier = log[..index].iter().any(|line| line.id == first.id);
-        let changed = log[start..].iter().any(|line| line.id == first.id);
+        let changed =
+            log[start..].iter().any(|line| line.id == first.id) || again.contains(&first.id);
         if earlier || !changed || session.is_some_and(|session| session != first.session) {
             continue;
         }
@@ -694,6 +728,7 @@ pub fn select(
             message,
             unconfirmed,
             state,
+            run: None,
             struck: false,
         });
     }
@@ -725,8 +760,11 @@ pub fn messages_text(views: &[MessageView], now: Time) -> String {
             place,
             message.kind.name()
         );
-        if let Some(state) = view.state {
-            head.push_str(&format!(" ({state})"));
+        match view.state {
+            Some(_) if view.struck => head.push_str(" (struck)"),
+            Some(state) => head.push_str(&format!(" ({state})")),
+            None if view.struck => head.push_str(", struck"),
+            None => {}
         }
         if let Some(answers) = &message.answers {
             head.push_str(&format!(" to {answers}"));
@@ -802,8 +840,11 @@ mod tests {
         let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
         assert_eq!(first.id, "m1");
         let log = read(root).unwrap();
-        assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
-        assert_eq!(open_question(&log, "t2"), None);
+        assert_eq!(
+            open_question(&log, &entry("t1", "tutor")),
+            Some("m1".to_string())
+        );
+        assert_eq!(open_question(&log, &entry("t2", "tutor")), None);
         let early = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap_err();
         assert!(
             early
@@ -823,7 +864,10 @@ mod tests {
                 by: second.id.clone()
             }
         );
-        assert_eq!(open_question(&log, "t1"), Some(second.id.clone()));
+        assert_eq!(
+            open_question(&log, &entry("t1", "tutor")),
+            Some(second.id.clone())
+        );
 
         let refused = reply(root, Some(&host), "m1", "a String", Duration::ZERO, at(3)).unwrap();
         assert!(!refused.delivered);
@@ -844,7 +888,7 @@ mod tests {
             "the answer starts with the id of the question it answers"
         );
         let log = read(root).unwrap();
-        assert_eq!(open_question(&log, "t1"), None);
+        assert_eq!(open_question(&log, &entry("t1", "tutor")), None);
         let ids: Vec<&str> = log.iter().map(|message| message.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -1016,7 +1060,10 @@ mod tests {
         assert_eq!(log[2].kind, Kind::Tell);
         assert_eq!(log[2].session, "t1");
         assert_eq!(log[2].delivered, Some(true));
-        assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
+        assert_eq!(
+            open_question(&log, &entry("t1", "tutor")),
+            Some("m1".to_string())
+        );
 
         set_status(&host, Some("working"));
         let busy = tell(root, Some(&host), "t1", "slower", Duration::ZERO, at(3)).unwrap();
@@ -1068,7 +1115,7 @@ mod tests {
             )
         );
         let log = read(root).unwrap();
-        let views = select(&log, None, None, None).unwrap();
+        let views = select(&log, None, None, &[], None).unwrap();
         assert_eq!(
             views.len(),
             2,
@@ -1089,7 +1136,7 @@ mod tests {
         done.pending = false;
         done.delivered = Some(true);
         let ids = |log: &[Message], after: &str| -> Vec<(String, Option<bool>)> {
-            select(log, None, Some(after), None)
+            select(log, None, Some(after), &[], None)
                 .unwrap()
                 .iter()
                 .map(|view| (view.message.id.clone(), view.message.delivered))
@@ -1114,7 +1161,7 @@ mod tests {
         attempt.id = "m1".to_string();
         attempt.pending = true;
         let log = vec![attempt];
-        let views = select(&log, None, None, None).unwrap();
+        let views = select(&log, None, None, &[], None).unwrap();
         assert_eq!(views[0].unconfirmed, Some(None));
         let json = serde_json::to_value(&views[0]).unwrap();
         assert_eq!(json["delivered"], serde_json::Value::Null);
@@ -1133,11 +1180,11 @@ mod tests {
         post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
         post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();
         let log = read(root).unwrap();
-        let views = select(&log, Some("t1"), Some("m1"), None).unwrap();
+        let views = select(&log, Some("t1"), Some("m1"), &[], None).unwrap();
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].state, Some("open"));
         assert_eq!(
-            messages_text(&select(&log, None, None, None).unwrap(), at(3)),
+            messages_text(&select(&log, None, None, &[], None).unwrap(), at(3)),
             "m1 2026-11-14 19:01 t1 tutor rust/r1.2 say\n    Line one\n    line two\n\
              m2 2026-11-14 19:02 t1 tutor rust/r1.2 ask (open)\n    Which?\n"
         );
@@ -1146,15 +1193,19 @@ mod tests {
             messages_text(&views, east).starts_with("m2 2026-11-14 21:02 "),
             "times show in the offset of now"
         );
-        assert!(select(&log, None, Some("m7"), None).is_err());
-        assert!(select(&log, Some("t2"), None, None).unwrap().is_empty());
+        assert!(select(&log, None, Some("m7"), &[], None).is_err());
+        assert!(
+            select(&log, Some("t2"), None, &[], None)
+                .unwrap()
+                .is_empty()
+        );
 
         let live = reachable(root, Some(&host)).unwrap().unwrap();
-        let views = select(&log, None, None, Some(&live)).unwrap();
+        let views = select(&log, None, None, &[], Some(&live)).unwrap();
         assert_eq!(views[1].state, Some("open"));
         host.live.borrow_mut().clear();
         let live = reachable(root, Some(&host)).unwrap().unwrap();
-        let views = select(&log, None, None, Some(&live)).unwrap();
+        let views = select(&log, None, None, &[], Some(&live)).unwrap();
         assert_eq!(views[1].state, Some("closed"));
         let mut down = host_with(&["t1"], Some("idle"));
         down.down = true;

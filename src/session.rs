@@ -131,6 +131,12 @@ pub fn vault_wide(role: &str) -> bool {
     role == DEAN || role == EXAMINER
 }
 
+/// The lesson a session works on: the node `opsi start` was given, except for a scout,
+/// whose third argument names a module.
+pub fn lesson<'a>(role: &str, node: Option<&'a str>) -> Option<&'a str> {
+    if role == "scout" { None } else { node }
+}
+
 /// The learner works in dean, tutor and examiner sessions, so the host shows them.
 pub fn talks_to_learner(role: &str) -> bool {
     role == DEAN || role == "tutor" || role == "examiner"
@@ -276,12 +282,29 @@ pub struct SessionView {
     pub place: Option<String>,
     /// The id of its open question to the learner, if it has one.
     pub question: Option<String>,
+    /// Which run of its id this is: its start, as `opsi messages` gives each message's run.
+    pub run: Time,
+}
+
+/// The entries in the order `session_views` lists them: dean first, then by role, topic and
+/// name.
+pub fn sorted(entries: &[Entry]) -> Vec<Entry> {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|entry| {
+        (
+            entry.role != DEAN,
+            entry.role.clone(),
+            entry.topic.clone(),
+            entry.name.clone(),
+        )
+    });
+    sorted
 }
 
 /// The live sessions of this vault, dean first, then by role, topic and name.
 pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
     let mut views = Vec::new();
-    for entry in entries {
+    for entry in sorted(entries) {
         let live = live.iter().find(|session| session.id == entry.id);
         views.push(SessionView {
             id: entry.id.clone(),
@@ -293,16 +316,9 @@ pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
             status: live.and_then(|live| live.status.clone()),
             place: live.and_then(|live| live.place.clone()),
             question: None,
+            run: entry.started,
         });
     }
-    views.sort_by_key(|view| {
-        (
-            view.role != DEAN,
-            view.role.clone(),
-            view.topic.clone(),
-            view.name.clone(),
-        )
-    });
     views
 }
 
@@ -709,7 +725,7 @@ mod tests {
         let json = serde_json::to_string(&views[2]).unwrap();
         assert_eq!(
             json,
-            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3","question":null}"#
+            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3","question":null,"run":"2026-11-14T19:02:11Z"}"#
         );
         assert_eq!(sessions_text(&[]), "no live sessions in this vault\n");
     }

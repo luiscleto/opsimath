@@ -17,6 +17,7 @@ pub mod record;
 pub mod registry;
 pub mod render;
 pub mod resources;
+pub mod runs;
 pub mod schedule;
 pub mod session;
 pub mod setup;

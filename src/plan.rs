@@ -110,6 +110,8 @@ pub struct GradedResult {
     pub reason: Option<String>,
     /// When the dean ruled, in the offset of now.
     pub ruled: Option<Time>,
+    /// The dean session that ruled.
+    pub ruled_by: Option<String>,
     /// It can be appealed now: the lesson's latest result, not passed, not appealed.
     pub appealable: bool,
 }
@@ -704,6 +706,7 @@ fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<Gra
                 appeal: appealed.map(|item| item.outcome().map_or("open", Ruling::name)),
                 reason: ruling.and_then(|ruling| ruling.note.clone()),
                 ruled: ruling.map(|ruling| ruling.ts.with_timezone(now.offset())),
+                ruled_by: ruling.map(|ruling| ruling.session.clone()),
                 appealable,
             });
         }
@@ -1138,6 +1141,9 @@ mod tests {
             of: None,
             ruling: None,
             struck: None,
+            message: None,
+            since: None,
+            until: None,
         }
     }
 
@@ -2215,12 +2221,14 @@ requires = ["a"]
                 {
                     "node": "t/a", "kind": "gate", "grade": "again", "passed": false,
                     "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": "regraded",
-                    "reason": "right", "ruled": "2026-11-03T09:00:00Z", "appealable": false
+                    "reason": "right", "ruled": "2026-11-03T09:00:00Z",
+                    "ruled_by": "d1", "appealable": false
                 },
                 {
                     "node": "t/b", "kind": "gate", "grade": "again", "passed": false,
                     "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": null,
-                    "reason": null, "ruled": null, "appealable": true
+                    "reason": null, "ruled": null,
+                    "ruled_by": null, "appealable": true
                 }
             ])
         );

@@ -202,6 +202,19 @@ impl State {
     }
 }
 
+/// Whether an exam, review or teach-back had something to examine, as `opsi record` checks
+/// when it is recorded: a review needs a card, an exam level 3, a teach-back level 4. One
+/// that a strike left without it, because the teaching it examined was struck, counts for
+/// nothing and starts no module.
+fn examinable(kind: Kind, state: &NodeState) -> bool {
+    match kind {
+        Kind::Review => state.card.is_some(),
+        Kind::Gate => state.progress.level >= 3,
+        Kind::Teach => state.progress.level >= 4,
+        _ => true,
+    }
+}
+
 /// Replays every topic's log in time order. Topics replay together because a pass in one
 /// topic can credit a card in another.
 pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
@@ -243,6 +256,9 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         let Some(state) = nodes.get_mut(&key) else {
             continue;
         };
+        if !examinable(record.kind, state) {
+            continue;
+        }
         state.has_records = true;
         if record.kind == Kind::Lesson && state.first_lesson.is_none() {
             state.first_lesson = Some(record.ts);
@@ -364,6 +380,9 @@ mod tests {
             of: None,
             ruling: None,
             struck: None,
+            message: None,
+            since: None,
+            until: None,
         }
     }
 

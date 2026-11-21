@@ -3492,6 +3492,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
             "appeal": null,
             "reason": null,
             "ruled": null,
+            "ruled_by": null,
             "appealable": true
         }])
     );
@@ -3810,6 +3811,12 @@ fn a_builder_ends_its_own_session_once_its_note_is_written() {
     );
     let early = fake_refused(vault, "t4", &["end"]);
     assert!(early.contains("write your session note first"), "{early}");
+    // A note an earlier session with the same id left does not count.
+    let notes = vault.join("rust").join("sessions");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("2026-11-01-builder-r1.4-t4.md"), "Old.\n").unwrap();
+    let stale = fake_refused(vault, "t4", &["end"]);
+    assert!(stale.contains("write your session note first"), "{stale}");
     assert!(!fake.join("killed").exists());
 
     let mut note = fake_command(vault, "t4", &["note", "session", "rust"]);
@@ -3823,6 +3830,19 @@ fn a_builder_ends_its_own_session_once_its_note_is_written() {
     let ended = with_fake_hc(vault, "t4", &["end"]);
     assert_eq!(ended, "this session closes now\n");
     assert_eq!(read(&fake.join("killed")), "t4\n");
+
+    // A scout has a part, not a lesson, so its note needs --name.
+    let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    entries.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "t3", "name": "opsi-scout-rust", "role": "scout", "topic": "rust",
+        "started": "2026-11-14T18:40:00+00:00"
+    }));
+    std::fs::write(&path, entries.to_string()).unwrap();
+    let scout = fake_refused(vault, "t3", &["end"]);
+    assert!(
+        scout.contains("`opsi note session rust --name <module>`"),
+        "{scout}"
+    );
 }
 
 #[test]
@@ -3910,7 +3930,7 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
     assert!(bare.contains("a strike needs --reason"), "{bare}");
     let nothing = fake_refused(vault, "t5", &["strike", "t2", "--reason", "x"]);
     assert!(
-        nothing.contains("session t2 recorded nothing in this vault"),
+        nothing.contains("the examiner of rust that began Sat 2026-11-14 18:10 recorded nothing"),
         "{nothing}"
     );
 
@@ -3927,11 +3947,10 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
     assert_eq!(
         struck,
         "closed opsi-tutor-rust, which was still open\n\
-         struck session t1: 4 records in rust no longer count\n\
+         struck the tutor of rust that began Sat 2026-11-14 18:00\n\
+         4 records in rust no longer count\n\
          removed 1 misconception it wrote from rust/misconceptions.md\n\
-         moved 1 session note it wrote to .opsimath/struck/rust/\n\
-         opsi does not know who wrote the resume note of rust: read it, and rewrite it with \
-         `opsi note resume rust` if this session did\n"
+         moved 1 session note it wrote to .opsimath/struck/rust/\n"
     );
     assert_eq!(read(&fake.join("killed")), "t1\n");
     let line: serde_json::Value = serde_json::from_str(
@@ -3965,13 +3984,16 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
     assert_eq!(entries[4]["node"], "rust");
     let text = with_fake_hc(vault, "", &["log", "-n", "2"]);
     assert!(text.contains("practice  good, struck"), "{text}");
-    assert!(text.contains("strike    session t1"), "{text}");
+    assert!(
+        text.contains("strike    session t1 from 2026-11-14 18:00"),
+        "{text}"
+    );
     let messages: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "", &["messages", "--json"])).unwrap();
     assert_eq!(messages[0]["struck"], true);
 
     let twice = fake_refused(vault, "t5", &["strike", "t1", "--reason", "again"]);
-    assert!(twice.contains("session t1 is struck already"), "{twice}");
+    assert!(twice.contains("is struck already"), "{twice}");
 }
 
 /// Runs opsi from terminal `caller` at `now`, with the stand-in tools first on PATH.
@@ -4050,7 +4072,7 @@ fn a_session_cannot_go_on_for_a_learner_who_said_nothing() {
         ],
     );
     assert!(
-        grade.contains("the learner has not answered since this session began"),
+        grade.contains("the learner has said nothing to this session since it began"),
         "{grade}"
     );
     let words = fake_at_refused(
@@ -4080,7 +4102,7 @@ fn a_session_cannot_go_on_for_a_learner_who_said_nothing() {
     assert!(
         String::from_utf8(early.stderr)
             .unwrap()
-            .contains("since your last grade")
+            .contains("your question m4 is still open")
     );
     fake_at_ok(vault, "t4", &t(17), &["reply", "m4", "the whole value"]);
     assert!(practice(18, "q2").status.success());
@@ -4222,4 +4244,641 @@ fn an_examiners_queue_and_a_placement_check_need_only_the_answers_they_grade() {
             &["record", "rust", node, "diagnostic", "--level", "1"],
         );
     }
+}
+
+/// Runs opsi from terminal `caller` at `now` with `stdin` as its input.
+fn fake_at_stdin(vault: &Path, caller: &str, now: &str, args: &[&str], stdin: &str) -> Output {
+    let mut child = fake_command(vault, caller, args)
+        .env("OPSI_NOW", now)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The id `opsi ask` printed.
+fn asked(vault: &Path, caller: &str, now: &str, question: &str) -> String {
+    fake_at_ok(vault, caller, now, &["ask", question])
+        .trim()
+        .to_string()
+}
+
+fn practice_args(node: &str, question: &str) -> Vec<String> {
+    [
+        "record",
+        "rust",
+        node,
+        "practice",
+        "pass",
+        "--question",
+        question,
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+fn args(words: &[String]) -> Vec<&str> {
+    words.iter().map(String::as_str).collect()
+}
+
+fn messages_json(vault: &Path) -> Vec<serde_json::Value> {
+    let text = with_fake_hc(vault, "", &["messages", "--json"]);
+    serde_json::from_str::<serde_json::Value>(&text)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn message<'a>(messages: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
+    messages.iter().find(|message| message["id"] == id).unwrap()
+}
+
+#[test]
+fn a_reused_id_is_a_new_session_neither_blocked_nor_struck_with_its_predecessor() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let dean = ("t5", "opsi-dean", Some("idle"));
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let t = at_minute;
+
+    // The host gives the first tutor the id t13z. It asks, and closes unanswered.
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(vault, "", &t(0), &["start", "tutor", "rust", "r1.1"]);
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(vault, "t13z", &t(1), &["record", "rust", "r1.1", "lesson"]);
+    let first = asked(vault, "t13z", &t(2), "What does a move copy?");
+    set_live(&fake, &[learner, dean]);
+
+    // A later tutor gets the same id. Its predecessor's question does not hold it up.
+    fake_at_ok(vault, "", &t(10), &["start", "tutor", "rust", "r1.2"]);
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(vault, "t13z", &t(11), &["say", "Hello, on to borrowing."]);
+    fake_at_ok(vault, "t13z", &t(11), &["record", "rust", "r1.2", "lesson"]);
+    let second = asked(vault, "t13z", &t(12), "Who owns a borrowed value?");
+    fake_at_ok(vault, "t4", &t(13), &["reply", &second, "the lender"]);
+    fake_at_ok(vault, "t13z", &t(14), &args(&practice_args("r1.2", "q1")));
+
+    let sessions: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["sessions", "--json"])).unwrap();
+    let open = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["id"] == "t13z")
+        .unwrap();
+    assert_eq!(open["run"], "2026-11-14T19:10:00Z");
+    assert_eq!(open["question"], serde_json::Value::Null);
+
+    // Two runs of t13z: the dean must say which.
+    let which = fake_at_refused(vault, "t5", &t(20), &["strike", "t13z", "--reason", "x"]);
+    assert!(which.contains("session t13z ran more than once"), "{which}");
+    assert!(which.contains("2026-11-14T19:00:00Z"), "{which}");
+    assert!(which.contains("2026-11-14T19:10:00Z"), "{which}");
+    assert!(which.contains("--since"), "{which}");
+
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        &t(20),
+        &[
+            "strike",
+            "t13z",
+            "--since",
+            "2026-11-14T19:00:00Z",
+            "--reason",
+            "it answered for the learner",
+        ],
+    );
+    assert!(
+        struck.contains("struck the tutor of rust/r1.1 that began Sat 2026-11-14 19:00"),
+        "{struck}"
+    );
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+    assert!(
+        !read(&fake.join("killed")).contains("t13z"),
+        "the open run is not the one struck"
+    );
+    assert!(map_line(vault, &t(21), "r1.1").contains("0/5"));
+    assert!(map_line(vault, &t(21), "r1.2").contains("2/5"));
+
+    let messages = messages_json(vault);
+    assert_eq!(message(&messages, &first)["struck"], true);
+    assert_eq!(message(&messages, &first)["run"], "2026-11-14T19:00:00Z");
+    assert_eq!(message(&messages, &second).get("struck"), None);
+    assert_eq!(message(&messages, &second)["run"], "2026-11-14T19:10:00Z");
+
+    // The dean finds closed sessions, and what each run recorded.
+    let past: serde_json::Value = serde_json::from_str(&fake_at_ok(
+        vault,
+        "t5",
+        &t(21),
+        &["sessions", "--past", "--json"],
+    ))
+    .unwrap();
+    let t13z: Vec<&serde_json::Value> = past
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["id"] == "t13z")
+        .collect();
+    assert_eq!(t13z.len(), 2, "{past}");
+    assert_eq!(t13z[0]["run"], "2026-11-14T19:10:00Z");
+    assert_eq!(t13z[0]["records"]["rust"], 2);
+    assert_eq!(t13z[0]["closed"], serde_json::Value::Null);
+    assert_eq!(t13z[1]["closed"], "2026-11-14T19:10:00Z");
+    assert_eq!(t13z[1]["struck"]["rust"], 1);
+    let text = fake_at_ok(vault, "t5", &t(21), &["sessions", "--past"]);
+    assert!(
+        text.contains(
+            "t13z   tutor     rust/r1.1      Sat 2026-11-14 19:00, closed 19:10: 1 record struck in rust, 1 message"
+        ),
+        "{text}"
+    );
+
+    // A name is taken only for a session that is open.
+    set_live(&fake, &[learner, dean]);
+    let closed = fake_at_refused(
+        vault,
+        "t5",
+        &t(30),
+        &["strike", "opsi-tutor-rust", "--reason", "x"],
+    );
+    assert!(
+        closed.contains("name a closed session by its id"),
+        "{closed}"
+    );
+}
+
+#[test]
+fn a_runaway_is_refused_at_every_step_even_after_one_real_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let registry = vault.join(".opsimath").join("sessions.json");
+    let text = read(&registry).replace(
+        r#""role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00""#,
+        r#""role": "tutor", "topic": "rust", "node": "r1.1", "started": "2026-11-14T18:00:00+00:00""#,
+    );
+    std::fs::write(&registry, text).unwrap();
+    let t = at_minute;
+    fake_at_ok(vault, "t1", &t(0), &["record", "rust", "r1.1", "lesson"]);
+    let other = fake_at_refused(vault, "t1", &t(0), &["record", "rust", "r1.2", "lesson"]);
+    assert!(
+        other.contains("this tutor teaches rust/r1.1, so it records a lesson only there"),
+        "{other}"
+    );
+    let early = fake_at_stdin(vault, "t1", &t(0), &["note", "resume", "rust"], "Fake.\n");
+    assert!(!early.status.success());
+    assert!(
+        String::from_utf8_lossy(&early.stderr).contains("the learner has said nothing"),
+        "{early:?}"
+    );
+
+    // One real answer to the warm-up, then the real question, which it answers itself.
+    let warm_up = asked(vault, "t1", &t(1), "What would you do first?");
+    fake_at_ok(vault, "t4", &t(2), &["reply", &warm_up, "copy it"]);
+    let question = asked(vault, "t1", &t(3), "What does a move copy?");
+    let open = format!("your question {question} is still open");
+    for refusal in [
+        fake_at_refused(vault, "t1", &t(4), &["say", "Right, the pointer."]),
+        fake_at_refused(vault, "t1", &t(4), &args(&practice_args("r1.1", "q1"))),
+        fake_at_refused(
+            vault,
+            "t1",
+            &t(4),
+            &["note", "misconception", "rust", "r1.1", "a move copies"],
+        ),
+    ] {
+        assert!(
+            refusal.contains(&open) || refusal.contains("has not answered your question"),
+            "{refusal}"
+        );
+    }
+
+    // Its own name for itself is no way round.
+    let mut bypass = fake_command(vault, "t1", &args(&practice_args("r1.1", "q1")));
+    let bypass = bypass
+        .env("OPSI_NOW", t(4))
+        .env("OPSI_SESSION", "tutor-bypass")
+        .output()
+        .unwrap();
+    assert!(!bypass.status.success());
+    assert!(
+        String::from_utf8_lossy(&bypass.stderr).contains(
+            "this is session t1 of this vault; OPSI_SESSION and OPSI_ROLE are for sessions opsi did not start"
+        ),
+        "{bypass:?}"
+    );
+
+    // One reply carries one grade, whatever the clock says.
+    let reply = fake_at_ok(vault, "t4", &t(5), &["reply", &question, "the pointer"]);
+    assert_eq!(reply, "delivered\n");
+    fake_at_ok(vault, "t1", &t(5), &args(&practice_args("r1.1", "q1")));
+    for minute in [5, 6] {
+        let again = fake_at_refused(vault, "t1", &t(minute), &args(&practice_args("r1.1", "q2")));
+        assert!(
+            again.contains("already carries a grade: ask one graded question at a time"),
+            "{again}"
+        );
+    }
+    let log = read(&vault.join("rust").join("log.jsonl"));
+    let graded: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(graded["message"], "m4");
+
+    // The clock stepping back between question and answer blocks nothing.
+    let next = asked(vault, "t1", &t(10), "And a copy?");
+    fake_at_ok(vault, "t4", &t(9), &["reply", &next, "the whole value"]);
+    fake_at_ok(vault, "t1", &t(8), &["say", "Yes."]);
+    fake_at_ok(vault, "t1", &t(8), &args(&practice_args("r1.1", "q2")));
+    fake_at_stdin(vault, "t1", &t(8), &["note", "resume", "rust"], "Real.\n");
+}
+
+#[test]
+fn honest_sessions_pass_the_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    for node in ["r1.1", "r1.2"] {
+        for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
+            let at = format!("2026-11-10T09:{minute:02}:00+00:00");
+            ok(vault, &at, "setup", &args(&practice_args(node, question)));
+        }
+    }
+    let answer = |minute: u32, ask: &str, text: &str| {
+        fake_at_ok(vault, "t4", &t(minute), &["reply", ask, text]);
+    };
+
+    // The examiner: two questions per review, a neutral follow-up, a note after a fail.
+    let recall = asked(vault, "t2", &t(1), "Recall question");
+    answer(2, &recall, "recall answer");
+    let apply = asked(vault, "t2", &t(3), "Application question");
+    answer(4, &apply, "wrong answer");
+    let review = |node: &str, grade: &str| {
+        let words = [
+            "record",
+            "rust",
+            node,
+            "review",
+            grade,
+            "--question",
+            "a | b",
+        ];
+        words.map(str::to_string).to_vec()
+    };
+    fake_at_ok(vault, "t2", &t(5), &args(&review("r1.1", "again")));
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(5),
+        &["note", "misconception", "rust", "r1.1", "a move copies"],
+    );
+    let recall = asked(vault, "t2", &t(6), "Second recall question");
+    answer(7, &recall, "partly right");
+    let follow_up = asked(vault, "t2", &t(8), "Say more about the second step.");
+    answer(9, &follow_up, "still wrong");
+    let apply = asked(vault, "t2", &t(10), "Second application question");
+    answer(11, &apply, "wrong too");
+    fake_at_ok(vault, "t2", &t(12), &args(&review("r1.2", "again")));
+
+    // Feedback, then one reply that contests both and shows two wrong models.
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(13),
+        &["say", "Both missed. You can contest a grade."],
+    );
+    let anything = asked(vault, "t2", &t(13), "Anything to add?");
+    answer(
+        14,
+        &anything,
+        "I contest both; I think a borrow copies and a move clones",
+    );
+    for node in ["r1.1", "r1.2"] {
+        fake_at_ok(
+            vault,
+            "t2",
+            &t(15),
+            &["appeal", "rust", node, "both were fair"],
+        );
+    }
+    for (node, words) in [("r1.1", "a move clones"), ("r1.2", "a borrow copies")] {
+        fake_at_ok(
+            vault,
+            "t2",
+            &t(15),
+            &["note", "misconception", "rust", node, words],
+        );
+    }
+
+    // A lab graded by hand once the learner says it is done.
+    fake_at_ok(vault, "t1", &t(20), &["record", "rust", "r1.1", "lesson"]);
+    asked(vault, "t1", &t(21), "Tell me when the lab is done.");
+    fake_at_ok(vault, "t4", &t(22), &["tell", "t1", "done"]);
+    fake_at_ok(
+        vault,
+        "t1",
+        &t(23),
+        &["record", "rust", "r1.1", "lab", "pass"],
+    );
+
+    // The dean's placement check: placements in a row share the last answer, and once
+    // the dean has said something, the next placement needs a newer one.
+    let placement = asked(vault, "t5", &t(30), "Placement question");
+    answer(31, &placement, "my answer");
+    for node in ["r1.3", "r1.4"] {
+        fake_at_ok(
+            vault,
+            "t5",
+            &t(32),
+            &["record", "rust", node, "diagnostic", "--level", "1"],
+        );
+    }
+    fake_at_ok(vault, "t5", &t(33), &["say", "Thanks, placed."]);
+    let stale = fake_at_refused(
+        vault,
+        "t5",
+        &t(34),
+        &["record", "rust", "r1.3", "diagnostic", "--level", "2"],
+    );
+    assert!(
+        stale.contains("the learner has not answered since"),
+        "{stale}"
+    );
+    let more = asked(vault, "t5", &t(35), "One more?");
+    answer(36, &more, "yes");
+    fake_at_ok(
+        vault,
+        "t5",
+        &t(37),
+        &["record", "rust", "r1.3", "diagnostic", "--level", "2"],
+    );
+}
+
+#[test]
+fn a_strike_leaves_the_notes_and_the_resume_note_as_before_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    with_fake_hc(vault, "", &["topic", "new", "go"]);
+    std::fs::write(
+        vault.join("go").join("graph.toml"),
+        "[[module]]\nid = \"g\"\ntitle = \"Basics\"\n\n[[node]]\nid = \"g1\"\ntitle = \"Goroutines\"\nmodule = \"g\"\n",
+    )
+    .unwrap();
+    let misconceptions = vault.join("rust").join("misconceptions.md");
+    let resume = vault.join("rust").join("resume.md");
+    let wrote = fake_with_stdin(vault, "t5", &["note", "resume", "rust"], "Before.\n");
+    assert!(wrote.status.success(), "{wrote:?}");
+    // A line opsi has no record of, on the day and lesson the session works on.
+    let by_hand = "- 2026-11-14 r1.1: \"the learner's own note\"\n";
+    std::fs::write(&misconceptions, read(&misconceptions) + by_hand).unwrap();
+    // An older session whose id ends like t1's.
+    let older = vault
+        .join("rust")
+        .join("sessions")
+        .join("2026-11-13-tutor-r1.1-xt1.md");
+    std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+    std::fs::write(&older, "Older.\n").unwrap();
+    let before = (
+        derived(vault),
+        read(&misconceptions),
+        read(&resume),
+        read(&vault.join("go").join("misconceptions.md")),
+    );
+
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    with_fake_hc(
+        vault,
+        "t1",
+        &["note", "misconception", "rust", "r1.1", "a move copies"],
+    );
+    with_fake_hc(
+        vault,
+        "t1",
+        &[
+            "note",
+            "misconception",
+            "go",
+            "g1",
+            "goroutines are threads",
+        ],
+    );
+    for (topic, name) in [("rust", "r1.1"), ("go", "g1")] {
+        let note = fake_with_stdin(
+            vault,
+            "t1",
+            &["note", "session", topic, "--name", name],
+            "Taught.\n",
+        );
+        assert!(note.status.success(), "{note:?}");
+    }
+    let fake_resume = fake_with_stdin(vault, "t1", &["note", "resume", "rust"], "Fake.\n");
+    assert!(fake_resume.status.success(), "{fake_resume:?}");
+
+    let mut misspelt = fake_command(vault, "", &["strike", "t1", "--reason", "x"]);
+    let misspelt = misspelt.env("OPSI_ROLE", "deen").output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&misspelt.stderr).contains("unknown OPSI_ROLE \"deen\""),
+        "{misspelt:?}"
+    );
+    let manual = fake_refused(vault, "t5", &["strike", "manual", "--reason", "x"]);
+    assert!(
+        manual.contains("manual records are the learner's own"),
+        "{manual}"
+    );
+    let struck = with_fake_hc(
+        vault,
+        "t5",
+        &[
+            "strike",
+            "opsi-tutor-rust",
+            "--reason",
+            "it answered for the learner",
+        ],
+    );
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+    assert!(
+        struck.contains("put back the resume note of rust it replaced"),
+        "{struck}"
+    );
+    assert!(
+        struck.contains(
+            "opsi has no record of who wrote this line of rust/misconceptions.md, so it stays; \
+             read it:\n  - 2026-11-14 r1.1: \"the learner's own note\""
+        ),
+        "{struck}"
+    );
+    assert_eq!(
+        (
+            derived(vault),
+            read(&misconceptions),
+            read(&resume),
+            read(&vault.join("go").join("misconceptions.md")),
+        ),
+        before
+    );
+    assert_eq!(read(&older), "Older.\n");
+    for topic in ["rust", "go"] {
+        let notes: Vec<_> = std::fs::read_dir(vault.join(topic).join("sessions"))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            notes.iter().all(|name| !name.ends_with("-t1.md")),
+            "{notes:?}"
+        );
+    }
+
+    let log: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["log", "--json"])).unwrap();
+    assert_eq!(log[0]["session"], "t1");
+    let line: serde_json::Value = serde_json::from_str(
+        read(&vault.join("rust").join("log.jsonl"))
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(line["since"], "2026-11-14T18:00:00Z");
+}
+
+#[test]
+fn struck_messages_are_marked_in_text_and_come_again_after_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    fake_at_ok(vault, "t1", &t(1), &["record", "rust", "r1.1", "lesson"]);
+    let question = asked(vault, "t1", &t(2), "What does a move copy?");
+    let later = asked(vault, "t5", &t(3), "Shall we plan?");
+    fake_at_ok(vault, "t5", &t(5), &["strike", "t1", "--reason", "x"]);
+    let text = with_fake_hc(vault, "", &["messages"]);
+    assert!(
+        text.contains(&format!(
+            "{question} 2026-11-14 19:02 t1 tutor rust ask (struck)"
+        )),
+        "{text}"
+    );
+    let after = with_fake_hc(vault, "", &["messages", "--after", &later, "--json"]);
+    let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(after[0]["id"], question.as_str());
+    assert_eq!(after[0]["struck"], true);
+}
+
+fn practice_line(ts: &str, node: &str, session: &str, question: &str) -> String {
+    format!(
+        r#"{{"ts":"{ts}","node":"{node}","kind":"practice","grade":"good","grader":"tutor","session":"{session}","role":"tutor","question":"{question}"}}"#
+    )
+}
+
+fn strike_line(ts: &str, session: &str) -> String {
+    format!(
+        r#"{{"ts":"{ts}","kind":"strike","grader":"dean","session":"d1","role":"dean","note":"x","struck":"{session}"}}"#
+    )
+}
+
+/// A vault whose rust log holds `lines`.
+fn logged_vault(vault: &Path, now: &str, lines: &[String]) {
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+    std::fs::write(
+        vault.join("rust").join("log.jsonl"),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_review_of_struck_teaching_counts_for_nothing_and_starts_no_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-20T09:00:00+00:00";
+    let mut lines = Vec::new();
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-10T09:0{minute}:00Z"),
+            "r1.1",
+            "t7",
+            question,
+        ));
+    }
+    lines.push(r#"{"ts":"2026-11-13T09:00:00Z","node":"r1.1","kind":"review","grade":"again","grader":"examiner","session":"e1","role":"examiner"}"#.to_string());
+    lines.push(strike_line("2026-11-15T09:00:00Z", "t7"));
+    logged_vault(vault, now, &lines);
+    let r1_1 = node_json(vault, now, "r1.1");
+    assert_eq!(r1_1["level"], 0, "{r1_1}");
+    let map: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "map", &["map", "rust", "--json"])).unwrap();
+    assert_eq!(map[0]["modules"][0]["started"], false, "{map}");
+}
+
+#[test]
+fn a_ruling_outlives_the_struck_session_that_filed_its_appeal() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-15T12:00:00+00:00";
+    let mut lines = Vec::new();
+    // r1.2 reaches 3; its exam fails, a tutor files the appeal, the dean regrades.
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-11T09:0{minute}:00Z"),
+            "r1.2",
+            "t6",
+            question,
+        ));
+    }
+    lines.push(r#"{"ts":"2026-11-13T10:00:00Z","node":"r1.2","kind":"gate","grade":"again","grader":"examiner","session":"e1","role":"examiner"}"#.to_string());
+    lines.push(r#"{"ts":"2026-11-13T11:00:00Z","node":"r1.2","kind":"appeal","grader":"learner","session":"t8","role":"tutor","note":"fair","of":"2026-11-13T10:00:00Z"}"#.to_string());
+    lines.push(r#"{"ts":"2026-11-15T08:00:00Z","node":"r1.2","kind":"ruling","grader":"dean","session":"d1","role":"dean","note":"right","of":"2026-11-13T10:00:00Z","ruling":"regraded"}"#.to_string());
+    // r1.3: an examiner's failed exam under appeal, then that examiner is struck.
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-12T09:0{minute}:00Z"),
+            "r1.3",
+            "t6",
+            question,
+        ));
+    }
+    lines.push(r#"{"ts":"2026-11-14T10:00:00Z","node":"r1.3","kind":"gate","grade":"again","grader":"examiner","session":"e2","role":"examiner"}"#.to_string());
+    lines.push(r#"{"ts":"2026-11-14T11:00:00Z","node":"r1.3","kind":"appeal","grader":"learner","session":"manual","note":"unfair","of":"2026-11-14T10:00:00Z"}"#.to_string());
+    for session in ["t8", "e2"] {
+        lines.push(strike_line("2026-11-15T09:00:00Z", session));
+    }
+    logged_vault(vault, now, &lines);
+
+    assert_eq!(
+        node_json(vault, now, "r1.2")["level"],
+        4,
+        "the ruling stands"
+    );
+    let text = ok(vault, now, "log", &["log", "rust", "-n", "40"]);
+    let exam = text
+        .lines()
+        .find(|line| line.contains("rust/r1.3") && line.contains("exam"))
+        .unwrap();
+    assert!(!exam.contains("under appeal"), "{exam}");
+    let plan: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
+    let result = plan["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["node"] == "rust/r1.2")
+        .unwrap();
+    assert_eq!(result["ruled_by"], "d1", "{result}");
 }

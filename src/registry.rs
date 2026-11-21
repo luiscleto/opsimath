@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
 use crate::host::{Host, Live, herdr};
+use crate::runs;
 use crate::vault;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,12 +56,13 @@ fn lock(root: &Path) -> Result<File> {
     vault::lock(root, "sessions")
 }
 
-/// Adds an entry, replacing any with the same host and id, and returns the registry as
-/// written.
+/// Adds an entry, replacing any with the same host and id, keeps it as a new run, and
+/// returns the registry as written.
 pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
     let mut entries = read(root)?;
     entries.retain(|old| old.id != entry.id || old.host != entry.host);
+    runs::opened(root, &entry)?;
     entries.push(entry);
     write(root, &entries)?;
     Ok(entries)
@@ -116,21 +118,25 @@ impl Sessions {
     }
 
     /// Removes from the registry the entries of this host that were in it at `load` and are
-    /// not live. Entries added since, or of another host, stay.
-    pub fn drop_gone(&self, root: &Path) -> Result<()> {
+    /// not live, and keeps their runs as closed at `now`. Entries added since, or of another
+    /// host, stay.
+    pub fn drop_gone(&self, root: &Path, now: Time) -> Result<()> {
         let _lock = lock(root)?;
         let entries = read(root)?;
-        let count = entries.len();
         let mut kept = Vec::new();
+        let mut dropped = Vec::new();
         for entry in entries {
             let gone = entry.host == self.host
                 && self.read.contains(&entry)
                 && !self.live.iter().any(|session| session.id == entry.id);
-            if !gone {
+            if gone {
+                dropped.push(entry);
+            } else {
                 kept.push(entry);
             }
         }
-        if kept.len() != count {
+        if !dropped.is_empty() {
+            runs::gone(root, &dropped, now)?;
             write(root, &kept)?;
         }
         Ok(())
@@ -251,7 +257,9 @@ mod tests {
         let host = FakeHost::new(&["t1"], None);
         let sessions = Sessions::load(dir.path(), &host).unwrap();
         add(dir.path(), entry("t7", "dean", None)).unwrap();
-        sessions.drop_gone(dir.path()).unwrap();
+        sessions
+            .drop_gone(dir.path(), entry("x", "dean", None).started)
+            .unwrap();
         let left = read(dir.path()).unwrap();
         assert_eq!(ids(&left), vec!["t1", "t2", "t7"]);
         assert_eq!(left[1].host, "other");

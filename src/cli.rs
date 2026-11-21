@@ -25,6 +25,7 @@ use crate::record::{self, Outcome, Request, Source};
 use crate::registry::{self, Entry, Sessions};
 use crate::render;
 use crate::resources;
+use crate::runs;
 use crate::session::{self, Decision};
 use crate::setup;
 use crate::state;
@@ -35,9 +36,10 @@ const ENVIRONMENT_HELP: &str = "\
 Environment:
   OPSI_VAULT    the vault directory, unless --vault names one; otherwise the
                 nearest opsimath.toml upward
-  OPSI_ROLE     the agent role recording evidence
-  OPSI_SESSION  the session id on records; otherwise the id of the session
-                opsi runs in, else \"manual\"
+  OPSI_ROLE     the agent role recording evidence, in a session opsi did not
+                start; refused when it differs in one it did
+  OPSI_SESSION  the session id on records, in a session opsi did not start;
+                otherwise the id of the session opsi runs in, else \"manual\"
   OPSI_NOW      an RFC 3339 time to use as now, for tests";
 
 #[derive(Parser)]
@@ -257,8 +259,11 @@ enum Command {
     End,
     /// Strike a session: none of its records count, and its notes are taken back (the dean)
     Strike {
-        /// The session's id or name
+        /// The session's id, or the name of an open one
         session: String,
+        /// The start of the run to strike, when its id ran more than once
+        #[arg(long)]
+        since: Option<String>,
         /// Why, in words the learner is told
         #[arg(long)]
         reason: Option<String>,
@@ -267,6 +272,12 @@ enum Command {
     Sessions {
         #[command(subcommand)]
         command: Option<SessionsCommand>,
+        /// Recent sessions, closed ones too, with what each recorded
+        #[arg(long)]
+        past: bool,
+        /// How many past sessions to list
+        #[arg(short = 'n', default_value_t = 20)]
+        n: usize,
         #[arg(long)]
         json: bool,
     },
@@ -512,7 +523,8 @@ pub fn run() -> Result<i32> {
             });
             match started {
                 Err(err) if json => {
-                    let mut view = StartView::new(&role, topic.as_deref(), node.as_deref());
+                    let lesson = session::lesson(&role, node.as_deref());
+                    let mut view = StartView::new(&role, topic.as_deref(), lesson);
                     view.reason = Some(format!("{err:#}"));
                     print_json(&view)?;
                     Ok(1)
@@ -531,8 +543,18 @@ pub fn run() -> Result<i32> {
             }) => config_role(&role, command.as_deref(), default),
         },
         Command::End => end_session(),
-        Command::Strike { session, reason } => strike_command(&session, reason),
-        Command::Sessions { command, json } => match command {
+        Command::Strike {
+            session,
+            since,
+            reason,
+        } => strike_command(&session, since.as_deref(), reason),
+        Command::Sessions {
+            command,
+            past,
+            n,
+            json,
+        } => match command {
+            None if past => past_sessions(n, json),
             None => sessions(json),
             Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
         },
@@ -1063,8 +1085,9 @@ fn append(request: Request) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
     let topic = request.topic.clone();
-    let record = record::build(request, &source(&vault)?, now);
-    let outcome = record::append(&vault, &topic, &record, now)?;
+    let source = source(&vault)?;
+    let record = record::build(request, &source, now);
+    let outcome = record::append(&vault, &topic, &record, now, source.run.as_ref())?;
     print_outcome(&outcome);
     Ok(0)
 }
@@ -1084,15 +1107,18 @@ fn appeal_command(topic: &str, node: &str, objection: Option<String>) -> Result<
         level: None,
         assisted: false,
         grader: Grader::Learner,
-        session: source.session,
-        role: source.role,
+        session: source.session.clone(),
+        role: source.role.clone(),
         question: None,
         note: Some(objection.trim().to_string()),
         of: latest.map(|record| record.ts),
         ruling: None,
         struck: None,
+        message: None,
+        since: None,
+        until: None,
     };
-    let outcome = record::append(&vault, topic, &record, now)?;
+    let outcome = record::append(&vault, topic, &record, now, source.run.as_ref())?;
     for warning in &outcome.warnings {
         eprintln!("warning: {warning}");
     }
@@ -1123,15 +1149,18 @@ fn rule_command(topic: &str, node: &str, ruling: &str, reason: Option<String>) -
         level: None,
         assisted: false,
         grader: Grader::Dean,
-        session: source.session,
-        role: source.role,
+        session: source.session.clone(),
+        role: source.role.clone(),
         question: None,
         note: reason.map(|reason| reason.trim().to_string()),
         of: open.map(|open| open.of.ts),
         ruling: Some(ruling),
         struck: None,
+        message: None,
+        since: None,
+        until: None,
     };
-    let outcome = record::append(&vault, topic, &record, now)?;
+    let outcome = record::append(&vault, topic, &record, now, source.run.as_ref())?;
     if let Some(open) = open {
         let effect = match ruling {
             Ruling::Upheld => "stands as graded",
@@ -1219,6 +1248,7 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
             &vault.config,
             topic_name,
             &draft(Grade::Good, now),
+            source.run.as_ref().map(|run| run.started),
         )?;
     }
 
@@ -1259,7 +1289,7 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
     if !no_record {
         let now = clock::now()?;
         let record: Record = draft(grade, now);
-        let outcome = record::append(&vault, topic_name, &record, now)?;
+        let outcome = record::append(&vault, topic_name, &record, now, source.run.as_ref())?;
         print_outcome(&outcome);
     }
     Ok(code)
@@ -1289,84 +1319,73 @@ fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
 fn note_command(command: NoteCommand) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
+    let who = source(&vault)?;
+    // The guards read the learner channel, so they hold only for a registered run with it on.
+    let guarded = who.run.as_ref().filter(|_| vault.config.learner.channel);
     match command {
         NoteCommand::Resume { topic } => {
             let topic = vault.load_topic(&topic)?;
-            let role = source(&vault)?.role;
-            record::check_role_name(role.as_deref())?;
-            note::check_resume_role(role.as_deref(), &topic.name)?;
+            note::check_resume_role(who.role.as_deref(), &topic.name)?;
             let text = note::resume_text(&read_stdin("note")?)?;
             let _lock = vault::lock(&vault.root, "notes")?;
-            vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
-            note::track(
-                &vault.root,
-                &note::Written {
-                    ts: now,
-                    session: source(&vault)?.session,
-                    topic: topic.name.clone(),
-                    file: "resume.md".to_string(),
-                    line: None,
-                },
-            )?;
+            if let Some(run) = guarded {
+                guard::check_resume(&channel::read(&vault.root)?, run)?;
+            }
+            let path = topic.dir.join("resume.md");
+            let replaced = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(_) => vault::RESUME_TEMPLATE.to_string(),
+            };
+            vault::write_atomic(&path, &text)?;
+            let mut written = note::Written::new(now, &who.session, &topic.name, "resume.md");
+            written.replaced = Some(replaced);
+            note::track(&vault.root, &written)?;
             println!("wrote {}/resume.md", topic.name);
         }
         NoteCommand::Session { topic, name } => {
             let topic = vault.load_topic(&topic)?;
-            let (current, entry) = here(&vault)?;
-            let role = std::env::var("OPSI_ROLE").ok();
-            record::check_role_name(role.as_deref())?;
-            let session = Source::resolve(
-                std::env::var("OPSI_SESSION").ok(),
-                role.clone(),
-                current.clone(),
-                entry.as_ref(),
-            )
-            .session;
             let writer = note::Writer::resolve(
-                entry.as_ref(),
-                current.as_deref(),
-                role,
+                who.run.as_ref(),
+                who.current.as_deref(),
+                who.role.clone(),
                 name,
-                &session,
+                &who.session,
                 now,
             )?;
             let text = note::session_text(&read_stdin("note")?)?;
             let file = writer.file_name();
+            let _lock = vault::lock(&vault.root, "notes")?;
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
+            let tracked = format!("{}{file}", note::SESSIONS);
+            note::track(
+                &vault.root,
+                &note::Written::new(now, &who.session, &topic.name, &tracked),
+            )?;
             println!("wrote {}/sessions/{file}", topic.name);
         }
         NoteCommand::Misconception { topic, node, words } => {
+            if let Some(role @ ("builder" | "scout")) = who.role.as_deref() {
+                bail!(
+                    "a {role} works without the learner, so it has no words of theirs to note; \
+                     put what you saw in your session note"
+                );
+            }
             let topic = vault.load_topic(&topic)?;
             if topic.graph.node(&node).is_none() {
                 bail!("subject {} has no lesson {node:?}", topic.name);
             }
             let line = note::misconception_line(now, &node, &words.join(" "))?;
-            let session = source(&vault)?.session;
-            let previous = note::written(&vault.root)?
-                .into_iter()
-                .filter(|entry| entry.session == session && entry.file == "misconceptions.md")
-                .map(|entry| entry.ts)
-                .max();
-            guard::check_misconception(
-                &vault.root,
-                vault.config.learner.channel,
-                &session,
-                previous,
-            )?;
             // The append reads the file's end first, so two at once could join lines, and
             // the record of who wrote it is appended under the same lock.
             let _lock = vault::lock(&vault.root, "notes")?;
+            if let Some(run) = guarded {
+                guard::check_misconception(&channel::read(&vault.root)?, run)?;
+            }
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
-            note::track(
-                &vault.root,
-                &note::Written {
-                    ts: now,
-                    session: source(&vault)?.session,
-                    topic: topic.name.clone(),
-                    file: "misconceptions.md".to_string(),
-                    line: Some(line.trim_end().to_string()),
-                },
-            )?;
+            let mut written =
+                note::Written::new(now, &who.session, &topic.name, "misconceptions.md");
+            written.line = Some(line.trim_end().to_string());
+            note::track(&vault.root, &written)?;
             println!("added a misconception for {}/{node}", topic.name);
         }
     }
@@ -1451,14 +1470,25 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
     let log = channel::read(&vault.root)?;
     let host = host::find();
     let reachable = channel::reachable(&vault.root, host.as_deref())?;
-    let mut views = channel::select(&log, session, after, reachable.as_deref())?;
-    let mut strikes = Vec::new();
-    for topic in vault.load_topics()? {
-        for line in topic.log.iter().filter(|line| line.kind == Kind::Strike) {
-            if let Some(session) = &line.struck {
-                strikes.push((session.clone(), line.ts));
+    let strikes = strike::struck_runs(&vault.load_topics()?);
+    // A strike changes messages sent before it, so a reader past them sees them again.
+    let cursor = after.and_then(|after| log.iter().find(|message| message.id == after));
+    let mut again = Vec::new();
+    if let Some(cursor) = cursor {
+        for message in &log {
+            let struck_since = strikes
+                .iter()
+                .any(|strike| strike.at >= cursor.ts && strike.covers(message));
+            if struck_since && !again.contains(&message.id) {
+                again.push(message.id.clone());
             }
         }
+    }
+    let mut views = channel::select(&log, session, after, &again, reachable.as_deref())?;
+    let runs = runs::all(&vault.root)?;
+    for view in &mut views {
+        let message = &view.message;
+        view.run = runs::of(&runs, &message.session, message.ts).map(|run| run.entry.started);
     }
     channel::mark_struck(&mut views, &strikes);
     if json {
@@ -1555,15 +1585,16 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// Who is recording evidence.
+/// Who is running this command: the registered run, or the session and role from
+/// `OPSI_SESSION` and `OPSI_ROLE`. Resolve it once per command, first.
 fn source(vault: &Vault) -> Result<Source> {
     let (current, registered) = here(vault)?;
-    Ok(Source::resolve(
+    Source::resolve(
         std::env::var("OPSI_SESSION").ok(),
         std::env::var("OPSI_ROLE").ok(),
         current,
         registered.as_ref(),
-    ))
+    )
 }
 
 fn role_claim(role: &str) -> Result<i32> {
@@ -1593,7 +1624,7 @@ fn role_claim(role: &str) -> Result<i32> {
         return Ok(0);
     };
     let sessions = Sessions::load(&vault.root, host)?;
-    sessions.drop_gone(&vault.root)?;
+    sessions.drop_gone(&vault.root, now)?;
     let name = match sessions.live(&id).and_then(|live| live.name.clone()) {
         Some(name) => name,
         None => id.clone(),
@@ -1730,8 +1761,7 @@ fn start(
     }
     let root = absolute(&vault.root)?;
     let argv = session::argv(&config, role, topic, node)?;
-    // A scout's third argument names a module, not a lesson.
-    let lesson = if role == "scout" { None } else { node };
+    let lesson = session::lesson(role, node);
 
     let Some(host) = host::find() else {
         if json {
@@ -1753,14 +1783,19 @@ fn start(
     let caller = host.current()?;
     let sessions = Sessions::load(&vault.root, host)?;
     if !dry_run {
-        sessions.drop_gone(&vault.root)?;
+        sessions.drop_gone(&vault.root, now)?;
     }
     let to_front = !vault.config.learner.channel;
     let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
     let retire = match decision {
         Decision::Start(retire) => retire,
         Decision::Show { open, caller } => {
-            return show_open(host, &open, caller.as_ref(), to_front, dry_run, json);
+            let shown = Shown {
+                to_front,
+                dry_run,
+                json,
+            };
+            return show_open(&vault.root, host, &open, caller.as_ref(), shown, now);
         }
     };
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
@@ -1810,6 +1845,7 @@ fn start(
     for entry in &retire.replaced {
         match host.close(&entry.id) {
             Ok(()) => {
+                runs::closed(&vault.root, host.name(), &entry.id, now)?;
                 say(json, &format!("closed {} (replaced)", entry.name));
                 view.closed.push(entry.name.clone());
             }
@@ -1827,7 +1863,7 @@ fn start(
             "this session stays open to pass the line above on to the learner",
         );
     } else {
-        close_caller(host, retire.caller.as_ref(), json)?;
+        close_caller(&vault.root, host, retire.caller.as_ref(), json, now)?;
     }
     Ok(0)
 }
@@ -1841,14 +1877,27 @@ fn say(json: bool, line: &str) {
 
 /// The work is open already: brings its session to the front, unless the learner talks
 /// to sessions through a surface, and hands off to it.
-fn show_open(
-    host: &dyn Host,
-    open: &Entry,
-    caller: Option<&Entry>,
+/// How `show_open` shows the work: to the front or not, for real or as a dry run, and in
+/// what output.
+struct Shown {
     to_front: bool,
     dry_run: bool,
     json: bool,
+}
+
+fn show_open(
+    root: &Path,
+    host: &dyn Host,
+    open: &Entry,
+    caller: Option<&Entry>,
+    shown: Shown,
+    now: Time,
 ) -> Result<i32> {
+    let Shown {
+        to_front,
+        dry_run,
+        json,
+    } = shown;
     say(
         json,
         &format!("{} is already open: {}", open.role, open.name),
@@ -1888,24 +1937,16 @@ fn show_open(
         print_json(&view)?;
     }
     if view.shown || !to_front {
-        close_caller(host, caller, json)?;
+        close_caller(root, host, caller, json, now)?;
     }
     Ok(0)
 }
 
-fn strike_command(target: &str, reason: Option<String>) -> Result<i32> {
+fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
     let by = source(&vault)?;
-    let host = host::find();
-    let entry = match host.as_deref() {
-        Some(host) => registry::find(&vault.root, host, target)?,
-        None => None,
-    };
-    let session = entry
-        .as_ref()
-        .map_or(target.to_string(), |entry| entry.id.clone());
-    if by.role.as_deref() != Some("dean") || by.session == session {
+    if by.role.as_deref() != Some("dean") {
         bail!("only the dean strikes a session, and never its own");
     }
     let Some(reason) = reason.map(|reason| reason.trim().to_string()) else {
@@ -1914,80 +1955,110 @@ fn strike_command(target: &str, reason: Option<String>) -> Result<i32> {
     if reason.is_empty() {
         bail!("a strike needs --reason, which the learner is told");
     }
-    let found = strike::find(&vault.load_topics()?, &session);
+    if target == record::MANUAL_SESSION {
+        bail!(
+            "manual records are the learner's own, not a session's, so they cannot be struck; \
+             a level set by hand changes with `opsi override`"
+        );
+    }
+    let since = since
+        .map(|since| strike::parse_time(since, now))
+        .transpose()?;
+    let host = host::find();
+    let live = match host.as_deref() {
+        Some(host) => Sessions::load(&vault.root, host)?.entries,
+        None => Vec::new(),
+    };
+    let runs = runs::all(&vault.root)?;
+    let topics = vault.load_topics()?;
+    // A name stands for the open session that holds it; ids are reused, names more so.
+    let named = live
+        .iter()
+        .find(|entry| entry.name == target && entry.id != target);
+    let target = match named {
+        Some(entry) => {
+            let run = runs::Run {
+                entry: entry.clone(),
+                closed: None,
+            };
+            strike::Target::of_run(&runs, &run)
+        }
+        None => {
+            let closed_name = runs
+                .iter()
+                .any(|run| run.entry.name == target && run.entry.id != target);
+            if closed_name {
+                bail!(
+                    "{target} is not open; name a closed session by its id, which \
+                     `opsi sessions --past` lists"
+                );
+            }
+            strike::resolve(&topics, &runs, target, since)?
+        }
+    };
+    let own = match &by.run {
+        Some(run) => run.id == target.session && run.started == target.since,
+        None => by.session == target.session,
+    };
+    if own {
+        bail!("only the dean strikes a session, and never its own");
+    }
+    let what = target.describe(now);
+    let found = strike::find(&topics, &target, now);
     if found.is_empty() {
         bail!(
-            "session {session} recorded nothing in this vault, so there is nothing to strike; \
-             its messages and notes stand"
+            "{what} recorded nothing in this vault, so there is nothing to strike; its messages \
+             and notes stand"
         );
     }
     if found.iter().all(|found| found.counted == 0) {
-        bail!("session {session} is struck already");
+        bail!("{what} is struck already");
     }
 
     // A session still open would go on writing after the strike, so it closes first.
-    if let (Some(host), Some(entry)) = (host.as_deref(), &entry) {
-        let live = Sessions::load(&vault.root, host)?;
-        if live.entries.iter().any(|live| live.id == entry.id) {
-            host.close(&entry.id)
-                .with_context(|| format!("closing {} before striking it", entry.name))?;
-            println!("closed {}, which was still open", entry.name);
-        }
+    if let (Some(host), Some(entry)) = (
+        host.as_deref(),
+        live.iter()
+            .find(|entry| entry.id == target.session && entry.started == target.since),
+    ) {
+        host.close(&entry.id)
+            .with_context(|| format!("closing {} before striking it", entry.name))?;
+        runs::closed(&vault.root, host.name(), &entry.id, now)?;
+        println!("closed {}, which was still open", entry.name);
     }
 
     let lock = vault::lock(&vault.root, "log")?;
     let topics = vault.load_topics()?;
-    let found = strike::find(&topics, &session);
+    let found = strike::find(&topics, &target, now);
+    if found.iter().all(|found| found.counted == 0) {
+        bail!("{what} is struck already");
+    }
+    println!("struck {what}");
     for found in found.iter().filter(|found| found.counted > 0) {
         let path = vault.root.join(&found.topic).join("log.jsonl");
         if let Some(repaired) =
-            evidence::append(&path, &strike::line(&session, &reason, &by.session, now))?
+            evidence::append(&path, &strike::line(&target, &reason, &by.session, now))?
         {
             eprintln!("warning: {repaired}");
         }
+        let verb = if found.counted == 1 {
+            "counts"
+        } else {
+            "count"
+        };
         println!(
-            "struck session {session}: {} in {} no longer count",
+            "{} in {} no longer {verb}",
             render::count(found.counted, "record"),
             found.topic
         );
     }
     drop(lock);
 
-    let _notes = vault::lock(&vault.root, "notes")?;
-    let written = note::written(&vault.root)?;
-    for found in &found {
-        let Some(topic) = topics.iter().find(|topic| topic.name == found.topic) else {
-            continue;
-        };
-        let removed = strike::remove_misconceptions(topic, &session, &written)?;
-        if removed > 0 {
-            println!(
-                "removed {} it wrote from {}/misconceptions.md",
-                render::count(removed, "misconception"),
-                topic.name
-            );
-        }
-        let moved = strike::move_session_notes(&vault, topic, &session)?;
-        if moved > 0 {
-            println!(
-                "moved {} it wrote to .opsimath/struck/{}/",
-                render::count(moved, "session note"),
-                topic.name
-            );
-        }
-        match strike::wrote_resume(topic, &session, &written) {
-            Some(true) => println!(
-                "it wrote the current resume note of {0}: rewrite it with `opsi note resume {0}`",
-                topic.name
-            ),
-            Some(false) => {}
-            None => println!(
-                "opsi does not know who wrote the resume note of {0}: read it, and rewrite it \
-                 with `opsi note resume {0}` if this session did",
-                topic.name
-            ),
-        }
+    let notes = vault::lock(&vault.root, "notes")?;
+    for line in strike::take_back(&vault, &topics, &target, now)? {
+        println!("{line}");
     }
+    drop(notes);
     let topics = vault.load_topics()?;
     let state = state::derive(&topics, &vault.config, now);
     if let Err(err) = render::write_state(&vault, &topics, &state, now) {
@@ -2019,34 +2090,49 @@ fn end_session() -> Result<i32> {
         );
     }
     let topic = entry.topic.as_deref().unwrap_or_default();
-    let notes = vault.root.join(topic).join("sessions");
-    let suffix = format!("-{id}.md");
-    let role = format!("-{}-", entry.role);
-    let written = std::fs::read_dir(&notes).is_ok_and(|files| {
-        files.flatten().any(|file| {
-            let name = file.file_name().to_string_lossy().into_owned();
-            name.ends_with(&suffix) && name.contains(&role)
-        })
+    // Only a note of this run counts: the host may have given its id to an earlier one.
+    let written = note::written(&vault.root)?.into_iter().any(|written| {
+        written.session == entry.id
+            && written.topic == topic
+            && written.file.starts_with(note::SESSIONS)
+            && written.ts >= entry.started
     });
     if !written {
+        let name = match entry.node.as_deref() {
+            Some(_) => String::new(),
+            None => " --name <module>".to_string(),
+        };
         bail!(
-            "write your session note first, with `opsi note session {topic}`: the dean reads \
-             it to know what you did"
+            "write your session note first, with `opsi note session {topic}{name}`: the dean \
+             reads it to know what you did"
         );
     }
-    close_caller(host.as_ref(), Some(&entry), false)?;
+    close_caller(
+        &vault.root,
+        host.as_ref(),
+        Some(&entry),
+        false,
+        clock::now()?,
+    )?;
     Ok(0)
 }
 
 /// Closes the session opsi runs in, so it goes last, after all output.
-fn close_caller(host: &dyn Host, caller: Option<&Entry>, json: bool) -> Result<()> {
+fn close_caller(
+    root: &Path,
+    host: &dyn Host,
+    caller: Option<&Entry>,
+    json: bool,
+    now: Time,
+) -> Result<()> {
     let Some(caller) = caller else {
         return Ok(());
     };
     say(json, "this session closes now");
     std::io::stdout().flush().context("writing to stdout")?;
-    if let Err(err) = host.close(&caller.id) {
-        eprintln!("could not close {}: {err:#}", caller.name);
+    match host.close(&caller.id) {
+        Ok(()) => runs::closed(root, host.name(), &caller.id, now)?,
+        Err(err) => eprintln!("could not close {}: {err:#}", caller.name),
     }
     Ok(())
 }
@@ -2066,13 +2152,121 @@ fn sessions(json: bool) -> Result<i32> {
     let sessions = Sessions::load(&vault.root, host.as_ref())?;
     let mut views = session::session_views(&sessions.entries, &sessions.live);
     let log = channel::read(&vault.root)?;
-    for view in &mut views {
-        view.question = channel::open_question(&log, &view.id);
+    for (view, entry) in views.iter_mut().zip(session::sorted(&sessions.entries)) {
+        view.question = channel::open_question(&log, &entry);
     }
     if json {
         print_json(&views)?;
     } else {
         print!("{}", session::sessions_text(&views));
+    }
+    Ok(0)
+}
+
+/// A session as `opsi sessions --past` lists it: one run, from its start to its close.
+#[derive(Serialize)]
+struct PastRun {
+    id: String,
+    name: String,
+    role: String,
+    topic: Option<String>,
+    node: Option<String>,
+    /// Its start, which names the run, as `run` does in `opsi messages`.
+    run: Time,
+    /// None while it may be open.
+    closed: Option<Time>,
+    /// Records it left that still count, by subject.
+    records: BTreeMap<String, usize>,
+    /// Records it left that a strike took out, by subject.
+    struck: BTreeMap<String, usize>,
+    messages: usize,
+}
+
+fn past_sessions(count: usize, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let runs = runs::all(&vault.root)?;
+    let topics = vault.load_topics()?;
+    let log = channel::read(&vault.root)?;
+    let mut views = Vec::new();
+    for run in runs.iter().rev().take(count) {
+        let entry = &run.entry;
+        let ours = |session: &str, ts: Time| {
+            session == entry.id && runs::of(&runs, session, ts) == Some(run)
+        };
+        let mut view = PastRun {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            role: entry.role.clone(),
+            topic: entry.topic.clone(),
+            node: entry.node.clone(),
+            run: entry.started.with_timezone(now.offset()),
+            closed: run.closed.map(|closed| closed.with_timezone(now.offset())),
+            records: BTreeMap::new(),
+            struck: BTreeMap::new(),
+            messages: 0,
+        };
+        for topic in &topics {
+            for record in topic
+                .log
+                .iter()
+                .filter(|record| record.kind != Kind::Strike)
+            {
+                if !ours(&record.session, record.ts) {
+                    continue;
+                }
+                let tally = match evidence::is_struck(&topic.log, record) {
+                    true => &mut view.struck,
+                    false => &mut view.records,
+                };
+                *tally.entry(topic.name.clone()).or_default() += 1;
+            }
+        }
+        let mut seen = Vec::new();
+        for message in &log {
+            if ours(&message.session, message.ts) && !seen.contains(&&message.id) {
+                seen.push(&message.id);
+            }
+        }
+        view.messages = seen.len();
+        views.push(view);
+    }
+    if json {
+        print_json(&views)?;
+        return Ok(0);
+    }
+    if views.is_empty() {
+        println!("no sessions yet");
+    }
+    for view in &views {
+        let place = match (&view.topic, &view.node) {
+            (Some(topic), Some(node)) => format!("{topic}/{node}"),
+            (Some(topic), None) => topic.clone(),
+            _ => "-".to_string(),
+        };
+        let closed = match view.closed {
+            Some(closed) => format!("closed {}", closed.format("%H:%M")),
+            None => "open".to_string(),
+        };
+        let mut what = Vec::new();
+        for (topic, count) in &view.records {
+            what.push(format!("{} in {topic}", render::count(*count, "record")));
+        }
+        for (topic, count) in &view.struck {
+            what.push(format!(
+                "{} struck in {topic}",
+                render::count(*count, "record")
+            ));
+        }
+        what.push(render::count(view.messages, "message"));
+        println!(
+            "{:<6} {:<9} {:<14} {}, {closed}: {}",
+            view.id,
+            view.role,
+            place,
+            record::when(view.run, now),
+            what.join(", ")
+        );
     }
     Ok(0)
 }

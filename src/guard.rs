@@ -1,47 +1,53 @@
 //! With the learner channel on, opsi knows what the learner sent each session: replies and
 //! tells are in the message log with how their delivery went. These checks refuse what a
-//! session could only write for a learner who said nothing.
-
-use std::path::Path;
+//! session could only write for a learner who said nothing. They go by the order of the
+//! message log, never by the time of day, and count only the messages of the session's
+//! current run. opsi knows that the learner spoke, not what they said.
 
 use anyhow::{Result, bail};
 
 use crate::channel::{self, Kind as MessageKind, Message};
-use crate::clock::Time;
 use crate::evidence::{Grader, Kind, Record};
-use crate::registry::{self, Entry};
+use crate::registry::Entry;
 use crate::vault::Topic;
 
-/// Whether a message from the learner reached `session` at or after `since`: a reply, a
-/// tell, or with `pokes` a poke, that was delivered or whose delivery nobody saw end. A
+/// The learner's messages to `run`, as (position of their first line, message): replies and
+/// tells, and pokes with `pokes`, that were delivered or whose delivery nobody saw end. A
 /// send refused before it reached the session does not count.
-fn heard(log: &[Message], session: &str, since: Time, pokes: bool) -> bool {
-    log.iter().enumerate().any(|(index, first)| {
+fn spoken<'a>(log: &'a [Message], run: &Entry, pokes: bool) -> Vec<(usize, &'a Message)> {
+    let mut found = Vec::new();
+    for (index, first) in log.iter().enumerate() {
         let from_learner = matches!(first.kind, MessageKind::Reply | MessageKind::Tell)
             || (pokes && first.kind == MessageKind::Poke);
         let first_line = !log[..index].iter().any(|line| line.id == first.id);
-        if !from_learner || !first_line || first.session != session || first.ts < since {
-            return false;
+        if !from_learner || !first_line || !channel::in_run(first, run) {
+            continue;
         }
         let last = log[index..]
             .iter()
             .rfind(|line| line.id == first.id)
             .unwrap_or(first);
-        last.delivered != Some(false)
-    })
+        if last.delivered != Some(false) {
+            found.push((index, first));
+        }
+    }
+    found
+}
+
+/// The run's latest question, as (position, message).
+fn last_ask<'a>(log: &'a [Message], run: &Entry) -> Option<(usize, &'a Message)> {
+    log.iter()
+        .enumerate()
+        .rfind(|(_, message)| message.kind == MessageKind::Ask && channel::in_run(message, run))
 }
 
 /// A session that asked the learner something posts again only once the learner has
 /// said something to it since: an answer, a tell or a poke. Until then its turn is over.
-pub fn check_post(log: &[Message], entry: &Entry) -> Result<()> {
-    let Some(index) = log
-        .iter()
-        .rposition(|message| message.kind == MessageKind::Ask && message.session == entry.id)
-    else {
+pub fn check_post(log: &[Message], run: &Entry) -> Result<()> {
+    let Some((index, ask)) = last_ask(log, run) else {
         return Ok(());
     };
-    let ask = &log[index];
-    if heard(&log[index + 1..], &entry.id, ask.ts, true) {
+    if spoken(log, run, true).iter().any(|(at, _)| *at > index) {
         return Ok(());
     }
     bail!(
@@ -52,86 +58,169 @@ pub fn check_post(log: &[Message], entry: &Entry) -> Result<()> {
     );
 }
 
-/// Whether `record` grades what the learner did: a lab result from the checker is the
-/// checker's, and a lesson grades nothing.
-fn grades_the_learner(record: &Record) -> bool {
+/// The learner's latest message to the run, once they have spoken and while no question of
+/// the run is open, that is, asked with no message from them after it.
+fn latest_answer<'a>(log: &'a [Message], run: &Entry, what: &str) -> Result<(usize, &'a Message)> {
+    let spoken = spoken(log, run, false);
+    let Some(&(at, latest)) = spoken.last() else {
+        bail!(
+            "the learner has said nothing to this session since it began, so there is nothing \
+             of theirs to {what}. End your turn and wait for their reply; never write or grade \
+             an answer you did not receive"
+        );
+    };
+    if let Some((index, ask)) = last_ask(log, run)
+        && index > at
+    {
+        bail!(
+            "your question {} is still open: the learner has not answered it, so there is \
+             nothing of theirs to {what}. End your turn and wait for their answer, which \
+             starts with [{}]; never write or grade one you did not receive",
+            ask.id,
+            ask.id
+        );
+    }
+    Ok((at, latest))
+}
+
+fn position(log: &[Message], id: &str) -> Option<usize> {
+    log.iter().position(|message| message.id == id)
+}
+
+/// A grade: practice, a lab graded by hand, a review, an exam or a teach-back.
+fn is_grade(record: &Record) -> bool {
     match record.kind {
-        Kind::Practice | Kind::Review | Kind::Gate | Kind::Teach | Kind::Diagnostic => true,
+        Kind::Practice | Kind::Review | Kind::Gate | Kind::Teach => true,
         Kind::Lab => record.grader != Grader::Machine,
-        Kind::Appeal => true,
         _ => false,
     }
 }
 
-/// The registered session a record or note comes from, while the channel is on. Records by
-/// hand, or from a session opsi did not start, come from the learner or cannot be checked.
-fn channel_session(root: &Path, channel: bool, session: &str) -> Result<Option<Entry>> {
-    if !channel {
+/// What rests on a message from the learner: a grade, a placement or an appeal. `opsi check`
+/// and `opsi note session` need none: the checker grades the learner's files, and a session
+/// note says what the session did, not what the learner said.
+pub fn rests_on_the_learner(record: &Record) -> bool {
+    is_grade(record) || matches!(record.kind, Kind::Diagnostic | Kind::Appeal)
+}
+
+/// Checks a record that rests on the learner, from a registered run with the channel on,
+/// and returns the id of the message it rests on: the learner's latest to the run.
+///
+/// - Nothing rests on a message while a question of the run is open.
+/// - A grade needs a message that no earlier grade of the run rests on, so one reply
+///   carries one grade.
+/// - Placements in a row share one message; once the dean has posted since, or filed an
+///   appeal on it, the next placement needs a newer one.
+/// - Appeals share one message, which must come after the result each contests.
+pub fn check_record(
+    log: &[Message],
+    topics: &[Topic],
+    topic: &str,
+    record: &Record,
+    run: &Entry,
+) -> Result<Option<String>> {
+    if !rests_on_the_learner(record) {
         return Ok(None);
     }
-    Ok(registry::read(root)?
-        .into_iter()
-        .find(|entry| entry.id == session))
-}
-
-/// A record that grades the learner, or files their appeal, needs a message from the
-/// learner that reached its session since that session's previous such record, or since
-/// the session began. A placement check grades several lessons from one set of answers, so
-/// placements in a row share them.
-pub fn check_record(root: &Path, channel: bool, topics: &[Topic], record: &Record) -> Result<()> {
-    if !grades_the_learner(record) {
-        return Ok(());
-    }
-    let Some(entry) = channel_session(root, channel, &record.session)? else {
-        return Ok(());
+    let what = match record.kind {
+        Kind::Appeal => "appeal",
+        Kind::Diagnostic => "place",
+        _ => "grade",
     };
-    let shared =
-        |earlier: &Record| record.kind == Kind::Diagnostic && earlier.kind == Kind::Diagnostic;
-    let previous = topics
+    let (at, latest) = latest_answer(log, run, what)?;
+    let mine: Vec<&Record> = topics
         .iter()
         .flat_map(|topic| topic.records.iter())
-        .filter(|earlier| {
-            earlier.session == record.session
-                && earlier.ts >= entry.started
-                && grades_the_learner(earlier)
-                && !shared(earlier)
-        })
-        .map(|earlier| earlier.ts)
-        .max();
-    let since = previous.unwrap_or(entry.started);
-    if heard(&channel::read(root)?, &record.session, since, false) {
-        return Ok(());
-    }
-    let after = match previous {
-        Some(_) => "since your last grade",
-        None => "since this session began",
+        .filter(|earlier| earlier.session == run.id && earlier.ts >= run.started)
+        .collect();
+    let rests_here = |earlier: &&Record| {
+        earlier
+            .message
+            .as_deref()
+            .and_then(|id| position(log, id))
+            .is_some_and(|earlier_at| earlier_at >= at)
     };
-    bail!(
-        "the learner has not answered {after}, so there is nothing of theirs to record. End \
-         your turn and wait for their reply; never write or grade an answer you did not \
-         receive"
-    );
+    match record.kind {
+        Kind::Diagnostic => {
+            let posted = log[at..].iter().any(|message| {
+                matches!(message.kind, MessageKind::Say | MessageKind::Ask)
+                    && channel::in_run(message, run)
+            });
+            let appealed = mine
+                .iter()
+                .any(|earlier| earlier.kind == Kind::Appeal && rests_here(earlier));
+            if posted || appealed {
+                bail!(
+                    "the learner has not answered since your last message, so a placement \
+                     needs a newer answer: ask, end your turn and wait"
+                );
+            }
+        }
+        Kind::Appeal => {
+            let contested = topics
+                .iter()
+                .find(|candidate| candidate.name == topic)
+                .and_then(|topic| {
+                    topic.records.iter().find(|exam| {
+                        exam.kind.is_exam()
+                            && exam.node == record.node
+                            && Some(exam.ts) == record.of
+                    })
+                });
+            let after = match contested {
+                Some(exam) => match exam.message.as_deref().and_then(|id| position(log, id)) {
+                    Some(graded_on) => at > graded_on,
+                    None => latest.ts >= exam.ts,
+                },
+                None => true,
+            };
+            if !after {
+                bail!(
+                    "the learner has said nothing since that result was graded, so there is no \
+                     objection of theirs to file. Wait until they contest it"
+                );
+            }
+        }
+        _ => {
+            let previous = mine
+                .iter()
+                .filter(|earlier| is_grade(earlier))
+                .max_by_key(|earlier| earlier.ts);
+            if let Some(previous) = previous {
+                let taken = match previous.message.as_deref() {
+                    Some(_) => rests_here(previous),
+                    None => !spoken(log, run, false)
+                        .iter()
+                        .any(|(_, message)| message.ts >= previous.ts),
+                };
+                if taken {
+                    bail!(
+                        "the learner's message {} already carries a grade: ask one graded \
+                         question at a time, end your turn and wait for the answer",
+                        latest.id
+                    );
+                }
+            }
+        }
+    }
+    Ok(Some(latest.id.clone()))
 }
 
-/// A misconception note quotes the learner, so it needs a message from them that reached
-/// the session since its previous misconception note, or since it began.
-pub fn check_misconception(
-    root: &Path,
-    channel: bool,
-    session: &str,
-    previous: Option<Time>,
-) -> Result<()> {
-    let Some(entry) = channel_session(root, channel, session)? else {
-        return Ok(());
-    };
-    let since = previous
-        .filter(|at| *at >= entry.started)
-        .unwrap_or(entry.started);
-    if heard(&channel::read(root)?, session, since, false) {
+/// A misconception note quotes the learner, so it needs them to have spoken to the run and
+/// no question of it to be open. Notes may share a message: a note moves no level, and one
+/// reply can show two wrong models.
+pub fn check_misconception(log: &[Message], run: &Entry) -> Result<()> {
+    latest_answer(log, run, "note").map(|_| ())
+}
+
+/// The resume note of a tutor or examiner says where the learner stands, so it waits until
+/// the learner has spoken to the run. The dean's, after a ruling or a strike, does not.
+pub fn check_resume(log: &[Message], run: &Entry) -> Result<()> {
+    if run.role == "dean" || !spoken(log, run, false).is_empty() {
         return Ok(());
     }
     bail!(
-        "the learner has said nothing to this session since its last misconception note, so \
-         there are no words of theirs to note. Wait for their reply"
+        "the learner has said nothing to this session yet, so there is nothing to sum up in \
+         the resume note. Write it once they have answered"
     );
 }
