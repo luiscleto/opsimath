@@ -502,11 +502,15 @@ pub fn templates_dir() -> Result<PathBuf> {
         .join("templates"))
 }
 
+/// A template whose front matter values are JSON strings, which YAML reads as
+/// double-quoted scalars, so a `: ` or a `{message}` in them stays text.
 pub fn template_text(role: &str, config: &Config) -> Result<String> {
+    let quote = |text: &str| serde_json::to_string(text);
     Ok(format!(
-        "---\nname: opsi-{role}\ndescription: {}\ncommand: {}\n---\nRun `opsi role show {role}` and follow it exactly before doing anything else.\n",
-        session::role_description(role)?,
-        config.command_for(role)?
+        "---\nname: {}\ndescription: {}\ncommand: {}\n---\nRun `opsi role show {role}` and follow it exactly before doing anything else.\n",
+        quote(&format!("opsi-{role}"))?,
+        quote(&session::role_description(role)?)?,
+        quote(config.command_for(role)?)?
     ))
 }
 
@@ -582,11 +586,7 @@ mod tests {
         let first = install(dir.path(), &config, false, false).unwrap();
         assert!(first.iter().all(|(_, action)| *action == Install::Created));
         let text = std::fs::read_to_string(dir.path().join("opsi-tutor.md")).unwrap();
-        let header = format!(
-            "---\nname: opsi-tutor\ndescription: {}\ncommand: claude --model opus\n---\n",
-            session::role_description("tutor").unwrap()
-        );
-        assert!(text.starts_with(&header));
+        assert!(text.starts_with("---\nname: \"opsi-tutor\"\ndescription: \""));
         assert!(!dir.path().join("opsi-dean.md").exists());
 
         std::fs::write(dir.path().join("opsi-scout.md"), "edited").unwrap();
@@ -599,6 +599,30 @@ mod tests {
         );
         let third = install(dir.path(), &config, false, true).unwrap();
         assert!(third.contains(&(dir.path().join("opsi-scout.md"), Install::Replaced)));
+    }
+
+    /// The value of `key` in a template's front matter, read back as the JSON string it
+    /// is written as, which is also a YAML double-quoted scalar.
+    fn front_matter(text: &str, key: &str) -> String {
+        let (head, _) = text[4..].split_once("\n---\n").unwrap();
+        let line = head
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}: ")))
+            .unwrap();
+        serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn template_values_are_quoted_and_read_back_whole() {
+        let command = r#"opencode --prompt {message} --title "a: b" 'c'"#;
+        for role in ["tutor", "examiner", "builder", "scout"] {
+            let text = template_text(role, &configured(command)).unwrap();
+            let description = session::role_description(role).unwrap();
+            assert!(description.contains(": "), "{description}");
+            assert_eq!(front_matter(&text, "name"), format!("opsi-{role}"));
+            assert_eq!(front_matter(&text, "description"), description);
+            assert_eq!(front_matter(&text, "command"), command);
+        }
     }
 
     fn new_session<'a>(argv: &'a [String], learner_facing: bool) -> NewSession<'a> {

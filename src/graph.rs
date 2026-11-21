@@ -1,6 +1,6 @@
 //! A topic's prerequisite graph in `graph.toml`, and the checks `opsi graph lint` runs on it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -113,10 +113,26 @@ pub fn node_key(topic: &str, reference: &str) -> String {
     }
 }
 
-/// Checks one topic's graph. `known` holds the keys of every node in the vault, so that
-/// references into other topics can be checked too.
-pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
+/// A name that is safe as one path component and in a `topic/id` key: letters, digits,
+/// '.', '-' and '_', not starting with '.'.
+pub fn is_slug(text: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
+    !text.is_empty() && !text.starts_with('.') && text.chars().all(allowed)
+}
+
+pub const SLUG_RULE: &str = "use letters, digits, '.', '-' and '_', not starting with '.'";
+
+/// Checks one topic's graph. `graphs` holds every topic in the vault by name, so that
+/// references, cycles and covers that cross topics are checked too.
+pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
     let mut lint = Lint::default();
+    let Some(graph) = graphs.get(topic) else {
+        return lint;
+    };
+    let find = |key: &str| {
+        let (name, id) = key.split_once('/')?;
+        graphs.get(name)?.node(id)
+    };
 
     let mut module_ids = BTreeSet::new();
     for module in &graph.modules {
@@ -124,11 +140,23 @@ pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
             lint.errors
                 .push(format!("duplicate module id {}", module.id));
         }
+        if !is_slug(&module.id) {
+            lint.errors.push(format!(
+                "module id {:?} is not a plain name: {SLUG_RULE}",
+                module.id
+            ));
+        }
     }
     let mut node_ids = BTreeSet::new();
     for node in &graph.nodes {
         if !node_ids.insert(node.id.as_str()) {
             lint.errors.push(format!("duplicate node id {}", node.id));
+        }
+        if !is_slug(&node.id) {
+            lint.errors.push(format!(
+                "node id {:?} is not a plain name: {SLUG_RULE}",
+                node.id
+            ));
         }
     }
 
@@ -140,13 +168,13 @@ pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
             ));
         }
         for required in &node.requires {
-            if !known.contains(&node_key(topic, required)) {
+            if find(&node_key(topic, required)).is_none() {
                 lint.errors
                     .push(format!("node {} requires unknown node {required}", node.id));
             }
         }
         for (covered, weight) in &node.covers {
-            if !known.contains(&node_key(topic, covered)) {
+            if find(&node_key(topic, covered)).is_none() {
                 lint.errors
                     .push(format!("node {} covers unknown node {covered}", node.id));
             }
@@ -165,26 +193,51 @@ pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
                 node.check.name()
             ));
         }
+        if node.minutes == Some(0) {
+            lint.errors
+                .push(format!("node {} has minutes = 0; give at least 1", node.id));
+        }
     }
 
     for node in &graph.nodes {
+        let key = node_key(topic, &node.id);
         for covered in node.covers.keys() {
-            let Some(other) = graph.node(covered) else {
+            let covered = node_key(topic, covered);
+            if covered == key {
+                lint.errors.push(format!("node {} covers itself", node.id));
+                continue;
+            }
+            let Some(other) = find(&covered) else {
                 continue;
             };
-            if node.id < other.id && other.covers.contains_key(&node.id) {
-                lint.warnings.push(format!(
+            // A pair inside the topic is named once; a pair across topics, once in each.
+            let same_topic = covered.starts_with(&format!("{topic}/"));
+            let covers_back = other
+                .covers
+                .keys()
+                .any(|back| node_key(topic_of(&covered), back) == key);
+            if covers_back && (!same_topic || key < covered) {
+                lint.errors.push(format!(
                     "nodes {} and {} cover each other; a review of either can stand in for \
                      both, so keep the cover one way",
-                    node.id, other.id
+                    node.id,
+                    relative(topic, &covered)
                 ));
             }
         }
     }
 
-    if let Some(cycle) = find_cycle(graph) {
-        lint.errors
-            .push(format!("cycle in requires: {}", cycle.join(" -> ")));
+    for node in &graph.nodes {
+        let key = node_key(topic, &node.id);
+        if let Some(cycle) = path_back(&key, &key, graphs, &mut BTreeSet::new()) {
+            let mut steps = vec![node.id.clone()];
+            for step in cycle {
+                steps.push(relative(topic, &step).to_string());
+            }
+            lint.errors
+                .push(format!("cycle in requires: {}", steps.join(" -> ")));
+            break;
+        }
     }
 
     for module in &graph.modules {
@@ -200,56 +253,40 @@ pub fn lint(topic: &str, graph: &Graph, known: &BTreeSet<String>) -> Lint {
     lint
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Visit {
-    InProgress,
-    Done,
+fn topic_of(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(topic, _)| topic)
 }
 
-/// Finds a cycle among the `requires` edges that stay inside this topic.
-fn find_cycle(graph: &Graph) -> Option<Vec<String>> {
-    let mut visits: HashMap<&str, Visit> = HashMap::new();
-    for node in &graph.nodes {
-        let mut path = Vec::new();
-        if let Some(cycle) = visit(graph, &node.id, &mut visits, &mut path) {
-            return Some(cycle);
-        }
+/// A key as the linted topic names it: its own nodes by id, others by `topic/id`.
+fn relative<'a>(topic: &str, key: &'a str) -> &'a str {
+    match key.split_once('/') {
+        Some((name, id)) if name == topic => id,
+        _ => key,
     }
-    None
 }
 
-fn visit<'a>(
-    graph: &'a Graph,
-    id: &'a str,
-    visits: &mut HashMap<&'a str, Visit>,
-    path: &mut Vec<&'a str>,
+/// The `requires` steps from `from` that lead back to `target`, if any do, across topics.
+fn path_back(
+    from: &str,
+    target: &str,
+    graphs: &BTreeMap<&str, &Graph>,
+    seen: &mut BTreeSet<String>,
 ) -> Option<Vec<String>> {
-    match visits.get(id) {
-        Some(Visit::Done) => return None,
-        Some(Visit::InProgress) => {
-            let start = path.iter().position(|step| *step == id).unwrap_or(0);
-            let mut cycle: Vec<String> = Vec::new();
-            for step in &path[start..] {
-                cycle.push(step.to_string());
-            }
-            cycle.push(id.to_string());
-            return Some(cycle);
-        }
-        None => {}
-    }
-    let node = graph.node(id)?;
-    visits.insert(id, Visit::InProgress);
-    path.push(id);
+    let (name, id) = from.split_once('/')?;
+    let node = graphs.get(name)?.node(id)?;
     for required in &node.requires {
-        if required.contains('/') {
+        let next = node_key(name, required);
+        if next == target {
+            return Some(vec![next]);
+        }
+        if !seen.insert(next.clone()) {
             continue;
         }
-        if let Some(cycle) = visit(graph, required, visits, path) {
-            return Some(cycle);
+        if let Some(mut rest) = path_back(&next, target, graphs, seen) {
+            rest.insert(0, next);
+            return Some(rest);
         }
     }
-    path.pop();
-    visits.insert(id, Visit::Done);
     None
 }
 
@@ -268,13 +305,19 @@ mod tests {
     }
 
     fn lint_text(text: &str) -> Lint {
-        let graph: Graph = toml::from_str(text).unwrap();
-        let mut known = BTreeSet::new();
-        for node in &graph.nodes {
-            known.insert(node_key("t", &node.id));
-        }
-        known.insert("other/x1".to_string());
-        lint("t", &graph, &known)
+        let other = module("x", 0) + "[[node]]\nid = \"x1\"\ntitle = \"X\"\nmodule = \"x\"\n";
+        lint_vault(&[("t", text), ("other", &other)], "t")
+    }
+
+    /// Lints `topic` in a vault of the topics given, by name and graph text.
+    fn lint_vault(topics: &[(&str, &str)], topic: &str) -> Lint {
+        let graphs: Vec<(&str, Graph)> = topics
+            .iter()
+            .map(|(name, text)| (*name, toml::from_str(text).unwrap()))
+            .collect();
+        let by_name: BTreeMap<&str, &Graph> =
+            graphs.iter().map(|(name, graph)| (*name, graph)).collect();
+        lint(topic, &by_name)
     }
 
     #[test]
@@ -323,16 +366,61 @@ mod tests {
     }
 
     #[test]
-    fn nodes_that_cover_each_other_are_a_warning() {
+    fn ids_must_be_plain_names_and_minutes_at_least_1() {
+        let mut text = module("m/1", 0);
+        text.push_str("[[node]]\nid = \"../..\"\ntitle = \"T\"\nmodule = \"m/1\"\n");
+        text.push_str("[[node]]\nid = \"a b\"\ntitle = \"T\"\nmodule = \"m/1\"\nminutes = 0\n");
+        let lint = lint_text(&text);
+        let rule = "use letters, digits, '.', '-' and '_', not starting with '.'";
+        assert_eq!(
+            lint.errors,
+            vec![
+                format!("module id \"m/1\" is not a plain name: {rule}"),
+                format!("node id \"../..\" is not a plain name: {rule}"),
+                format!("node id \"a b\" is not a plain name: {rule}"),
+                "node a b has minutes = 0; give at least 1".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn cycles_and_covers_are_checked_across_subjects() {
+        let t1 = "[[module]]\nid = \"m\"\ntitle = \"M\"\n\
+                  [[node]]\nid = \"d\"\ntitle = \"D\"\nmodule = \"m\"\n\
+                  requires = [\"t2/x\"]\ncovers = { \"d\" = 0.5, \"t2/y\" = 0.5 }\n";
+        let t2 = "[[module]]\nid = \"m\"\ntitle = \"M\"\n\
+                  [[node]]\nid = \"x\"\ntitle = \"X\"\nmodule = \"m\"\nrequires = [\"t1/d\"]\n\
+                  [[node]]\nid = \"y\"\ntitle = \"Y\"\nmodule = \"m\"\ncovers = { \"t1/d\" = 0.2 }\n";
+        let vault = [("t1", t1), ("t2", t2)];
+        assert_eq!(
+            lint_vault(&vault, "t1").errors,
+            vec![
+                "node d covers itself",
+                "nodes d and t2/y cover each other; a review of either can stand in for both, so \
+                 keep the cover one way",
+                "cycle in requires: d -> t2/x -> d",
+            ]
+        );
+        assert_eq!(
+            lint_vault(&vault, "t2").errors,
+            vec![
+                "nodes y and t1/d cover each other; a review of either can stand in for both, so \
+                 keep the cover one way",
+                "cycle in requires: x -> t1/d -> x",
+            ]
+        );
+    }
+
+    #[test]
+    fn nodes_that_cover_each_other_are_an_error() {
         let mut text = module("a", 2);
         text.push_str("[[node]]\nid = \"a.3\"\ntitle = \"T\"\nmodule = \"a\"\n");
         text.push_str("covers = { \"a.4\" = 0.5, \"a.1\" = 0.2 }\n");
         text.push_str("[[node]]\nid = \"a.4\"\ntitle = \"T\"\nmodule = \"a\"\n");
         text.push_str("covers = { \"a.3\" = 0.3 }\n");
         let lint = lint_text(&text);
-        assert!(lint.errors.is_empty(), "{:?}", lint.errors);
         assert_eq!(
-            lint.warnings,
+            lint.errors,
             vec![
                 "nodes a.3 and a.4 cover each other; a review of either can stand in for both, so \
                  keep the cover one way"

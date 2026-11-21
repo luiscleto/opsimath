@@ -57,6 +57,7 @@ pub fn role_description(role: &str) -> Result<String> {
 }
 
 pub const DEAN: &str = "dean";
+pub const EXAMINER: &str = "examiner";
 
 pub fn first_message(role: &str, topic: Option<&str>, node: Option<&str>) -> String {
     let follow =
@@ -64,8 +65,10 @@ pub fn first_message(role: &str, topic: Option<&str>, node: Option<&str>) -> Str
     let Some(topic) = topic else {
         return format!("You are the {role} of this opsimath vault. {follow}");
     };
+    // A scout drafts a module; the others work on a lesson.
+    let part = if role == "scout" { "module" } else { "lesson" };
     let lesson = match node {
-        Some(node) => format!(", lesson `{node}`"),
+        Some(node) => format!(", {part} `{node}`"),
         None => String::new(),
     };
     format!("You are the {role} for the subject `{topic}`{lesson} in this opsimath vault. {follow}")
@@ -80,11 +83,12 @@ pub fn session_id(role: &str, topic: Option<&str>, now: Time) -> String {
     }
 }
 
-/// The name a session gets when no live session holds it.
+/// The name a session gets when no live session holds it. The dean and the examiner
+/// serve the whole vault, so their names carry no topic.
 pub fn base_name(role: &str, topic: Option<&str>) -> String {
     let full = match topic {
-        Some(topic) => format!("opsi-{role}-{topic}"),
-        None => format!("opsi-{role}"),
+        Some(topic) if !vault_wide(role) => format!("opsi-{role}-{topic}"),
+        _ => format!("opsi-{role}"),
     };
     let mut name = String::new();
     for c in full.chars() {
@@ -107,7 +111,7 @@ pub fn tab_title(role: &str, topic: Option<&str>, node: Option<&str>) -> String 
         title.push(first.to_ascii_uppercase());
         title.push_str(chars.as_str());
     }
-    if role == DEAN || role == "examiner" {
+    if vault_wide(role) {
         return title;
     }
     if let Some(topic) = topic {
@@ -119,6 +123,12 @@ pub fn tab_title(role: &str, topic: Option<&str>, node: Option<&str>) -> String 
         }
     }
     title
+}
+
+/// One session of the role serves the vault: the dean, and the examiner, which takes
+/// every subject's queue.
+pub fn vault_wide(role: &str) -> bool {
+    role == DEAN || role == EXAMINER
 }
 
 /// The learner works in dean, tutor and examiner sessions, so the host shows them.
@@ -169,7 +179,7 @@ pub fn free_name(base: &str, taken: &[String]) -> String {
 /// The sessions a new session replaces.
 #[derive(Debug, PartialEq)]
 pub struct Retire {
-    /// Other live sessions of the same role and topic.
+    /// Other live sessions of the same role and topic, or the examiner of any topic.
     pub replaced: Vec<Entry>,
     /// The calling session, when the new session takes over from it.
     pub caller: Option<Entry>,
@@ -187,9 +197,10 @@ pub enum Decision {
 }
 
 /// `sessions` are the vault's registry entries whose session is live, and `caller` is
-/// the host's id for the session opsi runs in. A vault has one dean. Without a caller, as
-/// from a surface, a tutor or examiner already open for the same work is shown; a caller
-/// that hands off gets a fresh session instead.
+/// the host's id for the session opsi runs in. A vault has one dean and one examiner.
+/// Without a caller, as from a surface, a tutor already open for the same lesson, or the
+/// examiner whatever its subject, is shown; a caller that hands off gets a fresh session
+/// instead.
 pub fn decide(
     role: &str,
     topic: Option<&str>,
@@ -216,9 +227,9 @@ pub fn decide(
         for session in sessions {
             if Some(session.id.as_str()) != caller
                 && session.role == role
-                && session.topic.as_deref() == topic
+                && (vault_wide(role) || session.topic.as_deref() == topic)
             {
-                if caller.is_none() && session.node.as_deref() == node {
+                if caller.is_none() && (vault_wide(role) || session.node.as_deref() == node) {
                     return Decision::Show {
                         open: session.clone(),
                         caller: None,
@@ -597,6 +608,38 @@ mod tests {
     }
 
     #[test]
+    fn there_is_one_examiner_whatever_its_subject() {
+        let examiner = entry("t3", "examiner", "rust");
+        let tutor = entry("t1", "tutor", "go");
+        let sessions = vec![examiner.clone(), tutor.clone()];
+        let show = Decision::Show {
+            open: examiner.clone(),
+            caller: None,
+        };
+        assert_eq!(decide("examiner", Some("go"), None, &sessions, None), show);
+        assert_eq!(decide("examiner", None, None, &sessions, None), show);
+        let handoff = started(decide("examiner", Some("go"), None, &sessions, Some("t1")));
+        assert_eq!(ids(&handoff.replaced), vec!["t3"]);
+        assert_eq!(handoff.caller, Some(tutor));
+        assert_eq!(base_name("examiner", Some("rust")), "opsi-examiner");
+        assert_eq!(base_name("examiner", None), "opsi-examiner");
+    }
+
+    #[test]
+    fn a_scout_is_told_its_module() {
+        assert_eq!(
+            first_message("scout", Some("rust"), Some("r2")),
+            "You are the scout for the subject `rust`, module `r2` in this opsimath vault. \
+             Run `opsi role show scout` and follow it exactly before doing anything else."
+        );
+        assert!(first_message("tutor", Some("rust"), Some("r1.2")).contains(", lesson `r1.2`"));
+        assert!(
+            first_message("examiner", None, None)
+                .starts_with("You are the examiner of this opsimath vault.")
+        );
+    }
+
+    #[test]
     fn there_is_one_dean() {
         let dean = entry("t5", "dean", "");
         let tutor = entry("t1", "tutor", "rust");
@@ -678,7 +721,7 @@ mod tests {
             "opsi-tutor-linear-algebra"
         );
         assert_eq!(
-            base_name("examiner", Some("a-very-long-topic-name-here")).len(),
+            base_name("tutor", Some("a-very-long-topic-name-here-too")).len(),
             32
         );
     }

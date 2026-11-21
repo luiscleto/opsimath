@@ -263,7 +263,7 @@ pub fn save(path: &Path, changes: &[Change]) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let edited = edit(&text, changes).with_context(|| format!("in {}", path.display()))?;
-    std::fs::write(path, edited).with_context(|| format!("writing {}", path.display()))
+    crate::vault::write_atomic(path, &edited)
 }
 
 /// The text of `opsimath.toml` with the changes made.
@@ -367,29 +367,37 @@ pub fn parse_slot(text: &str) -> Result<Slot> {
     })
 }
 
-/// Parses a length such as `45m`, `2h` or `1h30m`.
+/// Parses a length such as `45m`, `2h` or `1h30m`, from 1 minute to 24 hours.
 pub fn parse_minutes(text: &str) -> Result<u32> {
-    let mut total = 0;
-    let mut digits = String::new();
-    for c in text.chars() {
-        if c.is_ascii_digit() {
-            digits.push(c);
-            continue;
+    let number = |digits: &str| {
+        let plain = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+        if plain {
+            digits.parse::<u64>().ok()
+        } else {
+            None
         }
-        let number: u32 = digits
-            .parse()
-            .with_context(|| format!("{text:?} should look like 45m, 2h or 1h30m"))?;
-        match c {
-            'h' => total += number * 60,
-            'm' => total += number,
-            _ => bail!("{text:?} should look like 45m, 2h or 1h30m"),
-        }
-        digits.clear();
-    }
-    if !digits.is_empty() || total == 0 {
+    };
+    let (hours, rest) = match text.split_once('h') {
+        Some((hours, rest)) => (number(hours), rest),
+        None => (Some(0), text),
+    };
+    let minutes = match rest {
+        "" => Some(0),
+        _ => rest.strip_suffix('m').and_then(number),
+    };
+    let total = match (hours, minutes) {
+        (Some(hours), Some(minutes)) => hours
+            .checked_mul(60)
+            .and_then(|hours| hours.checked_add(minutes)),
+        _ => None,
+    };
+    let Some(total) = total else {
         bail!("{text:?} should look like 45m, 2h or 1h30m");
+    };
+    if !(1..=1440).contains(&total) {
+        bail!("{text:?} should be from 1 minute to 24 hours");
     }
-    Ok(total)
+    Ok(total as u32)
 }
 
 #[cfg(test)]
@@ -557,5 +565,9 @@ command = \"claude --model opus\"
         assert_eq!(parse_minutes("1h30m").unwrap(), 90);
         assert!(parse_slot("someday 10:00 2h").is_err());
         assert!(parse_minutes("45").is_err());
+        assert_eq!(parse_minutes("24h").unwrap(), 1440);
+        for bad in ["999999999h", "25h", "0m", "1h2h", "30m1h", "h", "1h 30m"] {
+            assert!(parse_minutes(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -9,7 +9,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Reads every record. A missing file holds none. A last line without its newline, as a
-/// crash mid-write leaves, is ignored with a warning unless it holds a whole record.
+/// crash mid-write leaves, is ignored with a warning unless it holds a whole record or
+/// only blanks.
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     if !path.exists() {
         return Ok(Vec::new());
@@ -26,7 +27,7 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
             .with_context(|| format!("{} line {}", path.display(), index + 1))?;
         records.push(record);
     }
-    if let Some(tail) = tail {
+    if let Some(tail) = tail.filter(|tail| !tail.trim().is_empty()) {
         match serde_json::from_str(tail) {
             Ok(record) => records.push(record),
             Err(_) => eprintln!(
@@ -70,10 +71,12 @@ pub fn append<T: Serialize + DeserializeOwned>(path: &Path, record: &T) -> Resul
         } else {
             file.set_len(complete.len() as u64)
                 .with_context(|| format!("truncating {}", path.display()))?;
-            note = Some(format!(
-                "removed the unfinished last line of {}",
-                path.display()
-            ));
+            if !tail.trim().is_empty() {
+                note = Some(format!(
+                    "removed the unfinished last line of {}",
+                    path.display()
+                ));
+            }
         }
     }
     buffer.push_str(&serde_json::to_string(record)?);

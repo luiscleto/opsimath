@@ -43,11 +43,13 @@ pub struct Today {
     pub gates: Vec<String>,
     /// Level 4 nodes not yet taught back; listed only when the target is level 5.
     pub teach_checks: Vec<String>,
-    /// One per topic that has a focus, the most recently active topic first.
+    /// One per topic that has a focus, the topic waiting longest first.
     pub focus: Vec<Focus>,
     pub new_today: usize,
     pub new_per_day: usize,
     pub warnings: Vec<String>,
+    /// The same warnings, each with its kind and the facts it states.
+    pub warning_items: Vec<Warning>,
     /// Dated work that opens after now, earliest first, up to `UPCOMING_DAYS` ahead.
     pub upcoming: Vec<Upcoming>,
     /// The day in the order to do it: what was done today, what fits the day's minutes,
@@ -63,6 +65,18 @@ pub struct Today {
     pub topic_titles: BTreeMap<String, String>,
     /// `[learner] channel` is on: the learner talks to sessions through a surface.
     pub channel: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Warning {
+    /// More modules of one topic started and unfinished than `max_active_modules`.
+    ActiveModules {
+        text: String,
+        topic: String,
+        modules: Vec<String>,
+        limit: usize,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -102,6 +116,12 @@ pub struct Step {
     /// The arguments of `opsi start` that begin this step. None when it is done, or when
     /// the session of an earlier examiner step takes it.
     pub start: Option<Vec<String>>,
+    /// A lesson taught today that is still its topic's focus: under way, not done. It
+    /// stays in the day whatever the minutes left.
+    pub started: bool,
+    /// A lesson not begun yet on a day that has begun `new_per_day` new lessons, so it
+    /// waits for tomorrow.
+    pub daily_limit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -183,6 +203,7 @@ impl UpcomingKind {
 pub struct ReviewItem {
     pub node: String,
     pub retrievability: f64,
+    /// The due nodes this review stands in for, which the day leaves out.
     pub covers_due: usize,
 }
 
@@ -219,8 +240,8 @@ pub fn focus(topics: &[Topic], state: &State, config: &Config) -> Option<Focus> 
                 continue;
             };
             let level = node_state.level;
-            // Level 3 waits for its gate rather than more teaching.
-            if !node_state.unlocked || level >= config.target_level || level == 3 {
+            // Level 3 waits for its exam and level 4 for its teach-back, not more teaching.
+            if !node_state.unlocked || level >= config.target_level || level >= 3 {
                 continue;
             }
             if level == 1 || level == 2 {
@@ -369,14 +390,10 @@ pub fn today(
     }
     let mut ranked: Vec<ReviewItem> = Vec::new();
     for key in &due {
-        let mut covers_due = 0;
-        if let Some((topic, node)) = find_node(topics, key) {
-            for covered in node.covers.keys() {
-                if due.contains(&node_key(&topic.name, covered)) {
-                    covers_due += 1;
-                }
-            }
-        }
+        let covers_due = due
+            .iter()
+            .filter(|other| *other != key && covers(topics, key, other))
+            .count();
         let retrievability = state
             .node(key)
             .and_then(|n| n.retrievability)
@@ -395,17 +412,19 @@ pub fn today(
     let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
     let fit = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
     // A due node is left out only when a review that is kept covers it, so two nodes
-    // that cover each other cannot both drop out.
+    // that cover each other cannot both drop out. That review stands in for it.
     let mut kept: Vec<ReviewItem> = Vec::new();
     let mut reviews_left = 0;
-    for item in ranked {
-        if kept
-            .iter()
-            .any(|review| covers(topics, &review.node, &item.node))
+    for mut item in ranked {
+        if let Some(review) = kept
+            .iter_mut()
+            .find(|review| covers(topics, &review.node, &item.node))
         {
+            review.covers_due += 1;
             continue;
         }
         if kept.len() < fit {
+            item.covers_due = 0;
             kept.push(item);
         } else {
             reviews_left += 1;
@@ -440,7 +459,7 @@ pub fn today(
         }
     }
 
-    let mut warnings = Vec::new();
+    let mut warning_items = Vec::new();
     for topic in topics {
         let mut active = Vec::new();
         for module in &topic.graph.modules {
@@ -451,19 +470,45 @@ pub fn today(
             }
         }
         if active.len() > config.max_active_modules {
-            warnings.push(format!(
-                "{} parts are in progress in {} ({}); the limit is {} per subject. Finish one \
-                 before starting another",
-                active.len(),
-                topic.title(),
-                active.join(", "),
-                config.max_active_modules
-            ));
+            warning_items.push(Warning::ActiveModules {
+                text: format!(
+                    "{} parts are in progress in {} ({}); the limit is {} per subject. Finish \
+                     one before starting another",
+                    active.len(),
+                    topic.title(),
+                    active.join(", "),
+                    config.max_active_modules
+                ),
+                topic: topic.name.clone(),
+                modules: active,
+                limit: config.max_active_modules,
+            });
         }
     }
+    let warnings = warning_items
+        .iter()
+        .map(|item| match item {
+            Warning::ActiveModules { text, .. } => text.clone(),
+        })
+        .collect();
 
     let focus = focus_by_topic(topics, state, config);
     let upcoming = upcoming(topics, state, now);
+    let mut done = done_today(topics, config, now);
+    // A lesson taught today that is still its topic's focus is under way, not done.
+    let mut started = Vec::new();
+    done.retain(|step| {
+        let key = &step.nodes[0];
+        let under_way = step.kind == StepKind::Lesson
+            && state.level(key) < 3
+            && focus
+                .iter()
+                .any(|item| matches!(item, Focus::Continue { node } if node == key));
+        if under_way {
+            started.push(key.clone());
+        }
+        !under_way
+    });
     let mut open = Vec::new();
     if !kept.is_empty() {
         open.push(step(
@@ -486,13 +531,21 @@ pub fn today(
             vec![key.clone()],
         ));
     }
+    let mut lessons = Vec::new();
     for item in &focus {
         let next = match item {
-            Focus::Continue { node } => step(
-                StepKind::Lesson,
-                lesson_minutes(topics, config, node),
-                vec![node.clone()],
-            ),
+            Focus::Continue { node } => {
+                let mut lesson = step(
+                    StepKind::Lesson,
+                    lesson_minutes(topics, config, node),
+                    vec![node.clone()],
+                );
+                lesson.started = started.contains(node);
+                let new = state.node(node).is_some_and(|n| n.first_lesson.is_none());
+                lesson.daily_limit =
+                    new && !lesson.started && new_today >= config.schedule.new_per_day;
+                lesson
+            }
             Focus::Diagnostic { node, module } => {
                 let mut diagnostic = step(
                     StepKind::Diagnostic,
@@ -503,9 +556,11 @@ pub fn today(
                 diagnostic
             }
         };
-        open.push(next);
+        lessons.push(next);
     }
-    let done = done_today(topics, config, now);
+    // The lesson under way comes first; the rest keep their turn.
+    lessons.sort_by_key(|step| !step.started);
+    open.extend(lessons);
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
     let agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
     let mut titles = BTreeMap::new();
@@ -538,6 +593,7 @@ pub fn today(
         new_today,
         new_per_day: config.schedule.new_per_day,
         warnings,
+        warning_items,
         upcoming,
         agenda,
         minutes_done,
@@ -564,6 +620,8 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         topic,
         module: None,
         start: None,
+        started: false,
+        daily_limit: false,
     }
 }
 
@@ -638,12 +696,20 @@ fn done_today(topics: &[Topic], config: &Config, now: Time) -> Vec<Step> {
 }
 
 /// The done steps, then the open steps that fit `left` minutes in order, then the rest.
-/// The first open examiner step starts the one examiner session that takes them all.
+/// A started step always fits, and its minutes come out of `left` first. The first open
+/// examiner step starts the one examiner session that takes them all.
 fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
+    for step in &open {
+        if step.started {
+            left = left.saturating_sub(step.minutes);
+        }
+    }
     let mut fits = Vec::new();
     let mut beyond = Vec::new();
     for mut step in open {
-        if step.minutes <= left {
+        if step.started {
+            fits.push(step);
+        } else if step.minutes <= left {
             left -= step.minutes;
             fits.push(step);
         } else {
@@ -744,7 +810,6 @@ fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
     keys.sort_by_key(|key| order.iter().position(|k| k == key));
 }
 
-/// The most recently modified `resume.md` that holds a real note.
 /// The resume note of each topic that has one, the most recently written first. An
 /// untouched template or a note with no lines is none.
 fn resumes(topics: &[Topic]) -> Result<Vec<Resume>> {
@@ -799,12 +864,13 @@ pub struct WeekSlot {
 #[serde(rename_all = "lowercase")]
 pub enum SlotStatus {
     Done,
+    /// Ended with no study that day.
     Missed,
+    /// Not ended yet and not studied.
     Upcoming,
 }
 
 pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Result<Week> {
-    let unheld = vault::unheld(topics, now);
     if config.schedule.profile != Profile::Fixed {
         return Ok(Week {
             fixed: false,
@@ -830,16 +896,15 @@ pub fn week(topics: &[Topic], state: &State, config: &Config, now: Time) -> Resu
         let Some(start) = slot_time(now, date, slot.start) else {
             continue;
         };
-        let (status, reviews_due) = if start <= now {
-            if study_days.contains(&date) {
-                (SlotStatus::Done, None)
-            } else {
-                (SlotStatus::Missed, None)
-            }
+        let end = start + Duration::minutes(i64::from(slot.minutes));
+        let (status, reviews_due) = if start <= now && study_days.contains(&date) {
+            (SlotStatus::Done, None)
+        } else if end <= now {
+            (SlotStatus::Missed, None)
         } else {
             (
                 SlotStatus::Upcoming,
-                Some(reviews_due_by(&unheld, state, start)),
+                Some(reviews_due_by(topics, state, start)),
             )
         };
         week_slots.push(WeekSlot {
@@ -869,11 +934,16 @@ fn slot_time(now: Time, date: NaiveDate, start: NaiveTime) -> Option<Time> {
         .single()
 }
 
+/// The reviews `today` would list as due at `time`: of topics not held then, and not of
+/// a node whose gate is open by then, since the gate is its review.
 fn reviews_due_by(topics: &[Topic], state: &State, time: Time) -> usize {
+    let unheld = vault::unheld(topics, time);
     let mut count = 0;
-    for (_, node_state) in in_topics(topics, state) {
+    for (_, node_state) in in_topics(&unheld, state) {
+        let gate_open = node_state.gate_opens.is_some_and(|opens| opens <= time);
         if let Some(card) = &node_state.card
             && card.opens(*time.offset()) <= time
+            && !gate_open
         {
             count += 1;
         }
@@ -894,10 +964,13 @@ fn streak(slots: &[Slot], study_days: &BTreeSet<NaiveDate>, now: Time, monday: N
             let Some(start) = slot_time(now, date, slot.start) else {
                 continue;
             };
-            if start > now {
+            let end = start + Duration::minutes(i64::from(slot.minutes));
+            let studied = study_days.contains(&date);
+            // A slot still under way breaks no streak until it ends unstudied.
+            if start > now || (end > now && !studied) {
                 continue;
             }
-            if !study_days.contains(&date) {
+            if !studied {
                 return count;
             }
             count += 1;
@@ -1041,9 +1114,59 @@ module = "m"
         for item in &today.reviews {
             order.push(item.node.as_str());
         }
-        // c covers two due nodes; d is the least retrievable of the rest; a is dropped.
+        // c covers a enough to stand in for it, so c goes first and a is dropped; d is the
+        // least retrievable of the rest.
         assert_eq!(order, vec!["t/c", "t/d", "t/b"]);
-        assert_eq!(today.reviews[0].covers_due, 2);
+        assert_eq!(today.reviews[0].covers_due, 1);
+    }
+
+    #[test]
+    fn a_review_stands_in_only_for_the_due_reviews_it_drops() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+covers = { "b" = 1.0 }
+[[node]]
+id = "c"
+title = "C"
+module = "m"
+covers = { "a" = 0.2, "b" = 0.2 }
+[[node]]
+id = "x"
+title = "X"
+module = "m"
+covers = { "a" = 0.5 }
+[[node]]
+id = "y"
+title = "Y"
+module = "m"
+covers = { "a" = 0.5 }
+"#;
+        let mut records = Vec::new();
+        for node in ["x", "y", "a", "b", "c"] {
+            records.push(placed_at_4(node, "01"));
+        }
+        let topics = vec![topic(text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 200).unwrap();
+        let mut stands_in = Vec::new();
+        for item in &today.reviews {
+            stands_in.push(format!("{} {}", item.node, item.covers_due));
+        }
+        // x and y both cover a, which x drops first; b covering itself and c covering
+        // lightly stand in for nothing.
+        assert_eq!(stands_in, vec!["t/x 1", "t/y 0", "t/b 0", "t/c 0"]);
     }
 
     #[test]
@@ -1398,6 +1521,34 @@ covers = { "a" = 1.0 }
     }
 
     #[test]
+    fn a_lesson_at_level_4_is_never_the_next_lesson() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let config = Config {
+            target_level: 5,
+            ..Config::default()
+        };
+        let now = at("2026-11-10T12:00:00+00:00");
+        let topics = vec![topic(&text, vec![placed_at_4("a", "01")])];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            Some(Focus::Continue {
+                node: "t/b".to_string()
+            })
+        );
+        let topics = vec![topic(
+            &graph(&[("m", &["a"])]),
+            vec![placed_at_4("a", "01")],
+        )];
+        let state = derive(&topics, &config, now);
+        assert_eq!(
+            focus(&topics, &state, &config),
+            None,
+            "its teach-back is the examiner's"
+        );
+    }
+
+    #[test]
     fn focus_skips_locked_nodes() {
         let text = r#"
 [[module]]
@@ -1430,7 +1581,7 @@ requires = ["a"]
     }
 
     #[test]
-    fn new_subskills_started_today_are_counted() {
+    fn new_lessons_started_today_are_counted() {
         let nodes = ["a", "b", "c", "d", "e"];
         let text = graph(&[("m", &nodes)]);
         let mut records = Vec::new();
@@ -1447,6 +1598,40 @@ requires = ["a"]
         let today = today(&topics, &state, &config, now, 45).unwrap();
         assert_eq!(today.new_today, 3);
         assert_eq!(today.new_per_day, 3);
+    }
+
+    #[test]
+    fn a_new_lesson_past_the_daily_limit_says_it_waits_for_tomorrow() {
+        let mut records = vec![rec("2026-11-10T09:00:00+00:00", "a", Kind::Lesson, None)];
+        records.extend(level_3("a", "10"));
+        let topics = vec![
+            named_topic("t", &graph(&[("m", &["a", "b"])]), records),
+            named_topic(
+                "u",
+                &graph(&[("m", &["x"])]),
+                vec![rec("2026-11-09T09:00:00+00:00", "x", Kind::Lesson, None)],
+            ),
+        ];
+        let mut config = Config::default();
+        config.schedule.new_per_day = 1;
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 120).unwrap();
+        let json = serde_json::to_value(&today).unwrap();
+        let limited: Vec<(&str, bool)> = json["agenda"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["status"] != "done")
+            .map(|step| {
+                (
+                    step["nodes"][0].as_str().unwrap(),
+                    step["daily_limit"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        // b would be a new lesson, one more than the day allows; x was begun yesterday.
+        assert_eq!(limited, [("u/x", false), ("t/b", true)]);
     }
 
     #[test]
@@ -1498,13 +1683,18 @@ requires = ["a"]
         ];
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 45).unwrap();
+        let text = "3 parts are in progress in rust (rust/m1, rust/m2, rust/m3); the limit is 2 \
+                    per subject. Finish one before starting another";
+        assert_eq!(today.warnings, vec![text.to_string()]);
         assert_eq!(
-            today.warnings,
-            vec![
-                "3 parts are in progress in rust (rust/m1, rust/m2, rust/m3); the limit is 2 per \
-                 subject. Finish one before starting another"
-                    .to_string()
-            ]
+            serde_json::to_value(&today).unwrap()["warning_items"],
+            serde_json::json!([{
+                "kind": "active_modules",
+                "text": text,
+                "topic": "rust",
+                "modules": ["rust/m1", "rust/m2", "rust/m3"],
+                "limit": 2
+            }])
         );
     }
 
@@ -1619,14 +1809,58 @@ requires = ["a"]
         let now = at("2026-11-10T12:00:00+00:00");
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 60).unwrap();
+        // a is still t's next lesson, so it is under way rather than done: one open step,
+        // first under Next, its minutes charged once.
+        assert_eq!(today.minutes_done, 0);
+        assert_eq!(
+            steps(&today),
+            vec![
+                "lesson today 30 t/a tutor t a",
+                "lesson today 30 u/x tutor u x",
+            ]
+        );
+        assert!(today.agenda[0].started);
+        assert!(!today.agenda[1].started);
+        let shown = crate::render::today_text(&today);
+        assert!(
+            shown.contains("\nNext\n  t/a a  30 min, started\n  u/x x  30 min\n"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Done today"), "{shown}");
+
+        let today = super::today(&topics, &state, &config, now, 20).unwrap();
+        assert_eq!(
+            steps(&today),
+            vec![
+                "lesson today 30 t/a tutor t a",
+                "lesson beyond 30 u/x tutor u x",
+            ],
+            "a started lesson stays under Next whatever the time left"
+        );
+
+        let mut records = topics[0].records.clone();
+        for hour in ["10", "11"] {
+            let mut pass = rec(
+                &format!("2026-11-10T{hour}:00:00+00:00"),
+                "a",
+                Kind::Practice,
+                Some(Grade::Good),
+            );
+            pass.question = Some(format!("question {hour}"));
+            records.push(pass);
+        }
+        let topics = vec![named_topic("t", &text, records), topics[1].clone()];
+        let state = derive(&topics, &config, now);
+        let today = super::today(&topics, &state, &config, now, 60).unwrap();
         assert_eq!(today.minutes_done, 30);
         assert_eq!(
             steps(&today),
             vec![
                 "lesson done 30 t/a -",
                 "lesson today 30 u/x tutor u x",
-                "lesson beyond 30 t/a tutor t a",
-            ]
+                "lesson beyond 30 t/b tutor t b",
+            ],
+            "at level 3 a is no longer the next lesson, so it is done"
         );
     }
 
@@ -1643,15 +1877,14 @@ requires = ["a"]
         let now = at("2026-11-10T12:00:00+00:00");
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 45).unwrap();
-        // The lesson done today leaves 15 minutes: the 20-minute review does not fit, the
-        // exam does, and it starts the examiner that also takes the review.
+        // The lesson started today keeps 30 minutes, leaving 15: the 20-minute review does
+        // not fit, the exam does, and it starts the examiner that also takes the review.
         assert_eq!(
             steps(&today),
             vec![
-                "lesson done 30 t/l -",
                 "gate today 10 t/g examiner t",
+                "lesson today 30 t/l tutor t l",
                 "reviews beyond 20 t/a -",
-                "lesson beyond 30 t/l tutor t l",
             ]
         );
     }
@@ -1741,11 +1974,56 @@ requires = ["a"]
             statuses,
             vec![SlotStatus::Done, SlotStatus::Missed, SlotStatus::Upcoming]
         );
-        assert_eq!(week.slots[2].reviews_due, Some(1));
+        // a waits for its exam, which stands in for its review.
+        assert_eq!(week.slots[2].reviews_due, Some(0));
         assert_eq!(week.streak, Some(0));
 
         let now = at("2026-11-11T12:00:00+00:00");
         let week = super::week(&topics, &state, &config, now).unwrap();
         assert_eq!(week.streak, Some(1));
+    }
+
+    #[test]
+    fn a_week_slot_is_missed_once_it_ends_and_counts_reviews_as_today_does() {
+        // In t, a is due for review from 11-04 and g's exam opens on 11-03, so g's exam
+        // stands in for its review. h is held until Tuesday 11-10, with b due.
+        let mut records = vec![placed_at_4("a", "01")];
+        records.extend(level_3("g", "02"));
+        records.push(rec("2026-11-06T19:10:00+00:00", "a", Kind::Lesson, None));
+        let held = format!(
+            "hold = {{ until = \"2026-11-10\" }}\n{}",
+            graph(&[("m", &["b"])])
+        );
+        let topics = vec![
+            named_topic("t", &graph(&[("m", &["a", "g"])]), records),
+            named_topic("h", &held, vec![placed_at_4("b", "01")]),
+        ];
+        let mut config = Config::default();
+        config.schedule.profile = Profile::Fixed;
+        config.schedule.slots = vec!["mon 19:00 45m".to_string(), "fri 19:00 45m".to_string()];
+        config.schedule.show_streak = true;
+
+        let during = at("2026-11-09T19:05:00+00:00");
+        let state = derive(&topics, &config, during);
+        let week = week(&topics, &state, &config, during).unwrap();
+        let slots: Vec<(SlotStatus, Option<usize>)> = week
+            .slots
+            .iter()
+            .map(|slot| (slot.status, slot.reviews_due))
+            .collect();
+        assert_eq!(
+            slots,
+            vec![
+                (SlotStatus::Upcoming, Some(1)),
+                (SlotStatus::Upcoming, Some(2))
+            ],
+            "Monday's slot is under way; h is back by Friday"
+        );
+        assert_eq!(week.streak, Some(2), "a slot under way breaks no streak");
+
+        let after = at("2026-11-09T19:45:00+00:00");
+        let week = super::week(&topics, &state, &config, after).unwrap();
+        assert_eq!(week.slots[0].status, SlotStatus::Missed);
+        assert_eq!(week.streak, Some(0));
     }
 }

@@ -353,9 +353,10 @@ pub fn today_text(today: &Today) -> String {
                 step.minutes
             )),
             None => out.push_str(&format!(
-                "  {}  {} min\n",
+                "  {}  {} min{}\n",
                 step_label(today, step),
-                step.minutes
+                step.minutes,
+                if step.started { ", started" } else { "" }
             )),
         }
     }
@@ -473,6 +474,15 @@ fn labelled(today: &Today, key: &str) -> String {
     }
 }
 
+/// `1 review`, `2 reviews`: a count with its noun, plural unless it is one.
+pub fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 pub fn week_text(week: &Week) -> String {
     if !week.fixed {
         return "The bursty profile has no slots. Set profile = \"fixed\" and slots = [\"mon 19:00 45m\"] under [schedule] in opsimath.toml.\n".to_string();
@@ -487,7 +497,10 @@ pub fn week_text(week: &Week) -> String {
             SlotStatus::Done => "done".to_string(),
             SlotStatus::Missed => "missed".to_string(),
             SlotStatus::Upcoming => {
-                format!("{} reviews due by then", slot.reviews_due.unwrap_or(0))
+                format!(
+                    "{} due by then",
+                    count(slot.reviews_due.unwrap_or(0), "review")
+                )
             }
         };
         out.push_str(&format!(
@@ -499,7 +512,7 @@ pub fn week_text(week: &Week) -> String {
         ));
     }
     if let Some(streak) = week.streak {
-        out.push_str(&format!("Streak: {streak} slots in a row\n"));
+        out.push_str(&format!("Streak: {} in a row\n", count(streak, "slot")));
     }
     out
 }
@@ -704,7 +717,7 @@ pub fn state_file(
 }
 
 pub fn write_state(vault: &Vault, topics: &[Topic], state: &State, now: Time) -> Result<StateFile> {
-    let file = state_file(topics, state, &vault.config, now, vault.day()?.as_ref())?;
+    let file = state_file(topics, state, &vault.config, now, vault.day().as_ref())?;
     let text = serde_json::to_string_pretty(&file)?;
     vault::write_atomic(&vault.state_path(), &(text + "\n"))?;
     Ok(file)
@@ -878,5 +891,29 @@ mod tests {
             modules: Vec::new(),
         };
         assert!(map_text(&view).contains("not planned yet"));
+    }
+
+    #[test]
+    fn counts_of_one_are_singular() {
+        let slot = |reviews| crate::plan::WeekSlot {
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 13).unwrap(),
+            start: chrono::NaiveTime::from_hms_opt(19, 0, 0).unwrap(),
+            minutes: 45,
+            status: SlotStatus::Upcoming,
+            reviews_due: Some(reviews),
+        };
+        let week = Week {
+            fixed: true,
+            slots: vec![slot(1), slot(2)],
+            streak: Some(1),
+        };
+        assert_eq!(
+            week_text(&week),
+            "Fri 2026-11-13  19:00   45m  1 review due by then\n\
+             Fri 2026-11-13  19:00   45m  2 reviews due by then\n\
+             Streak: 1 slot in a row\n"
+        );
+        assert_eq!(count(0, "error"), "0 errors");
+        assert_eq!(count(1, "warning"), "1 warning");
     }
 }

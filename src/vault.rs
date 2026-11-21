@@ -52,6 +52,11 @@ pub fn choose(root: PathBuf) {
     let _ = CHOSEN.set(root);
 }
 
+/// The vault `--vault` named, if it named one.
+pub fn chosen() -> Option<&'static Path> {
+    CHOSEN.get().map(PathBuf::as_path)
+}
+
 pub struct Vault {
     pub root: PathBuf,
     pub config: Config,
@@ -66,7 +71,6 @@ pub struct Topic {
 }
 
 impl Topic {
-    /// What to call the topic: the title in its graph, else its name.
     /// The hold that lasts at `now`. A hold ends at the start of its `until` day.
     pub fn hold(&self, now: Time) -> Option<&Hold> {
         let hold = self.graph.hold.as_ref()?;
@@ -76,6 +80,7 @@ impl Topic {
         }
     }
 
+    /// What to call the topic: the title in its graph, else its name.
     pub fn title(&self) -> &str {
         match self.graph.title.as_deref().map(str::trim) {
             Some(title) if !title.is_empty() => title,
@@ -186,17 +191,28 @@ impl Vault {
         self.root.join(".opsimath").join("day.json")
     }
 
-    /// The minutes the learner last gave for a day, if any.
-    pub fn day(&self) -> Result<Option<Day>> {
+    /// The minutes the learner last gave for a day, if any. The file is only a reminder,
+    /// so one that cannot be read is skipped with a warning.
+    pub fn day(&self) -> Option<Day> {
         let path = self.day_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => {
+                eprintln!("warning: could not read {}: {err}", path.display());
+                return None;
+            }
         };
-        let day =
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        Ok(Some(day))
+        match serde_json::from_str(&text) {
+            Ok(day) => Some(day),
+            Err(err) => {
+                eprintln!(
+                    "warning: {} cannot be read ({err}); today's minutes come from opsimath.toml",
+                    path.display()
+                );
+                None
+            }
+        }
     }
 
     pub fn set_day(&self, day: &Day) -> Result<()> {
@@ -231,7 +247,6 @@ impl Vault {
     }
 }
 
-/// Sets `title` at the top of a graph file, keeping the rest of it as written.
 /// The topics no hold keeps out of the day at `now`.
 pub fn unheld(topics: &[Topic], now: Time) -> Vec<Topic> {
     topics
@@ -263,12 +278,11 @@ impl Vault {
                 doc.remove("hold");
             }
         }
-        write_atomic(&path, &doc.to_string())?;
-        Graph::load(&path)?;
-        Ok(())
+        write_graph(&path, &doc.to_string())
     }
 }
 
+/// Sets `title` at the top of a graph file, keeping the rest of it as written.
 fn set_title(path: &Path, title: &str) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -276,9 +290,14 @@ fn set_title(path: &Path, title: &str) -> Result<()> {
         .parse()
         .with_context(|| format!("parsing {}", path.display()))?;
     doc["title"] = toml_edit::value(title);
-    std::fs::write(path, doc.to_string()).with_context(|| format!("writing {}", path.display()))?;
-    Graph::load(path)?;
-    Ok(())
+    write_graph(path, &doc.to_string())
+}
+
+/// Writes a graph file only if `text` loads as a graph, so a failed edit leaves the file
+/// as it was.
+fn write_graph(path: &Path, text: &str) -> Result<()> {
+    toml::from_str::<Graph>(text).with_context(|| format!("parsing {}", path.display()))?;
+    write_atomic(path, text)
 }
 
 pub fn init(root: &Path) -> Result<Scaffold> {

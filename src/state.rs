@@ -36,6 +36,8 @@ impl Progress {
             Kind::Diagnostic => {
                 self.level = record.level.unwrap_or(0).min(4);
                 self.provisional = self.level > 0;
+                self.taught = false;
+                self.long_hold = false;
                 self.reset_streak();
             }
             Kind::Lesson => self.level = self.level.max(1),
@@ -102,7 +104,12 @@ impl Progress {
                 }
             }
             Kind::Override => {
-                self.level = record.level.unwrap_or(0);
+                // Level 5 is level 4 held up by a teach-back and a long hold, so a failed
+                // exam or review takes an override to 5 back to 4 as it does an earned 5.
+                let level = record.level.unwrap_or(0);
+                self.level = level.min(4);
+                self.taught = level == 5;
+                self.long_hold = level == 5;
                 self.provisional = false;
                 self.reset_streak();
             }
@@ -223,7 +230,11 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             state.first_lesson = Some(record.ts);
         }
         state.progress.apply(record);
-        if let Some(card) = &mut state.card {
+        let placed = matches!(record.kind, Kind::Override | Kind::Diagnostic);
+        if placed && state.progress.level < 3 {
+            // A level set below 3 has nothing to review yet; level 3 starts a new card.
+            state.card = None;
+        } else if let Some(card) = &mut state.card {
             if let Some(grade) = record.grade
                 && record.kind.is_exam()
             {
@@ -775,5 +786,57 @@ covers = { "a" = 0.5 }
         assert!(!a.gate_ready);
         let state = derive(&[topic(GRAPH, records)], &config, at(11, 5));
         assert!(state.node("t/a").unwrap().gate_ready);
+    }
+
+    #[test]
+    fn an_override_or_placement_sets_the_level_shown_and_clears_what_held_it_higher() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 4)];
+        records.push(rec(at(1, 10), "n", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Good)));
+        let mut review = rec(at(2, 9), "n", Kind::Review, Some(Grade::Good));
+        review.ts += Duration::days(30);
+        records.push(review.clone());
+        assert_eq!(replay(&records).level(), 5);
+
+        for kind in [Kind::Override, Kind::Diagnostic] {
+            let mut lowered = records.clone();
+            lowered.push(with_level(
+                rec(at(2, 9) + Duration::days(31), "n", kind, None),
+                4,
+            ));
+            let p = replay(&lowered);
+            assert_eq!(p.level(), 4, "{kind:?} to 4 from 5");
+            assert!(!p.taught && !p.long_hold, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_exam_lowers_a_lesson_overridden_to_5() {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 5)];
+        assert_eq!(replay(&records).level(), 5);
+        records.push(rec(at(2, 9), "n", Kind::Gate, Some(Grade::Again)));
+        assert_eq!(replay(&records).level(), 4);
+        records.push(rec(at(3, 9), "n", Kind::Review, Some(Grade::Again)));
+        assert_eq!(replay(&records).level(), 3);
+    }
+
+    #[test]
+    fn an_override_below_3_leaves_no_review_card() {
+        let config = Config::default();
+        for kind in [Kind::Override, Kind::Diagnostic] {
+            let mut records = three_passes("a", 1);
+            records.push(with_level(rec(at(2, 9), "a", kind, None), 2));
+            let state = derive(&[topic(GRAPH, records.clone())], &config, at(20, 9));
+            let a = state.node("t/a").unwrap();
+            assert_eq!(a.level, 2);
+            assert!(a.card.is_none(), "{kind:?}");
+            assert!(!a.due);
+
+            records.push(with_level(rec(at(3, 9), "a", kind, None), 3));
+            let state = derive(&[topic(GRAPH, records)], &config, at(3, 10));
+            let card = state.node("t/a").unwrap().card.clone().unwrap();
+            let fresh = Scheduler::new(config.retention).start(at(3, 9));
+            assert_eq!(card.due(), fresh.due(), "a new card starts at 3 again");
+        }
     }
 }

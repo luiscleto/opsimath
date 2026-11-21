@@ -8,7 +8,7 @@
 #
 # [[node]]
 # id = "m1.1"
-# title = "First subskill"
+# title = "First lesson"
 # module = "m1"
 # requires = []                 # node ids in this topic; "othertopic/id" crosses topics
 # covers = {}                   # review credit passed down on a pass, e.g. { "m1.0" = 0.5 }

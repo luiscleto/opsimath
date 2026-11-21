@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::clock::Time;
+use crate::graph;
 use crate::registry::Entry;
 
 /// The most lines a resume note may hold, so `opsi today` shows all of it.
@@ -123,9 +124,8 @@ pub fn check_resume_role(role: Option<&str>, topic: &str) -> Result<()> {
 }
 
 fn check_slug(what: &str, text: &str) -> Result<()> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_';
-    if text.is_empty() || text.starts_with('.') || !text.chars().all(allowed) {
-        bail!("{what} {text:?} cannot name a file: use letters, digits, '.', '-' and '_'");
+    if !graph::is_slug(text) {
+        bail!("{what} {text:?} cannot name a file: {}", graph::SLUG_RULE);
     }
     Ok(())
 }

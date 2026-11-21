@@ -76,7 +76,6 @@ fn refused(vault: &Path, now: &str, session: &str, args: &[&str]) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
-/// The map line for one node, with its label padding squeezed out.
 /// The node's line in `opsi map`, from the bar on, after checking that `--json` names the
 /// same annotation and still carries the flags.
 fn map_line(vault: &Path, now: &str, node: &str) -> String {
@@ -414,10 +413,53 @@ fn start_and_roles_install_dry_runs() {
         &["start", "tutor", "rust", "r9.9", "--dry-run"],
     );
 
+    let scout = without_hc(vault, &[], &["start", "scout", "rust", "r2", "--dry-run"]);
+    assert!(
+        scout.contains("You are the scout for the subject `rust`, module `r2`"),
+        "{scout}"
+    );
+    let bad = refused(vault, now, "s", &["start", "scout", "rust", "../r2"]);
+    assert!(bad.contains("cannot be a module id"), "{bad}");
+
+    let examiner = without_hc(vault, &[], &["start", "examiner", "--dry-run"]);
+    assert!(
+        examiner.contains("You are the examiner of this opsimath vault."),
+        "{examiner}"
+    );
+    ok(vault, now, "s", &["topic", "hold", "rust"]);
+    let held = refused(vault, now, "s", &["start", "examiner", "rust"]);
+    assert!(held.contains("rust is on hold; resume it first"), "{held}");
+    let only = refused(vault, now, "s", &["start", "examiner"]);
+    assert!(only.contains("rust is on hold; resume it first"), "{only}");
+    ok(vault, now, "setup", &["topic", "new", "go"]);
+    ok(vault, now, "s", &["topic", "hold", "go"]);
+    let all = refused(vault, now, "s", &["start", "examiner"]);
+    assert!(all.contains("every subject is on hold"), "{all}");
+    ok(vault, now, "s", &["topic", "resume", "go"]);
+    without_hc(vault, &[], &["start", "examiner", "--dry-run"]);
+    ok(vault, now, "s", &["topic", "resume", "rust"]);
+
     let install = ok(vault, now, "s", &["roles", "install", "--dry-run"]);
     assert_eq!(install.lines().count(), 4);
     assert!(install.starts_with("would create "));
     assert!(!vault.join(".config").exists());
+    let install = ok(vault, now, "s", &["roles", "install"]);
+    assert!(install.starts_with("created "), "{install}");
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["roles", "install", "--dry-run"])
+        .current_dir(elsewhere.path())
+        .env("HOME", elsewhere.path())
+        .env_remove("OPSI_VAULT")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.contains("roles install takes each role's command from a vault"),
+        "{stderr}"
+    );
 }
 
 /// Runs opsi with no `hc` on PATH and only the given variables set.
@@ -662,8 +704,7 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
     let lines: Vec<&str> = dry.lines().collect();
     assert_eq!(lines.len(), 3, "{dry}");
     assert!(
-        lines[0]
-            .starts_with("hc run --bg --json --outlive-parent --name opsi-examiner-rust-4 --cwd "),
+        lines[0].starts_with("hc run --bg --json --outlive-parent --name opsi-examiner --cwd "),
         "{dry}"
     );
     assert!(
@@ -719,7 +760,8 @@ fn start_replaces_sessions_and_hands_off_from_the_caller() {
     assert!(run_args.contains("\nherdr.space=sp7\n"), "{run_args}");
     assert_eq!(
         registered(vault).last().unwrap(),
-        "t13z opsi-examiner-rust-4 examiner rust"
+        "t13z opsi-examiner examiner rust",
+        "one examiner per vault, named without its subject"
     );
     let tab = new_tab(&fake);
     let rename = format!("do tab.rename --id {tab} --name Examiner\n");
@@ -775,10 +817,12 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
     assert_eq!(
         examiner,
         "examiner is already open: opsi-examiner-rust\n\
-         could not bring opsi-examiner-rust to the front; open it from there\n"
+         could not bring opsi-examiner-rust to the front; open it in herdr-app or with `hc attach opsi-examiner-rust`\n"
     );
     let open = json(&["start", "examiner", "rust"]);
     assert_eq!(open["id"], "t2");
+    let any = json(&["start", "examiner"]);
+    assert_eq!(any["id"], "t2", "the examiner whatever its subject");
     assert_eq!(open["name"], "opsi-examiner-rust");
     assert_eq!(open["title"], "Examiner");
     assert_eq!(open["started"], false);
@@ -1566,7 +1610,7 @@ fn a_dean_that_cannot_be_shown_leaves_the_caller_open() {
     let shown = with_fake_hc(vault, "t1", &["start", "dean"]);
     assert_eq!(
         shown,
-        "dean is already open: opsi-dean\ncould not bring opsi-dean to the front; open it from there\n"
+        "dean is already open: opsi-dean\ncould not bring opsi-dean to the front; open it in herdr-app or with `hc attach opsi-dean`\n"
     );
     assert!(!fake.join("killed").exists());
 }
@@ -2115,6 +2159,7 @@ fn a_reply_reaches_the_session_that_asked_once() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
 
     assert_eq!(
@@ -2199,6 +2244,7 @@ fn a_reply_waits_for_a_session_that_can_take_it() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
     with_fake_hc(vault, "t1", &["ask", "Ready for the lab?"]);
     let caller = ("t4", "opsi-examiner-rust-3", None);
@@ -2246,6 +2292,7 @@ fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
     with_fake_hc(vault, "t1", &["ask", "Which line fails?"]);
 
@@ -2283,6 +2330,7 @@ fn only_registered_sessions_speak_and_concurrent_says_keep_the_log_whole() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let error = fake_refused(vault, "t4", &["say", "hello"]);
     assert!(
         error.contains("this session (t4) is not a session of this vault: opsi say"),
@@ -2331,6 +2379,7 @@ fn poke_reaches_only_an_idle_or_finished_session() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
     let cases = [
         (
@@ -2491,6 +2540,7 @@ fn a_reply_waits_for_a_working_session_without_holding_up_others() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
     let caller = ("t4", "opsi-examiner-rust-3", None);
     with_fake_hc(vault, "t1", &["ask", "Which line fails?"]);
@@ -2721,6 +2771,7 @@ fn a_text_may_start_with_a_hyphen() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
+    open_channel(vault);
     let fake = vault.join("fake-hc");
     assert_eq!(with_fake_hc(vault, "t1", &["say", "-1 is an i32"]), "m1\n");
     assert_eq!(
@@ -2838,7 +2889,7 @@ fn with_the_channel_on_a_new_session_stays_behind_and_still_takes_over() {
     assert_eq!(
         handoff,
         "Examiner started in a new tab behind the learner's; they reach it through the \
-         channel, or with `opsi sessions focus opsi-examiner-rust-4`\n\
+         channel, or with `opsi sessions focus opsi-examiner`\n\
          closed opsi-examiner-rust (replaced)\nthis session closes now\n"
     );
     assert_eq!(read(&fake.join("killed")), "t2\nt1\n");
@@ -2895,8 +2946,12 @@ fn agenda(vault: &Path, now: &str, args: &[&str]) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|step| {
+            let started = match step["started"].as_bool().unwrap() {
+                true => " started",
+                false => "",
+            };
             format!(
-                "{} {} {}",
+                "{} {} {}{started}",
                 step["kind"].as_str().unwrap(),
                 step["status"].as_str().unwrap(),
                 step["nodes"][0].as_str().unwrap()
@@ -2940,24 +2995,25 @@ fn three_topics_take_turns_and_the_days_minutes_hold_for_the_day() {
         "q1",
     ];
     ok(vault, "2026-11-03T09:30:00+00:00", "tutor-2", &practice);
+    // alpha/a is under way: still alpha's next lesson, so not done, and counted once.
     let later = "2026-11-03T10:00:00+00:00";
     assert_eq!(
         agenda(vault, later, &[]),
         [
-            "lesson done alpha/a",
+            "lesson today alpha/a started",
             "lesson today beta/a",
-            "lesson beyond gamma/a",
-            "lesson beyond alpha/a"
+            "lesson beyond gamma/a"
         ]
     );
     let text = ok(vault, later, "today", &["today"]);
-    assert!(text.starts_with("Today: 60 minutes, 30 done\n"), "{text}");
+    assert!(text.starts_with("Today: 60 minutes\n"), "{text}");
     assert!(
         text.contains(
-            "\nNext\n  beta/a beta one  30 min\n\nIf you have more time\n  lesson  gamma/a gamma one  30 min\n  lesson  alpha/a alpha one  30 min\n\nDone today\n  lesson  alpha/a alpha one  30 min\n"
+            "\nNext\n  alpha/a alpha one  30 min, started\n  beta/a beta one  30 min\n\nIf you have more time\n  lesson  gamma/a gamma one  30 min\n"
         ),
         "{text}"
     );
+    assert!(!text.contains("Done today"), "{text}");
 
     // Day 3: the hour was for day 2 only; alpha, taught last, goes last.
     let day3 = "2026-11-04T09:00:00+00:00";
@@ -3111,4 +3167,185 @@ fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
         &["topic", "hold", "gamma", "--until", "2026-12-01"],
     );
     assert!(past.contains("2026-12-01 is not after today"), "{past}");
+}
+
+#[test]
+fn bad_input_is_refused_rather_than_guessed_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-02T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    let graph = format!(
+        "{GRAPH}\n[[node]]\nid = \"../..\"\ntitle = \"Escape\"\nmodule = \"r1\"\n\
+         check = \"code\"\ncheck_cmd = \"pwd\"\nminutes = 0\n\n\
+         [[node]]\nid = \"killed\"\ntitle = \"Killed\"\nmodule = \"r1\"\n\
+         check = \"code\"\ncheck_cmd = \"kill -9 $$\"\n"
+    );
+    std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+
+    let lint = opsi(vault, now, "setup", &["graph", "lint", "rust"]);
+    let lint = String::from_utf8(lint.stdout).unwrap();
+    assert!(
+        lint.contains("rust: error: node id \"../..\" is not a plain name"),
+        "{lint}"
+    );
+    assert!(
+        lint.contains("rust: error: node ../.. has minutes = 0"),
+        "{lint}"
+    );
+    let escape = refused(vault, now, "s", &["check", "rust", "../..", "--no-record"]);
+    assert!(escape.contains("cannot name a lab folder"), "{escape}");
+
+    std::fs::create_dir_all(vault.join("rust").join("labs").join("killed")).unwrap();
+    let killed = refused(vault, now, "s", &["check", "rust", "killed"]);
+    assert!(
+        killed.contains("the checker was stopped by a signal before it finished"),
+        "{killed}"
+    );
+    assert_eq!(log_lines(vault), 0, "nothing was recorded");
+
+    for flags in [
+        ["--minutes", "0"],
+        ["--minutes", "1441"],
+        ["--hours", "inf"],
+        ["--hours", "NaN"],
+        ["--hours", "0.001"],
+        ["--hours", "25"],
+    ] {
+        let refusal = refused(vault, now, "s", &["today", flags[0], flags[1]]);
+        assert!(
+            refusal.contains("from 1 minute to 24 hours"),
+            "{flags:?}: {refusal}"
+        );
+    }
+    assert!(!vault.join(".opsimath").join("day.json").exists());
+    let day = ok(vault, now, "s", &["today", "--hours", "24"]);
+    assert!(day.starts_with("Today: 1440 minutes"), "{day}");
+
+    // A placement check done today counts 15 minutes; 30 more makes the day 45.
+    ok(
+        vault,
+        now,
+        "dean-1",
+        &["record", "rust", "r1.1", "diagnostic", "--level", "0"],
+    );
+    let more = ok(vault, now, "s", &["today", "--more", "30"]);
+    assert!(more.starts_with("Today: 45 minutes, 15 done\n"), "{more}");
+    let held = ok(vault, now, "s", &["today"]);
+    assert!(held.starts_with("Today: 45 minutes, 15 done\n"), "{held}");
+    let none = refused(vault, now, "s", &["today", "--more", "0"]);
+    assert!(none.contains("from 1 minute to 24 hours"), "{none}");
+
+    std::fs::write(vault.join(".opsimath").join("day.json"), "{broken").unwrap();
+    let output = opsi(vault, now, "s", &["today"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stdout.starts_with("Today: 45 minutes"), "{stdout}");
+    assert!(stderr.contains("day.json"), "{stderr}");
+
+    let log = vault.join("rust").join("log.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str("   ");
+    std::fs::write(&log, text).unwrap();
+    let output = opsi(vault, now, "s", &["map", "rust"]);
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+
+    let help = ok(vault, now, "s", &["record", "--help"]);
+    assert!(!help.contains("machine"), "{help}");
+
+    let path = vault.join("rust").join("graph.toml");
+    let broken = format!("colour = \"red\"\n{GRAPH}");
+    std::fs::write(&path, &broken).unwrap();
+    refused(
+        vault,
+        now,
+        "s",
+        &["topic", "new", "rust", "--title", "Rust"],
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        broken,
+        "a graph that does not load is left as it was"
+    );
+}
+
+#[test]
+fn with_the_channel_off_the_learner_and_sessions_talk_in_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let off = "the learner channel is off, so sessions talk to you in their own terminals";
+    let poke = fake_refused(vault, "t4", &["poke", "opsi-tutor-rust"]);
+    assert!(poke.contains(off), "{poke}");
+    let output = fake_opsi(vault, "t4", &["reply", "m1", "an i32", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let delivery: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(delivery["reason"].as_str().unwrap().starts_with(off));
+    for kind in ["say", "ask"] {
+        let error = fake_refused(vault, "t1", &[kind, "hello"]);
+        assert!(
+            error.contains("the learner channel is off, so the learner reads your terminal"),
+            "{error}"
+        );
+    }
+    assert!(!vault.join(".opsimath").join("messages.jsonl").exists());
+}
+
+#[test]
+fn init_makes_the_vault_that_vault_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_opsi"))
+            .args(args)
+            .current_dir(&cwd)
+            .env("HOME", dir.path())
+            .env_remove("OPSI_VAULT")
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--vault", "../target", "init"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(dir.path().join("target").join("opsimath.toml").is_file());
+    assert!(!cwd.join("opsimath.toml").exists());
+
+    let output = run(&["--vault", "../target", "init", "../other"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("--vault names ../target but init was given ../other"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("other").exists());
+    let output = run(&["--vault", "../target", "init", "../target/"]);
+    assert!(output.status.success(), "the same directory twice is fine");
+}
+
+#[test]
+fn a_session_that_hands_off_by_an_attach_line_stays_open_to_pass_it_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // Without herdr-app labels, the new session opens in no tab.
+    std::fs::write(
+        fake.join("get-t1"),
+        r#"{"address":"t1","name":"opsi-tutor-rust","labels":{}}"#,
+    )
+    .unwrap();
+    let handoff = with_fake_hc(vault, "t1", &["start", "examiner"]);
+    assert_eq!(
+        handoff,
+        "Examiner started. Open it with: hc attach opsi-examiner\n\
+         closed opsi-examiner-rust (replaced)\n\
+         this session stays open to pass the line above on to the learner\n"
+    );
+    assert_eq!(
+        read(&fake.join("killed")),
+        "t2\n",
+        "the caller t1 stays open"
+    );
 }

@@ -56,6 +56,7 @@ pub enum Grade {
 #[serde(rename_all = "lowercase")]
 pub enum Grader {
     Machine,
+    Dean,
     Examiner,
     Tutor,
     Learner,
@@ -138,10 +139,11 @@ impl Grader {
     pub fn parse(text: &str) -> Result<Grader> {
         let grader = match text {
             "machine" => Grader::Machine,
+            "dean" => Grader::Dean,
             "examiner" => Grader::Examiner,
             "tutor" => Grader::Tutor,
             "learner" => Grader::Learner,
-            _ => bail!("unknown grader {text:?}; use machine, examiner, tutor or learner"),
+            _ => bail!("unknown grader {text:?}; use machine, dean, examiner, tutor or learner"),
         };
         Ok(grader)
     }
@@ -149,6 +151,7 @@ impl Grader {
     pub fn name(self) -> &'static str {
         match self {
             Grader::Machine => "machine",
+            Grader::Dean => "dean",
             Grader::Examiner => "examiner",
             Grader::Tutor => "tutor",
             Grader::Learner => "learner",

@@ -1,6 +1,6 @@
 //! The `opsi` command line: argument parsing and one function per command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -15,7 +15,7 @@ use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{Grade, Grader, Kind, Record};
-use crate::graph::{self, Hold, node_key};
+use crate::graph::{self, Graph, Hold};
 use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
 use crate::plan;
@@ -84,10 +84,15 @@ enum Command {
     },
     /// Plan today's session
     Today {
+        /// The minutes for today, 1 to 1440; they hold for the rest of the day
         #[arg(long, conflicts_with = "hours")]
         minutes: Option<u32>,
+        /// The same in hours, such as 1.5
         #[arg(long)]
         hours: Option<f64>,
+        /// Minutes the learner has from now: the day becomes the minutes done plus these
+        #[arg(long, conflicts_with_all = ["minutes", "hours"])]
+        more: Option<u32>,
         #[arg(long)]
         json: bool,
     },
@@ -170,7 +175,8 @@ enum Command {
         /// Only this session's messages, by id
         #[arg(long)]
         session: Option<String>,
-        /// Only messages after this one
+        /// Only messages after this one, and any earlier message, this one too, with a
+        /// newer line since, such as a send's outcome; replace messages by id
         #[arg(long)]
         after: Option<String>,
         #[arg(long)]
@@ -203,10 +209,12 @@ enum Command {
     /// Install herdr-core templates for the roles
     #[command(subcommand)]
     Roles(RolesCommand),
-    /// Start an agent session through hc; the dean takes no topic
+    /// Start an agent session through hc; the dean takes no topic and the examiner needs none
     Start {
         role: String,
+        /// The subject; the dean takes none, and the examiner may take none: it takes every subject's queue
         topic: Option<String>,
+        /// The lesson for a tutor or builder; for a scout, the module to draft
         node: Option<String>,
         #[arg(long)]
         dry_run: bool,
@@ -349,7 +357,7 @@ struct RecordArgs {
     level: Option<u8>,
     #[arg(long)]
     assisted: bool,
-    /// machine, examiner, tutor or learner
+    /// dean, examiner, tutor or learner
     #[arg(long)]
     grader: Option<String>,
     #[arg(long)]
@@ -392,8 +400,9 @@ pub fn run() -> Result<i32> {
         Command::Today {
             minutes,
             hours,
+            more,
             json,
-        } => today(minutes, hours, json),
+        } => today(minutes, hours, more, json),
         Command::Week { json } => week(json),
         Command::Due { json } => due(json),
         Command::Resources { topic, node, json } => resources(&topic, node.as_deref(), json),
@@ -500,7 +509,16 @@ fn print_scaffold(scaffold: &Scaffold) {
 }
 
 fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> Result<i32> {
-    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    let dir = match (dir, vault::chosen()) {
+        (Some(dir), Some(chosen)) if !same_dir(&dir, chosen) => bail!(
+            "--vault names {} but init was given {}; give one of them",
+            chosen.display(),
+            dir.display()
+        ),
+        (Some(dir), _) => dir,
+        (None, Some(chosen)) => chosen.to_path_buf(),
+        (None, None) => PathBuf::from("."),
+    };
     print_scaffold(&vault::init(&dir)?);
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let config = Vault::open(&dir)?.config;
@@ -748,17 +766,15 @@ fn print_hold(vault: &Vault, name: &str, now: Time, json: bool) -> Result<i32> {
 fn lint(only: Option<&str>) -> Result<i32> {
     let vault = Vault::find()?;
     let topics = vault.load_topics()?;
-    let mut known = BTreeSet::new();
-    for topic in &topics {
-        for node in &topic.graph.nodes {
-            known.insert(node_key(&topic.name, &node.id));
-        }
-    }
+    let graphs: BTreeMap<&str, &Graph> = topics
+        .iter()
+        .map(|topic| (topic.name.as_str(), &topic.graph))
+        .collect();
     let selected = select(&topics, only)?;
     let mut errors = 0;
     let mut warnings = 0;
     for topic in selected {
-        let mut result = graph::lint(&topic.name, &topic.graph, &known);
+        let mut result = graph::lint(&topic.name, &graphs);
         let mut orphans = BTreeSet::new();
         for record in &topic.records {
             if topic.graph.node(&record.node).is_none() {
@@ -785,7 +801,11 @@ fn lint(only: Option<&str>) -> Result<i32> {
         errors += result.errors.len();
         warnings += result.warnings.len();
     }
-    println!("{errors} errors, {warnings} warnings");
+    println!(
+        "{}, {}",
+        render::count(errors, "error"),
+        render::count(warnings, "warning")
+    );
     Ok(if errors > 0 { 1 } else { 0 })
 }
 
@@ -854,23 +874,34 @@ fn map(only: Option<&str>, json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn today(minutes: Option<u32>, hours: Option<f64>, json: bool) -> Result<i32> {
+fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool) -> Result<i32> {
     let loaded = load()?;
+    let config = &loaded.vault.config;
     let mut requested = minutes;
+    if let Some(more) = more {
+        if !(1..=1440).contains(&more) {
+            bail!("--more takes from 1 minute to 24 hours: 1 to 1440");
+        }
+        let done = plan::today(&loaded.topics, &loaded.state, config, loaded.now, 0)?;
+        requested = Some(done.minutes_done + more);
+    }
     if let Some(hours) = hours {
-        if hours <= 0.0 {
-            bail!("--hours must be more than 0");
+        // NaN fails both comparisons, so it is refused too.
+        if !(hours * 60.0 >= 0.5 && hours <= 24.0) {
+            bail!("--hours takes from 1 minute to 24 hours, such as 1.5");
         }
         requested = Some((hours * 60.0).round() as u32);
     }
-    let config = &loaded.vault.config;
+    if minutes.is_some_and(|minutes| !(1..=1440).contains(&minutes)) {
+        bail!("--minutes takes from 1 minute to 24 hours: 1 to 1440");
+    }
     if let Some(minutes) = requested {
         loaded.vault.set_day(&plan::Day {
             date: loaded.now.date_naive(),
             minutes,
         })?;
     }
-    let day = loaded.vault.day()?;
+    let day = loaded.vault.day();
     let budget = plan::day_budget(config, loaded.now, requested, day.as_ref())?;
     let today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
     if json {
@@ -1013,6 +1044,13 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
     let Some(node) = topic.graph.node(node_id) else {
         bail!("subject {topic_name} has no lesson {node_id:?}");
     };
+    if !graph::is_slug(node_id) {
+        bail!(
+            "lesson id {node_id:?} cannot name a lab folder: {}. Fix it in graph.toml; \
+             `opsi graph lint {topic_name}` lists what else needs fixing",
+            graph::SLUG_RULE
+        );
+    }
     let Some(command) = node.check_cmd.clone() else {
         bail!("{topic_name}/{node_id} has no check_cmd in graph.toml");
     };
@@ -1057,7 +1095,13 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         .current_dir(&lab)
         .status()
         .with_context(|| format!("running `{command}` in {}", lab.display()))?;
-    let code = status.code().unwrap_or(1);
+    let Some(code) = status.code() else {
+        bail!(
+            "the checker was stopped by a signal before it finished: `{command}` in {}. \
+             Run the check again; nothing was recorded",
+            lab.display()
+        );
+    };
     // sh exits 126 when the command is not executable and 127 when it is not found.
     if code == 126 || code == 127 {
         let reason = if code == 126 {
@@ -1122,10 +1166,15 @@ fn note_command(command: NoteCommand) -> Result<i32> {
         }
         NoteCommand::Session { topic, name } => {
             let topic = vault.load_topic(&topic)?;
-            let entry = current_entry(&vault)?;
-            let current = current_id(host::find().as_deref())?;
+            let (current, entry) = here(&vault)?;
             let role = std::env::var("OPSI_ROLE").ok();
-            let session = source(&vault)?.session;
+            let session = Source::resolve(
+                std::env::var("OPSI_SESSION").ok(),
+                role.clone(),
+                current.clone(),
+                entry.as_ref(),
+            )
+            .session;
             let writer = note::Writer::resolve(
                 entry.as_ref(),
                 current.as_deref(),
@@ -1145,6 +1194,8 @@ fn note_command(command: NoteCommand) -> Result<i32> {
                 bail!("subject {} has no lesson {node:?}", topic.name);
             }
             let line = note::misconception_line(now, &node, &words.join(" "))?;
+            // The append reads the file's end first, so two at once could join lines.
+            let _lock = vault::lock(&vault.root, "misconceptions")?;
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
             println!("added a misconception for {}/{node}", topic.name);
         }
@@ -1160,8 +1211,19 @@ fn text_or_stdin(text: Option<String>, what: &str) -> Result<String> {
     }
 }
 
+/// Why the learner's messages do not go through opsi while `[learner] channel` is off.
+const CHANNEL_OFF: &str = "the learner channel is off, so sessions talk to you in their own \
+     terminals; `[learner] channel = true` in opsimath.toml turns it on";
+
 fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
     let vault = Vault::find()?;
+    if !vault.config.learner.channel {
+        bail!(
+            "the learner channel is off, so the learner reads your terminal: write to them \
+             there, not with opsi {}",
+            kind.name()
+        );
+    }
     let text = text_or_stdin(text, "message")?;
     let host = host::find();
     let message = channel::post(&vault.root, host.as_deref(), kind, &text, clock::now()?)?;
@@ -1171,6 +1233,9 @@ fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
 
 fn reply(ask: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
+    if !vault.config.learner.channel {
+        return print_delivery(&channel_off(), json);
+    }
     let text = text_or_stdin(text, "reply")?;
     let host = host::find();
     let wait = std::time::Duration::from_secs(wait);
@@ -1188,16 +1253,16 @@ fn tell(target: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32
         let now = clock::now()?;
         channel::tell(&vault.root, host.as_deref(), target, &text, wait, now)?
     } else {
-        channel::Delivery {
-            delivered: false,
-            reason: Some(
-                "the learner channel is off, so sessions talk to you in their own terminals; \
-                 `[learner] channel = true` in opsimath.toml turns it on"
-                    .to_string(),
-            ),
-        }
+        channel_off()
     };
     print_delivery(&delivery, json)
+}
+
+fn channel_off() -> channel::Delivery {
+    channel::Delivery {
+        delivered: false,
+        reason: Some(CHANNEL_OFF.to_string()),
+    }
 }
 
 fn print_delivery(delivery: &channel::Delivery, json: bool) -> Result<i32> {
@@ -1220,13 +1285,16 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
     if json {
         print_json(&views)?;
     } else {
-        print!("{}", channel::messages_text(&views));
+        print!("{}", channel::messages_text(&views, clock::now()?));
     }
     Ok(0)
 }
 
 fn poke(target: &str) -> Result<i32> {
     let vault = Vault::find()?;
+    if !vault.config.learner.channel {
+        bail!("{CHANNEL_OFF}");
+    }
     let host = host::find();
     let message = channel::poke(&vault.root, host.as_deref(), target, clock::now()?)?;
     println!("poked {target} ({})", message.id);
@@ -1246,19 +1314,17 @@ fn read_stdin(what: &str) -> Result<String> {
 }
 
 /// The id of the session opsi runs in, as the host gives it.
-fn current_id(host: Option<&dyn Host>) -> Result<Option<String>> {
-    match host {
-        Some(host) => host.current(),
-        None => Ok(None),
-    }
-}
-
-/// The registry entry of the session opsi runs in, if opsi started it or it claimed a role.
-fn current_entry(vault: &Vault) -> Result<Option<Entry>> {
-    match host::find() {
-        Some(host) => registry::current(&vault.root, host.as_ref()),
-        None => Ok(None),
-    }
+/// The session opsi runs in: the host's id for it, and its registry entry if opsi
+/// started it or it claimed a role. The host is asked once.
+fn here(vault: &Vault) -> Result<(Option<String>, Option<Entry>)> {
+    let Some(host) = host::find() else {
+        return Ok((None, None));
+    };
+    let Some(id) = host.current()? else {
+        return Ok((None, None));
+    };
+    let entry = registry::entry(&vault.root, host.name(), &id)?;
+    Ok((Some(id), entry))
 }
 
 fn state_command(json: bool) -> Result<i32> {
@@ -1293,17 +1359,17 @@ fn role_show(role: &str) -> Result<i32> {
 }
 
 fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
-    let config = match Vault::find() {
-        Ok(vault) => vault.config,
-        Err(_) => Config::default(),
-    };
+    let vault = Vault::find().context(
+        "roles install takes each role's command from a vault; run it inside one, or pass --vault",
+    )?;
     let dir = herdr::templates_dir()?;
-    let prefix = if dry_run { "would " } else { "" };
-    for (path, action) in herdr::install(&dir, &config, dry_run, overwrite)? {
+    for (path, action) in herdr::install(&dir, &vault.config, dry_run, overwrite)? {
         let path = path.display();
         match action {
-            herdr::Install::Created => println!("{prefix}create {path}"),
-            herdr::Install::Replaced => println!("{prefix}replace {path}"),
+            herdr::Install::Created if dry_run => println!("would create {path}"),
+            herdr::Install::Created => println!("created {path}"),
+            herdr::Install::Replaced if dry_run => println!("would replace {path}"),
+            herdr::Install::Replaced => println!("replaced {path}"),
             herdr::Install::Unchanged => println!("unchanged {path}"),
             herdr::Install::Kept => println!("kept {path}: it differs; --overwrite replaces it"),
         }
@@ -1313,16 +1379,10 @@ fn roles_install(dry_run: bool, overwrite: bool) -> Result<i32> {
 
 /// Who is recording evidence.
 fn source(vault: &Vault) -> Result<Source> {
-    let host = host::find();
-    let current = current_id(host.as_deref())?;
-    let role = std::env::var("OPSI_ROLE").ok();
-    let registered = match &host {
-        Some(host) if role.is_none() => registry::current(&vault.root, host.as_ref())?,
-        _ => None,
-    };
+    let (current, registered) = here(vault)?;
     Ok(Source::resolve(
         std::env::var("OPSI_SESSION").ok(),
-        role,
+        std::env::var("OPSI_ROLE").ok(),
         current,
         registered.as_ref(),
     ))
@@ -1343,9 +1403,7 @@ fn role_claim(role: &str) -> Result<i32> {
         None => None,
     };
     let Some((host, id)) = current else {
-        println!(
-            "Not in a session opsi can see. Put this before opsi commands that record evidence:"
-        );
+        println!("Not in a session opsi can see. Put this before every opsi command you run:");
         println!(
             "OPSI_ROLE=dean OPSI_SESSION=dean-{}",
             now.format("%Y%m%d-%H%M")
@@ -1406,6 +1464,18 @@ impl StartView {
     }
 }
 
+/// Refuses to start a session with the learner on a topic that is on hold.
+fn refuse_held(topic: &Topic, now: Time) -> Result<()> {
+    if let Some(hold) = topic.hold(now) {
+        let until = match hold.until {
+            Some(_) => format!(" {}", render::hold_text(hold.until)),
+            None => String::new(),
+        };
+        bail!("{} is on hold{until}; resume it first", topic.title());
+    }
+    Ok(())
+}
+
 fn start(
     vault: &Vault,
     role: &str,
@@ -1431,36 +1501,55 @@ fn start(
         ]);
     }
     config.command_for(role)?;
+    let now = clock::now()?;
     if role == session::DEAN {
         if topic.is_some() {
             bail!("the dean takes no subject: run `opsi start dean`");
+        }
+    } else if role == session::EXAMINER {
+        // Held subjects drop out of the examiner's queue; only a queue left empty by
+        // holds refuses.
+        let named = match topic {
+            Some(topic) => vec![vault.load_topic(topic)?],
+            None => vault.load_topics()?,
+        };
+        if let [one] = named.as_slice() {
+            refuse_held(one, now)?;
+        } else if !named.is_empty() && named.iter().all(|topic| topic.hold(now).is_some()) {
+            bail!("every subject is on hold; resume one first");
+        }
+        if let (Some(topic), Some(node)) = (topic, node)
+            && named[0].graph.node(node).is_none()
+        {
+            bail!("subject {topic} has no lesson {node:?}");
         }
     } else {
         let Some(topic) = topic else {
             bail!("{role} needs a subject: `opsi start {role} <topic> [node]`");
         };
         let loaded_topic = vault.load_topic(topic)?;
-        if session::talks_to_learner(role)
-            && let Some(hold) = loaded_topic.hold(clock::now()?)
-        {
-            let until = match hold.until {
-                Some(_) => format!(" {}", render::hold_text(hold.until)),
-                None => String::new(),
-            };
-            bail!(
-                "{} is on hold{until}; resume it first",
-                loaded_topic.title()
-            );
+        if session::talks_to_learner(role) {
+            refuse_held(&loaded_topic, now)?;
         }
-        if let Some(node) = node
-            && loaded_topic.graph.node(node).is_none()
-        {
-            bail!("subject {topic} has no lesson {node:?}");
+        match node {
+            Some(module) if role == "scout" => {
+                if !graph::is_slug(module) {
+                    bail!(
+                        "module {module:?} cannot be a module id: {}",
+                        graph::SLUG_RULE
+                    );
+                }
+            }
+            Some(node) if loaded_topic.graph.node(node).is_none() => {
+                bail!("subject {topic} has no lesson {node:?}");
+            }
+            _ => {}
         }
     }
     let root = absolute(&vault.root)?;
-    let now = clock::now()?;
     let argv = session::argv(&config, role, topic, node)?;
+    // A scout's third argument names a module, not a lesson.
+    let lesson = if role == "scout" { None } else { node };
 
     let Some(host) = host::find() else {
         if json {
@@ -1485,7 +1574,7 @@ fn start(
         sessions.drop_gone(&vault.root)?;
     }
     let to_front = !vault.config.learner.channel;
-    let decision = session::decide(role, topic, node, &sessions.entries, caller.as_deref());
+    let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
     let retire = match decision {
         Decision::Start(retire) => retire,
         Decision::Show { open, caller } => {
@@ -1493,7 +1582,7 @@ fn start(
         }
     };
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
-    let title = session::tab_title(role, topic, node);
+    let title = session::tab_title(role, topic, lesson);
     let mut newest = sessions.entries.clone();
     newest.sort_by_key(|entry| std::cmp::Reverse(entry.started));
     let beside: Vec<String> = newest.into_iter().map(|entry| entry.id).collect();
@@ -1521,7 +1610,7 @@ fn start(
         name: name.clone(),
         role: role.to_string(),
         topic: topic.map(str::to_string),
-        node: node.map(str::to_string),
+        node: lesson.map(str::to_string),
         started: now,
     };
     if let Err(err) = registry::add(&vault.root, entry) {
@@ -1548,7 +1637,16 @@ fn start(
     if json {
         print_json(&view)?;
     }
-    close_caller(host, retire.caller.as_ref(), json)?;
+    // Without a tab the learner reaches the new session only through the attach line,
+    // which the caller must still be open to pass on.
+    if matches!(started.opened, Opened::Attach(_)) && retire.caller.is_some() {
+        say(
+            json,
+            "this session stays open to pass the line above on to the learner",
+        );
+    } else {
+        close_caller(host, retire.caller.as_ref(), json)?;
+    }
     Ok(0)
 }
 
@@ -1588,8 +1686,8 @@ fn show_open(
             Ok(false) => say(
                 json,
                 &format!(
-                    "could not bring {} to the front; open it from there",
-                    open.name
+                    "could not bring {} to the front; open it in herdr-app or with `hc attach {}`",
+                    open.name, open.name
                 ),
             ),
             Err(err) => eprintln!("could not show {}: {err:#}", open.name),
@@ -1714,6 +1812,14 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
         Err(_) => focused.reason = Some(format!("{who} could not be shown; try again shortly")),
     }
     Ok(focused)
+}
+
+/// Whether two paths name one directory, which need not exist yet.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => std::path::absolute(a).ok() == std::path::absolute(b).ok(),
+    }
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

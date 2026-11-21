@@ -234,6 +234,14 @@ pub fn post(
             kind.name()
         );
     };
+    if !note::LEARNER_ROLES.contains(&entry.role.as_str()) {
+        bail!(
+            "a {} works without the learner: opsi {} is for the dean, tutors and examiners. \
+             Write open questions in your session note instead",
+            entry.role,
+            kind.name()
+        );
+    }
     append(root, Message::new(entry, kind, text, now))
 }
 
@@ -584,6 +592,15 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     let Some(entry) = registry::find(root, host, target)? else {
         bail!("there is no such session");
     };
+    if !note::LEARNER_ROLES.contains(&entry.role.as_str()) {
+        bail!("{} does not take messages from you", who(&entry.role));
+    }
+    let deadline = Instant::now() + MARGIN;
+    // Held through the send, as `reply` and `tell` hold it, so a poke cannot land in the
+    // middle of another message being typed into the same session.
+    let Some(_lock) = vault::lock_by(root, "reply", deadline)? else {
+        bail!("{}", busy("poke"));
+    };
     let seen = match ready(host, &entry, "poke") {
         Ok(status) => status,
         Err(Refusal::Working(who)) => {
@@ -596,7 +613,6 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         None => POKE_UNASKED,
     };
     let message = Message::new(&entry, Kind::Poke, text, now);
-    let deadline = Instant::now() + MARGIN;
     let poke = deliver(root, host, &entry, message, text, &seen, deadline)?;
     if let Some(reason) = &poke.reason {
         bail!("{reason}");
@@ -617,8 +633,11 @@ pub struct MessageView {
     pub state: Option<&'static str>,
 }
 
-/// The messages of one session or all, after the message `after` if given. An open ask
-/// whose session is not among `reachable` shows as closed.
+/// The messages of one session or all, after the message `after` if given. A message
+/// begun before that, `after` too, comes again in its latest state while a line about it
+/// lies after the first line of `after`, as the outcome of a send pending at the cursor
+/// does, so no outcome is lost; a reader replaces messages by id. An open ask whose
+/// session is not among `reachable` shows as closed.
 pub fn select(
     log: &[Message],
     session: Option<&str>,
@@ -633,9 +652,10 @@ pub fn select(
         None => 0,
     };
     let mut views = Vec::new();
-    for (index, first) in log.iter().enumerate().skip(start) {
+    for (index, first) in log.iter().enumerate() {
         let earlier = log[..index].iter().any(|line| line.id == first.id);
-        if earlier || session.is_some_and(|session| session != first.session) {
+        let changed = log[start..].iter().any(|line| line.id == first.id);
+        if earlier || !changed || session.is_some_and(|session| session != first.session) {
             continue;
         }
         let Some(message) = log[index..].iter().rfind(|line| line.id == first.id) else {
@@ -666,7 +686,8 @@ pub fn select(
     Ok(views)
 }
 
-pub fn messages_text(views: &[MessageView]) -> String {
+/// Each message with its time in the offset of `now`.
+pub fn messages_text(views: &[MessageView], now: Time) -> String {
     if views.is_empty() {
         return "no messages\n".to_string();
     }
@@ -681,7 +702,10 @@ pub fn messages_text(views: &[MessageView]) -> String {
         let mut head = format!(
             "{} {} {} {} {} {}",
             message.id,
-            message.ts.format("%Y-%m-%d %H:%M"),
+            message
+                .ts
+                .with_timezone(now.offset())
+                .format("%Y-%m-%d %H:%M"),
             message.session,
             message.role,
             place,
@@ -895,6 +919,51 @@ mod tests {
     }
 
     #[test]
+    fn builders_and_scouts_neither_speak_to_the_learner_nor_take_pokes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (id, role) in [("t1", "builder"), ("t2", "scout")] {
+            registry::add(root, entry(id, role)).unwrap();
+            let host = FakeHost::new(&[id], Some(id));
+            for kind in [Kind::Say, Kind::Ask] {
+                let error = post(root, Some(&host), kind, "hi", at(1)).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .starts_with(&format!("a {role} works without the learner")),
+                    "{error}"
+                );
+            }
+            let idle = host_with(&[id], Some("idle"));
+            let error = poke(root, Some(&idle), id, at(2)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("the {role} does not take messages from you")
+            );
+        }
+        assert!(read(root).unwrap().is_empty());
+        assert!(FakeHost::new(&["t1"], None).sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_poke_waits_its_turn_behind_another_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor")).unwrap();
+        let host = host_with(&["t1"], Some("idle"));
+        let sending = vault::lock(root, "reply").unwrap();
+        let error = poke(root, Some(&host), "t1", at(1)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "another message was still being sent; send your poke again shortly"
+        );
+        assert!(texts(&host).is_empty());
+        drop(sending);
+        poke(root, Some(&host), "t1", at(2)).unwrap();
+        assert_eq!(texts(&host).len(), 1);
+    }
+
+    #[test]
     fn the_learner_can_speak_first_and_the_open_question_stays_open() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -986,6 +1055,36 @@ mod tests {
     }
 
     #[test]
+    fn after_a_cursor_comes_the_outcome_of_a_send_pending_at_it() {
+        let mut pending = Message::new(&entry("t1", "tutor"), Kind::Tell, "hi", at(1));
+        pending.id = "m1".to_string();
+        pending.pending = true;
+        let mut said = Message::new(&entry("t1", "tutor"), Kind::Say, "so", at(2));
+        said.id = "m2".to_string();
+        let mut done = pending.clone();
+        done.pending = false;
+        done.delivered = Some(true);
+        let ids = |log: &[Message], after: &str| -> Vec<(String, Option<bool>)> {
+            select(log, None, Some(after), None)
+                .unwrap()
+                .iter()
+                .map(|view| (view.message.id.clone(), view.message.delivered))
+                .collect()
+        };
+
+        let mut log = vec![pending.clone()];
+        assert!(ids(&log, "m1").is_empty());
+        log.push(done.clone());
+        assert_eq!(ids(&log, "m1"), [("m1".to_string(), Some(true))]);
+        let log = vec![pending, said, done];
+        assert_eq!(ids(&log, "m2"), [("m1".to_string(), Some(true))]);
+        assert_eq!(
+            ids(&log, "m1"),
+            [("m1".to_string(), Some(true)), ("m2".to_string(), None)]
+        );
+    }
+
+    #[test]
     fn a_send_with_no_outcome_reads_as_unconfirmed() {
         let mut attempt = Message::new(&entry("t1", "tutor"), Kind::Tell, "lost", at(1));
         attempt.id = "m1".to_string();
@@ -996,7 +1095,9 @@ mod tests {
         let json = serde_json::to_value(&views[0]).unwrap();
         assert_eq!(json["delivered"], serde_json::Value::Null);
         assert_eq!(json.get("pending"), None);
-        assert!(messages_text(&views).contains(", not confirmed: opsi stopped while sending it"));
+        assert!(
+            messages_text(&views, at(2)).contains(", not confirmed: opsi stopped while sending it")
+        );
     }
 
     #[test]
@@ -1012,9 +1113,14 @@ mod tests {
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].state, Some("open"));
         assert_eq!(
-            messages_text(&select(&log, None, None, None).unwrap()),
+            messages_text(&select(&log, None, None, None).unwrap(), at(3)),
             "m1 2026-11-14 19:01 t1 tutor rust/r1.2 say\n    Line one\n    line two\n\
              m2 2026-11-14 19:02 t1 tutor rust/r1.2 ask (open)\n    Which?\n"
+        );
+        let east = DateTime::parse_from_rfc3339("2026-11-14T21:03:00+02:00").unwrap();
+        assert!(
+            messages_text(&views, east).starts_with("m2 2026-11-14 21:02 "),
+            "times show in the offset of now"
         );
         assert!(select(&log, None, Some("m7"), None).is_err());
         assert!(select(&log, Some("t2"), None, None).unwrap().is_empty());

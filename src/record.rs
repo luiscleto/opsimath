@@ -53,7 +53,8 @@ pub fn default_grader(kind: Kind) -> Grader {
     match kind {
         Kind::Review | Kind::Gate | Kind::Teach => Grader::Examiner,
         Kind::Override => Grader::Learner,
-        Kind::Lesson | Kind::Practice | Kind::Lab | Kind::Diagnostic => Grader::Tutor,
+        Kind::Diagnostic => Grader::Dean,
+        Kind::Lesson | Kind::Practice | Kind::Lab => Grader::Tutor,
     }
 }
 
@@ -76,10 +77,10 @@ fn kind_owner(kind: Kind, topic: &str, node: &str) -> String {
         Kind::Lesson | Kind::Practice | Kind::Lab => {
             format!("a tutor: `opsi start tutor {topic} {node}`")
         }
-        Kind::Review | Kind::Gate | Kind::Teach => format!(
-            "an examiner, since whoever taught a lesson does not examine it: \
-             `opsi start examiner {topic}`"
-        ),
+        Kind::Review | Kind::Gate | Kind::Teach => "an examiner, since whoever taught a \
+                                                    lesson does not examine it: \
+                                                    `opsi start examiner`"
+            .to_string(),
         Kind::Override => "the learner, by hand".to_string(),
     }
 }
@@ -89,7 +90,7 @@ fn check_role(record: &Record, topic: &str) -> Result<()> {
         return Ok(());
     };
     let Some(kinds) = role_kinds(role) else {
-        return Ok(());
+        bail!("unknown OPSI_ROLE {role:?}; the roles are dean, tutor, examiner, builder and scout");
     };
     if kinds.contains(&record.kind) {
         return Ok(());
@@ -205,9 +206,13 @@ pub fn validate(
                     bail!(
                         "{key} reached level 3 at {}; its exam opens {} hours later, at {}. \
                          Spend the time on review or another lesson",
-                        reached.format("%Y-%m-%d %H:%M"),
+                        reached
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M"),
                         config.gate_min_gap_hours,
-                        ready_at.format("%Y-%m-%d %H:%M")
+                        ready_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M")
                     );
                 }
             }
@@ -246,13 +251,26 @@ fn check_shape(record: &Record) -> Result<()> {
         (true, None) => bail!("a {kind} needs a grade: again, hard, good or easy"),
         _ => {}
     }
-    let takes_level = matches!(record.kind, Kind::Diagnostic | Kind::Override);
-    match record.level {
-        Some(_) if !takes_level => {
+    let highest = match record.kind {
+        Kind::Diagnostic => Some(4),
+        Kind::Override => Some(5),
+        _ => None,
+    };
+    let word = record.kind.word();
+    match (record.level, highest) {
+        (Some(_), None) => {
             bail!("only a diagnostic or override takes --level; a {kind} earns its level")
         }
-        None if takes_level => bail!("a {kind} needs --level 0-5"),
-        Some(level) if level > 5 => bail!("--level must be 0-5"),
+        (None, Some(highest)) => bail!("{} needs --level 0-{highest}", article(word)),
+        (Some(level), Some(highest)) if level > highest => {
+            let reason = match record.kind {
+                Kind::Diagnostic => {
+                    "; level 5 is earned by a teach-back and a review 30 days after an exam"
+                }
+                _ => "",
+            };
+            bail!("{} takes --level 0-{highest}{reason}", article(word))
+        }
         _ => {}
     }
     let can_be_assisted = matches!(record.kind, Kind::Practice | Kind::Lab);
@@ -446,7 +464,7 @@ module = "m"
         placed.level = Some(2);
         assert!(check(Vec::new(), &placed).is_ok());
         placed.level = Some(6);
-        assert!(refusal(Vec::new(), &placed).contains("0-5"));
+        assert!(refusal(Vec::new(), &placed).contains("0-4"));
         let mut override_record = rec(at(1, 9), Kind::Override, None, "s");
         override_record.level = Some(3);
         assert!(refusal(Vec::new(), &override_record).contains("--note"));
@@ -529,5 +547,48 @@ module = "m"
         records.push(rec(at(2, 9), Kind::Gate, Some(Grade::Good), "exam-1"));
         let teach = rec(at(3, 9), Kind::Teach, Some(Grade::Good), "exam-2");
         assert!(check(records, &teach).is_ok());
+    }
+
+    #[test]
+    fn a_placement_check_takes_levels_0_to_4() {
+        let mut placed = rec(at(1, 9), Kind::Diagnostic, None, "s");
+        placed.level = Some(4);
+        assert!(check(Vec::new(), &placed).is_ok());
+        placed.level = Some(5);
+        assert!(refusal(Vec::new(), &placed).contains("a placement check takes --level 0-4"));
+        placed.level = None;
+        assert!(refusal(Vec::new(), &placed).contains("needs --level 0-4"));
+        let mut override_record = rec(at(1, 9), Kind::Override, None, "s");
+        override_record.note = some("taught it to a class");
+        override_record.level = Some(5);
+        assert!(check(Vec::new(), &override_record).is_ok());
+    }
+
+    #[test]
+    fn the_exam_refusal_gives_times_in_the_offset_of_now() {
+        let now = DateTime::parse_from_rfc3339("2026-11-02T01:00:00-05:00").unwrap();
+        let gate = rec(now, Kind::Gate, Some(Grade::Good), "exam-1");
+        let refused = refusal(level_3_on_day_1(), &gate);
+        assert!(
+            refused.contains(
+                "at 2026-11-01 06:00; its exam opens 20 hours later, at 2026-11-02 02:00"
+            ),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_placement_is_the_deans_by_default() {
+        assert_eq!(default_grader(Kind::Diagnostic), Grader::Dean);
+        assert_eq!(Grader::parse("dean").unwrap().name(), "dean");
+    }
+
+    #[test]
+    fn an_unknown_role_is_refused() {
+        let mut lesson = rec(at(1, 9), Kind::Lesson, None, "s");
+        lesson.role = some("tuter");
+        assert!(refusal(Vec::new(), &lesson).contains(
+            "unknown OPSI_ROLE \"tuter\"; the roles are dean, tutor, examiner, builder and scout"
+        ));
     }
 }

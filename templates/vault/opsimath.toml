@@ -2,7 +2,7 @@
 # defaults, except the agent commands at the end, which are examples.
 # Uncomment a line to change it.
 
-# target_level = 4             # the level a subskill is taught to (1-5)
+# target_level = 4             # the level a lesson is taught to (1-5)
 # gate_min_gap_hours = 20      # hours between reaching level 3 and the gate; 0 allows a same-day gate
 # max_active_modules = 2       # modules in progress in one topic before `opsi today` warns
 # retention = 0.9              # FSRS desired retention
@@ -20,7 +20,7 @@
 # teach_minutes = 10           # `minutes` in graph.toml overrides lesson_minutes
 # lesson_minutes = 30
 # diagnostic_minutes = 15
-# new_per_day = 4              # new subskills started in one day
+# new_per_day = 4              # new lessons started in one day
 # slots = []                   # fixed profile: ["mon 19:00 45m", "sat 10:00 2h"]
 # show_streak = false          # fixed profile only
 

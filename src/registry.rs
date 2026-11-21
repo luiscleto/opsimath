@@ -77,15 +77,12 @@ pub fn find(root: &Path, host: &dyn Host, target: &str) -> Result<Option<Entry>>
     Ok(index.map(|index| entries.swap_remove(index)))
 }
 
-/// The entry of the session this process runs in, if it has one.
-pub fn current(root: &Path, host: &dyn Host) -> Result<Option<Entry>> {
-    let Some(id) = host.current()? else {
-        return Ok(None);
-    };
+/// The entry of the session `id` on the host named `host`, if it has one.
+pub fn entry(root: &Path, host: &str, id: &str) -> Result<Option<Entry>> {
     let entries = read(root)?;
     Ok(entries
         .into_iter()
-        .find(|entry| entry.id == id && entry.host == host.name()))
+        .find(|entry| entry.id == id && entry.host == host))
 }
 
 /// What opsi knows about the live sessions of a vault.
@@ -277,10 +274,9 @@ mod tests {
         let mut other = entry("t4", "dean", None);
         other.host = "other".to_string();
         write(dir.path(), &[other]).unwrap();
-        let host = FakeHost::new(&["t4"], Some("t4"));
-        assert_eq!(current(dir.path(), &host).unwrap(), None);
+        assert_eq!(super::entry(dir.path(), "fake", "t4").unwrap(), None);
         add(dir.path(), entry("t4", "tutor", None)).unwrap();
-        let found = current(dir.path(), &host).unwrap().unwrap();
+        let found = super::entry(dir.path(), "fake", "t4").unwrap().unwrap();
         assert_eq!(found.role, "tutor");
         assert_eq!(read(dir.path()).unwrap().len(), 2);
     }
