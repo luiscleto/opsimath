@@ -660,14 +660,15 @@ export default class Opsimath extends View {
   }
 
   // The session the box writes to: the picked one, else the one with an open question, else
-  // the one that spoke last, else the newest.
+  // the one that spoke last, else the newest. What an earlier run under its id said is not its.
   target() {
     const sessions = this.speakers();
     const picked = this.picked();
     if (picked) return picked;
     const messages = this.views.messages.value ?? [];
-    const spoke = new Map(messages.map((message, i) => [message.session, i]).filter(([, i]) => !messages[i].struck));
-    const rank = (s) => [s.question ? 1 : 0, spoke.get(s.id) ?? -1, s.started];
+    const own = (m, s) => m.session === s.id && !m.struck
+      && (m.run && s.run ? Date.parse(m.run) === Date.parse(s.run) : Date.parse(m.ts) >= Date.parse(s.run ?? s.started));
+    const rank = (s) => [s.question ? 1 : 0, messages.findLastIndex((m) => own(m, s)), s.started];
     return [...sessions].sort((a, b) => {
       const [x, y] = [rank(a), rank(b)];
       return y[0] - x[0] || y[1] - x[1] || String(y[2]).localeCompare(String(x[2]));
@@ -829,10 +830,12 @@ export default class Opsimath extends View {
     const from = Date.parse(group.first.ts);
     const to = Date.parse(last.ts) + 60000;
     const during = (ts) => Boolean(ts) && Date.parse(ts) >= from && Date.parse(ts) <= to;
-    const start = group.run ?? this.began.get(group.id) ?? -Infinity;
-    const next = Math.min(...[...(this.views.messages.value ?? []).filter((m) => m.session === group.id),
-      ...(this.views.sessions.value ?? []).filter((s) => s.id === group.id)]
-      .map((x) => Date.parse(x.run)).filter((run) => run > start), Infinity);
+    const start = group.run ?? (group.earlier ? -Infinity : this.began.get(group.id) ?? -Infinity);
+    const next = Math.min(...[
+      ...(this.views.messages.value ?? []).filter((m) => m.session === group.id).map((m) => Date.parse(m.run)),
+      ...(this.views.sessions.value ?? []).filter((s) => s.id === group.id).map((s) => Date.parse(s.run ?? s.started)),
+      this.began.get(group.id),
+    ].filter((run) => run > start), Infinity);
     const inRun = (ts) => Boolean(ts) && Date.parse(ts) >= start && Date.parse(ts) < next;
     const graded = (today?.results ?? []).filter((r) => contested(r)
       && ((r.session ? r.session === group.id && inRun(r.at) : during(r.at))
