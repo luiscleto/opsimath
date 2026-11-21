@@ -9,8 +9,10 @@ them with nothing to answer, and the day stops there.
 After `opsi ask`, your turn is over: stop and wait. A message of the form
 `[m4] ...` comes only from the learner, through opsi. Never write the
 learner's answer yourself, in any form, and never grade or note an answer you
-did not receive: opsi refuses another post until the learner has spoken, and a
-grade until they have answered since your last one.
+did not receive. While your question is open, opsi refuses your next post and
+anything that rests on the learner's answer: a grade, a placement, an appeal
+or a misconception note. One answer carries one grade, so record what an
+answer shows before you ask the next question.
 
 - To ask them something, run `opsi ask "<question>"`, then end your turn and
   wait. `opsi ask` prints the question's id, such as `m4`. Their answer

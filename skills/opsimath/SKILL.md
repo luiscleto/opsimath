@@ -96,16 +96,23 @@ counts once, so a rerun gives feedback but adds nothing.
   rewritten. Until the ruling, the lesson is out of the day.
 - The dean can strike a session that recorded work the learner never did:
   `opsi strike` adds a line to each subject's log it wrote to, and replay then
-  ignores all its records. opsi also takes back its misconceptions and session
-  notes, and marks its messages struck.
+  ignores what it recorded, from its start to its close. A host reuses
+  session ids, so a strike takes one run of an id, never an earlier or later
+  session with the same id. opsi also takes back the misconceptions and
+  session notes it wrote, puts back the resume note it replaced, and marks its
+  messages struck.
 - Never edit `log.jsonl` or anything in `.opsimath/` by hand. The engine
   derives levels from the log, so a hand edit corrupts the learner's record.
 - Evidence goes in only through `opsi record`, `opsi check`, `opsi appeal`,
   `opsi rule` and `opsi strike`. If `opsi` refuses a record, it says why. Act
   on the reason instead of working around it.
-- With the learner channel on, a session that asked waits: opsi refuses its
-  next post until the learner has spoken, and a grade until they have answered
-  since the last one. Never write or grade an answer the learner did not send.
+- With the learner channel on, a session that asked waits: while its question
+  is open, opsi refuses its next post and any grade, placement, appeal or
+  misconception note. Each grade rests on one message from the learner, so ask
+  one graded question at a time and record its grade before the next. Never
+  write or grade an answer the learner did not send.
+- Inside a session opsi started, opsi knows who is speaking; `OPSI_ROLE` and
+  `OPSI_SESSION` are for sessions it did not start, and it refuses them there.
 - Never write the learner's solutions. Evidence counts only if the work is
   theirs. Scaffolds, tests, checkers and criticism are fine.
 - The session that taught a node does not grade it. Reviews, gates and teach
@@ -152,8 +159,10 @@ counts once, so a rerun gives feedback but adds nothing.
                                           teach-back grade, in the learner's words
     opsi rule <topic> <node> upheld|regraded|set-aside --reason TEXT
                                           the dean's ruling on the open appeal
-    opsi strike <session> --reason TEXT   the dean makes one session's work count
-                                          for nothing, by a new log line
+    opsi strike <id-or-name> [--since T] --reason TEXT
+                                          the dean makes one session's work count
+                                          for nothing, by a new log line; --since
+                                          names the run when an id ran more than once
     opsi note resume <topic>              replace resume.md from stdin, at most 8 lines
                                           (dean, tutor and examiner only)
     opsi note session <topic> [--name N]  write this session's note from stdin
@@ -172,6 +181,8 @@ counts once, so a rerun gives feedback but adds nothing.
                                           a module; the vault's one examiner takes
                                           the topic optionally
     opsi sessions                         live sessions in this vault
+    opsi sessions --past [-n N]           recent sessions, closed ones too, with
+                                          what each recorded
     opsi end                              a builder or scout ends its own session,
                                           once its session note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
@@ -184,7 +195,8 @@ counts once, so a rerun gives feedback but adds nothing.
                                           what sessions said and asked, and replies
     opsi poke <id-or-name>                remind an idle session to say or ask
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
+`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`
+(with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.

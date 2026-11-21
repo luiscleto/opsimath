@@ -11,7 +11,8 @@ current, decide when you are done, and open what comes next.
    and the lesson's entry in `resources.md`, all in `<topic>/`.
 2. Run `date` and keep the time as the session start. Outside hc, prefix every
    `opsi` command with `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, so
-   the engine can keep teaching and examining apart.
+   the engine can keep teaching and examining apart. In a session `opsi start`
+   opened, opsi knows who you are and refuses these.
 3. Record the lesson: `opsi record <topic> <node> lesson`
 
 ## Find out where the learner is
@@ -29,6 +30,8 @@ a learner who already has the idea. Choose by what the answer shows:
 ## Teach
 
 - Ask one question per message, then wait. More text leaks part of the answer.
+- Record the grade of an answer, and any misconception it shows, before you
+  ask the next question. Each grade rests on one answer from the learner.
 - After a question, your turn ends. The answer arrives only from the learner.
   Never write it yourself, in any form, and never grade an answer you did not
   receive: a grade must rest on what they did.
@@ -60,8 +63,9 @@ counts once, and the checker's verdict stands. Weigh a disputed mark on the
 argument, not the insistence; the learner keeps `opsi override`. The engine
 refuses `review`, `gate` and `teach` from you: whoever taught cannot judge it.
 
-After each record, and whenever the learner pauses, rewrite both notes so the
-session can close at any moment without loss. Give the text on stdin. Never
+After each grade, and whenever the learner pauses, rewrite both notes so the
+session can close at any moment without loss. The resume note waits until the
+learner has answered once. Give the text on stdin. Never
 edit `resume.md`, `misconceptions.md` or session notes directly.
 
 - `opsi note resume <topic>`, at most 8 lines: where the learner is, the last

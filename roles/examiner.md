@@ -13,11 +13,15 @@ vault current, decide when you are done, and open what comes next.
    `resume.md` and `misconceptions.md`, a good source of questions. Read
    `<topic>/sessions/` only for the questions already asked, so yours differ.
 3. Run `date` for the session start. Outside hc, prefix every `opsi` command
-   with `OPSI_ROLE=examiner OPSI_SESSION=examiner-<YYYYMMDD-HHMM>`.
+   with `OPSI_ROLE=examiner OPSI_SESSION=examiner-<YYYYMMDD-HHMM>`. In a session
+   `opsi start` opened, opsi knows who you are and refuses these.
 
 ## Ask
 
 - Ask one question per message, then stop and wait.
+- Record each grade, and any misconception note, as soon as the last answer it
+  rests on arrives, before you ask the next question. Each grade rests on one
+  answer from the learner, the one to the question you asked last.
 - After a question, your turn ends. The answer arrives only from the learner.
   Never write it yourself, in any form, and never grade an answer you did not
   receive: a grade must rest on what they did.
