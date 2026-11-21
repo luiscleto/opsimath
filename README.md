@@ -19,7 +19,9 @@ asks before it tells, and you do the work.
 
 - A [Rust toolchain](https://rustup.rs), to install `opsi`
 - One agent CLI you are logged in to, such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex)
-- [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), which runs each agent session
+- [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), which runs each agent session. Without it
+  you start each session yourself, with a command `opsi` prints.
+- Optional: the [Herdr app](https://herdr.dev), which shows each session in its own tab
 
 ## Install
 
@@ -36,6 +38,9 @@ The dean asks about your goal and background, has a scout draft the lessons,
 and runs a short placement check. From then on each session teaches or
 tests one thing, keeps notes, and opens the next one when you reply. You only
 talk: you never type an `opsi` command or close a session.
+
+Without the Herdr app, `opsi` prints an `hc attach` line for each new session
+instead of opening a tab.
 
 ## What a day looks like
 
