@@ -105,9 +105,9 @@ const subjectOf = (key) => key.split("/")[0];
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 function plain(warning, subject = (name) => name) {
-  const busy = /^(\d+) parts are in progress(?: in (\S+))?/.exec(warning);
+  const busy = /^(\d+) parts are in progress(?: in (.+) \([^()]*\))?/.exec(warning);
   if (!busy) return warning;
-  const where = busy[2] ? `${subject(busy[2])}` : "your courses";
+  const where = busy[2] ? `${subject(busy[2])}` : "your subjects";
   return `You have ${busy[1]} parts of ${where} open at once. Finishing one before starting another works better.`;
 }
 
@@ -235,7 +235,7 @@ function textLines(text) {
 
 // Code spans, links, bold and italics, as agents write them. Everything else is text. The
 // learner's own text gets only its bare URLs as links.
-const MARKDOWN = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>]+)|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
+const MARKDOWN = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/(?:[^\s()]+|\([^\s()]*\))+)\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>]+)|\*\*([^*]+)\*\*|__([^_]+)__|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|(?<!\w)_([^_\s][^_]*?)_(?!\w)/g;
 const URLS = /(https?:\/\/[^\s<>]+)/g;
 
 // Punctuation that ends a sentence is not part of the URL before it, nor is an unmatched ")".
@@ -613,7 +613,7 @@ export default class Opsimath extends View {
       if (!answer || typeof answer.delivered !== "boolean") {
         await settle(this.views.messages, () => opsi(this.vault, ["messages"]));
         const logged = (this.views.messages.value ?? []).slice(before)
-          .findLast((m) => (m.kind === "reply" || m.kind === "tell") && m.session === session.id && m.text === text);
+          .findLast((m) => (m.kind === "reply" || m.kind === "tell") && m.session === session.id && m.text === text.trim());
         answer = typeof logged?.delivered === "boolean" ? logged : null;
       }
       if (answer?.delivered) {
@@ -988,14 +988,17 @@ export default class Opsimath extends View {
     return { title: (key) => titles.get(key) ?? key, level: (key) => levels.get(key), subject: (name) => subjects.get(name) ?? name };
   }
 
-  live(role, topic) {
-    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || s.topic === topic)) ?? null;
+  // A tutor is the one for this lesson: a tutor for another lesson of the subject is replaced
+  // when this one starts.
+  live(role, topic, node) {
+    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || s.topic === topic)
+      && (role !== "tutor" || !node || s.node === node)) ?? null;
   }
 
   // Starts a session with `opsi start`, or reaches the one already doing this work: with the
   // channel on the box writes to it, otherwise its terminal comes forward.
   work(t, { key, role, topic, node, args, start, go, always = false, brief = false, small = false }) {
-    const session = this.live(role, topic);
+    const session = this.live(role, topic, node);
     const channel = Boolean(this.views.today.value?.channel);
     if (session && !always && channel && this.target()?.id === session.id) {
       return line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted);
@@ -1096,8 +1099,8 @@ export default class Opsimath extends View {
       return line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted);
     }
     if (!step.start) return line("In the same session as above.", t.dim);
-    const [role, topic] = step.start;
-    return this.work(t, { key: `step:${step.start.join(" ")}`, role, topic: role === "dean" ? undefined : topic, args: step.start,
+    const [role, topic, node] = step.start;
+    return this.work(t, { key: `step:${step.start.join(" ")}`, role, topic: role === "dean" ? undefined : topic, node, args: step.start,
       start: label, go, brief, small });
   }
 
