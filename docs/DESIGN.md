@@ -164,9 +164,10 @@ lesson or diagnostic per topic that has one open, in turn: the topic whose last
 lesson, practice or lab is oldest goes first, and a topic never taught goes
 before all of them. Several subjects then move together instead of one at a
 time. A node under appeal is out of the day until the dean rules. `today` lists
-open appeals before the steps. Its JSON gives each result graded or ruled on
-today, a ruling with its reason, and each result from any day that did not pass
-and can still be appealed; the text marks those.
+open appeals before the steps. Its JSON gives today's grades, today's rulings
+with their reason, and every lesson's latest result that did not pass and can
+still be appealed; the text lists the rulings under "Rulings today" and marks a
+result that can still be appealed.
 
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
@@ -206,6 +207,9 @@ They differ only in planning and display.
 |---|---|---|---|
 | `bursty` (default) | the minutes given today, or `default_minutes` | no slots | never shown |
 | `fixed` | the minutes given today, or the slot that covers now or comes later today | slots, `done` or `missed` | with `show_streak` |
+
+A slot is `done` only on a day of study. Overrides, appeals, rulings and
+strikes are not study.
 
 ## What is stored
 
@@ -328,11 +332,11 @@ as not sent. `opsi messages --after <id>` returns a message again, in its
 latest state, when its outcome lands after the cursor.
 With the channel on, opsi also gates on what the learner sent. After an ask, a
 session posts again only once the learner has spoken to it, by a reply, tell or
-poke. A record that grades the learner (practice, a lab recorded by hand, review,
-gate, teach check, diagnostic) or an appeal needs a reply or tell delivered to
-that session since its previous one, or since it began; placements in a row
-share their answers. `opsi check` is not gated, since the checker grades. A
-misconception note needs the same.
+poke. A record that grades the learner (practice, a lab recorded by hand,
+review, gate, teach check, diagnostic) or an appeal needs a reply or tell
+delivered to that session since its previous one, or since it began;
+placements in a row share their answers. `opsi check` is not gated, since the
+checker grades. A misconception note needs the same.
 `opsi today --json` says whether the channel is on.
 
 ## Where the evidence is thin
