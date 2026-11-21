@@ -36,19 +36,23 @@ A host gives a closed session's id to later sessions, so opsi keeps each run:
 one id from its start to its close. A strike is the dean's line against one run,
 and replay ignores that run's records from its start (`since`) to its end
 (`until`) or the strike. opsi also closes the run if it is open, removes the
-misconceptions it wrote, and marks its messages struck. Notes go by whose text
-they hold. A note's text belongs to the latest write with the same fingerprint,
-or to nobody, as the template or a hand edit does. A struck session's text gives
-way to the text it replaced, and so on back, to the first text that is nobody's
-or a session's not struck. That text goes back into the resume note. A session
-note that holds a struck session's text moves to `.opsimath/struck/<topic>/`
-instead, never over a note struck before. A note whose text is not a struck
-session's stays, and the strike says that it changed. A write without a
-fingerprint, or without a record of what it replaced, anywhere on the way, means
-opsi cannot tell: it overwrites nothing and says so. A put-back is recorded like
-any other write. A misconception line opsi has no record of stays, and those the
-run could have written are listed for the dean. An appeal the run filed goes
-with it while still open; once ruled, the ruling stands.
+misconceptions it wrote, and marks its messages struck. A strike takes notes
+back by their states, rebuilt from each note's writes in order. A state belongs
+to the session whose write made it, or to nobody for the template or a hand
+edit. opsi sees a hand edit where a write replaced a text the write before did
+not write, or where the file holds something other than the last write's text. A
+strike's put-back is recorded too, and its state belongs to whoever owned the
+state it put back. If the resume note holds a struck session's state, it goes
+back to the latest earlier state that is nobody's or a session's not struck.
+When the note already holds that text, nothing is written, and the strike says
+so. A session note in a struck session's state moves to
+`.opsimath/struck/<topic>/` instead, never over a note struck before. A note
+whose state is not a struck session's stays, and the strike says that it
+changed. A write without a fingerprint, or without a record of what it replaced,
+leaves opsi unable to tell only where it decides the answer; then opsi leaves
+the note alone and says so. A misconception line opsi has no record of stays,
+and those the run could have written are listed for the dean. An appeal the run
+filed goes with it while still open; once ruled, the ruling stands.
 
 ## A level is derived, not awarded
 
