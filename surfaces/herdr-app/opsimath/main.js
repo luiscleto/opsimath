@@ -525,6 +525,8 @@ export default class Opsimath extends View {
     // How far the chat is scrolled up from its end, from the bounds wheel events report.
     this.away = 0;
     this.shown = {};
+    // When the latest session seen under each terminal id started.
+    this.began = new Map();
     this.calendar = CalendarState.new();
     this.holdBusy = {};
     this.holdFailed = {};
@@ -641,15 +643,10 @@ export default class Opsimath extends View {
     });
   }
 
-  // The live sessions the learner can write to. A struck session is not one of them.
+  // The live sessions the learner can write to. opsi closes a session when it strikes it, so
+  // none of them is struck, though an earlier session under the same id may have been.
   speakers() {
-    const struck = this.struck();
-    return (this.views.sessions.value ?? []).filter((s) => ROLES[s.role] && !struck.has(s.id));
-  }
-
-  // Sessions the dean struck from the record: what they said was never the learner's.
-  struck() {
-    return new Set((this.views.messages.value ?? []).filter((m) => m.struck).map((m) => m.session));
+    return (this.views.sessions.value ?? []).filter((s) => ROLES[s.role]);
   }
 
   // The session the learner picked, while it lives and no other session has spoken since.
@@ -737,13 +734,19 @@ export default class Opsimath extends View {
       .child(tab("plan", "Plan"));
   }
 
-  // Messages by session, in the order the sessions first spoke. What a struck session said
-  // up to its strike is a group of its own.
+  // Messages by session, in the order the sessions first spoke. A terminal id comes back for
+  // a later session, so what was said under it before the latest session seen with it started
+  // belongs to an earlier one. What a struck session said up to its strike is a group of its own.
   sessionsOf(messages) {
+    for (const s of this.views.sessions.value ?? []) this.began.set(s.id, Date.parse(s.started));
     const groups = new Map();
+    const struck = new Map();
     for (const message of messages) {
-      const key = message.struck ? `${message.session}:struck` : message.session;
-      if (!groups.has(key)) groups.set(key, { id: message.session, first: message, messages: [], struck: Boolean(message.struck) });
+      const earlier = Date.parse(message.ts) < this.began.get(message.session);
+      const key = message.struck ? (struck.get(message.session) ?? `${message.session}:struck:${message.id}`)
+        : earlier ? `${message.session}:earlier` : message.session;
+      struck.set(message.session, message.struck ? key : null);
+      if (!groups.has(key)) groups.set(key, { id: message.session, first: message, messages: [], struck: Boolean(message.struck), earlier });
       groups.get(key).messages.push(message);
     }
     return [...groups.values()];
@@ -757,7 +760,7 @@ export default class Opsimath extends View {
     // The picked session, else one that waits for an answer, else the last to say anything.
     const spoke = messages.findLast((m) => !m.struck)?.session;
     const shown = this.picked()?.id ?? (target?.question ? target.id : spoke ?? target?.id);
-    const current = groups.find((g) => g.id === shown && !g.struck);
+    const current = groups.find((g) => g.id === shown && !g.struck && !g.earlier);
     const { subject } = this.index();
     const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
     const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
@@ -767,7 +770,7 @@ export default class Opsimath extends View {
       const open = this.open.has(key);
       if (group.struck) {
         const at = group.first.ts;
-        const when = isToday(at) ? `today at ${clock(at)}` : `on ${WEEKDAYS[new Date(at).getDay()]} ${clock(at)}`;
+        const when = isToday(at) ? `today at ${clock(at)}` : `${calendarDay(at) === "Yesterday" ? "yesterday" : `on ${calendarDay(at)}`} at ${clock(at)}`;
         const role = (ROLES[group.first.role] ?? group.first.role ?? "").toLowerCase();
         items.push(h_flex().flex_wrap().gap(6).items_center().px(2).text_size(12).text_color(t.dim)
           .child(div().whitespace_normal().child(`A ${role ? `${role} ` : ""}session ${when} was struck from the record`))
@@ -815,12 +818,14 @@ export default class Opsimath extends View {
     }
     const today = this.views.today.value;
     // What this session graded that did not pass or went to appeal, and what it ruled. An
-    // older opsi names no session, so its time stands in.
+    // older opsi names no session, so its time stands in; an earlier session under the same
+    // id graded before this one started.
     const from = Date.parse(group.first.ts);
     const to = Date.parse(last.ts) + 60000;
     const during = (ts) => Boolean(ts) && Date.parse(ts) >= from && Date.parse(ts) <= to;
+    const since = this.began.get(group.id) ?? -Infinity;
     const graded = (today?.results ?? []).filter((r) => contested(r)
-      && ((r.session ? r.session === group.id : during(r.at)) || (role === "dean" && during(r.ruled))));
+      && ((r.session ? r.session === group.id && Date.parse(r.at) >= since : during(r.at)) || (role === "dean" && during(r.ruled))));
     const { title } = this.index();
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
@@ -829,7 +834,7 @@ export default class Opsimath extends View {
         .child(div().flex_1().h(1).bg(t.border)))
       .when(Boolean(today), (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
         .when(graded.length > 0, (card) => card.child(v_flex().gap(4)
-          .children(graded.map((r) => this.result(r, t, `${capital(GRADED[r.kind])} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at).toLowerCase()}`}`, "end")))))
+          .children(graded.map((r) => this.result(r, t, `${capital(GRADED[r.kind])} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at) === "Yesterday" ? "yesterday" : calendarDay(r.at)}`}`, "end")))))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
           .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
@@ -1029,8 +1034,7 @@ export default class Opsimath extends View {
   // A vault has one dean and one examiner. A tutor is the one for this lesson: a tutor for
   // another lesson of the subject is replaced when this one starts.
   live(role, topic, node) {
-    const struck = this.struck();
-    return (this.views.sessions.value ?? []).find((s) => !struck.has(s.id) && s.role === role && (role === "dean" || role === "examiner" || s.topic === topic)
+    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || role === "examiner" || s.topic === topic)
       && (role !== "tutor" || !node || s.node === node)) ?? null;
   }
 
