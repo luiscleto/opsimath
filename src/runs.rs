@@ -54,36 +54,14 @@ impl Run {
     }
 }
 
-/// Records a new run, keeps `replaced`, the registrations it takes over, as runs too, and
-/// closes at its start every run of the same id still open. Only the very same registration
-/// replaces a run. Runs of one id begin a second apart at least, so a time falls in one
-/// run: a new run in the second of the last one's start begins a second later, and `entry`
-/// says so. The caller holds the `sessions` lock.
-pub fn opened(root: &Path, entry: &mut Entry, replaced: &[Entry]) -> Result<()> {
+/// Records a new run as it was registered, and closes at its start every run of the same id
+/// still open. Only the very same registration replaces a run. The caller holds the
+/// `sessions` lock.
+pub fn opened(root: &Path, entry: &Entry) -> Result<()> {
     let mut runs = kept(root)?;
     runs.retain(|run| !run.is(entry));
-    for old in replaced.iter().filter(|old| *old != entry) {
-        if !runs.iter().any(|run| run.is(old)) {
-            runs.push(Run {
-                entry: old.clone(),
-                closed: None,
-            });
-        }
-    }
-    let (id, host) = (entry.id.clone(), entry.host.clone());
-    let same_id = |run: &Run| run.entry.id == id && run.entry.host == host;
-    let latest = runs
-        .iter()
-        .filter(|run| same_id(run))
-        .map(|run| run.entry.started)
-        .max();
-    if let Some(latest) = latest
-        && latest >= entry.started
-    {
-        entry.started = latest + Duration::seconds(1);
-    }
     for run in &mut runs {
-        if same_id(run) && run.closed.is_none() {
+        if run.entry.id == entry.id && run.entry.host == entry.host && run.closed.is_none() {
             run.closed = Some(entry.started);
         }
     }
@@ -138,10 +116,32 @@ pub fn within<'a>(runs: &'a [Run], session: &str, from: Time, to: Time) -> Vec<&
     runs.iter()
         .filter(|run| {
             run.entry.id == session
+                && holds_time(runs, run)
                 && run.entry.started <= to
                 && end(runs, run).is_none_or(|end| end >= from)
         })
         .collect()
+}
+
+/// Whether a run holds any time. Of two runs of one id begun in the same second, the second
+/// is the newer one's, and the older, which opsi closed in the second it began, holds
+/// nothing: no time resolves to it, and a strike cannot name it. `runs` are oldest first.
+pub fn holds_time(runs: &[Run], run: &Run) -> bool {
+    let at = runs.iter().position(|other| std::ptr::eq(other, run));
+    !at.is_some_and(|at| {
+        runs[at + 1..].iter().any(|later| {
+            later.entry.id == run.entry.id
+                && later.entry.host == run.entry.host
+                && later.entry.started == run.entry.started
+        })
+    })
+}
+
+/// Whether `run` is the newest run of its id.
+pub fn latest(runs: &[Run], run: &Run) -> bool {
+    runs.iter()
+        .rfind(|other| other.entry.id == run.entry.id && other.entry.host == run.entry.host)
+        .is_some_and(|newest| std::ptr::eq(newest, run))
 }
 
 /// The run of `session` that `ts` falls in, if opsi knows it.
@@ -187,9 +187,9 @@ mod tests {
     fn a_reused_id_starts_a_new_run_and_ends_the_last() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        opened(root, &mut entry("t1", at(0)), &[]).unwrap();
-        opened(root, &mut entry("t2", at(1)), &[]).unwrap();
-        opened(root, &mut entry("t1", at(10)), &[]).unwrap();
+        opened(root, &entry("t1", at(0))).unwrap();
+        opened(root, &entry("t2", at(1))).unwrap();
+        opened(root, &entry("t1", at(10))).unwrap();
         let runs = all(root).unwrap();
         assert_eq!(runs.len(), 3);
         assert_eq!(runs[0].closed, Some(at(10)));
@@ -199,14 +199,18 @@ mod tests {
         assert_eq!(of(&runs, "t1", at(0) - Duration::seconds(1)), None);
         assert_eq!(end(&runs, &runs[2]), None);
 
-        // A run of the same id in the same second begins a second later.
+        // A run of the same id begun in the same second holds that second; the older none.
         let mut again = entry("t1", at(10));
         again.role = "examiner".to_string();
-        opened(root, &mut again, &[]).unwrap();
-        assert_eq!(again.started, at(10) + Duration::seconds(1));
+        opened(root, &again).unwrap();
         let runs = all(root).unwrap();
-        assert_eq!(of(&runs, "t1", at(10)).unwrap().entry.role, "tutor");
-        assert_eq!(within(&runs, "t1", at(10), at(10)).len(), 1);
+        assert_eq!(of(&runs, "t1", at(10)).unwrap().entry.role, "examiner");
+        assert_eq!(within(&runs, "t1", at(0), at(30)).len(), 2);
+        let older = runs
+            .iter()
+            .find(|run| run.entry.role == "tutor" && run.entry.started == at(10));
+        assert!(!holds_time(&runs, older.unwrap()));
+        assert!(latest(&runs, of(&runs, "t1", at(10)).unwrap()));
     }
 
     #[test]

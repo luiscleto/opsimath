@@ -63,17 +63,37 @@ fn lock(root: &Path) -> Result<File> {
 }
 
 /// Adds an entry, replacing any with the same host and id, keeps it as a new run and the
-/// one it replaces as closed, and returns the registry as written. The run is kept first,
-/// so when that fails the registry stays as it was; a crash between the two leaves the
-/// replaced entry, whose run is closed, which `read` leaves out.
-pub fn add(root: &Path, mut entry: Entry) -> Result<Vec<Entry>> {
+/// one it replaces as closed, and returns the registry as written.
+///
+/// Two files change, in this order, and a crash at any point leaves what the next command
+/// reads right:
+/// 1. `runs.json` closes the replaced registration's run, adding it first if it was not
+///    there. A crash here leaves the old entry in `sessions.json`, which `read` leaves out
+///    since its run is closed, and the new session unregistered, as a failed start does.
+/// 2. `sessions.json` gets the new entry. A crash here leaves it registered with no run, and
+///    `runs::all` counts a registered entry as an open run, so a later close records it.
+/// 3. `runs.json` gets the new run. If that write fails, `sessions.json` goes back to what
+///    it held, so a start that fails leaves no registration behind.
+pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
+    let previous = std::fs::read_to_string(path(root)).ok();
     let (replaced, mut entries): (Vec<Entry>, Vec<Entry>) = read(root)?
         .into_iter()
         .partition(|old| old.id == entry.id && old.host == entry.host);
-    runs::opened(root, &mut entry, &replaced)?;
-    entries.push(entry);
+    let replaced: Vec<Entry> = replaced.into_iter().filter(|old| *old != entry).collect();
+    runs::gone(root, &replaced, entry.started)?;
+    entries.push(entry.clone());
     write(root, &entries)?;
+    if let Err(err) = runs::opened(root, &entry) {
+        let restored = match &previous {
+            Some(text) => vault::write_atomic(&path(root), text),
+            None => std::fs::remove_file(path(root)).context("removing the registry"),
+        };
+        if let Err(restore) = restored {
+            eprintln!("could not put {} back: {restore:#}", path(root).display());
+        }
+        return Err(err);
+    }
     Ok(entries)
 }
 
@@ -328,11 +348,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         add(root, entry("t1", "tutor", Some("rust"))).unwrap();
-        // The temporary file runs.json is written through cannot be made.
-        let blocked = format!("runs.json.{}.tmp", std::process::id());
-        std::fs::create_dir_all(root.join(".opsimath").join(blocked)).unwrap();
+        block(root, "runs.json");
         assert!(add(root, entry("t2", "tutor", Some("go"))).is_err());
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
+        let raw = std::fs::read_to_string(path(root)).unwrap();
+        assert!(!raw.contains("\"t2\""), "{raw}");
+    }
+
+    /// Makes the temporary file opsi writes `name` through impossible to create, so that one
+    /// write fails.
+    fn block(root: &Path, name: &str) {
+        let temporary = format!("{name}.{}.tmp", std::process::id());
+        std::fs::create_dir_all(root.join(".opsimath").join(temporary)).unwrap();
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_written_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
+        block(root, "sessions.json");
+        assert!(add(root, entry("t2", "tutor", Some("go"))).is_err());
+        assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
+        assert_eq!(
+            std::fs::read_to_string(runs_path(root)).unwrap(),
+            runs_before
+        );
+    }
+
+    #[test]
+    fn a_replaced_run_that_cannot_be_closed_leaves_both_files_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        let sessions_before = std::fs::read_to_string(path(root)).unwrap();
+        block(root, "runs.json");
+        let mut dean = entry("t1", "dean", None);
+        dean.started += chrono::Duration::hours(1);
+        assert!(add(root, dean).is_err());
+        assert_eq!(
+            std::fs::read_to_string(path(root)).unwrap(),
+            sessions_before
+        );
+        assert_eq!(read(root).unwrap()[0].role, "tutor");
+    }
+
+    fn runs_path(root: &Path) -> PathBuf {
+        root.join(".opsimath").join("runs.json")
     }
 
     #[test]

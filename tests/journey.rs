@@ -978,7 +978,7 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
     let again = with_fake_hc(vault, "t5", &["role", "claim", "dean"]);
     assert_eq!(
         again,
-        "this session is now the dean\nanother dean session is open: opsi-examiner-rust-3\n"
+        "this session is the dean already\nanother dean session is open: opsi-examiner-rust-3\n"
     );
     assert_eq!(registered(vault).len(), 4);
     let tutor = fake_refused(vault, "t4", &["role", "claim", "tutor"]);
@@ -5324,7 +5324,7 @@ fn two_runs_of_one_id_on_one_day_keep_their_own_session_notes() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|run| run["run"] == "2026-11-14T19:40:00Z" || run["run"] == "2026-11-14T19:40:01Z")
+        .filter(|run| run["run"] == "2026-11-14T19:40:00Z")
         .map(|run| run["node"].as_str().unwrap())
         .collect();
     assert_eq!(nodes, vec!["r1.3", "r1.2"], "{past}");
@@ -5706,7 +5706,7 @@ fn a_registration_replaced_by_the_same_id_is_kept_as_a_closed_run() {
 }
 
 #[test]
-fn two_runs_of_one_id_in_one_second_are_one_second_apart() {
+fn of_two_runs_of_one_id_begun_in_one_second_the_newer_holds_it() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     channel_world(vault);
@@ -5717,10 +5717,25 @@ fn two_runs_of_one_id_in_one_second_are_one_second_apart() {
     let t = at_minute;
     set_live(&fake, &[learner, dean]);
     fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.1"]);
-    set_live(&fake, &[learner, dean, tutor]);
-    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.1", "lesson"]);
     set_live(&fake, &[learner, dean]);
     fake_at_ok(vault, "", &t(40), &["start", "tutor", "rust", "r1.2"]);
+    set_live(&fake, &[learner, dean, tutor]);
+    // The newer run begins when it was registered, and what it does in that second is its.
+    fake_at_ok(vault, "t13z", &t(40), &["record", "rust", "r1.2", "lesson"]);
+    let question = asked(vault, "t13z", &t(40), "Ready?");
+    let past = fake_at_ok(vault, "", &t(40), &["sessions", "--past"]);
+    let newer = past
+        .lines()
+        .find(|line| line.contains("rust/r1.2"))
+        .unwrap();
+    assert!(
+        newer.contains("19:40, open: 1 record in rust, 1 message"),
+        "{past}"
+    );
+    assert_eq!(
+        fake_at_ok(vault, "t4", &t(50), &["reply", &question, "yes"]),
+        "delivered\n"
+    );
     let struck = fake_at_ok(
         vault,
         "t5",
@@ -5734,11 +5749,39 @@ fn two_runs_of_one_id_in_one_second_are_one_second_apart() {
             "x",
         ],
     );
-    assert!(struck.contains("rust/r1.1"), "{struck}");
+    assert!(struck.contains("rust/r1.2"), "{struck}");
     assert!(
         struck.contains("1 record in rust no longer counts"),
         "{struck}"
     );
+    // The older run, closed in the second it began, holds nothing and cannot be named.
+    let listed = fake_at_refused(vault, "t5", &t(51), &["strike", "t13z", "--reason", "x"]);
+    assert!(!listed.contains("rust/r1.1"), "{listed}");
+}
+
+#[test]
+fn claiming_the_dean_role_again_registers_nothing_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    for _ in 0..3 {
+        fake_at_ok(
+            vault,
+            "t4",
+            "2026-11-14T19:40:00+00:00",
+            &["role", "claim", "dean"],
+        );
+    }
+    let runs: serde_json::Value =
+        serde_json::from_str(&read(&vault.join(".opsimath").join("runs.json"))).unwrap();
+    let claimed: Vec<&serde_json::Value> = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["id"] == "t4")
+        .collect();
+    assert_eq!(claimed.len(), 1, "{runs}");
+    assert_eq!(claimed[0]["started"], "2026-11-14T19:40:00Z", "{runs}");
 }
 
 #[test]
@@ -5862,4 +5905,126 @@ fn help_and_listings_say_what_is_true() {
             "{role}: {prompt}"
         );
     }
+}
+
+/// Takes the fingerprints, or also the replaced text, off what `session` wrote to the resume
+/// note, as opsi wrote before it kept them.
+fn as_before_fingerprints(vault: &Path, session: &str, replaced_too: bool) {
+    let path = vault.join(".opsimath").join("written.jsonl");
+    let lines: Vec<String> = read(&path)
+        .lines()
+        .map(|line| {
+            let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            if entry["session"] == session && entry["file"] == "resume.md" {
+                let object = entry.as_object_mut().unwrap();
+                object.remove("hash");
+                if replaced_too {
+                    object.remove("replaced");
+                }
+            }
+            entry.to_string()
+        })
+        .collect();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// The fake world where t1, t2 and t3 recorded something, so any can be struck.
+fn three_writers(vault: &Path) {
+    two_writers(vault);
+    let path = vault.join(".opsimath").join("sessions.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    entries.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "t3", "name": "opsi-tutor-go", "role": "tutor", "topic": "rust",
+        "started": "2026-11-14T18:20:00+00:00"
+    }));
+    std::fs::write(&path, entries.to_string()).unwrap();
+    append_log(
+        vault,
+        &[practice_line("2026-11-14T19:00:30Z", "r1.3", "t3", "q")],
+    );
+}
+
+#[test]
+fn new_1a_a_put_back_between_three_writers_keeps_the_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    three_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA\n");
+    write_resume(vault, "t2", "RB\n");
+    strike_at(vault, "t2", 0);
+    assert_eq!(read(&resume), "# Resume\n\nRA\n");
+    write_resume(vault, "t3", "RC\n");
+    let a = strike_at(vault, "t1", 1);
+    assert!(a.contains("changed after this session wrote it"), "{a}");
+    strike_at(vault, "t3", 2);
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+}
+
+#[test]
+fn new_1b_a_put_back_between_two_writes_of_one_run_keeps_the_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA1\n");
+    write_resume(vault, "t2", "RB\n");
+    strike_at(vault, "t2", 0);
+    assert_eq!(read(&resume), "# Resume\n\nRA1\n");
+    write_resume(vault, "t1", "RA2\n");
+    strike_at(vault, "t1", 1);
+    assert_eq!(read(&resume), "# Resume\n\nR0\n");
+}
+
+#[test]
+fn new_2a_a_struck_write_without_a_fingerprint_on_the_way_overwrites_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA\n");
+    as_before_fingerprints(vault, "t1", false);
+    let a = strike_at(vault, "t1", 0);
+    assert!(a.contains("opsi cannot tell"), "{a}");
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    write_resume(vault, "t2", "RC\n");
+    let c = strike_at(vault, "t2", 1);
+    assert!(c.contains("opsi cannot tell"), "{c}");
+    assert_eq!(read(&resume), "# Resume\n\nRC\n");
+}
+
+#[test]
+fn new_2b_an_earlier_write_of_the_run_without_a_fingerprint_overwrites_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA1\n");
+    as_before_fingerprints(vault, "t1", false);
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    write_resume(vault, "t1", "RA2\n");
+    let a = strike_at(vault, "t1", 0);
+    assert!(a.contains("opsi cannot tell"), "{a}");
+    assert_eq!(read(&resume), "# Resume\n\nRA2\n");
+}
+
+#[test]
+fn new_2c_a_write_without_what_it_replaced_overwrites_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    let resume = vault.join("rust").join("resume.md");
+    write_resume(vault, "t5", "R0\n");
+    write_resume(vault, "t1", "RA\n");
+    as_before_fingerprints(vault, "t1", true);
+    std::fs::write(&resume, "# Resume\n\nMy own words.\n").unwrap();
+    write_resume(vault, "t2", "RC\n");
+    strike_at(vault, "t1", 0);
+    let c = strike_at(vault, "t2", 1);
+    assert!(c.contains("opsi cannot tell"), "{c}");
+    assert_eq!(read(&resume), "# Resume\n\nRC\n");
 }

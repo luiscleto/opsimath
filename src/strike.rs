@@ -99,7 +99,10 @@ pub fn resolve(
     since: Option<(Time, Time)>,
     now: Time,
 ) -> Result<Target> {
-    let known: Vec<&Run> = runs.iter().filter(|run| run.entry.id == session).collect();
+    let known: Vec<&Run> = runs
+        .iter()
+        .filter(|run| run.entry.id == session && runs::holds_time(runs, run))
+        .collect();
     if let Some((since, to)) = since {
         match runs::within(runs, session, since, to).as_slice() {
             [] => {}
@@ -275,17 +278,14 @@ pub fn take_back(
 ) -> Result<Vec<String>> {
     let written = note::written(&vault.root)?;
     let earlier = struck_runs(topics);
-    let struck_before = |entry: &Written| {
-        earlier
-            .iter()
-            .any(|run| run.takes(&entry.session, entry.ts))
-    };
-    // What earlier strikes took back no longer stands, and a put-back only restores it.
-    let standing: Vec<&Written> = written
-        .iter()
-        .filter(|entry| !entry.put_back && !struck_before(entry))
-        .collect();
     let mine = |entry: &&Written| entry.session == target.session && target.covers(entry.ts, at);
+    // A write no longer counts once its run is struck: this one, or one struck before.
+    let struck = |entry: &Written| {
+        mine(&entry)
+            || earlier
+                .iter()
+                .any(|run| run.takes(&entry.session, entry.ts))
+    };
     let mut said = Vec::new();
     for topic in topics {
         let here: Vec<&Written> = written
@@ -304,27 +304,13 @@ pub fn take_back(
         if here.is_empty() && records.is_empty() {
             continue;
         }
-        let standing: Vec<&Written> = standing
+        let in_topic: Vec<&Written> = written
             .iter()
-            .copied()
             .filter(|entry| entry.topic == topic.name)
             .collect();
         take_back_misconceptions(topic, &written, &here, &records, &mut said)?;
-        move_session_notes(vault, topic, &standing, &mine, &mut said)?;
-        let resume = Resume {
-            written: written
-                .iter()
-                .filter(|entry| {
-                    entry.topic == topic.name && entry.file == "resume.md" && !entry.put_back
-                })
-                .collect(),
-            standing: standing
-                .iter()
-                .copied()
-                .filter(|entry| entry.file == "resume.md")
-                .collect(),
-        };
-        let put_back = put_back_resume(topic, &resume, &mine, &struck_before, &records, &mut said)?;
+        move_session_notes(vault, topic, &in_topic, &here, &struck, &mut said)?;
+        let put_back = put_back_resume(topic, &in_topic, &here, &struck, &records, &mut said)?;
         if let Some((text, replaced)) = put_back {
             let mut entry = Written::new(at, by, &topic.name, "resume.md");
             entry.hash = Some(note::hash(&text));
@@ -422,13 +408,6 @@ fn could_be_theirs(line: &str, records: &[&Record]) -> bool {
         .any(|record| record.node == node && record.ts.format("%Y-%m-%d").to_string() == date)
 }
 
-/// Whether a file still holds what an entry says was written, when the entry says.
-fn still_holds(path: &std::path::Path, entry: &Written) -> Option<bool> {
-    let hash = entry.hash.as_deref()?;
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    Some(note::hash(&text) == hash)
-}
-
 /// A path in `dir` for `name` that holds nothing yet: `name`, else `name` with `-2`, `-3`
 /// before its extension.
 fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -442,13 +421,77 @@ fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     path
 }
 
-/// Moves each session note the run was the last to write, while it still holds what the run
-/// wrote, and never over a note struck before.
+/// Whose a note's text is at a point in its writes.
+#[derive(Debug, PartialEq)]
+enum Owner {
+    /// No write accounts for it: the template, or a hand edit.
+    Nobody,
+    /// The write at this index.
+    Write(usize),
+    /// A write without a fingerprint lies on the way, and could have been the text's.
+    Unknown,
+}
+
+/// Whose the text with fingerprint `hash` is just before write `before` of one note's
+/// writes, oldest first: the latest ordinary write before it with that fingerprint. A
+/// put-back writes a text that is someone's already, or nobody's, so it owns nothing.
+fn owner(writes: &[&Written], hash: &str, before: usize) -> Owner {
+    for (at, write) in writes[..before].iter().enumerate().rev() {
+        if write.put_back {
+            continue;
+        }
+        match write.hash.as_deref() {
+            None => return Owner::Unknown,
+            Some(written) if written == hash => return Owner::Write(at),
+            Some(_) => {}
+        }
+    }
+    Owner::Nobody
+}
+
+/// What a strike does to a note holding `current`.
+#[derive(Debug, PartialEq)]
+pub enum Undo {
+    /// The text is nobody's, or a session's that is not struck: it changed since.
+    Stays,
+    /// A write on the way has no fingerprint, or no record of what it replaced.
+    CannotTell,
+    /// The text to put back.
+    PutBack(String),
+}
+
+/// What a note goes back to once the writes `struck` marks no longer count, from one model:
+/// a text is the latest ordinary write's with its fingerprint, or nobody's. A struck write's
+/// text gives way to the text that write replaced, and so on back, to the first text that is
+/// nobody's or a session's not struck. A text that is not a struck write's stays.
+pub fn undo(writes: &[&Written], current: &str, struck: &dyn Fn(&Written) -> bool) -> Undo {
+    let mut text = current.to_string();
+    let mut before = writes.len();
+    loop {
+        match owner(writes, &note::hash(&text), before) {
+            Owner::Unknown => return Undo::CannotTell,
+            Owner::Write(at) if struck(writes[at]) => {
+                let Some(replaced) = &writes[at].replaced else {
+                    return Undo::CannotTell;
+                };
+                text = replaced.clone();
+                before = at;
+            }
+            _ if before == writes.len() => return Undo::Stays,
+            _ => return Undo::PutBack(text),
+        }
+    }
+}
+
+/// Moves each session note whose text is a struck write's to `.opsimath/struck/<topic>/`,
+/// never over a note struck before; session notes are taken out, not rewound. `in_topic`
+/// are the topic's writes, oldest first, and `here` the struck run's.
 fn move_session_notes(
     vault: &Vault,
     topic: &Topic,
-    standing: &[&Written],
-    mine: &dyn Fn(&&Written) -> bool,
+    in_topic: &[&Written],
+    here: &[&Written],
+    struck: &dyn Fn(&Written) -> bool,
     said: &mut Vec<String>,
 ) -> Result<()> {
     let to = vault
@@ -457,7 +500,7 @@ fn move_session_notes(
         .join("struck")
         .join(&topic.name);
     let mut files: Vec<&str> = Vec::new();
-    for entry in standing.iter().filter(|entry| mine(entry)) {
+    for entry in here {
         if entry.file.starts_with(note::SESSIONS) && !files.contains(&entry.file.as_str()) {
             files.push(&entry.file);
         }
@@ -468,28 +511,32 @@ fn move_session_notes(
             continue;
         };
         let from = topic.dir.join("sessions").join(name);
-        if !from.exists() {
-            continue;
-        }
-        let Some(last) = standing.iter().rfind(|entry| entry.file == file) else {
+        let Ok(text) = std::fs::read_to_string(&from) else {
             continue;
         };
-        let holds = still_holds(&from, last);
-        if !mine(last) || holds == Some(false) {
-            said.push(format!(
-                "the session note {}/sessions/{name} changed after this session wrote it, so \
-                 it stays; read it",
-                topic.name
-            ));
-            continue;
-        }
-        if holds.is_none() {
-            said.push(format!(
-                "opsi cannot tell whether the session note {}/sessions/{name} still holds what \
-                 this session wrote, so it stays; read it",
-                topic.name
-            ));
-            continue;
+        let writes: Vec<&Written> = in_topic
+            .iter()
+            .copied()
+            .filter(|entry| entry.file == file)
+            .collect();
+        match owner(&writes, &note::hash(&text), writes.len()) {
+            Owner::Write(at) if struck(writes[at]) => {}
+            Owner::Unknown => {
+                said.push(format!(
+                    "opsi cannot tell whether the session note {}/sessions/{name} still holds \
+                     what this session wrote, so it stays; read it",
+                    topic.name
+                ));
+                continue;
+            }
+            _ => {
+                said.push(format!(
+                    "the session note {}/sessions/{name} changed after this session wrote it, \
+                     so it stays; read it",
+                    topic.name
+                ));
+                continue;
+            }
         }
         std::fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;
         std::fs::rename(&from, free_path(&to, name))
@@ -506,31 +553,25 @@ fn move_session_notes(
     Ok(())
 }
 
-/// One topic's resume note writes, oldest first, put-backs left out: all of them, and those
-/// that still stand, without the writes of runs struck before.
-struct Resume<'a> {
-    written: Vec<&'a Written>,
-    standing: Vec<&'a Written>,
-}
-
-/// Puts back the resume note when the run wrote the one that stands and the file still holds
-/// it. It goes back past every struck writer in an unbroken chain, this run's writes and
-/// those of runs struck before, each write's `replaced` being the text the write before it
-/// wrote. It stops at the text of a session that is not struck, or at a text nobody recorded
-/// writing, such as a hand edit, and puts that back. Returns the text put back and the text
-/// it replaced.
+/// Puts back the resume note by `undo`, when the struck run wrote to it. Returns the text
+/// put back and the text it replaced.
 fn put_back_resume(
     topic: &Topic,
-    resume: &Resume,
-    mine: &dyn Fn(&&Written) -> bool,
-    struck_before: &dyn Fn(&Written) -> bool,
+    in_topic: &[&Written],
+    here: &[&Written],
+    struck: &dyn Fn(&Written) -> bool,
     records: &[&Record],
     said: &mut Vec<String>,
 ) -> Result<Option<(String, String)>> {
     let path = topic.dir.join("resume.md");
-    let Some(last) = resume.standing.last() else {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        if !records.is_empty() && !text.is_empty() && text != vault::RESUME_TEMPLATE {
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    let writes: Vec<&Written> = in_topic
+        .iter()
+        .copied()
+        .filter(|entry| entry.file == "resume.md")
+        .collect();
+    if writes.is_empty() {
+        if !records.is_empty() && !current.is_empty() && current != vault::RESUME_TEMPLATE {
             said.push(format!(
                 "opsi does not know who wrote the resume note of {0}: read it, and rewrite it \
                  with `opsi note resume {0}` if this session did",
@@ -538,68 +579,35 @@ fn put_back_resume(
             ));
         }
         return Ok(None);
-    };
-    if !resume.standing.iter().any(mine) {
+    }
+    if !here.iter().any(|entry| entry.file == "resume.md") {
         return Ok(None);
     }
-    let changed = format!(
-        "the resume note of {} changed after this session wrote it, so it stays; read it",
-        topic.name
-    );
-    if !mine(last) {
-        said.push(changed);
-        return Ok(None);
-    }
-    match still_holds(&path, last) {
-        Some(true) => {}
-        Some(false) => {
-            said.push(changed);
-            return Ok(None);
-        }
-        None => {
+    match undo(&writes, &current, struck) {
+        Undo::Stays => {
             said.push(format!(
-                "opsi cannot tell whether the resume note of {} still holds what this session \
+                "the resume note of {} changed after this session wrote it, so it stays; read it",
+                topic.name
+            ));
+            Ok(None)
+        }
+        Undo::CannotTell => {
+            said.push(format!(
+                "opsi cannot tell whether the resume note of {} holds what a struck session \
                  wrote, so it stays; read it",
                 topic.name
             ));
-            return Ok(None);
+            Ok(None)
+        }
+        Undo::PutBack(text) => {
+            vault::write_atomic(&path, &text)?;
+            said.push(format!(
+                "put back the resume note of {} it replaced",
+                topic.name
+            ));
+            Ok(Some((text, current)))
         }
     }
-    let Some(mut at) = resume
-        .written
-        .iter()
-        .position(|entry| std::ptr::eq(*entry, *last))
-    else {
-        return Ok(None);
-    };
-    while at > 0 {
-        let before = resume.written[at - 1];
-        let struck = mine(&before) || struck_before(before);
-        // A write older than fingerprints is taken to follow on.
-        let follows = match (&resume.written[at].replaced, &before.hash) {
-            (Some(replaced), Some(hash)) => note::hash(replaced) == *hash,
-            _ => true,
-        };
-        if !struck || !follows {
-            break;
-        }
-        at -= 1;
-    }
-    let Some(text) = resume.written[at].replaced.clone() else {
-        said.push(format!(
-            "it wrote the current resume note of {0}, and opsi does not know what it \
-             replaced: rewrite it with `opsi note resume {0}`",
-            topic.name
-        ));
-        return Ok(None);
-    };
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
-    vault::write_atomic(&path, &text)?;
-    said.push(format!(
-        "put back the resume note of {} it replaced",
-        topic.name
-    ));
-    Ok(Some((text, current)))
 }
 
 #[cfg(test)]
@@ -663,5 +671,96 @@ mod tests {
             parse_time("2026-11-14T19:00:11Z", second).unwrap(),
             (second, second)
         );
+    }
+
+    /// A small seeded generator, so the sequences are the same on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % sides
+        }
+    }
+
+    fn write(session: &str, text: &str, replaced: &str) -> Written {
+        let mut written = Written::new(at("2026-11-14T19:00:00Z"), session, "rust", "resume.md");
+        written.hash = Some(note::hash(text));
+        written.replaced = Some(replaced.to_string());
+        written
+    }
+
+    /// Writes by three runs, hand edits and strikes in any order, checked after each strike
+    /// against a model of its own: the file's states in order, each with its owner (a run,
+    /// or nobody for the template and hand edits). After a strike the file holds what it
+    /// held, unless its state is a struck run's; then it holds the latest earlier state that
+    /// is nobody's or a run's not struck.
+    #[test]
+    fn a_strike_puts_back_what_the_history_of_the_note_says() {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+        let mut put_backs = 0;
+        for _ in 0..400 {
+            let mut writes: Vec<Written> = Vec::new();
+            let mut file = "template".to_string();
+            let mut states: Vec<(String, Option<usize>)> = vec![(file.clone(), None)];
+            let mut struck = [false; 3];
+            let mut fresh = 0;
+            for _ in 0..(4 + dice.roll(20)) {
+                let run = dice.roll(3) as usize;
+                match dice.roll(4) {
+                    0 | 1 if !struck[run] => {
+                        fresh += 1;
+                        let text = format!("text {fresh}");
+                        writes.push(write(&run.to_string(), &text, &file));
+                        file = text;
+                        states.push((file.clone(), Some(run)));
+                    }
+                    2 => {
+                        fresh += 1;
+                        file = format!("hand {fresh}");
+                        states.push((file.clone(), None));
+                    }
+                    3 if !struck[run] => {
+                        struck[run] = true;
+                        let is_struck = |written: &Written| {
+                            written
+                                .session
+                                .parse::<usize>()
+                                .is_ok_and(|run| struck[run])
+                        };
+                        let all: Vec<&Written> = writes.iter().collect();
+                        let undone = undo(&all, &file, &is_struck);
+                        let counts = |owner: &Option<usize>| owner.is_none_or(|run| !struck[run]);
+                        let expected = match states.last() {
+                            Some((_, owner)) if counts(owner) => None,
+                            _ => states
+                                .iter()
+                                .rev()
+                                .find(|(_, owner)| counts(owner))
+                                .cloned(),
+                        };
+                        match (undone, expected) {
+                            (Undo::Stays, None) => {}
+                            (Undo::PutBack(text), Some((model, owner))) => {
+                                assert_eq!(text, model, "{states:?}");
+                                let mut back = write("dean", &text, &file);
+                                back.put_back = true;
+                                writes.push(back);
+                                file = text;
+                                states.push((file.clone(), owner));
+                                put_backs += 1;
+                            }
+                            (undone, expected) => {
+                                panic!("code {undone:?}, model {expected:?}: {states:?}")
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(put_backs > 100, "{put_backs}");
     }
 }

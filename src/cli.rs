@@ -1628,6 +1628,15 @@ fn role_claim(role: &str) -> Result<i32> {
     };
     let sessions = Sessions::load(&vault.root, host)?;
     sessions.drop_gone(&vault.root, now)?;
+    // A session that holds the role already keeps its run.
+    let held = registry::entry(&vault.root, host.name(), &id)?;
+    if held.is_some_and(|entry| entry.role == session::DEAN) {
+        println!("this session is the dean already");
+        for dean in session::other_deans(&sessions.entries, &id) {
+            println!("another dean session is open: {}", dean.name);
+        }
+        return Ok(0);
+    }
     let name = match sessions.live(&id).and_then(|live| live.name.clone()) {
         Some(name) => name,
         None => id.clone(),
@@ -2216,10 +2225,10 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
             run: entry.started.with_timezone(now.offset()),
             closed: run.closed.map(|closed| closed.with_timezone(now.offset())),
             open: run.closed.is_none()
-                && live.as_ref().is_none_or(|live| {
-                    live.iter().any(|session| session.id == entry.id)
-                        && runs::of(&runs, &entry.id, now) == Some(run)
-                }),
+                && runs::latest(&runs, run)
+                && live
+                    .as_ref()
+                    .is_none_or(|live| live.iter().any(|session| session.id == entry.id)),
             records: BTreeMap::new(),
             struck: BTreeMap::new(),
             messages: 0,
