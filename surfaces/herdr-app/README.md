@@ -102,7 +102,7 @@ With the channel on, the start buttons and Ask the dean point the box at the
 session they start or find open, and its tab stays behind. With the channel
 off there are no tabs, and they bring the session's terminal forward.
 
-<img src="panel.png" alt="The Plan tab: today's agenda with three steps done, a teach-back open, two placement checks and lessons for if there is more time, and the subjects" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with a list, an open question with a code block, and the box that writes to the tutor" width="304">
+<img src="panel.png" alt="The Plan tab: a review that did not pass with Appeal this result, a teach-back open, a lesson started today and a placement check, the steps for if there is more time, and what is coming up" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with highlighted Rust and TOML and a compiler error, an open question, and the box that writes to the tutor" width="304">
 
 ## Install
 

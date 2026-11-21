@@ -1010,7 +1010,7 @@ export default class Opsimath extends View {
 
   // Starts a session with `opsi start`, or reaches the one already doing this work: with the
   // channel on the box writes to it, otherwise its terminal comes forward.
-  work(t, { key, role, topic, node, args, start, go, always = false, brief = false, small = false }) {
+  work(t, { key, role, topic, node, args, start, short = "Start", go, always = false, brief = false, small = false }) {
     const session = this.live(role, topic, node);
     const channel = Boolean(this.views.today.value?.channel);
     if (session && !always && channel && this.target()?.id === session.id) {
@@ -1022,7 +1022,7 @@ export default class Opsimath extends View {
       ? press(`go-${key}`, small ? "Go to it" : go, t, (cx) => (channel ? this.write(session.id, cx) : showSession(this.vault, session.id)))
       : this.starting[key]
         ? (small ? div().text_size(12).text_color(t.muted).child("Starting…") : busy("Starting…", t))
-        : press(`start-${key}`, small ? "Start" : start, t, (cx) => this.start(key, args ?? [role, topic, node].filter(Boolean), cx));
+        : press(`start-${key}`, small ? short : start, t, (cx) => this.start(key, args ?? [role, topic, node].filter(Boolean), cx));
     return v_flex().gap(6).items_start().child(control)
       .when(Boolean(failed), (el) => el.child(line(`Could not start: ${failed}`, t.blocked)));
   }
@@ -1116,7 +1116,7 @@ export default class Opsimath extends View {
     const [role, topic, node] = step.start;
     const key = role === "tutor" ? `step:${step.start.join(" ")}` : `step:${role}`;
     return this.work(t, { key, role, topic: role === "tutor" ? topic : undefined, node, args: step.start,
-      start: label, go, brief, small });
+      start: label, short: step.started ? "Continue" : "Start", go, brief, small });
   }
 
   // A step as a card: what it is, how long, what to read first, and its button. With `fold`,
