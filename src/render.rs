@@ -708,6 +708,10 @@ pub struct LogEntry {
     /// The record's session was struck, so it counts for nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub struck: bool,
+    /// An exam, review or teach-back that had nothing left to examine, as when a strike
+    /// took out the teaching under it, so it counts for nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub void: bool,
 }
 
 /// Records paired with their topic name, oldest first, from index `from` on. The records
@@ -720,9 +724,10 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
             None => by_topic.push((topic.as_str(), vec![record.clone()])),
         }
     }
+    // What counts, as every other command reads it.
     let counted: Vec<Vec<Record>> = by_topic
         .iter()
-        .map(|(_, log)| evidence::counted(log))
+        .map(|(_, log)| crate::state::counting(log))
         .collect();
     let mut entries = Vec::new();
     for (topic, record) in records.iter().skip(from) {
@@ -735,6 +740,9 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
                 .map(|item| item.outcome().map_or("open", Ruling::name)),
             _ => None,
         };
+        let void = !struck
+            && record.kind.is_exam()
+            && index.is_some_and(|index| !counted[index].contains(record));
         // A strike concerns the topic's log, not a node.
         let node = match record.node.as_str() {
             "" => topic.clone(),
@@ -757,6 +765,7 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
             since: record.since.map(|since| since.with_timezone(now.offset())),
             until: record.until.map(|until| until.with_timezone(now.offset())),
             struck,
+            void,
         });
     }
     entries
@@ -838,6 +847,9 @@ fn outcome(entry: &LogEntry) -> String {
     }
     if entry.struck {
         parts.push("struck".to_string());
+    }
+    if entry.void {
+        parts.push("counts for nothing".to_string());
     }
     parts.join(", ")
 }
@@ -938,7 +950,7 @@ mod tests {
     #[test]
     fn the_log_text_names_the_role_and_the_json_the_session_too() {
         let lines = [
-            r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":1,"grader":"tutor","session":"t2f","role":"dean","note":"guessed"}"#,
+            r#"{"ts":"2026-11-12T20:29:11Z","node":"r1.1","kind":"diagnostic","level":3,"grader":"tutor","session":"t2f","role":"dean","note":"guessed"}"#,
             r#"{"ts":"2026-11-14T00:46:00Z","node":"r1.1","kind":"lab","grade":"good","assisted":true,"grader":"machine","session":"t13z","role":"tutor"}"#,
             r#"{"ts":"2026-11-15T09:00:00Z","node":"r1.1","kind":"review","grade":"again","grader":"examiner","session":"manual"}"#,
         ];
@@ -964,7 +976,7 @@ mod tests {
         );
         assert_eq!(
             log_text(&entries),
-            "2026-11-12 20:29  rust/r1.1  placement check  level 1         by dean\n\
+            "2026-11-12 20:29  rust/r1.1  placement check  level 3         by dean\n\
              \x20   guessed\n\
              2026-11-14 00:46  rust/r1.1  lab              good, assisted  by tutor, machine-checked\n\
              2026-11-15 09:00  rust/r1.1  review           again           by examiner\n"

@@ -5433,6 +5433,27 @@ fn an_exam_with_nothing_left_to_examine_counts_nowhere() {
         appeal.contains("has no exam, review or teach-back to appeal"),
         "{appeal}"
     );
+
+    // The log keeps the exam, and says it counts for nothing.
+    let log: serde_json::Value =
+        serde_json::from_str(&ok(vault, now, "log", &["log", "--json"])).unwrap();
+    let entries = log.as_array().unwrap();
+    let exam = entries
+        .iter()
+        .find(|entry| entry["kind"] == "gate")
+        .unwrap();
+    assert_eq!(exam["void"], true, "{exam}");
+    assert_eq!(exam.get("struck"), None, "{exam}");
+    assert!(
+        entries
+            .iter()
+            .filter(|entry| entry["kind"] != "gate")
+            .all(|entry| entry.get("void").is_none()),
+        "{log}"
+    );
+    let text = ok(vault, now, "log", &["log"]);
+    let line = text.lines().find(|line| line.contains("exam")).unwrap();
+    assert!(line.contains("again, counts for nothing"), "{line}");
 }
 
 #[test]
