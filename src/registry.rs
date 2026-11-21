@@ -74,8 +74,9 @@ fn lock(root: &Path) -> Result<File> {
 ///    `runs::all` counts a registered entry as an open run, so a later close records it.
 /// 3. `runs.json` gets the new run.
 ///
-/// If step 2 or 3 fails, both files go back to what they held, so a replaced session that
-/// stays open stays registered, and a start that fails leaves no registration behind.
+/// If step 2 or 3 fails, the files the steps before it changed go back to what they held,
+/// so a replaced session that stays open stays registered, and a start that fails leaves no
+/// registration behind. A file that cannot be put back is named in the error.
 pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
     let before = [path(root), runs::path(root)].map(|path| {
@@ -87,23 +88,37 @@ pub fn add(root: &Path, entry: Entry) -> Result<Vec<Entry>> {
         .partition(|old| old.id == entry.id && old.host == entry.host);
     let replaced: Vec<Entry> = replaced.into_iter().filter(|old| *old != entry).collect();
     runs::gone(root, &replaced, entry.started)?;
-    entries.push(entry.clone());
-    let written = write(root, &entries).and_then(|()| runs::opened(root, &entry));
-    if let Err(err) = written {
-        for (path, text) in &before {
-            let restored = match text {
-                Some(text) => vault::write_atomic(path, text),
-                None if path.exists() => std::fs::remove_file(path)
-                    .with_context(|| format!("removing {}", path.display())),
-                None => Ok(()),
-            };
-            if let Err(restore) = restored {
-                eprintln!("could not put {} back: {restore:#}", path.display());
-            }
-        }
-        return Err(err);
+    // The files a step changed; a write that failed changed nothing.
+    let mut changed = Vec::new();
+    if !replaced.is_empty() {
+        changed.push(runs::path(root));
     }
-    Ok(entries)
+    entries.push(entry.clone());
+    let written = match write(root, &entries) {
+        Ok(()) => {
+            changed.push(path(root));
+            runs::opened(root, &entry)
+        }
+        Err(err) => Err(err),
+    };
+    let Err(mut err) = written else {
+        return Ok(entries);
+    };
+    for (path, text) in before.iter().filter(|(path, _)| changed.contains(path)) {
+        let restored = match text {
+            Some(text) => vault::write_atomic(path, text),
+            None => {
+                std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+            }
+        };
+        if let Err(restore) = restored {
+            err = err.context(format!(
+                "could not put {} back: {restore:#}",
+                path.display()
+            ));
+        }
+    }
+    Err(err)
 }
 
 /// Takes this host's session `id` out of the registry as opsi closes it, and closes its run
@@ -358,7 +373,8 @@ mod tests {
         let root = dir.path();
         add(root, entry("t1", "tutor", Some("rust"))).unwrap();
         block(root, "runs.json");
-        assert!(add(root, entry("t2", "tutor", Some("go"))).is_err());
+        let error = add(root, entry("t2", "tutor", Some("go"))).unwrap_err();
+        assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         let raw = std::fs::read_to_string(path(root)).unwrap();
         assert!(!raw.contains("\"t2\""), "{raw}");
@@ -378,7 +394,8 @@ mod tests {
         add(root, entry("t1", "tutor", Some("rust"))).unwrap();
         let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
         block(root, "sessions.json");
-        assert!(add(root, entry("t2", "tutor", Some("go"))).is_err());
+        let error = add(root, entry("t2", "tutor", Some("go"))).unwrap_err();
+        assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         assert_eq!(
             std::fs::read_to_string(runs_path(root)).unwrap(),
@@ -395,7 +412,8 @@ mod tests {
         block(root, "runs.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        assert!(add(root, dean).is_err());
+        let error = add(root, dean).unwrap_err();
+        assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(path(root)).unwrap(),
             sessions_before
@@ -413,7 +431,8 @@ mod tests {
         block(root, "sessions.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        assert!(add(root, dean).is_err());
+        let error = add(root, dean).unwrap_err();
+        assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(runs_path(root)).unwrap(),
             runs_before

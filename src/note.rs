@@ -181,6 +181,22 @@ pub struct Written {
     /// A strike wrote it, putting back what stood before the struck run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub put_back: bool,
+    /// For a put-back: whose state it put back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restores: Option<Restores>,
+}
+
+/// Whose state a put-back put back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Restores {
+    /// Nobody's: the template, or a hand edit.
+    Nobody,
+    /// The state a session's write made: the write's place among the writes to the same
+    /// note, counted from 0.
+    Write(usize),
+    /// opsi could not tell whose it was.
+    Unknown,
 }
 
 /// A fingerprint of a note's text: 64-bit FNV-1a, in hex. Stable across builds, unlike the
@@ -205,6 +221,7 @@ impl Written {
             replaced: None,
             hash: None,
             put_back: false,
+            restores: None,
         }
     }
 }

@@ -9,7 +9,7 @@ use chrono::{Duration, SecondsFormat};
 use crate::channel::Struck;
 use crate::clock::Time;
 use crate::evidence::{self, Grader, Kind, Record};
-use crate::note::{self, Written};
+use crate::note::{self, Restores, Written};
 use crate::record;
 use crate::render;
 use crate::runs::{self, Run};
@@ -314,11 +314,12 @@ pub fn take_back(
         take_back_misconceptions(topic, &written, &here, &records, &mut said)?;
         move_session_notes(vault, topic, &in_topic, &here, &struck, &mut said)?;
         let put_back = put_back_resume(topic, &in_topic, &here, &struck, &records, &mut said)?;
-        if let Some((text, replaced)) = put_back {
+        if let Some((text, replaced, restores)) = put_back {
             let mut entry = Written::new(at, by, &topic.name, "resume.md");
             entry.hash = Some(note::hash(&text));
             entry.replaced = Some(replaced);
             entry.put_back = true;
+            entry.restores = Some(restores);
             note::track(&vault.root, &entry)?;
         }
     }
@@ -426,13 +427,13 @@ fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 /// What made one state of a note.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Made<'a> {
+enum Made {
     /// Nobody: the template, or a hand edit.
     Nobody,
-    /// A session's write.
-    Write(&'a Written),
-    /// A strike's put-back: the state is whoever's the state it put back was.
-    PutBack(&'a Written),
+    /// A session's write, by its place among the note's writes.
+    Write(usize),
+    /// A strike's put-back, by its place among the note's writes.
+    PutBack(usize),
     /// A hand edit, or the state of the write before, which opsi cannot tell apart because a
     /// write on the way lacks a fingerprint or a record of what it replaced.
     Unknown,
@@ -440,20 +441,20 @@ enum Made<'a> {
 
 /// One state a note held, as its writes show it.
 #[derive(Debug)]
-struct State<'a> {
+struct State {
     /// The fingerprint of its text, when known.
     hash: Option<String>,
     /// Its text, when a later write recorded it as what it replaced, or the file holds it.
     text: Option<String>,
-    made: Made<'a>,
+    made: Made,
 }
 
 /// The states a note went through, oldest first, from its writes in order and the text the
 /// file holds now. Between two writes, a text the second replaced that the first did not
 /// write is a hand edit, and so is a file that does not hold the last write's text.
-fn history<'a>(writes: &[&'a Written], current: &str) -> Vec<State<'a>> {
+fn history(writes: &[&Written], current: &str) -> Vec<State> {
     let mut states: Vec<State> = Vec::new();
-    for write in writes {
+    for (place, write) in writes.iter().enumerate() {
         let replaced = write.replaced.clone();
         let before = replaced.as_deref().map(note::hash);
         match states.last_mut() {
@@ -480,8 +481,8 @@ fn history<'a>(writes: &[&'a Written], current: &str) -> Vec<State<'a>> {
             hash: write.hash.clone(),
             text: None,
             made: match write.put_back {
-                true => Made::PutBack(write),
-                false => Made::Write(write),
+                true => Made::PutBack(place),
+                false => Made::Write(place),
             },
         });
     }
@@ -503,33 +504,100 @@ fn history<'a>(writes: &[&'a Written], current: &str) -> Vec<State<'a>> {
 }
 
 /// Whether a write is struck: now with `None`, or as of a time, by the strikes made by then.
+/// Only a put-back recorded before put-backs said whose state they restored asks as of a
+/// time.
 pub type StruckBy<'a> = dyn Fn(&Written, Option<Time>) -> bool + 'a;
 
-/// Whether state `at` counts, now or as of a time: it is nobody's, or a session's not
+/// Whose a state is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Owner {
+    /// Nobody's: it always counts.
+    Nobody,
+    /// The note's write at this place.
+    Write(usize),
+    /// A hand edit, or the state at this index: it counts only if that state does.
+    Maybe(usize),
+    /// Whoever's the state at this index is.
+    Same(usize),
+    /// opsi cannot tell.
+    Unknown,
+}
+
+/// Whose each state is, oldest first. A put-back names whose state it restored. One
+/// recorded before put-backs did is resolved here once: as its strike's walk would have
+/// gone, by the strikes made by its time, and only if the state found has its fingerprint.
+fn owners(states: &[State], writes: &[&Written], struck: &StruckBy) -> Vec<Owner> {
+    let mut owners: Vec<Owner> = Vec::with_capacity(states.len());
+    for (at, state) in states.iter().enumerate() {
+        let owner = match state.made {
+            Made::Nobody => Owner::Nobody,
+            Made::Write(place) => Owner::Write(place),
+            Made::Unknown if at == 0 => Owner::Nobody,
+            Made::Unknown => Owner::Maybe(at - 1),
+            Made::PutBack(place) => match writes[place].restores {
+                Some(Restores::Nobody) => Owner::Nobody,
+                Some(Restores::Write(write)) if write < place && !writes[write].put_back => {
+                    Owner::Write(write)
+                }
+                Some(_) => Owner::Unknown,
+                None => {
+                    let as_of = Some(writes[place].ts);
+                    match restored(&owners, writes, struck, as_of, at) {
+                        Some(back) if states[back].hash == state.hash => Owner::Same(back),
+                        _ => Owner::Unknown,
+                    }
+                }
+            },
+        };
+        owners.push(owner);
+    }
+    owners
+}
+
+/// Whether the state at `at` counts, now or as of a time: it is nobody's, or a session's not
 /// struck. None when opsi cannot tell.
-fn counts(states: &[State], at: usize, struck: &StruckBy, as_of: Option<Time>) -> Option<bool> {
-    match states[at].made {
-        Made::Nobody => Some(true),
-        Made::Write(write) => Some(!struck(write, as_of)),
-        // Either a hand edit, which counts, or the state before it.
-        Made::Unknown if at == 0 => Some(true),
-        Made::Unknown => counts(states, at - 1, struck, as_of).filter(|counts| *counts),
-        // The state it put back is the one its strike's walk found, as of that strike.
-        Made::PutBack(put_back) => {
-            let back = restored(states, at, struck, Some(put_back.ts))?;
-            counts(states, back, struck, as_of)
+fn counts(
+    owners: &[Owner],
+    writes: &[&Written],
+    struck: &StruckBy,
+    as_of: Option<Time>,
+    at: usize,
+) -> Option<bool> {
+    match owners[at] {
+        Owner::Nobody => Some(true),
+        Owner::Write(place) => Some(!struck(writes[place], as_of)),
+        Owner::Maybe(before) => {
+            counts(owners, writes, struck, as_of, before).filter(|counts| *counts)
         }
+        Owner::Same(back) => counts(owners, writes, struck, as_of, back),
+        Owner::Unknown => None,
     }
 }
 
-/// The latest state before `at` that counts as of a time; None when opsi cannot tell.
-fn restored(states: &[State], at: usize, struck: &StruckBy, as_of: Option<Time>) -> Option<usize> {
+/// The latest state before `at` that counts; None when opsi cannot tell.
+fn restored(
+    owners: &[Owner],
+    writes: &[&Written],
+    struck: &StruckBy,
+    as_of: Option<Time>,
+    at: usize,
+) -> Option<usize> {
     for before in (0..at).rev() {
-        if counts(states, before, struck, as_of)? {
+        if counts(owners, writes, struck, as_of, before)? {
             return Some(before);
         }
     }
     None
+}
+
+/// What a put-back of the state at `at` records as whose it was.
+fn restores(owners: &[Owner], at: usize) -> Restores {
+    match owners[at] {
+        Owner::Nobody => Restores::Nobody,
+        Owner::Write(place) => Restores::Write(place),
+        Owner::Same(back) => restores(owners, back),
+        Owner::Maybe(_) | Owner::Unknown => Restores::Unknown,
+    }
 }
 
 /// What a strike does to a note holding `current`.
@@ -541,8 +609,8 @@ pub enum Undo {
     Holds,
     /// A write on the way has no fingerprint, or no record of what it replaced.
     CannotTell,
-    /// The text to put back.
-    PutBack(String),
+    /// The text to put back, and whose state it was.
+    PutBack(String, Restores),
 }
 
 /// What a note goes back to once the writes `struck` marks no longer count. Its states are
@@ -552,19 +620,20 @@ pub enum Undo {
 /// not struck; otherwise it stays.
 pub fn undo(writes: &[&Written], current: &str, struck: &StruckBy) -> Undo {
     let states = history(writes, current);
+    let owners = owners(&states, writes, struck);
     let last = states.len() - 1;
-    match counts(&states, last, struck, None) {
+    match counts(&owners, writes, struck, None, last) {
         None => return Undo::CannotTell,
         Some(true) => return Undo::Stays,
         Some(false) => {}
     }
-    let Some(back) = restored(&states, last, struck, None) else {
+    let Some(back) = restored(&owners, writes, struck, None, last) else {
         return Undo::CannotTell;
     };
     match &states[back].text {
         None => Undo::CannotTell,
         Some(text) if text == current => Undo::Holds,
-        Some(text) => Undo::PutBack(text.clone()),
+        Some(text) => Undo::PutBack(text.clone(), restores(&owners, back)),
     }
 }
 
@@ -605,7 +674,8 @@ fn move_session_notes(
             .filter(|entry| entry.file == file)
             .collect();
         let states = history(&writes, &text);
-        match counts(&states, states.len() - 1, struck, None) {
+        let owners = owners(&states, &writes, struck);
+        match counts(&owners, &writes, struck, None, states.len() - 1) {
             Some(false) => {}
             None => {
                 said.push(format!(
@@ -648,7 +718,7 @@ fn put_back_resume(
     struck: &StruckBy,
     records: &[&Record],
     said: &mut Vec<String>,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<(String, String, Restores)>> {
     let path = topic.dir.join("resume.md");
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     let writes: Vec<&Written> = in_topic
@@ -683,8 +753,7 @@ fn put_back_resume(
         }
         Undo::Holds => {
             said.push(format!(
-                "the resume note of {} already holds the text that stood before any struck \
-                 session's, so it stays",
+                "the resume note of {} already holds the text it would go back to, so it stays",
                 topic.name
             ));
             Ok(None)
@@ -697,13 +766,13 @@ fn put_back_resume(
             ));
             Ok(None)
         }
-        Undo::PutBack(text) => {
+        Undo::PutBack(text, restores) => {
             vault::write_atomic(&path, &text)?;
             said.push(format!(
                 "put back the resume note of {} it replaced",
                 topic.name
             ));
-            Ok(Some((text, current)))
+            Ok(Some((text, current, restores)))
         }
     }
 }
@@ -800,13 +869,93 @@ mod tests {
         newer.replaced = None;
         let writes = [&old, &newer];
         let struck = |written: &Written, _: Option<Time>| written.session == "2";
-        let edited = history(&writes, "my own words");
-        assert_eq!(counts(&edited, edited.len() - 1, &struck, None), Some(true));
-        let untouched = history(&writes, "N2");
+        for (current, expected) in [("my own words", Some(true)), ("N2", Some(false))] {
+            let states = history(&writes, current);
+            let owners = owners(&states, &writes, &struck);
+            let last = states.len() - 1;
+            assert_eq!(counts(&owners, &writes, &struck, None, last), expected);
+        }
+    }
+
+    /// A put-back recorded before put-backs said whose state they restored.
+    fn old_put_back(text: &str, replaced: &str, ts: Time) -> Written {
+        let mut back = write("dean", text, replaced, ts);
+        back.put_back = true;
+        back
+    }
+
+    /// Strikes as (run, time), struck as of a time by those made by then.
+    fn struck_by<'a>(
+        strikes: &'a [(&'static str, Time)],
+    ) -> impl Fn(&Written, Option<Time>) -> bool + 'a {
+        move |written: &Written, as_of: Option<Time>| {
+            strikes.iter().any(|(run, when)| {
+                written.session == *run && as_of.is_none_or(|as_of| *when <= as_of)
+            })
+        }
+    }
+
+    #[test]
+    fn an_old_put_back_is_resolved_once_by_its_strike_and_checked_by_its_fingerprint() {
+        let t = |second: i64| at("2026-11-14T20:00:00Z") + Duration::seconds(second);
+        let writes = [
+            write("dean", "R0", "template", t(0)),
+            write("t1", "RA1", "R0", t(1)),
+            write("t2", "RB", "RA1", t(2)),
+            old_put_back("RA1", "RB", t(10)),
+            write("t1", "RA2", "RA1", t(11)),
+        ];
+        let all: Vec<&Written> = writes.iter().collect();
+        // Struck t2, then t1 later: the put-back held t1's state, so it goes too.
+        let strikes = [("t2", t(10)), ("t1", t(20))];
         assert_eq!(
-            counts(&untouched, untouched.len() - 1, &struck, None),
-            Some(false)
+            undo(&all, "RA2", &struck_by(&strikes)),
+            Undo::PutBack("R0".to_string(), Restores::Write(0))
         );
+        // Struck in the same second: the walk by time finds R0, whose fingerprint is not the
+        // put-back's, so opsi cannot tell rather than guess.
+        let writes = [
+            write("dean", "R0", "template", t(0)),
+            write("t1", "RA", "R0", t(1)),
+            write("t2", "RB", "RA", t(2)),
+            old_put_back("RA", "RB", t(10)),
+        ];
+        let all: Vec<&Written> = writes.iter().collect();
+        let strikes = [("t2", t(10)), ("t1", t(10))];
+        assert_eq!(undo(&all, "RA", &struck_by(&strikes)), Undo::CannotTell);
+    }
+
+    #[test]
+    fn a_long_chain_of_put_backs_is_quick() {
+        let t = |second: i64| at("2026-11-14T20:00:00Z") + Duration::seconds(second);
+        let runs: Vec<String> = (0..60).map(|run| run.to_string()).collect();
+        let mut writes = vec![write("dean", "R0", "template", t(0))];
+        let mut file = "R0".to_string();
+        for (n, run) in runs.iter().enumerate() {
+            let text = format!("text {n}");
+            writes.push(write(run, &text, &file, t(1 + n as i64)));
+            file = text;
+        }
+        let started = std::time::Instant::now();
+        let mut strikes: Vec<(String, Time)> = Vec::new();
+        for (step, run) in runs.iter().rev().enumerate() {
+            let when = t(100 + step as i64);
+            strikes.push((run.clone(), when));
+            let is_struck = |written: &Written, as_of: Option<Time>| {
+                strikes.iter().any(|(struck, at)| {
+                    written.session == *struck && as_of.is_none_or(|as_of| *at <= as_of)
+                })
+            };
+            let all: Vec<&Written> = writes.iter().collect();
+            let Undo::PutBack(text, _) = undo(&all, &file, &is_struck) else {
+                panic!("run {run} put nothing back");
+            };
+            // Recorded as before put-backs said whose state they held.
+            writes.push(old_put_back(&text, &file, when));
+            file = text;
+        }
+        assert_eq!(file, "R0");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     /// A text for a write or a hand edit: fresh, from a small pool, or the one the file holds.
@@ -858,8 +1007,14 @@ mod tests {
             let mut states: Vec<(String, By)> = vec![(file.clone(), By::Template)];
             let mut struck: [Option<Time>; 3] = [None; 3];
             let mut fresh = 0;
-            for step in 0..(4 + dice.roll(24)) {
-                let now = at("2026-11-14T19:00:00Z") + Duration::seconds(step as i64);
+            // The clock repeats seconds and sometimes steps back, strikes included.
+            let mut now = at("2026-11-14T19:00:00Z");
+            for _ in 0..(4 + dice.roll(24)) {
+                now += Duration::seconds(match dice.roll(6) {
+                    0 | 1 => 0,
+                    2 => -(dice.roll(5) as i64) - 1,
+                    _ => 1,
+                });
                 let run = dice.roll(3) as usize;
                 match dice.roll(4) {
                     0 | 1 if struck[run].is_none() => {
@@ -905,10 +1060,13 @@ mod tests {
                         match (undone, restored) {
                             (Undo::Stays, None) => stays += 1,
                             (Undo::Holds, Some((model, _))) if model == file => stays += 1,
-                            (Undo::PutBack(text), Some((model, owner))) if model != file => {
+                            (Undo::PutBack(text, restores), Some((model, owner)))
+                                if model != file =>
+                            {
                                 assert_eq!(text, model, "{states:?}");
                                 let mut back = write("dean", &text, &file, now);
                                 back.put_back = true;
+                                back.restores = Some(restores);
                                 writes.push(back);
                                 file = text;
                                 states.push((file.clone(), By::PutBack(owner)));

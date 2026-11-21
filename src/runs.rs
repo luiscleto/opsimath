@@ -137,8 +137,8 @@ pub fn holds_time(runs: &[Run], run: &Run) -> bool {
     })
 }
 
-/// Whether `run` is the newest unclosed run of its id. A run closed later than it began,
-/// after the clock stepped back, does not count against it.
+/// Whether `run` is the newest unclosed run of its id. A closed run that began later,
+/// before the clock stepped back, does not count against it.
 pub fn latest(runs: &[Run], run: &Run) -> bool {
     runs.iter()
         .rfind(|other| {

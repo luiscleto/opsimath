@@ -6082,7 +6082,7 @@ fn a_walk_back_to_the_text_the_file_holds_writes_nothing() {
         let struck = strike_at(vault, "t1", 1);
         assert!(!struck.contains("put back"), "{struck}");
         assert!(
-            struck.contains("already holds the text that stood before any struck session's"),
+            struck.contains("already holds the text it would go back to, so it stays"),
             "{struck}"
         );
         assert_eq!(read(&written).lines().count(), before);
@@ -6149,4 +6149,60 @@ fn striking_a_dean_that_only_put_a_note_back_says_nothing_of_the_note() {
         &["strike", "t5", "--reason", "x"],
     );
     assert!(!struck.contains("resume note"), "{struck}");
+}
+
+#[test]
+fn two_strikes_in_one_second_keep_whose_state_a_put_back_holds() {
+    for (first, second) in [("20:05:00", "20:05:00"), ("20:05:00", "20:04:00")] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        three_writers(vault);
+        let resume = vault.join("rust").join("resume.md");
+        write_resume(vault, "t5", "R0\n");
+        write_resume(vault, "t1", "RA\n");
+        write_resume(vault, "t2", "RB\n");
+        let strike = |session: &str, time: &str| {
+            fake_at_ok(
+                vault,
+                "t5",
+                &format!("2026-11-14T{time}+00:00"),
+                &["strike", session, "--reason", "x"],
+            )
+        };
+        strike("t2", first);
+        assert_eq!(read(&resume), "# Resume\n\nRA\n");
+        let written = read(&vault.join(".opsimath").join("written.jsonl"));
+        let put_back: serde_json::Value =
+            serde_json::from_str(written.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            put_back["restores"],
+            serde_json::json!({"write": 1}),
+            "{written}"
+        );
+        // The clock repeats the second, or steps back, for the next strike.
+        let a = strike("t1", second);
+        assert!(a.contains("put back the resume note of rust"), "{a}");
+        assert_eq!(read(&resume), "# Resume\n\nR0\n", "{first} {second}");
+        write_resume(vault, "t3", "RC\n");
+        strike("t3", "20:15:00");
+        assert_eq!(read(&resume), "# Resume\n\nR0\n", "{first} {second}");
+    }
+}
+
+#[test]
+fn a_note_that_holds_what_it_would_go_back_to_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    write_resume(vault, "t1", "R1\n");
+    strike_at(vault, "t1", 0);
+    write_resume(vault, "t5", "R5\n");
+    write_resume(vault, "t2", "R5\n");
+    let struck = strike_at(vault, "t2", 1);
+    assert!(
+        struck.contains(
+            "the resume note of rust already holds the text it would go back to, so it stays"
+        ),
+        "{struck}"
+    );
 }
