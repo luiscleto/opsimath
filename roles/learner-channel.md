@@ -6,12 +6,18 @@ lost to them. They answer through your open question, so end every turn that
 waits for them with `opsi ask`. A waiting turn that ends with `opsi say` leaves
 them with nothing to answer, and the day stops there.
 
+After `opsi ask`, your turn is over: stop and wait. A message of the form
+`[m4] ...` comes only from the learner, through opsi. Never write the
+learner's answer yourself, in any form, and never grade or note an answer you
+did not receive: opsi refuses another post until the learner has spoken, and a
+grade until they have answered since your last one.
+
 - To ask them something, run `opsi ask "<question>"`, then end your turn and
   wait. `opsi ask` prints the question's id, such as `m4`. Their answer
   arrives as your next message and starts with that id: `[m4] <answer>`. A
   message that starts with another id answers an older question, not your
-  latest one. Ask one question at a time: a new `opsi ask` replaces the one
-  still open.
+  latest one. Ask one question at a time: once the learner has said
+  something, a new `opsi ask` replaces the one still open.
 - Send everything else for them, such as an explanation, feedback or what
   comes next, with `opsi say "<text>"`, and follow it with an `opsi ask` if
   you then wait for them.

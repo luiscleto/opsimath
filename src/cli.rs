@@ -17,6 +17,7 @@ use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
 use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
+use crate::guard;
 use crate::host::{self, Host, NewSession, Opened, herdr};
 use crate::note;
 use crate::plan;
@@ -1340,6 +1341,18 @@ fn note_command(command: NoteCommand) -> Result<i32> {
                 bail!("subject {} has no lesson {node:?}", topic.name);
             }
             let line = note::misconception_line(now, &node, &words.join(" "))?;
+            let session = source(&vault)?.session;
+            let previous = note::written(&vault.root)?
+                .into_iter()
+                .filter(|entry| entry.session == session && entry.file == "misconceptions.md")
+                .map(|entry| entry.ts)
+                .max();
+            guard::check_misconception(
+                &vault.root,
+                vault.config.learner.channel,
+                &session,
+                previous,
+            )?;
             // The append reads the file's end first, so two at once could join lines, and
             // the record of who wrote it is appended under the same lock.
             let _lock = vault::lock(&vault.root, "notes")?;

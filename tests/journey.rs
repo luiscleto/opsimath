@@ -2193,9 +2193,13 @@ fn a_reply_reaches_the_session_that_asked_once() {
     assert_eq!(error, "not delivered: that question was already answered\n");
 
     with_fake_hc(vault, "t1", &["ask", "Which trait makes a copy?"]);
+    // The learner speaks before answering, so the tutor may ask again.
+    let messages = vault.join(".opsimath").join("messages.jsonl");
+    let told = r#"{"id":"m6","ts":"2026-11-14T19:02:11Z","session":"t1","role":"tutor","topic":"rust","kind":"tell","text":"which one?","delivered":true}"#;
+    std::fs::write(&messages, read(&messages) + told + "\n").unwrap();
     let newer = with_fake_hc(vault, "t1", &["ask", "Is String Copy?"]);
     assert_eq!(
-        newer, "m6\n",
+        newer, "m7\n",
         "a reply to an unknown question is not logged"
     );
     assert_eq!(
@@ -2211,8 +2215,9 @@ fn a_reply_reaches_the_session_that_asked_once() {
     assert_eq!(
         log,
         "m5 2026-11-14 19:02 t1 tutor rust ask (superseded)\n    Which trait makes a copy?\n\
-         m6 2026-11-14 19:02 t1 tutor rust ask (open)\n    Is String Copy?\n\
-         m7 2026-11-14 19:02 t1 tutor rust reply to m5, not delivered: the tutor has asked a newer question since; answer that one\n    an answer\n"
+         m6 2026-11-14 19:02 t1 tutor rust tell\n    which one?\n\
+         m7 2026-11-14 19:02 t1 tutor rust ask (open)\n    Is String Copy?\n\
+         m8 2026-11-14 19:02 t1 tutor rust reply to m5, not delivered: the tutor has asked a newer question since; answer that one\n    an answer\n"
     );
     let all: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
@@ -2230,8 +2235,9 @@ fn a_reply_reaches_the_session_that_asked_once() {
             r#""m3" "reply" false"#,
             r#""m4" "reply" false"#,
             r#""m5" "ask" null"#,
-            r#""m6" "ask" null"#,
-            r#""m7" "reply" false"#,
+            r#""m6" "tell" true"#,
+            r#""m7" "ask" null"#,
+            r#""m8" "reply" false"#,
         ]
     );
     assert_eq!(all[0]["state"], "answered");
@@ -3846,8 +3852,9 @@ fn derived(vault: &Path) -> (serde_json::Value, serde_json::Value) {
     let map = serde_json::from_str(&with_fake_hc(vault, "", &["map", "--json"])).unwrap();
     let mut today: serde_json::Value =
         serde_json::from_str(&with_fake_hc(vault, "", &["today", "--json"])).unwrap();
-    // Resume notes are the dean's to rewrite after a strike, so they are compared apart.
+    // Resume notes are the dean's to rewrite after a strike, and the channel is a setting.
     today["resumes"] = serde_json::Value::Null;
+    today["channel"] = serde_json::Value::Null;
     (map, today)
 }
 
@@ -3856,14 +3863,13 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     fake_world(vault);
-    open_channel(vault);
     let fake = vault.join("fake-hc");
     let misconceptions = vault.join("rust").join("misconceptions.md");
     let before = derived(vault);
     let notes_before = read(&misconceptions);
 
-    // t1, the tutor, teaches nobody: it says, records and notes on its own.
-    with_fake_hc(vault, "t1", &["say", "Let us start."]);
+    // t1, the tutor, teaches nobody: it records and notes on its own, with the channel off
+    // so no guard stops it, then says something once the channel is on.
     with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
     for question in ["q1", "q2", "q3"] {
         with_fake_hc(
@@ -3892,6 +3898,8 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
         "Taught.\n",
     );
     assert!(wrote.status.success(), "{wrote:?}");
+    open_channel(vault);
+    with_fake_hc(vault, "t1", &["say", "Let us start."]);
     assert_ne!(derived(vault), before);
 
     let tutor = fake_refused(vault, "t2", &["strike", "t1", "--reason", "x"]);
@@ -3964,4 +3972,254 @@ fn a_struck_session_leaves_the_vault_deriving_as_before_it_ran() {
 
     let twice = fake_refused(vault, "t5", &["strike", "t1", "--reason", "again"]);
     assert!(twice.contains("session t1 is struck already"), "{twice}");
+}
+
+/// Runs opsi from terminal `caller` at `now`, with the stand-in tools first on PATH.
+fn fake_at(vault: &Path, caller: &str, now: &str, args: &[&str]) -> Output {
+    fake_command(vault, caller, args)
+        .env("OPSI_NOW", now)
+        .output()
+        .unwrap()
+}
+
+fn fake_at_ok(vault: &Path, caller: &str, now: &str, args: &[&str]) -> String {
+    let output = fake_at(vault, caller, now, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn fake_at_refused(vault: &Path, caller: &str, now: &str, args: &[&str]) -> String {
+    let output = fake_at(vault, caller, now, args);
+    assert!(
+        !output.status.success(),
+        "{args:?} should be refused: {output:?}"
+    );
+    String::from_utf8(output.stderr).unwrap()
+}
+
+/// The fake world with the channel on and the tutor, the examiner and the dean idle.
+fn channel_world(vault: &Path) {
+    fake_world(vault);
+    open_channel(vault);
+    set_live(
+        &vault.join("fake-hc"),
+        &[
+            ("t1", "opsi-tutor-rust", Some("idle")),
+            ("t2", "opsi-examiner-rust", Some("idle")),
+            ("t4", "opsi-examiner-rust-3", None),
+            ("t5", "opsi-dean", Some("idle")),
+        ],
+    );
+}
+
+fn at_minute(minute: u32) -> String {
+    format!("2026-11-14T19:{minute:02}:00+00:00")
+}
+
+#[test]
+fn a_session_cannot_go_on_for_a_learner_who_said_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+
+    // The runaway: one question, then it carries on as if answered.
+    assert_eq!(
+        fake_at_ok(vault, "t1", &t(10), &["ask", "What does a move copy?"]),
+        "m1\n"
+    );
+    let second = fake_at_refused(vault, "t1", &t(11), &["say", "Right, the pointer."]);
+    assert!(
+        second
+            .contains("the learner has not answered your question m1 yet. End your turn and wait"),
+        "{second}"
+    );
+    fake_at_ok(vault, "t1", &t(11), &["record", "rust", "r1.1", "lesson"]);
+    let grade = fake_at_refused(
+        vault,
+        "t1",
+        &t(12),
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "pass",
+            "--question",
+            "q1",
+        ],
+    );
+    assert!(
+        grade.contains("the learner has not answered since this session began"),
+        "{grade}"
+    );
+    let words = fake_at_refused(
+        vault,
+        "t1",
+        &t(12),
+        &["note", "misconception", "rust", "r1.1", "a move copies"],
+    );
+    assert!(
+        words.contains("the learner has said nothing to this session"),
+        "{words}"
+    );
+
+    // Several questions, several replies: each grade follows an answer.
+    fake_at_ok(vault, "t4", &t(13), &["reply", "m1", "the pointer"]);
+    let record = ["record", "rust", "r1.1", "practice", "pass", "--question"];
+    let practice = |minute: u32, question: &str| {
+        let mut args = record.to_vec();
+        args.push(question);
+        fake_at(vault, "t1", &t(minute), &args)
+    };
+    assert!(practice(14, "q1").status.success());
+    fake_at_ok(vault, "t1", &t(15), &["say", "Yes."]);
+    fake_at_ok(vault, "t1", &t(15), &["ask", "And a copy?"]);
+    let early = practice(16, "q2");
+    assert!(!early.status.success(), "no answer since the last grade");
+    assert!(
+        String::from_utf8(early.stderr)
+            .unwrap()
+            .contains("since your last grade")
+    );
+    fake_at_ok(vault, "t4", &t(17), &["reply", "m4", "the whole value"]);
+    assert!(practice(18, "q2").status.success());
+    fake_at_ok(
+        vault,
+        "t1",
+        &t(18),
+        &["note", "misconception", "rust", "r1.1", "a copy moves"],
+    );
+
+    // A tell with no question open counts as the learner speaking.
+    fake_at_ok(
+        vault,
+        "t4",
+        &t(19),
+        &["tell", "t1", "I think it is the stack part"],
+    );
+    assert!(practice(20, "q3").status.success());
+
+    // A poke lets a session with an open question say where things stand.
+    fake_at_ok(vault, "t1", &t(21), &["ask", "Ready for the lab?"]);
+    fake_at_refused(vault, "t1", &t(22), &["say", "Still there?"]);
+    fake_at_ok(vault, "t4", &t(23), &["poke", "t1"]);
+    fake_at_ok(vault, "t1", &t(24), &["say", "My question is still open."]);
+
+    // The checker's verdict needs no answer in the chat.
+    std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.4")).unwrap();
+    let check = fake_at(vault, "t1", &t(25), &["check", "rust", "r1.4"]);
+    assert_eq!(check.status.code(), Some(3), "{check:?}");
+}
+
+#[test]
+fn an_examiners_queue_and_a_placement_check_need_only_the_answers_they_grade() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    for node in ["r1.1", "r1.2"] {
+        for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
+            let at = format!("2026-11-10T09:{minute:02}:00+00:00");
+            ok(
+                vault,
+                &at,
+                "setup",
+                &[
+                    "record",
+                    "rust",
+                    node,
+                    "practice",
+                    "pass",
+                    "--question",
+                    question,
+                ],
+            );
+        }
+    }
+
+    // The examiner: one answer per review, and none for a third.
+    fake_at_ok(vault, "t2", &t(10), &["ask", "Recall question"]);
+    fake_at_ok(vault, "t4", &t(11), &["reply", "m1", "recall answer"]);
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(12),
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "review",
+            "good",
+            "--question",
+            "a | b",
+        ],
+    );
+    fake_at_ok(vault, "t2", &t(13), &["ask", "Next question"]);
+    fake_at_ok(vault, "t4", &t(14), &["reply", "m3", "next answer"]);
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(15),
+        &[
+            "record",
+            "rust",
+            "r1.2",
+            "review",
+            "good",
+            "--question",
+            "c | d",
+        ],
+    );
+    fake_at_refused(
+        vault,
+        "t2",
+        &t(16),
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "review",
+            "good",
+            "--question",
+            "e | f",
+        ],
+    );
+
+    // A reply whose delivery nobody saw end still counts as the learner's.
+    let messages = vault.join(".opsimath").join("messages.jsonl");
+    let pending = r#"{"id":"m9","ts":"2026-11-14T19:17:00Z","session":"t2","role":"examiner","kind":"reply","text":"lost","answers":"m3","pending":true}"#;
+    std::fs::write(&messages, read(&messages) + pending + "\n").unwrap();
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(18),
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "review",
+            "hard",
+            "--question",
+            "g | h",
+        ],
+    );
+
+    // The dean's placement check: answers first, then a placement per lesson.
+    fake_at_ok(vault, "t5", &t(20), &["ask", "Placement question"]);
+    fake_at_refused(
+        vault,
+        "t5",
+        &t(21),
+        &["record", "rust", "r1.3", "diagnostic", "--level", "1"],
+    );
+    fake_at_ok(vault, "t4", &t(22), &["reply", "m10", "my answer"]);
+    for node in ["r1.3", "r1.4"] {
+        fake_at_ok(
+            vault,
+            "t5",
+            &t(23),
+            &["record", "rust", node, "diagnostic", "--level", "1"],
+        );
+    }
 }

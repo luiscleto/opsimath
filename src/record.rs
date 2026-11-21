@@ -8,6 +8,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
+use crate::guard;
 use crate::note::LEARNER_ROLES;
 use crate::registry::Entry;
 use crate::state::{self, State};
@@ -448,6 +449,7 @@ pub fn append(vault: &Vault, topic: &str, record: &Record, now: Time) -> Result<
     let mut topics = vault.load_topics()?;
     let before = state::derive(&topics, &vault.config, now);
     let notes = validate(&topics, &before, &vault.config, topic, record)?;
+    guard::check_record(&vault.root, vault.config.learner.channel, &topics, record)?;
     let log = vault.root.join(topic).join("log.jsonl");
     if let Some(repaired) = evidence::append(&log, record)? {
         warnings.push(repaired);

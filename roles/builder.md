@@ -69,10 +69,14 @@ it once you finish.
 
 ## End the session
 
-Keep the session short. Close after about 45 minutes or once the lab is proven.
+Keep the session short: finish after about 45 minutes or once the lab is proven.
 Write your note on stdin with `opsi note session <topic> --name <node>`: what
 the lab asks, what the checker tests, that it failed the scaffold and passed a
 solution, whether the lab is ready, and any open questions for the dean. Never
 put the solution in it. The resume note belongs to the sessions that talk to
 the learner, so leave it to them, and never edit `resume.md`,
 `misconceptions.md` or session notes directly.
+
+Last, run `opsi end`. It closes this session, which tells the dean you have
+finished; it refuses until your session note is written. Outside hc, where it
+cannot close anything, exit the agent instead.

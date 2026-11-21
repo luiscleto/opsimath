@@ -8,6 +8,7 @@ pub mod clock;
 pub mod config;
 pub mod evidence;
 pub mod graph;
+pub mod guard;
 pub mod host;
 pub mod jsonl;
 pub mod note;

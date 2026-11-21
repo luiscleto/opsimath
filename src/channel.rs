@@ -242,6 +242,7 @@ pub fn post(
             kind.name()
         );
     }
+    crate::guard::check_post(&read(root)?, entry)?;
     append(root, Message::new(entry, kind, text, now))
 }
 
@@ -803,6 +804,16 @@ mod tests {
         let log = read(root).unwrap();
         assert_eq!(open_question(&log, "t1"), Some("m1".to_string()));
         assert_eq!(open_question(&log, "t2"), None);
+        let early = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap_err();
+        assert!(
+            early
+                .to_string()
+                .starts_with("the learner has not answered your question m1 yet"),
+            "{early}"
+        );
+        let mut told = Message::new(&entry("t1", "tutor"), Kind::Tell, "too hard", at(2));
+        told.delivered = Some(true);
+        append(root, told).unwrap();
 
         let second = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap();
         let log = read(root).unwrap();
@@ -829,7 +840,7 @@ mod tests {
         assert!(done.delivered, "{done:?}");
         assert_eq!(
             texts(&host),
-            [("t1".to_string(), "[m2] an i32".to_string())],
+            [("t1".to_string(), "[m3] an i32".to_string())],
             "the answer starts with the id of the question it answers"
         );
         let log = read(root).unwrap();
@@ -837,14 +848,14 @@ mod tests {
         let ids: Vec<&str> = log.iter().map(|message| message.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["m1", "m2", "m3", "m4", "m4"],
+            ["m1", "m2", "m3", "m4", "m5", "m5"],
             "a send is logged before and after"
         );
-        assert_eq!(log[2].delivered, Some(false));
-        assert!(log[3].pending);
-        assert_eq!(log[4].delivered, Some(true));
-        assert_eq!(log[4].answers.as_deref(), Some("m2"));
-        assert_eq!(log[4].text, "an i32", "the log keeps the learner's words");
+        assert_eq!(log[3].delivered, Some(false));
+        assert!(log[4].pending);
+        assert_eq!(log[5].delivered, Some(true));
+        assert_eq!(log[5].answers.as_deref(), Some("m3"));
+        assert_eq!(log[5].text, "an i32", "the log keeps the learner's words");
     }
 
     #[test]

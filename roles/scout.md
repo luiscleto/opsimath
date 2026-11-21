@@ -75,9 +75,13 @@ once you finish and settles it with the learner.
 
 ## End the session
 
-Keep the session short. Close after about 45 minutes or once the draft lints.
+Keep the session short: finish after about 45 minutes or once the draft lints.
 Write your note on stdin with `opsi note session <topic> --name <module>`:
 sources kept and rejected, nodes drafted, and the open questions for the dean,
 who reads it next. The resume note belongs to the sessions that talk to the
 learner, so leave it to them, and never edit `resume.md`, `misconceptions.md`
 or session notes directly.
+
+Last, run `opsi end`. It closes this session, which tells the dean you have
+finished; it refuses until your session note is written. Outside hc, where it
+cannot close anything, exit the agent instead.
