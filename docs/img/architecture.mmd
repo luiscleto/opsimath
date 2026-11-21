@@ -9,19 +9,22 @@ flowchart LR
   end
   opsi[["opsi engine"]]
   subgraph vault ["Topic folder"]
-    notes["brief.md, resume.md<br/>misconceptions.md<br/>sessions/"]
+    brief["brief.md"]
+    notes["resume.md<br/>misconceptions.md<br/>sessions/"]
     plan["graph.toml<br/>resources.md"]
     labs["labs/&lt;node&gt;/"]
     log[("log.jsonl")]
   end
   state[(".opsimath/<br/>state.json")]
   learner <-->|chat| roles
-  learner -->|"today, map, override"| opsi
-  roles -->|"record, check, start"| opsi
-  roles -->|"read, write"| notes
+  learner -->|override| opsi
+  roles -->|"record, check, note, start"| opsi
+  roles -->|read| notes
+  dean -->|writes| brief
   scout -->|drafts| plan
   builder -->|"task, checker"| labs
   opsi -->|appends| log
+  opsi -->|writes| notes
   opsi -->|reads| plan
   opsi -->|"runs checker"| labs
   opsi -->|writes| state

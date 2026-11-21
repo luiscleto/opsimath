@@ -8,10 +8,11 @@ stateDiagram-v2
   L5: 5 can teach it
   [*] --> L0
   L0 --> L1: lesson
-  L1 --> L2: practice pass
-  L2 --> L3: 3 unassisted passes in a row
-  L3 --> L4: gate pass on a later day
-  L4 --> L5: teach pass and a review held 30+ days
+  L1 --> L2: practice or lab pass
+  L2 --> L3: 3 different unassisted passes in a row
+  L3 --> L4: gate pass, 20+ hours later by default
+  L4 --> L5: teach pass, and a review passed 30+ days after the last pass
+  L2 --> L1: review fail
   L3 --> L2: review or gate fail
   L4 --> L3: review or gate fail
-  L5 --> L4: review fail
+  L5 --> L4: review or gate fail

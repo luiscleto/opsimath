@@ -7,7 +7,7 @@ engine derives levels and review dates from a log of evidence, by fixed rules.
 ![Learner, agent roles, the opsi engine and the files each one reads and writes](img/architecture.svg)
 
 *Agents talk to the learner and report evidence to `opsi`. Only `opsi` writes
-the log and the derived state.*
+the log, the notes and the derived state.*
 
 This document uses the engine's words, as do commands, their arguments, JSON
 and the vault's files. The learner reads others, in `opsi`'s text output, in
