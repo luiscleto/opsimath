@@ -51,6 +51,11 @@ pub struct Record {
     /// For a strike: when the struck run ended, if it ended before the strike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Time>,
+    /// The start of the registered run that recorded it, which with `session` names the
+    /// run, whatever the clock said. None for a session opsi did not start, and in logs
+    /// written before records named their run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Time>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -269,14 +274,20 @@ fn ruled_on(log: &[Record], appeal: &Record) -> bool {
 }
 
 /// Whether a strike in `log` takes `record` out of what counts: a record of the struck
-/// session from the start of its run, when the strike names one, to the run's end or the
-/// strike.
+/// run. When the record names its run and the strike its run's start, they match on that,
+/// whatever the clock said. Otherwise by time: a record of the struck session from the
+/// start of its run, when the strike names one, to the run's end or the strike.
 pub fn is_struck(log: &[Record], record: &Record) -> bool {
     log.iter().any(|strike| {
         strike.kind == Kind::Strike
             && strike.struck.as_deref() == Some(record.session.as_str())
-            && strike.since.is_none_or(|since| since <= record.ts)
-            && record.ts <= strike.until.map_or(strike.ts, |until| until.min(strike.ts))
+            && match (record.run, strike.since) {
+                (Some(run), Some(since)) => run == since,
+                _ => {
+                    strike.since.is_none_or(|since| since <= record.ts)
+                        && record.ts <= strike.until.map_or(strike.ts, |until| until.min(strike.ts))
+                }
+            }
     })
 }
 

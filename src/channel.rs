@@ -84,6 +84,11 @@ pub struct Message {
     /// with none, opsi stopped while sending, so nobody knows.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pending: bool,
+    /// The start of the registered run it came from or went to, which with `session` names
+    /// the run, whatever the clock said. None in message files written before messages
+    /// named their run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Time>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -105,6 +110,7 @@ impl Message {
             delivered: None,
             reason: None,
             pending: false,
+            run: Some(entry.started),
         }
     }
 }
@@ -117,9 +123,14 @@ pub fn read(root: &Path) -> Result<Vec<Message>> {
     jsonl::read(&path(root))
 }
 
-/// Whether `message` belongs to the run `entry`: its session, from the run's start on.
+/// Whether `message` belongs to the run `entry`: by the run it names, else by its time,
+/// from the run's start on.
 pub fn in_run(message: &Message, entry: &Entry) -> bool {
-    message.session == entry.id && message.ts >= entry.started
+    message.session == entry.id
+        && match message.run {
+            Some(run) => run == entry.started,
+            None => message.ts >= entry.started,
+        }
 }
 
 /// Appends the message under the log lock, with the next free id unless it has one, and
@@ -484,6 +495,7 @@ fn reply_message(ask: &Message, text: &str, now: Time) -> Message {
         delivered: None,
         reason: None,
         pending: false,
+        run: ask.run,
     }
 }
 
@@ -504,7 +516,7 @@ fn delivered_text(ask: &Message, text: &str) -> String {
 /// Whether this registry entry is the session that asked. The same id with another role or a
 /// later start is a different session.
 fn asked_by(entry: &Entry, ask: &Message) -> bool {
-    entry.id == ask.session && entry.role == ask.role && entry.started <= ask.ts
+    entry.role == ask.role && in_run(ask, entry)
 }
 
 /// The session that asked and the status it waits in, if the ask is open and that session is
@@ -664,10 +676,10 @@ pub struct Struck {
 
 impl Struck {
     pub fn covers(&self, message: &Message) -> bool {
-        self.takes(&message.session, message.ts)
+        self.takes_write(&message.session, message.run, message.ts)
     }
 
-    /// Whether a write of `session` falls in the struck run: by the run it records, when it
+    /// Whether a line of `session` falls in the struck run: by the run it records, when it
     /// and the strike both name one, else by its time.
     pub fn takes_write(&self, session: &str, run: Option<Time>, ts: Time) -> bool {
         match (run, self.since) {
@@ -682,10 +694,13 @@ impl Struck {
     }
 }
 
-/// Marks the messages of each struck run as struck.
+/// Marks the messages of each struck run as struck, by the run each names, else by its time.
 pub fn mark_struck(views: &mut [MessageView], strikes: &[Struck]) {
     for view in views {
-        view.struck = strikes.iter().any(|strike| strike.covers(&view.message));
+        let message = &view.message;
+        view.struck = strikes
+            .iter()
+            .any(|strike| strike.takes_write(&message.session, view.run, message.ts));
     }
 }
 
@@ -736,11 +751,13 @@ pub fn select(
         let mut message = message.clone();
         let unconfirmed = message.pending.then_some(None);
         message.pending = false;
+        // The view says the run once, null when nobody knows it.
+        let run = message.run.take();
         views.push(MessageView {
             message,
             unconfirmed,
             state,
-            run: None,
+            run,
             struck: false,
         });
     }

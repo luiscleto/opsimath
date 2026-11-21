@@ -149,6 +149,17 @@ pub fn latest(runs: &[Run], run: &Run) -> bool {
         .is_some_and(|newest| std::ptr::eq(newest, run))
 }
 
+/// The run a line of `session` belongs to, if opsi knows it: the run the line names, else
+/// the one its time falls in.
+pub fn of_line<'a>(runs: &'a [Run], session: &str, run: Option<Time>, ts: Time) -> Option<&'a Run> {
+    match run {
+        Some(start) => runs
+            .iter()
+            .rfind(|run| run.entry.id == session && run.entry.started == start),
+        None => of(runs, session, ts),
+    }
+}
+
 /// The run of `session` that `ts` falls in, if opsi knows it.
 pub fn of<'a>(runs: &'a [Run], session: &str, ts: Time) -> Option<&'a Run> {
     within(runs, session, ts, ts).pop()

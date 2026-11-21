@@ -1144,6 +1144,7 @@ mod tests {
             message: None,
             since: None,
             until: None,
+            run: None,
         }
     }
 

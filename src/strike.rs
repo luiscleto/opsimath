@@ -40,6 +40,15 @@ impl Target {
         self.since <= ts && ts <= self.until.map_or(at, |until| until.min(at))
     }
 
+    /// Whether a line of the session, struck at `at`, is the run's: by the run it records,
+    /// as replay matches it to the strike's `since`, else by its time.
+    pub fn takes(&self, run: Option<Time>, ts: Time, at: Time) -> bool {
+        match run {
+            Some(run) => run == self.since,
+            None => self.covers(ts, at),
+        }
+    }
+
     /// The run as the dean reads it: "the tutor of rust/r1.1 that began Sat 2026-11-14 19:00".
     pub fn describe(&self, now: Time) -> String {
         let began = record::when(self.since, now);
@@ -133,7 +142,7 @@ pub fn resolve(
     let records = recorded(topics, session);
     let unknown: Vec<&(&str, &Record)> = records
         .iter()
-        .filter(|(_, record)| runs::of(runs, session, record.ts).is_none())
+        .filter(|(_, record)| runs::of_line(runs, session, record.run, record.ts).is_none())
         .collect();
     match (known.as_slice(), unknown.is_empty()) {
         ([run], true) => return Ok(Target::of_run(runs, run)),
@@ -152,7 +161,7 @@ pub fn resolve(
     for run in &known {
         let count = records
             .iter()
-            .filter(|(_, record)| runs::of(runs, session, record.ts) == Some(*run))
+            .filter(|(_, record)| runs::of_line(runs, session, record.run, record.ts) == Some(*run))
             .count();
         let state = match run.closed {
             Some(_) => "closed",
@@ -201,7 +210,7 @@ pub fn find(topics: &[Topic], target: &Target, at: Time) -> Vec<Found> {
             .filter(|record| {
                 record.kind != Kind::Strike
                     && record.session == target.session
-                    && target.covers(record.ts, at)
+                    && target.takes(record.run, record.ts, at)
             })
             .collect();
         if mine.is_empty() {
@@ -238,8 +247,8 @@ pub fn struck_runs(topics: &[Topic]) -> Vec<Struck> {
     found
 }
 
-/// The line that strikes the run from one topic's log.
-pub fn line(target: &Target, reason: &str, by: &str, now: Time) -> Record {
+/// The line that strikes the run from one topic's log, recorded by the dean `by`.
+pub fn line(target: &Target, reason: &str, by: &record::Source, now: Time) -> Record {
     Record {
         ts: now,
         node: String::new(),
@@ -248,7 +257,7 @@ pub fn line(target: &Target, reason: &str, by: &str, now: Time) -> Record {
         level: None,
         assisted: false,
         grader: Grader::Dean,
-        session: by.to_string(),
+        session: by.session.clone(),
         role: Some("dean".to_string()),
         question: None,
         note: Some(reason.to_string()),
@@ -258,6 +267,7 @@ pub fn line(target: &Target, reason: &str, by: &str, now: Time) -> Record {
         message: None,
         since: Some(target.since),
         until: target.until,
+        run: by.run.as_ref().map(|run| run.started),
     }
 }
 
@@ -279,16 +289,8 @@ pub fn take_back(
     let earlier = struck_runs(topics);
     // A write is the struck run's by the run it records; one from before writes recorded
     // their run, or from a session opsi did not start, goes by its time.
-    let mine = |entry: &&Written| {
-        entry.session == target.session
-            && match entry.run {
-                Some(run) => target
-                    .run
-                    .as_ref()
-                    .is_some_and(|target| target.entry.started == run),
-                None => target.covers(entry.ts, at),
-            }
-    };
+    let mine =
+        |entry: &&Written| entry.session == target.session && target.takes(entry.run, entry.ts, at);
     // A write no longer counts once its run is struck: this one, or one struck before.
     // A write is struck by this strike, at `at`, or by one before; as of a time, by the
     // strikes made by then.
@@ -311,7 +313,7 @@ pub fn take_back(
             .filter(|record| {
                 record.kind != Kind::Strike
                     && record.session == target.session
-                    && target.covers(record.ts, at)
+                    && target.takes(record.run, record.ts, at)
             })
             .collect();
         if here.is_empty() && records.is_empty() {
@@ -808,7 +810,10 @@ mod tests {
 
     #[test]
     fn an_untracked_misconception_could_be_the_runs_by_its_day_and_lesson() {
-        let mut record = line(&target(None), "x", "d", at("2026-11-14T19:02:11Z"));
+        let dean =
+            record::Source::resolve(Some("d".to_string()), Some("dean".to_string()), None, None)
+                .unwrap();
+        let mut record = line(&target(None), "x", &dean, at("2026-11-14T19:02:11Z"));
         record.kind = Kind::Practice;
         record.node = "r1.1".to_string();
         let records = [&record];

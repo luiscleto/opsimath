@@ -181,6 +181,7 @@ pub fn build(request: Request, source: &Source, now: Time) -> Record {
         message: None,
         since: None,
         until: None,
+        run: source.run.as_ref().map(|run| run.started),
     }
 }
 
@@ -199,7 +200,11 @@ pub fn validate(
     run_start: Option<Time>,
 ) -> Result<Vec<String>> {
     let same_session = |earlier: &Record| {
-        earlier.session == record.session && run_start.is_none_or(|start| earlier.ts >= start)
+        earlier.session == record.session
+            && match (earlier.run, run_start) {
+                (Some(run), Some(start)) => run == start,
+                (_, start) => start.is_none_or(|start| earlier.ts >= start),
+            }
     };
     let mut notes = Vec::new();
     let Some(topic_data) = topics.iter().find(|t| t.name == topic) else {
@@ -604,6 +609,7 @@ module = "m"
             message: None,
             since: None,
             until: None,
+            run: None,
         }
     }
 

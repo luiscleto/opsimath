@@ -139,7 +139,11 @@ pub fn check_record(
                 .as_deref()
                 .and_then(|id| position(log, id))
                 .is_some_and(|at| channel::in_run(&log[at], run));
-            earlier.session == run.id && (earlier.ts >= run.started || names_one_of_ours)
+            earlier.session == run.id
+                && match earlier.run {
+                    Some(start) => start == run.started,
+                    None => earlier.ts >= run.started || names_one_of_ours,
+                }
         })
         .collect();
     // Whether an earlier record rests on the latest message or a later one. A record with

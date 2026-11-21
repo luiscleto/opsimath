@@ -1120,6 +1120,7 @@ fn appeal_command(topic: &str, node: &str, objection: Option<String>) -> Result<
         message: None,
         since: None,
         until: None,
+        run: source.run.as_ref().map(|run| run.started),
     };
     let outcome = record::append(&vault, topic, &record, now, source.run.as_ref())?;
     for warning in &outcome.warnings {
@@ -1162,6 +1163,7 @@ fn rule_command(topic: &str, node: &str, ruling: &str, reason: Option<String>) -
         message: None,
         since: None,
         until: None,
+        run: source.run.as_ref().map(|run| run.started),
     };
     let outcome = record::append(&vault, topic, &record, now, source.run.as_ref())?;
     if let Some(open) = open {
@@ -1491,12 +1493,15 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
         }
     }
     let mut views = channel::select(&log, session, after, &again, reachable.as_deref())?;
+    // Struck by the run a message names; then a message from before messages named their
+    // run gets the one opsi knows its time falls in.
+    channel::mark_struck(&mut views, &strikes);
     let runs = runs::all(&vault.root)?;
     for view in &mut views {
         let message = &view.message;
-        view.run = runs::of(&runs, &message.session, message.ts).map(|run| run.entry.started);
+        let known = || runs::of(&runs, &message.session, message.ts).map(|run| run.entry.started);
+        view.run = view.run.or_else(known);
     }
-    channel::mark_struck(&mut views, &strikes);
     if json {
         print_json(&views)?;
     } else {
@@ -2056,8 +2061,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
     println!("struck {what}");
     for found in found.iter().filter(|found| found.counted > 0) {
         let path = vault.root.join(&found.topic).join("log.jsonl");
-        if let Some(repaired) =
-            evidence::append(&path, &strike::line(&target, &reason, &by.session, now))?
+        if let Some(repaired) = evidence::append(&path, &strike::line(&target, &reason, &by, now))?
         {
             eprintln!("warning: {repaired}");
         }
@@ -2220,8 +2224,8 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
     let mut views = Vec::new();
     for run in runs.iter().rev().take(count) {
         let entry = &run.entry;
-        let ours = |session: &str, ts: Time| {
-            session == entry.id && runs::of(&runs, session, ts) == Some(run)
+        let ours = |session: &str, line_run: Option<Time>, ts: Time| {
+            session == entry.id && runs::of_line(&runs, session, line_run, ts) == Some(run)
         };
         let mut view = PastRun {
             id: entry.id.clone(),
@@ -2246,7 +2250,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
                 .iter()
                 .filter(|record| record.kind != Kind::Strike)
             {
-                if !ours(&record.session, record.ts) {
+                if !ours(&record.session, record.run, record.ts) {
                     continue;
                 }
                 let tally = match evidence::is_struck(&topic.log, record) {
@@ -2258,7 +2262,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
         }
         let mut seen = Vec::new();
         for message in &log {
-            if ours(&message.session, message.ts) && !seen.contains(&&message.id) {
+            if ours(&message.session, message.run, message.ts) && !seen.contains(&&message.id) {
                 seen.push(&message.id);
             }
         }

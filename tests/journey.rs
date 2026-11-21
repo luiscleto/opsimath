@@ -6285,3 +6285,130 @@ fn notes_written_after_the_clock_stepped_back_before_the_run_began_are_the_runs(
     let ended = fake_at_ok(vault, "t4", &at("18:21:00"), &["end"]);
     assert_eq!(ended, "this session closes now\n");
 }
+
+#[test]
+fn a_run_whose_clock_stepped_back_before_its_start_is_struck_whole_and_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let dean = ("t5", "opsi-dean", Some("idle"));
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let at = |time: &str| format!("2026-11-14T{time}+00:00");
+
+    // The first run of t13z begins at 19:00; its clock steps back ten minutes.
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(
+        vault,
+        "",
+        &at("19:00:00"),
+        &["start", "tutor", "rust", "r1.1"],
+    );
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(
+        vault,
+        "t13z",
+        &at("18:50:00"),
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let question = asked(vault, "t13z", &at("18:50:10"), "What does a move copy?");
+    let reply = fake_at_ok(
+        vault,
+        "t4",
+        &at("18:50:20"),
+        &["reply", &question, "the pointer"],
+    );
+    assert_eq!(reply, "delivered\n");
+    fake_at_ok(
+        vault,
+        "t13z",
+        &at("18:50:30"),
+        &args(&practice_args("r1.1", "q1")),
+    );
+    let log = read(&vault.join("rust").join("log.jsonl"));
+    let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(line["run"], "2026-11-14T19:00:00Z", "{log}");
+
+    // A later run of the same id.
+    set_live(&fake, &[learner, dean]);
+    fake_at_ok(
+        vault,
+        "",
+        &at("19:10:00"),
+        &["start", "tutor", "rust", "r1.2"],
+    );
+    set_live(&fake, &[learner, dean, tutor]);
+    fake_at_ok(
+        vault,
+        "t13z",
+        &at("19:11:00"),
+        &["record", "rust", "r1.2", "lesson"],
+    );
+    let later = asked(vault, "t13z", &at("19:11:10"), "Who owns a borrow?");
+
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        &at("19:20:00"),
+        &[
+            "strike",
+            "t13z",
+            "--since",
+            "2026-11-14T19:00:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(
+        struck.contains("2 records in rust no longer count"),
+        "{struck}"
+    );
+    assert!(map_line(vault, &at("19:21:00"), "r1.1").contains("0/5"));
+    assert!(map_line(vault, &at("19:21:00"), "r1.2").contains("1/5"));
+    let messages = messages_json(vault);
+    for id in [
+        &question,
+        &format!("m{}", question[1..].parse::<u32>().unwrap() + 1),
+    ] {
+        assert_eq!(message(&messages, id)["struck"], true, "{id}: {messages:?}");
+        assert_eq!(message(&messages, id)["run"], "2026-11-14T19:00:00Z");
+    }
+    assert_eq!(message(&messages, &later).get("struck"), None);
+    assert_eq!(message(&messages, &later)["run"], "2026-11-14T19:10:00Z");
+}
+
+#[test]
+fn a_log_without_runs_derives_as_one_with_them() {
+    let lines = |with_runs: bool| {
+        let run = |start: &str| match with_runs {
+            true => format!(r#","run":"{start}""#),
+            false => String::new(),
+        };
+        let first = run("2026-11-02T09:00:00Z");
+        let second = run("2026-11-03T09:00:00Z");
+        let mut lines = Vec::new();
+        for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+            lines.push(format!(
+                r#"{{"ts":"2026-11-02T09:0{minute}:00Z","node":"r1.1","kind":"practice","grade":"good","grader":"tutor","session":"t7","role":"tutor","question":"{question}"{first}}}"#
+            ));
+        }
+        lines.push(r#"{"ts":"2026-11-02T10:00:00Z","kind":"strike","grader":"dean","session":"d1","role":"dean","note":"x","struck":"t7","since":"2026-11-02T09:00:00Z","until":"2026-11-02T09:30:00Z"}"#.to_string());
+        for (minute, question) in [(1, "a"), (2, "b")] {
+            lines.push(format!(
+                r#"{{"ts":"2026-11-03T09:0{minute}:00Z","node":"r1.2","kind":"practice","grade":"good","grader":"tutor","session":"t7","role":"tutor","question":"{question}"{second}}}"#
+            ));
+        }
+        lines
+    };
+    let now = "2026-11-05T09:00:00+00:00";
+    let derive = |with_runs: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        logged_vault(vault, now, &lines(with_runs));
+        ["map", "today", "log"].map(|command| ok(vault, now, "x", &[command, "--json"]))
+    };
+    let without = derive(false);
+    assert_eq!(without, derive(true));
+    assert!(without[2].contains(r#""struck": true"#), "{}", without[2]);
+}
