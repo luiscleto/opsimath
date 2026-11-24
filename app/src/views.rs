@@ -160,6 +160,10 @@ pub struct Session {
     /// an opsi that does not say.
     #[serde(default)]
     pub examining: Option<bool>,
+    /// The command that attaches a terminal to the session, as its words; none from an
+    /// opsi or a host that cannot say.
+    #[serde(default)]
+    pub attach: Option<Vec<String>>,
 }
 
 /// A session as opsi prints it. An opsi older than runs gives none; the start stands in.
@@ -182,6 +186,8 @@ struct SessionView {
     follows: Option<Follows>,
     #[serde(default)]
     examining: Option<bool>,
+    #[serde(default)]
+    attach: Option<Vec<String>>,
 }
 
 impl From<SessionView> for Session {
@@ -197,6 +203,7 @@ impl From<SessionView> for Session {
             question: view.question,
             follows: view.follows,
             examining: view.examining,
+            attach: view.attach,
         }
     }
 }
@@ -211,6 +218,11 @@ pub struct Follows {
 impl Session {
     pub fn working(&self) -> bool {
         self.status == Some(Status::Working)
+    }
+
+    /// It waits on a prompt in its own terminal, such as a permission question or a login.
+    pub fn blocked(&self) -> bool {
+        self.status == Some(Status::Blocked)
     }
 }
 
@@ -680,6 +692,19 @@ pub struct CheckRun {
     /// What stopped the check or its record, in opsi's words.
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// What `opsi sessions focus --json` answers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Focused {
+    /// The host brought the session's window forward.
+    pub shown: bool,
+    /// Why it could not, in opsi's words.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The command that attaches a terminal to the session, as its words.
+    #[serde(default)]
+    pub attach: Option<Vec<String>>,
 }
 
 /// What `opsi reply --json` and `opsi tell --json` answer.

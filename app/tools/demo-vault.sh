@@ -32,6 +32,10 @@
 #   text file.
 # shell: the dean is open and has given commands to run: a bash figure, and a console
 #   figure wider than its box.
+# exam-blocked: as exam, and the examiner waits on a prompt in its own terminal.
+# blocked: as lesson, and the tutor waits on a prompt in its own terminal.
+# Every scene has stand-ins for xdg-terminal-exec and notify-send, which keep what they
+# were asked in fake-hc/terminal-args and, one call to a line, fake-hc/notify-args.
 # lab: as lesson, and the lesson has a lab, not yet checked. lab-failed: its check failed
 #   a few minutes ago, with the test runner's output. lab-passed: its check passed.
 #   lab-example: as lab-failed, and the lab has a worked example. lab-held: the learner
@@ -85,7 +89,16 @@ cat >"$dir/fake-bin/herdr-app" <<'EOF'
 #!/bin/sh
 echo '{"ok": true}'
 EOF
-chmod +x "$dir/fake-bin/hc" "$dir/fake-bin/herdr-app"
+cat >"$dir/fake-bin/xdg-terminal-exec" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >'$fake/terminal-args'
+EOF
+cat >"$dir/fake-bin/notify-send" <<EOF
+#!/bin/sh
+echo "\$*" >>'$fake/notify-args'
+EOF
+chmod +x "$dir/fake-bin/hc" "$dir/fake-bin/herdr-app" "$dir/fake-bin/xdg-terminal-exec" \
+  "$dir/fake-bin/notify-send"
 export PATH="$dir/fake-bin:$PATH" HOME="$dir"
 unset OPSI_SESSION OPSI_ROLE HC_TERMINAL_ID OPSI_VAULT
 
@@ -486,9 +499,10 @@ EOF
 )"
   keep "$dean"
   ;;
-exam)
+exam | exam-blocked)
   register "$dean"
   examiner
+  [ "$scene" = exam-blocked ] && live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner blocked)"
   keep "$dean"
   keep "$exam"
   ;;
@@ -521,6 +535,7 @@ results | subjects | beyond)
     OPSI_NOW=$(ago 3) "$opsi" --vault "$dir" check rust r9.2 >/dev/null 2>&1 || true
     ;;
   esac
+  [ "$scene" = blocked ] && live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust blocked)"
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
   ;;
 esac

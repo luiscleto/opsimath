@@ -6,8 +6,9 @@ terminal of their own, type an `opsi` command or manage a session.
 
 *The app is being built in [`app/`](../app/). The home page, the thread, the
 day column, the exam room for open questions, results, Subjects, the lab
-drawer, first open and Settings exist. The terminal view, installing a session
-host or an agent from inside the app, closed questions and installers do not.
+drawer, first open, Settings and the notice of a session blocked on its own
+terminal exist. The terminal view inside the window, installing a session host
+or an agent from inside the app, closed questions and installers do not.
 This document is the design of the whole.*
 
 It is for someone who wants to learn a subject properly without running agent
@@ -70,7 +71,9 @@ Settings opens from the home page's top bar. It shows the vault's folder with
 "Open another vault…", the same agents part, which saves to the open vault
 through `opsi config`, and the theme. It names a role's command that runs a
 program not installed here, and anything opsi finds wrong with one. Wherever
-opsi refuses a change, the app shows opsi's own words.
+opsi refuses a change, the app shows opsi's own words. A Notifications line
+turns the desktop notifications on or off; they are on until turned off, and
+the app keeps the choice with the theme.
 
 The app does not yet install a session host or an agent itself; see [when a
 terminal appears](#when-a-terminal-appears).
@@ -314,27 +317,58 @@ with Resume.
   results.
 - Messages arrive whole. While a session works, the thread shows one quiet
   row, such as "The tutor is writing". Nothing streams in.
-- One signal gets the accent colour and may notify: a question is waiting
-  for the learner. Everything else waits on screen.
+- One signal gets the accent colour and may notify: a session waits for the
+  learner, with a question or on a prompt in its own terminal. Everything else
+  waits on screen. When a question opens or a session becomes blocked while
+  the app's window is not the one in use, the app shows one desktop
+  notification through `notify-send`, such as "The tutor is waiting for your
+  answer" or "The tutor needs you in its terminal", with no message text in
+  it. It sends one per event, none for what the learner did, none while the
+  window is in use, and none on a system without `notify-send`.
 - When `opsi` refuses to deliver a message, the app says why and what happens
   next in plain words, and names a session by its role.
 
 ## When a terminal appears
 
-Two moments need a terminal. The app shows it in a view inside the window,
-with one plain line saying why it is there, so the learner never has to find
-a terminal elsewhere.
+Two moments need a terminal: a session blocked on a prompt of its own, and
+first setup with a session host or an agent missing.
 
-One is a session blocked on a prompt of its own, such as a permission
-question or a login. The app attaches to that session's terminal through the
-host.
+**A blocked session.** A session can stop on a prompt in its own terminal,
+such as a permission question or a login. opsi then gives its status as
+`blocked`, and nothing the learner writes in the app reaches it. Each view
+then says so once, in full and in the accent colour, as it does a question
+waiting for the learner: "The tutor is waiting on a prompt in its own
+terminal, such as a permission question or a login. Answer it there; nothing
+you write here reaches it until then." In the thread that is the row above
+the box, on the home page it is under the session's conversation, and in the
+exam room it is above the question. Everywhere else it is one accent line:
+"needs you in its terminal" under the session's step in the day column and
+the home page's plan, "· waiting on a prompt in its own terminal" on the line
+above the box, and a line under the folded chapter of another blocked
+session.
 
-The other is first setup, when the app looks for a session host and an agent
-and finds one missing. The app does not install them itself. First open
-already names what is missing; it is to open a terminal of its own on the
-install and login steps. After setup, the first run hands over to the dean,
-and the day column becomes a "Getting started" list that ends with the first
-day.
+The full notice has one button, "Show its terminal", which runs `opsi
+sessions focus <id> --json`:
+
+- When the host brings the session's window forward, the notice says so.
+- Otherwise opsi gives the command that attaches a terminal to the session.
+  The app runs it in the system's terminal emulator through
+  `xdg-terminal-exec`, when that program is installed.
+- Without it, the notice shows the command in a code figure with Copy, and
+  says to run it in a terminal and answer the prompt there.
+- When opsi cannot show it at all, the notice gives opsi's reason.
+
+A message sent meanwhile is refused by opsi, and the box says why in opsi's
+words, as for any refusal; the message stays in the box. Once the session
+leaves `blocked`, the notice goes.
+
+The app does not yet draw a session's terminal inside its own window.
+
+**First setup.** When the app looks for a session host and an agent and finds
+one missing, first open names what is missing. The app does not install them
+itself, and does not yet open a terminal of its own on the install and login
+steps. After setup, the first run is to hand over to the dean, and the day
+column to become a "Getting started" list that ends with the first day.
 
 ## Technology
 
@@ -358,6 +392,8 @@ gap in the platform layer cannot.
 The app is built in this order. First it runs on sessions as they are today,
 with the thread, the day column, the exam room, results, Subjects and the lab
 drawer. Then come the terminal view for blocked sessions and the first run.
+A blocked session already says so and offers to show its terminal outside
+the window.
 Then closed questions and asking the examiner about a question. Installers,
 signing and updates come last.
 
@@ -384,6 +420,11 @@ signing and updates come last.
 - `opsi sessions --json` gives each examiner run `examining`, true until it
   posts its feedback with `opsi say --results`, so the exam room closes on it
   rather than on the plan.
+- `opsi sessions --json` gives each session its status, `blocked` among
+  them, and `attach`, the command that attaches a terminal to it as a list of
+  words. `opsi sessions focus <id> --json` asks the host to bring the
+  session's window forward and answers whether it did (`shown`), why not
+  (`reason`), and `attach` while the session is live.
 - The resume notes for "Where you left off" do not name what an exam covers.
   That is a rule of the role prompts, not a check in the engine; the notes are
   the sessions' own words.
@@ -397,9 +438,7 @@ None of these exists yet. Each serves the panel too.
 2. Closed questions: a question with options, and a reply that names one.
 3. Whether a passing practice or lab record was assisted, and so did not
    count toward level 3, shown to the learner.
-4. A way for a surface to show a session's terminal inside itself: the host
-   interface says how to attach to it.
-5. The checker's verdict for each test, where the lab's checker reports
+4. The checker's verdict for each test, where the lab's checker reports
    tests one by one.
 
 ## What it leaves out

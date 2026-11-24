@@ -12,8 +12,8 @@ use anyhow::{Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
 use crate::views::{
-    CheckRun, Config, Delivery, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading, Session,
-    Source, Started, Today, parse,
+    CheckRun, Config, Delivery, Focused, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading,
+    Session, Source, Started, Today, parse,
 };
 
 /// How long `opsi reply` and `opsi tell` wait for a working session to stop.
@@ -324,6 +324,17 @@ impl Opsi {
         };
         let sections: Vec<Reading> = self.view(&["resources", topic, node])?;
         Ok(sections.into_iter().flat_map(|s| s.items).collect())
+    }
+
+    /// Asks the host to bring the session's window forward. opsi answers whether it did,
+    /// and the command that attaches a terminal to the session, whichever way it went.
+    pub fn focus(&self, session: &str) -> Result<Focused> {
+        let ran = self.run(&["sessions", "focus", session, "--json"])?;
+        match parse::<Focused>("sessions focus", &ran.stdout) {
+            Ok(focused) => Ok(focused),
+            Err(_) if !ran.ok => bail!("{}", first_line(&ran.stderr)),
+            Err(error) => Err(error),
+        }
     }
 
     /// The lab of the lesson `topic/node`.
@@ -760,6 +771,37 @@ pub mod tests {
             assert_eq!(format!("{error:#}"), reason, "{name}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn showing_a_session_reads_opsis_answer_whether_or_not_it_showed() {
+        let (dir, opsi, turn) = scripted(
+            "focus",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+             echo '{\"shown\":false,\"id\":\"t1\",\"name\":\"opsi-tutor-rust\",\
+             \"reason\":\"the tutor is not open in a tab of your window, so it cannot be shown\",\
+             \"attach\":[\"hc\",\"attach\",\"t1\"],\"later\":true}'; exit 1",
+        );
+        let focused = opsi.focus("t1").unwrap();
+        assert!(!focused.shown);
+        assert_eq!(focused.attach.unwrap(), ["hc", "attach", "t1"]);
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.ends_with("sessions\nfocus\nt1\n--json\n"), "{args}");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        drop(turn);
+        let (dir, opsi, turn) = scripted("focus-shown", "echo '{\"shown\":true,\"id\":\"t1\"}'");
+        assert!(opsi.focus("t1").unwrap().shown);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        drop(turn);
+        let (dir, opsi, _turn) = scripted(
+            "focus-old",
+            "echo \"error: unrecognized subcommand 'focus'\" >&2; exit 2",
+        );
+        let error = opsi.focus("t1").unwrap_err();
+        assert_eq!(format!("{error:#}"), "unrecognized subcommand 'focus'");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //!
 //! Without a vault it opens the one it opened last, or first open.
 
+mod alert;
 mod day;
 mod drafts;
 mod files;
@@ -17,6 +18,7 @@ mod setup;
 mod setup_view;
 mod subjects;
 mod syntax;
+mod terminal;
 mod theme;
 mod thread;
 mod views;
@@ -53,6 +55,8 @@ struct Root {
     screen: Option<Screen>,
     theme: theme::Choice,
     widths: settings::Widths,
+    /// The app notifies when a session starts to wait for the learner.
+    notifications: bool,
     _watch: Option<Subscription>,
 }
 
@@ -66,6 +70,7 @@ impl Root {
         launch: Launch,
         theme: theme::Choice,
         widths: settings::Widths,
+        notifications: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Root {
@@ -73,6 +78,7 @@ impl Root {
             screen: None,
             theme,
             widths,
+            notifications,
             _watch: None,
         };
         match launch {
@@ -100,8 +106,9 @@ impl Root {
                 }
             })
             .detach();
-        let (theme, widths) = (self.theme, self.widths);
-        let workspace = cx.new(|cx| Workspace::new(Opsi::new(dir), theme, widths, window, cx));
+        let (theme, widths, notifications) = (self.theme, self.widths, self.notifications);
+        let workspace =
+            cx.new(|cx| Workspace::new(Opsi::new(dir), theme, widths, notifications, window, cx));
         self._watch = Some(cx.subscribe_in(
             &workspace,
             window,
@@ -146,6 +153,7 @@ impl Root {
         if let Some(Screen::Vault(workspace)) = &self.screen {
             self.theme = workspace.read(cx).theme();
             self.widths = workspace.read(cx).widths();
+            self.notifications = workspace.read(cx).notifications();
         }
         if vault {
             self.open(dir, window, cx);
@@ -198,9 +206,10 @@ fn main() -> ExitCode {
             };
             let choice = theme::Choice::remembered();
             let widths = settings::remembered_widths();
+            let notifications = settings::remembered_notifications();
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 theme::apply(choice, window, cx);
-                cx.new(|cx| Root::new(launch, choice, widths, window, cx))
+                cx.new(|cx| Root::new(launch, choice, widths, notifications, window, cx))
             });
             if let Err(error) = opened {
                 eprintln!("could not open the window: {error:#}");

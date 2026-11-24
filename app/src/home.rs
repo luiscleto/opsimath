@@ -148,6 +148,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         &conversations,
         &on_conversation,
         on_earlier,
+        &actions.terminals,
         p,
     ));
 
@@ -377,6 +378,7 @@ fn conversation_list(
     list: &Conversations,
     on_open: &OnKey,
     on_earlier: OnClick,
+    terminals: &thread::Terminals,
     p: Palette,
 ) -> Div {
     let rows = list.open.iter().map(|c| {
@@ -387,7 +389,7 @@ fn conversation_list(
             1 => "1 message".to_string(),
             n => format!("{n} messages"),
         };
-        row(SharedString::from(format!("conversation-{}", c.key)), p)
+        let row = row(SharedString::from(format!("conversation-{}", c.key)), p)
             .on_click(move |_, window, cx| on_open(&key, window, cx))
             .child(
                 v_flex()
@@ -425,7 +427,18 @@ fn conversation_list(
                     .text_color(p.muted)
                     .child(count),
             )
-            .child(chevron(p))
+            .child(chevron(p));
+        v_flex()
+            .child(row)
+            .when_some(c.blocked.as_ref(), |el, blocked| {
+                el.child(
+                    div()
+                        .mt(px(4.))
+                        .mb(px(10.))
+                        .ml(px(4.))
+                        .child(terminals.note(blocked, px(560.), p)),
+                )
+            })
     });
     v_flex()
         .child(heading("Conversations", p).mb(px(6.)))

@@ -1,6 +1,6 @@
 //! What the app remembers between runs, each in a small file of its own in the user's
-//! config folder: the theme, the widths of the day column and the lab drawer, and the
-//! vault it last opened.
+//! config folder: the theme, the widths of the day column and the lab drawer, whether it
+//! notifies, and the vault it last opened.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -109,6 +109,21 @@ fn write_in(folder: &Path, name: &str, value: &str, ticket: u64) -> Result<bool>
     Ok(true)
 }
 
+/// Whether the app notifies when a session starts to wait for the learner: on unless the
+/// learner turned it off.
+pub fn remembered_notifications() -> bool {
+    notifications_from(read("notifications").as_deref())
+}
+
+fn notifications_from(text: Option<&str>) -> bool {
+    text.map(str::trim) != Some("off")
+}
+
+/// The word kept for the notifications setting.
+pub fn notifications_word(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// The vault the app last opened.
 pub fn remembered_vault() -> Option<PathBuf> {
     read("vault")
@@ -163,7 +178,8 @@ fn width_from(text: Option<&str>, usual: f32, within: fn(f32) -> f32) -> f32 {
 mod tests {
     use super::{
         DAY_NARROWEST, DAY_WIDEST, DAY_WIDTH, LAB_NARROWEST, LAB_WIDEST, LAB_WIDTH, day_width,
-        lab_width, read_in, settings_folder, ticket, width_from, write_in,
+        lab_width, notifications_from, notifications_word, read_in, settings_folder, ticket,
+        width_from, write_in,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -198,6 +214,16 @@ mod tests {
         }
         assert_eq!(day(Some("-50")), DAY_NARROWEST);
         assert_eq!(day(None), DAY_WIDTH);
+    }
+
+    #[test]
+    fn notifications_are_on_until_turned_off() {
+        assert!(notifications_from(None));
+        assert!(notifications_from(Some("on")));
+        assert!(notifications_from(Some("garbled")));
+        assert!(!notifications_from(Some("off\n")));
+        assert!(!notifications_from(Some(notifications_word(false))));
+        assert!(notifications_from(Some(notifications_word(true))));
     }
 
     #[test]

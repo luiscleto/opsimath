@@ -1369,34 +1369,75 @@ pub type OnTheme = std::rc::Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
 /// The theme's three choices, for the Settings page.
 pub fn theme_choices(now: Choice, on_choose: OnTheme, p: Palette) -> Div {
-    v_flex().child(section("Theme", p)).child(
-        h_flex().gap(px(6.)).children(
-            [
-                (Choice::System, "As the system"),
-                (Choice::Light, "Light"),
-                (Choice::Dark, "Dark"),
-            ]
-            .into_iter()
-            .map(|(choice, label)| {
-                let on_choose = on_choose.clone();
-                let on = choice == now;
-                div()
-                    .id(SharedString::from(format!("theme-{label}")))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if on { p.ink2 } else { p.rule2 })
-                    .text_size(px(13.))
-                    .text_color(p.ink)
-                    .when(on, |el| el.bg(p.selected))
-                    .when(!on, |el| {
-                        el.cursor_pointer()
-                            .hover(|el| el.bg(p.hover))
-                            .on_click(move |_, window, cx| on_choose(choice, window, cx))
-                    })
-                    .child(label)
-            }),
-        ),
-    )
+    let choices = [
+        (Choice::System, "As the system"),
+        (Choice::Light, "Light"),
+        (Choice::Dark, "Dark"),
+    ];
+    v_flex()
+        .child(section("Theme", p))
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .children(choices.into_iter().map(|(choice, label)| {
+                    let on_choose = on_choose.clone();
+                    chip(("theme", label), label, choice == now, p)
+                        .on_click(move |_, window, cx| on_choose(choice, window, cx))
+                })),
+        )
+}
+
+/// Turns notifications on or off.
+pub type OnNotifications = std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// Whether the app notifies when a session starts to wait for the learner, while its
+/// window is not the one in use.
+pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div {
+    v_flex()
+        .mt(px(8.))
+        .child(section("Notifications", p))
+        .child(
+            div()
+                .mb(px(8.))
+                .text_size(px(13.))
+                .text_color(p.ink2)
+                .child(
+                    "When a session waits for your answer or needs you in its terminal, and \
+                     this window is not the one you are using.",
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .children(
+                    [(true, "On"), (false, "Off")]
+                        .into_iter()
+                        .map(|(value, label)| {
+                            let on_set = on_set.clone();
+                            chip(("notifications", label), label, value == on, p)
+                                .on_click(move |_, window, cx| on_set(value, window, cx))
+                        }),
+                ),
+        )
+}
+
+/// One of a few choices, filled when it is the one chosen.
+fn chip(
+    id: (&'static str, &'static str),
+    label: &'static str,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("{}-{}", id.0, id.1)))
+        .px(px(12.))
+        .py(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if on { p.ink2 } else { p.rule2 })
+        .text_size(px(13.))
+        .text_color(p.ink)
+        .when(on, |el| el.bg(p.selected))
+        .when(!on, |el| el.cursor_pointer().hover(|el| el.bg(p.hover)))
+        .child(label)
 }

@@ -12,12 +12,15 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/main.rs          arguments, fonts, theme, and the window, which holds first
                          open or the open vault
     src/views.rs         the JSON views of opsi, as types
+    src/alert.rs         desktop notifications, through notify-send where there is one
     src/opsi.rs          runs opsi, without the caller's session variables, and
                          stops a lab's check with all it started
     src/model.rs         who the box writes to, the thread's chapters, the exam
                          room, results, Subjects, the day, the conversations and
                          the lab drawer
     src/syntax.rs        the colours of code and compiler output, as tokens
+    src/terminal.rs      opens a terminal on a blocked session, through the system's
+                         terminal emulator
     src/window.rs        the window: loading, watching, sending, layout
     src/thread.rs        draws the thread's rows, cards and code figures
     src/room.rs          draws the exam room

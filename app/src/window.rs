@@ -20,7 +20,9 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{self, Shelf, Tray};
-use crate::model::{self, Landing, Pick, Pin, Placement, Recipient, Room, Row, Show, Views};
+use crate::model::{
+    self, Landing, Pick, Pin, Placement, Recipient, Room, Row, Show, Terminal, Views,
+};
 use crate::opsi::{Opsi, Stop};
 use crate::settings::{self, Widths};
 use crate::setup_view::{self, Settings, SettingsEvent};
@@ -30,7 +32,7 @@ use crate::views::{
     Delivery, Kind, Lab, Limits, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time,
     Today,
 };
-use crate::{SwitchTheme, day, home, lab, room, subjects};
+use crate::{SwitchTheme, alert, day, home, lab, room, subjects, terminal};
 
 /// Below this width the day column folds into a button in the top bar, and the lab drawer
 /// opens over the thread.
@@ -291,6 +293,12 @@ pub struct Workspace {
     hold_error: Option<(String, String)>,
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
+    /// What came of showing the terminal of each session waiting on one, by session id.
+    terminals: HashMap<String, Terminal>,
+    /// The app notifies when a session starts to wait for the learner.
+    notifications: bool,
+    /// The window is the one in use, so what waits shows there.
+    window_active: bool,
     lab: Option<LabState>,
     /// How many lab states there have been, to tell them apart.
     lab_generations: u64,
@@ -324,6 +332,7 @@ impl Workspace {
         opsi: Opsi,
         theme: Choice,
         widths: Widths,
+        notifications: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -392,6 +401,9 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::apply(this.theme, window, cx);
             }),
+            cx.observe_window_activation(window, |this, window, _| {
+                this.window_active = window.is_window_active();
+            }),
             // The app ends before the background can stop a check gently.
             cx.on_app_quit(|this, _| {
                 if let Some(checking) = &this.checking {
@@ -455,6 +467,9 @@ impl Workspace {
             hold_error: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
+            terminals: HashMap::new(),
+            notifications,
+            window_active: window.is_window_active(),
             lab: None,
             lab_generations: 0,
             lab_reads: 0,
@@ -528,7 +543,7 @@ impl Workspace {
                     _ => true,
                 };
                 if changed {
-                    this.sessions.set_read(began, sessions);
+                    this.keep_sessions(began, sessions);
                     this.rebuild(cx);
                     this.refresh(cx);
                 }
@@ -667,7 +682,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.today.set_read(began, today);
-                this.sessions.set_read(began, sessions);
+                this.keep_sessions(began, sessions);
                 this.messages.set_read(began, messages);
                 this.map.set_read(began, map);
                 this.past.set_read(began, past);
@@ -687,6 +702,28 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Keeps a read of the sessions, and notifies of what started to wait for the learner
+    /// since the read before, unless the learner turned that off or the window is the
+    /// one in use, where it shows.
+    fn keep_sessions(&mut self, began: Instant, read: anyhow::Result<Vec<Session>>) {
+        let before = self.sessions.value.clone();
+        self.sessions.set_read(began, read);
+        let Some(after) = &self.sessions.value else {
+            return;
+        };
+        let summaries = model::alerts(before.as_deref(), after);
+        if summaries.is_empty() || !self.notifications || self.window_active {
+            return;
+        }
+        std::thread::spawn(move || {
+            for summary in summaries {
+                if let Err(error) = alert::send(&summary) {
+                    eprintln!("could not notify: {error:#}");
+                }
+            }
+        });
     }
 
     fn sessions(&self) -> &[Session] {
@@ -768,12 +805,79 @@ impl Workspace {
         );
         self.earlier = thread.earlier;
         splice(&self.scroller, &mut self.rows, thread.rows, cx);
+        let blocked: HashSet<&str> = self
+            .sessions()
+            .iter()
+            .filter(|s| s.blocked())
+            .map(|s| s.id.as_str())
+            .collect();
+        let gone: Vec<String> = self
+            .terminals
+            .keys()
+            .filter(|id| !blocked.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.terminals.remove(&id);
+        }
         let lesson = lesson_key(recipient.session());
         if let Some(key) = &lesson {
             self.want_reading(key.clone(), cx);
         }
         self.want_lab(lesson, cx);
         cx.notify();
+    }
+
+    /// Shows the terminal of a session waiting on a prompt there: its host brings the
+    /// window forward, else a terminal opens on it through the system's, else the command
+    /// to run shows.
+    fn show_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.terminals.get(id) == Some(&Terminal::Asking) {
+            return;
+        }
+        self.terminals.insert(id.to_string(), Terminal::Asking);
+        cx.notify();
+        let opsi = self.opsi.clone();
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let asked = id.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let focused = match opsi.focus(&asked) {
+                        Ok(focused) => focused,
+                        Err(error) => return Terminal::Failed(format!("{error:#}")),
+                    };
+                    match model::after_focus(&focused, terminal::can_open()) {
+                        Terminal::Open(argv) => match terminal::open(&argv) {
+                            Ok(()) => Terminal::Opened,
+                            Err(_) => Terminal::Command(model::shell_line(&argv)),
+                        },
+                        other => other,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A session that answered its prompt meanwhile needs nothing more.
+                if this.terminals.contains_key(&id) {
+                    this.terminals.insert(id, outcome);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The terminals' states and the button that shows one, for whatever draws a notice.
+    fn terminals_view(&self, cx: &mut Context<Self>) -> thread::Terminals {
+        let entity = cx.entity();
+        thread::Terminals {
+            states: Rc::new(self.terminals.clone()),
+            on_show: Rc::new(move |id, _, cx| {
+                entity.update(cx, |this, cx| this.show_terminal(id, cx))
+            }),
+            dark: Palette::is_dark(cx),
+        }
     }
 
     /// Follows the lab of the lesson the box writes to: watched and read when the lesson
@@ -1150,7 +1254,7 @@ impl Workspace {
                 this.sending = None;
                 this.sending_box = None;
                 this.messages.set_read(began, messages);
-                this.sessions.set_read(began, sessions);
+                this.keep_sessions(began, sessions);
                 match outcome {
                     Some(Delivery {
                         delivered: true, ..
@@ -1472,6 +1576,26 @@ impl Workspace {
     /// The theme in use, which the window carries over to the next screen.
     pub fn theme(&self) -> Choice {
         self.theme
+    }
+
+    /// Whether the app notifies, carried over to the next vault.
+    pub fn notifications(&self) -> bool {
+        self.notifications
+    }
+
+    /// Turns notifications on or off, and keeps the choice.
+    fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.notifications = on;
+        let ticket = settings::ticket("notifications");
+        cx.background_executor()
+            .spawn(async move {
+                let word = settings::notifications_word(on);
+                if let Err(error) = settings::write("notifications", word, ticket) {
+                    eprintln!("the notifications setting will not be remembered: {error:#}");
+                }
+            })
+            .detach();
+        cx.notify();
     }
 
     /// The widths of the day column and the lab drawer, carried over to the next vault.
@@ -1864,6 +1988,14 @@ impl Workspace {
             }),
             p,
         );
+        let notify_entity = cx.entity();
+        let notifications = setup_view::notification_choice(
+            self.notifications,
+            Rc::new(move |on, _, cx| {
+                notify_entity.update(cx, |this, cx| this.set_notifications(on, cx))
+            }),
+            p,
+        );
         v_flex()
             .size_full()
             .bg(p.paper)
@@ -1911,7 +2043,8 @@ impl Workspace {
                                     .w_full()
                                     .max_w(px(620.))
                                     .child(settings.clone())
-                                    .child(themes),
+                                    .child(themes)
+                                    .child(notifications),
                             ),
                     ),
             )
@@ -2038,6 +2171,7 @@ impl Workspace {
                 subject.update(cx, |this, cx| this.open_subjects(topic, cx))
             }),
             open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
+            terminals: self.terminals_view(cx),
             hold: day::Hold {
                 open: self.holding.as_ref().map(|h| (h.topic.clone(), h.picking)),
                 busy: self.hold_busy.clone(),
@@ -2278,6 +2412,7 @@ impl Workspace {
         let fresh = self.reading_back(cx);
         let subject = model::twin_subject(recipient, self.sessions(), self.today.value.as_ref());
         let (who, state) = model::to_line(recipient, question, fresh, subject.as_deref());
+        let blocked = recipient.session().is_some_and(Session::blocked);
         let to = h_flex()
             .mb(px(8.))
             .gap(px(8.))
@@ -2285,7 +2420,7 @@ impl Workspace {
             .text_size(px(13.))
             .line_height(px(13.))
             .text_color(p.muted)
-            .when(question, |el| {
+            .when(question || blocked, |el| {
                 el.child(div().size(px(7.)).rounded_full().bg(p.accent))
             })
             .child("To")
@@ -2295,7 +2430,13 @@ impl Workspace {
                     .text_color(p.ink)
                     .child(who),
             )
-            .when_some(state, |el, state| el.child(format!("· {state}")))
+            .when_some(state, |el, state| {
+                el.child(
+                    div()
+                        .when(blocked, |el| el.text_color(p.accent))
+                        .child(format!("· {state}")),
+                )
+            })
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
                     div()
@@ -2444,6 +2585,7 @@ impl Workspace {
         let on_toggle: subjects::OnKey =
             Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
         let shelf = self.shelf(cx);
+        let terminals = self.terminals_view(cx);
         MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
@@ -2484,6 +2626,13 @@ impl Workspace {
                     on_appeal: on_appeal.clone(),
                 }
             });
+            if let Row::Blocked {
+                blocked,
+                full: true,
+            } = row
+            {
+                return thread::blocked_row(blocked, &terminals, &frame);
+            }
             thread::row(row, &frame, card, &on_toggle)
         })
         .jump_button(false)
@@ -2527,6 +2676,7 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.answer_question(window, cx)),
                 ),
                 on_ask: Box::new(cx.listener(|this, _, window, cx| this.ask_examiner(window, cx))),
+                terminals: self.terminals_view(cx),
             },
             &frame,
             width,
@@ -3439,6 +3589,7 @@ mod tests {
             run: chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap(),
             follows: None,
             examining: None,
+            attach: None,
         };
         let outcome = hand_over(
             &opsi,

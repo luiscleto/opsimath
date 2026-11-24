@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::files::{self, Tray};
-use crate::model::Room;
+use crate::model::{Blocked, Room};
 use crate::theme::{SANS, SERIF};
 use crate::thread::{self, Block, Figure, Frame, OnClick, Voice};
 use crate::views::{Kind, Message};
@@ -33,6 +33,8 @@ pub struct Parts<'a> {
     pub on_stop: OnClick,
     pub on_answer: OnClick,
     pub on_ask: OnClick,
+    /// For an examiner waiting on a prompt in its own terminal.
+    pub terminals: thread::Terminals,
 }
 
 pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
@@ -53,6 +55,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_stop,
         on_answer,
         on_ask,
+        terminals,
     } = parts;
     let side = |el: Div| {
         el.w(px(220.))
@@ -111,6 +114,27 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_send: on_ask,
         tray: ask_tray,
     };
+    let blocked = Blocked::of(&room.examiner).map(|blocked| {
+        let look = thread::NoteLook {
+            ink: x.ground_ink,
+            muted: x.ground_ink,
+            accent: frame.palette.accent,
+            accent_soft: frame.palette.accent_soft,
+            figure: Figure {
+                code: x.ground_field,
+                output: x.ground_field,
+                ink: x.ground_ink,
+                output_ink: x.ground_ink,
+                rule: x.ground_rule,
+                label: x.ground_muted,
+                narrowest: column,
+                widest: column,
+            },
+        };
+        div()
+            .mb(px(18.))
+            .child(thread::blocked_note(&blocked, &terminals, look, frame))
+    });
     let card = card(room, answer, notice, frame, column);
     let aside = aside(room, ask, frame);
     v_flex()
@@ -131,6 +155,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                         .mx_auto()
                         .pt(px(22.))
                         .pb(px(28.))
+                        .children(blocked)
                         .child(card)
                         .child(aside),
                 ),

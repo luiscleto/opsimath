@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::model::{self, Coming, Day, DayStep, StepState, Subject};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
-use crate::thread::OnClick;
+use crate::thread::{self, OnClick};
 
 /// The day lengths offered, in minutes.
 pub const MINUTES: [u32; 4] = [30, 45, 60, 120];
@@ -45,6 +45,8 @@ pub struct Actions {
     /// The subject open on the sheet, if it is open.
     pub open_subject: Option<String>,
     pub hold: Hold,
+    /// For a step whose session waits on its own terminal.
+    pub terminals: thread::Terminals,
 }
 
 /// Putting a subject off: whose choices are open, and what is under way.
@@ -429,6 +431,12 @@ fn step(
                     .text_color(p.muted)
                     .child(why),
             )
+        })
+        .when(step.blocked.is_some(), |el| {
+            el.child(div().pl(px(indent)).mt(px(4.)).child(thread::blocked_mark(
+                "needs you in its terminal".into(),
+                p.accent,
+            )))
         })
 }
 

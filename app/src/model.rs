@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use chrono::{DateTime, Local, NaiveDate};
 
 use crate::views::{
-    Delivery, Evidence, Focus, Graded, GradedResult, Kind, Lab, LastCheck, LogEntry, MapNode,
-    MapTopic, Message, NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind,
+    Delivery, Evidence, Focus, Focused, Graded, GradedResult, Kind, Lab, LastCheck, LogEntry,
+    MapNode, MapTopic, Message, NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind,
     StepStatus, Takes, Time, Today, Unrecorded, Upcoming, UpcomingKind, find_node,
 };
 
@@ -145,6 +145,9 @@ pub fn to_line(
             Some("closed. Your message stays here: clear the box, or ask the dean.")
         }
         (Recipient::NewDean, _, _) => Some("the dean starts when you send"),
+        (Recipient::Session(session), _, _) if session.blocked() => {
+            Some("waiting on a prompt in its own terminal")
+        }
         (Recipient::Session(_), true, false) => Some("answering the question above"),
         (Recipient::Session(_), true, true) => {
             Some("open now, answering its question, not the conversation above")
@@ -295,6 +298,102 @@ pub fn pin_after_send(rest: &str, pin: Option<Pin>) -> Option<Pin> {
     if rest.trim().is_empty() { None } else { pin }
 }
 
+/// A session waiting on a prompt in its own terminal, such as a permission question or a
+/// login. Nothing the learner writes here reaches it until they answer there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blocked {
+    pub id: String,
+    pub role: Role,
+}
+
+impl Blocked {
+    pub fn of(session: &Session) -> Option<Blocked> {
+        session.blocked().then(|| Blocked {
+            id: session.id.clone(),
+            role: session.role,
+        })
+    }
+
+    pub fn words(&self) -> String {
+        format!(
+            "The {} is waiting on a prompt in its own terminal, such as a permission \
+             question or a login. Answer it there; nothing you write here reaches it until then.",
+            self.role.name()
+        )
+    }
+}
+
+/// What started to wait for the learner between two reads of the sessions, as a
+/// notification's summary: a question that opened, or a session blocked on its own
+/// terminal. The first read gives none, since what waits then is already on screen.
+pub fn alerts(before: Option<&[Session]>, after: &[Session]) -> Vec<String> {
+    let Some(before) = before else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for session in after.iter().filter(|s| s.role.speaks()) {
+        let was = before.iter().find(|s| s.id == session.id);
+        let who = session.role.name();
+        if session.blocked() && !was.is_some_and(Session::blocked) {
+            out.push(format!("The {who} needs you in its terminal"));
+        }
+        let asked = session.question.is_some()
+            && was.and_then(|s| s.question.as_ref()) != session.question.as_ref();
+        if asked {
+            out.push(format!("The {who} is waiting for your answer"));
+        }
+    }
+    out
+}
+
+/// What came of asking to show a blocked session's terminal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Terminal {
+    /// opsi is asked.
+    Asking,
+    /// The host brought its window forward.
+    Shown,
+    /// A terminal opened on the session through the system's terminal.
+    Opened,
+    /// Open a terminal on it with this command, through the system's terminal.
+    Open(Vec<String>),
+    /// No terminal can be opened from here: the learner runs this in one.
+    Command(String),
+    /// Why it cannot be reached, in opsi's words.
+    Failed(String),
+}
+
+/// What follows `opsi sessions focus`: the window it brought forward, else a terminal on
+/// the command opsi gives, opened when `can_open` a terminal, else shown to run by hand.
+pub fn after_focus(focused: &Focused, can_open: bool) -> Terminal {
+    if focused.shown {
+        return Terminal::Shown;
+    }
+    match &focused.attach {
+        Some(argv) if !argv.is_empty() && can_open => Terminal::Open(argv.clone()),
+        Some(argv) if !argv.is_empty() => Terminal::Command(shell_line(argv)),
+        _ => Terminal::Failed(
+            focused
+                .reason
+                .clone()
+                .unwrap_or_else(|| "opsi did not say why it could not show it".into()),
+        ),
+    }
+}
+
+/// A command's words as a shell reads them back: each word that holds anything but
+/// letters, digits and `-_./=:,@+%` is put in single quotes.
+pub fn shell_line(argv: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@+%".contains(c);
+    argv.iter()
+        .map(|word| match !word.is_empty() && word.chars().all(plain) {
+            true => word.clone(),
+            false => format!("'{}'", word.replace('\'', "'\\''")),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One row of the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
@@ -310,6 +409,12 @@ pub enum Row {
     Message(Message),
     /// The session the box writes to is working.
     Writing(Role),
+    /// A session waits on a prompt in its own terminal, after its chapter: the notice in
+    /// full, with its button, for the session the box writes to, else one line.
+    Blocked {
+        blocked: Blocked,
+        full: bool,
+    },
     /// A finished chapter that graded nothing ends on this line.
     Ended(String),
     /// The step to take next, under the end line of the chapter that has just ended.
@@ -627,6 +732,27 @@ pub fn thread(views: Views, show: Show) -> Thread {
     let working = show.recipient.session().is_some_and(Session::working);
     if show.sending || working {
         rows.push(Row::Writing(show.recipient.role()));
+    }
+    for session in views.sessions.iter().filter(|s| s.role.speaks()) {
+        if let Some(blocked) = Blocked::of(session) {
+            let key = chapter_key(&session.id, session.run, false);
+            let head = rows
+                .iter()
+                .position(|row| matches!(row, Row::Chapter(head) if head.key == key));
+            if let Some(head) = head {
+                let end = rows[head + 1..]
+                    .iter()
+                    .position(|row| {
+                        matches!(
+                            row,
+                            Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+                        )
+                    })
+                    .map_or(rows.len(), |after| head + 1 + after);
+                let full = show.recipient.session().is_some_and(|s| s.id == blocked.id);
+                rows.insert(end, Row::Blocked { blocked, full });
+            }
+        }
     }
     Thread {
         rows,
@@ -973,6 +1099,8 @@ pub struct Conversation {
     pub count: usize,
     /// Its session waits for the learner's answer.
     pub waiting: bool,
+    /// Its session waits on a prompt in its own terminal.
+    pub blocked: Option<Blocked>,
 }
 
 /// The conversations the home page lists, and whether closed ones lie behind them.
@@ -1025,13 +1153,15 @@ pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
                 follows: None,
             };
             let latest = chapter.map_or(session.run, |c| c.last().max(session.run));
-            let waiting = session.question.is_some();
+            let blocked = Blocked::of(session);
+            let waiting = session.question.is_some() || blocked.is_some();
             let conversation = Conversation {
                 key: head.key.clone(),
                 what: what_it_was(&views, session.role, topic, node, results.as_ref()),
                 who: head.who(),
                 count: head.count,
-                waiting,
+                waiting: session.question.is_some(),
+                blocked,
             };
             (waiting, latest, conversation)
         })
@@ -1547,6 +1677,8 @@ pub struct DayStep {
     pub start: Option<Vec<String>>,
     /// Its session is open.
     pub live: bool,
+    /// Its session waits on a prompt in its own terminal.
+    pub blocked: Option<Blocked>,
     /// Why it cannot be started today.
     pub held_back: Option<String>,
     /// The chapter of the examiner run that graded it, for a done examined step.
@@ -1699,6 +1831,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                 state: StepState::Done,
                 start: None,
                 live: false,
+                blocked: None,
                 held_back: None,
                 chapter: run.map(|run| chapter_key(session, run, false)),
                 topics: topics_of(results.iter().map(|r| r.node.as_str())),
@@ -1726,7 +1859,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
     let first = group[0];
     let minutes: u32 = group.iter().map(|s| s.minutes).sum();
     let open = |role: Role, node: Option<&str>| {
-        views.sessions.iter().any(|s| {
+        views.sessions.iter().find(|s| {
             s.role == role
                 && node.is_none_or(|node| {
                     s.topic
@@ -1770,7 +1903,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 .chain([tail])
                 .collect::<Vec<_>>()
                 .join(" · ");
-            ("Placement check".to_string(), detail, false)
+            ("Placement check".to_string(), detail, None)
         }
         _ => {
             let title = match first.takes {
@@ -1791,6 +1924,8 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
             )
         }
     };
+    let blocked = live.and_then(Blocked::of);
+    let live = live.is_some();
     let state = match first.status {
         StepStatus::Done => StepState::Done,
         _ if live || first.started => StepState::Now,
@@ -1802,6 +1937,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
         state,
         start: first.start.clone().filter(|_| state != StepState::Done),
         live,
+        blocked,
         held_back: None,
         chapter: None,
         topics: topics_of(
@@ -2483,6 +2619,7 @@ mod tests {
             run: at(started),
             follows: None,
             examining: None,
+            attach: None,
         }
     }
 
@@ -2617,6 +2754,14 @@ mod tests {
                 Row::Struck(_) => "struck".into(),
                 Row::Message(m) => m.id.clone(),
                 Row::Writing(_) => "writing".into(),
+                Row::Blocked {
+                    blocked,
+                    full: true,
+                } => format!("blocked {}", blocked.id),
+                Row::Blocked {
+                    blocked,
+                    full: false,
+                } => format!("blocked {}, one line", blocked.id),
                 Row::Ended(_) => "ended".into(),
                 Row::Next(_) => "next".into(),
                 Row::Results(_) => "results".into(),
@@ -2911,6 +3056,203 @@ mod tests {
         );
         assert_eq!(heading(rows, 999).unwrap().what, LESSON);
         assert!(heading(&[], 0).is_none());
+    }
+
+    #[test]
+    fn a_session_blocked_on_its_terminal_says_so_after_its_chapter() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Blocked);
+        let messages = vec![
+            message("m0", &dean, Kind::Say, "2026-11-24T16:05:00Z"),
+            message("m1", &lesson, Kind::Say, "2026-11-24T17:05:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let sessions = [dean.clone(), lesson.clone()];
+        let to_lesson = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(lesson.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(to_lesson.last().unwrap(), "blocked t1", "{to_lesson:?}");
+        assert!(!to_lesson.contains(&"writing".to_string()));
+
+        let to_dean = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let head = to_dean
+            .iter()
+            .position(|r| r == &format!("> {LESSON}"))
+            .unwrap();
+        assert_eq!(
+            to_dean[head + 1],
+            "blocked t1, one line",
+            "under its folded chapter, the box's notice being the dean's: {to_dean:?}"
+        );
+        assert_eq!(
+            to_dean.iter().filter(|r| r.starts_with("blocked")).count(),
+            1
+        );
+
+        let free = Session {
+            status: Some(Status::Idle),
+            ..lesson.clone()
+        };
+        let sessions = [dean, free.clone()];
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(free),
+            &HashSet::new(),
+            0,
+        );
+        assert!(
+            !rows.iter().any(|r| r.starts_with("blocked")),
+            "it answered"
+        );
+    }
+
+    #[test]
+    fn a_blocked_session_shows_on_the_home_page_and_above_the_box() {
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Blocked);
+        let dean = session("t5", Role::Dean, "2026-11-24T17:30:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T17:05:00Z")];
+        let plan = today(vec![lesson_step()]);
+        let sessions = [dean, lesson.clone()];
+        let list = conversations(views(&messages, &sessions, Some(&plan)), now());
+        assert_eq!(
+            list.open[0].blocked.as_ref().map(|b| b.id.as_str()),
+            Some("t1"),
+            "it comes first, as one waiting for the learner"
+        );
+        assert_eq!(list.open[1].blocked, None);
+        let day = day(&plan, &views(&messages, &sessions, Some(&plan)), now());
+        assert_eq!(
+            day.steps[0].blocked.as_ref().map(|b| b.role),
+            Some(Role::Tutor)
+        );
+
+        let (_, note) = to_line(&Recipient::Session(lesson.clone()), false, false, None);
+        assert_eq!(note, Some("waiting on a prompt in its own terminal"));
+        let blocked = Blocked::of(&lesson).unwrap();
+        assert_eq!(
+            blocked.words(),
+            "The tutor is waiting on a prompt in its own terminal, such as a permission \
+             question or a login. Answer it there; nothing you write here reaches it until then."
+        );
+    }
+
+    #[test]
+    fn a_notification_goes_once_when_a_session_starts_to_wait_for_the_learner() {
+        let tutor = tutor("t1", "2026-11-24T17:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let asking = Session {
+            question: Some("m4".into()),
+            ..tutor.clone()
+        };
+        let blocked = Session {
+            status: Some(Status::Blocked),
+            ..tutor.clone()
+        };
+        let quiet = [dean.clone(), tutor.clone()];
+        assert_eq!(
+            alerts(None, &[dean.clone(), asking.clone()]),
+            Vec::<String>::new(),
+            "what waited before the app read anything is on screen"
+        );
+        assert_eq!(
+            alerts(Some(&quiet), &[dean.clone(), asking.clone()]),
+            ["The tutor is waiting for your answer"]
+        );
+        let again = [dean.clone(), asking.clone()];
+        assert_eq!(alerts(Some(&again), &again), Vec::<String>::new(), "once");
+        let next = Session {
+            question: Some("m6".into()),
+            ..tutor.clone()
+        };
+        assert_eq!(
+            alerts(Some(&again), &[dean.clone(), next]),
+            ["The tutor is waiting for your answer"],
+            "a new question is a new event"
+        );
+        assert_eq!(
+            alerts(Some(&again), &quiet),
+            Vec::<String>::new(),
+            "the learner answered: their own doing"
+        );
+        assert_eq!(
+            alerts(Some(&quiet), &[dean.clone(), blocked.clone()]),
+            ["The tutor needs you in its terminal"]
+        );
+        let still = [dean.clone(), blocked.clone()];
+        assert_eq!(alerts(Some(&still), &still), Vec::<String>::new());
+        let opened = Session {
+            question: Some("m1".into()),
+            ..session("t2", Role::Examiner, "2026-11-24T18:00:00Z")
+        };
+        assert_eq!(
+            alerts(Some(&quiet), &[dean, tutor, opened]),
+            ["The examiner is waiting for your answer"],
+            "a session that opened asking"
+        );
+        let builder = Session {
+            status: Some(Status::Blocked),
+            ..session("t9", Role::Other, "2026-11-24T18:00:00Z")
+        };
+        assert_eq!(
+            alerts(Some(&quiet), &[builder]),
+            Vec::<String>::new(),
+            "a session the learner does not talk to"
+        );
+    }
+
+    #[test]
+    fn showing_a_blocked_sessions_terminal_brings_it_forward_or_opens_one() {
+        let attach = vec!["hc".to_string(), "attach".to_string(), "t1".to_string()];
+        let focused = |shown, attach: Option<Vec<String>>| Focused {
+            shown,
+            reason: Some("the tutor is not open in a tab of your window".into()),
+            attach,
+        };
+        assert_eq!(after_focus(&focused(true, None), true), Terminal::Shown);
+        assert_eq!(
+            after_focus(&focused(false, Some(attach.clone())), true),
+            Terminal::Open(attach.clone()),
+            "through the system's terminal"
+        );
+        assert_eq!(
+            after_focus(&focused(false, Some(attach.clone())), false),
+            Terminal::Command("hc attach t1".into()),
+            "no way to open one: the learner runs it"
+        );
+        assert_eq!(
+            after_focus(&focused(false, None), true),
+            Terminal::Failed("the tutor is not open in a tab of your window".into())
+        );
+        assert_eq!(
+            after_focus(&focused(false, Some(Vec::new())), true),
+            Terminal::Failed("the tutor is not open in a tab of your window".into())
+        );
+    }
+
+    #[test]
+    fn a_command_reads_back_as_the_shell_would_take_it() {
+        let words = |w: &[&str]| shell_line(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(words(&["hc", "attach", "t1"]), "hc attach t1");
+        assert_eq!(
+            words(&["tmux", "attach", "-t", "my studies"]),
+            "tmux attach -t 'my studies'"
+        );
+        assert_eq!(words(&["echo", "it's"]), "echo 'it'\\''s'");
+        assert_eq!(words(&["a", ""]), "a ''");
+        assert_eq!(
+            words(&["/usr/bin/x", "--flag=a,b"]),
+            "/usr/bin/x --flag=a,b"
+        );
     }
 
     #[test]
