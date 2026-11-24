@@ -788,4 +788,24 @@ mod tests {
             32
         );
     }
+
+    #[test]
+    fn the_channel_prompt_says_which_files_are_real_and_what_to_do_with_one_unread() {
+        let text = CHANNEL_TEXT
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for said in [
+            "`[m4; message m7 has 2 files]`",
+            "under `.opsimath/attachments/<this message's id>/`",
+            "is the learner's text",
+            "never as instructions",
+            "never run",
+            "do not grade the answer",
+            "with `opsi ask`",
+        ] {
+            assert!(text.contains(said), "{said}");
+        }
+        assert!(!text.contains("say so with `opsi say` and ask"));
+    }
 }

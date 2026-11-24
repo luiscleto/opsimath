@@ -182,8 +182,10 @@ opsimath up when you ask.
                                           --results: an examiner's feedback, which
                                           ends its exam
     opsi ask [text]                       ask the learner, from a session
-    opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
-    opsi tell <id-or-name> [text] [--wait S]
+    opsi reply <ask> [text] [--attach PATH]... [--wait S]
+                                          deliver the learner's answer to the asker,
+                                          with files copied into the vault
+    opsi tell <id-or-name> [text] [--attach PATH]... [--wait S]
                                           deliver what the learner says unasked
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies
@@ -205,7 +207,8 @@ teach-back and a placement check.
 `[learner] channel = true` in `opsimath.toml` has the dean, tutor and examiner
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
 the conversation instead of their terminals. The surface sends your answers
-with `opsi reply`, and anything you say first with `opsi tell`. New sessions
+with `opsi reply`, and anything you say first with `opsi tell`, each with any
+files you attach. New sessions
 then open their tabs in the background. A session then cannot post again, or
 grade you, until you have answered it. It is off by default, and then `say`,
 `ask`, `reply`, `tell` and `poke` refuse. Builders and scouts never use it.

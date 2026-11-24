@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::attach::{Attachment, Staged};
 use crate::clock::Time;
 use crate::host::{self, Host, Sent};
 use crate::jsonl;
@@ -92,6 +93,9 @@ pub struct Message {
     /// An examiner's feedback on its questions, which ends its exam: `opsi say --results`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub results: bool,
+    /// Files the learner attached to a reply or a tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -115,6 +119,7 @@ impl Message {
             pending: false,
             run: Some(entry.started),
             results: false,
+            attachments: Vec::new(),
         }
     }
 }
@@ -140,12 +145,29 @@ pub fn in_run(message: &Message, entry: &Entry) -> bool {
 /// Appends the message under the log lock, with the next free id unless it has one, and
 /// returns it as written.
 fn append(root: &Path, message: Message) -> Result<Message> {
-    append_checked(root, message, None)
+    append_checked(root, message, None, Copies::None)
+}
+
+/// What happens to a message's copied files as its line is written, under the log's lock,
+/// so that the copies and the log agree and no other message takes their folder meanwhile.
+enum Copies<'s> {
+    None,
+    /// Move them to the message's folder, which its line names. If the line cannot be
+    /// written, they go.
+    Place(&'s mut Staged),
+    /// Remove them once the line, which names no copy, is written. If it cannot be written,
+    /// they stay, since the message's earlier line names them.
+    Remove(&'s mut Staged),
 }
 
 /// `append`, for a post of the run `poster`: under the same lock, refused while its
-/// question waits for the learner.
-fn append_checked(root: &Path, mut message: Message, poster: Option<&Entry>) -> Result<Message> {
+/// question waits for the learner, and with the message's `copies` settled.
+fn append_checked(
+    root: &Path,
+    mut message: Message,
+    poster: Option<&Entry>,
+    copies: Copies,
+) -> Result<Message> {
     let _lock = vault::lock(root, "messages")?;
     let path = path(root);
     let log: Vec<Message> = jsonl::read(&path)?;
@@ -159,22 +181,43 @@ fn append_checked(root: &Path, mut message: Message, poster: Option<&Entry>) -> 
         }
     }
     if message.id.is_empty() {
-        message.id = next_id(&log);
+        message.id = next_id(&log)?;
     }
-    if let Some(note) = jsonl::append(&path, &message)? {
+    let written = match copies {
+        Copies::None => jsonl::append(&path, &message),
+        Copies::Place(staged) => {
+            message.attachments = staged.place(root, &message.id)?;
+            let written = jsonl::append(&path, &message);
+            if written.is_err() {
+                staged.remove();
+            }
+            written
+        }
+        Copies::Remove(staged) => {
+            let written = jsonl::append(&path, &message);
+            if written.is_ok() {
+                staged.remove();
+            }
+            written
+        }
+    };
+    if let Some(note) = written? {
         eprintln!("warning: {note}");
     }
     Ok(message)
 }
 
-fn next_id(log: &[Message]) -> String {
-    let mut top = 0;
+fn next_id(log: &[Message]) -> Result<String> {
+    let mut top: u64 = 0;
     for message in log {
         if let Some(number) = message.id.strip_prefix('m').and_then(|n| n.parse().ok()) {
             top = top.max(number);
         }
     }
-    format!("m{}", top + 1)
+    match top.checked_add(1) {
+        Some(next) => Ok(format!("m{next}")),
+        None => bail!("the message log has used every message id up to m{top}"),
+    }
 }
 
 /// Where a question stands.
@@ -236,6 +279,15 @@ fn check_text(text: &str) -> Result<&str> {
     let text = text.trim();
     if text.is_empty() {
         bail!("the message is empty; give it as an argument or on stdin");
+    }
+    Ok(text)
+}
+
+/// The learner's text, which may be empty when they attach files.
+fn check_words<'t>(text: &'t str, staged: &Option<Staged>) -> Result<&'t str> {
+    let text = text.trim();
+    if text.is_empty() && staged.is_none() {
+        bail!("the message is empty; give it as an argument or on stdin, or attach a file");
     }
     Ok(text)
 }
@@ -319,7 +371,7 @@ fn post_message(
     }
     let mut message = Message::new(entry, kind, text, now);
     message.results = results;
-    append_checked(root, message, Some(entry))
+    append_checked(root, message, Some(entry), Copies::None)
 }
 
 /// What `opsi reply` did.
@@ -329,19 +381,21 @@ pub struct Delivery {
     pub reason: Option<String>,
 }
 
-/// Delivers the learner's reply to the session that asked, if the question is still open and
-/// that session can take it. While the session is working, waits up to `wait` for it to
-/// stop, and returns within `wait` and `MARGIN`. Every reply to a known question is logged,
-/// delivered or not.
+/// Delivers the learner's reply, with the files `attached` for it, to the session that
+/// asked, if the question is still open and that session can take it. While the session is
+/// working, waits up to `wait` for it to stop, and returns within `wait` and `MARGIN`. Every
+/// reply to a known question is logged, delivered or not, and keeps its files only if
+/// delivered.
 pub fn reply(
     root: &Path,
     host: Option<&dyn Host>,
     ask_id: &str,
     text: &str,
+    mut attached: Option<Staged>,
     wait: Duration,
     now: Time,
 ) -> Result<Delivery> {
-    let text = check_text(text)?;
+    let text = check_words(text, &attached)?;
     let begun = Instant::now();
     let deadline = begun + wait + MARGIN;
     loop {
@@ -360,15 +414,20 @@ pub fn reply(
         };
         let ask = &log[index];
         if lock.is_none() {
-            return log_reply(root, ask, text, Some(busy("answer")), now);
+            return log_reply(root, ask, text, &attached, Some(busy("answer")), now);
         }
         let refusal = match recipient(root, host, &log, index) {
             Ok((host, entry, seen)) => {
                 // A question from before messages named their run takes the one it reaches.
                 let mut reply = reply_message(ask, text, now);
                 reply.run = reply.run.or(Some(entry.started));
-                let typed = delivered_text(ask, text);
-                let reply = deliver(root, host, &entry, reply, &typed, &seen, deadline)?;
+                let sending = Sending {
+                    host,
+                    entry: &entry,
+                    seen: &seen,
+                    deadline,
+                };
+                let reply = deliver(root, sending, reply, attached.as_mut())?;
                 return Ok(delivery(&reply));
             }
             Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
@@ -379,22 +438,35 @@ pub fn reply(
             Err(Refusal::Working(who)) => Some(still_working(&who, wait, "answer")),
             Err(Refusal::Other(reason)) => Some(reason),
         };
-        return log_reply(root, ask, text, refusal, now);
+        return log_reply(root, ask, text, &attached, refusal, now);
     }
 }
 
-/// Logs `message` as pending, types `typed` into the session by the deadline or not at
-/// all, and logs under the same id how it went. If opsi dies between the two, the send dies
-/// with it and the message reads as unconfirmed, never as not sent.
+/// A session ready to take a message: the host, the run, the status it waits in, and when
+/// the send must be over.
+struct Sending<'a> {
+    host: &'a dyn Host,
+    entry: &'a Entry,
+    seen: &'a str,
+    deadline: Instant,
+}
+
+/// Logs `message` as pending, with its files `staged` placed in its folder, types it into
+/// the session by the deadline or not at all, and logs under the same id how it went. The
+/// files stay unless the log says it was not delivered. If opsi dies between the two lines,
+/// the send dies with it and the message reads as unconfirmed, never as not sent.
 fn deliver(
     root: &Path,
-    host: &dyn Host,
-    entry: &Entry,
+    sending: Sending,
     mut message: Message,
-    typed: &str,
-    seen: &str,
-    deadline: Instant,
+    mut staged: Option<&mut Staged>,
 ) -> Result<Message> {
+    let Sending {
+        host,
+        entry,
+        seen,
+        deadline,
+    } = sending;
     let what = match message.kind {
         Kind::Reply => "answer",
         Kind::Poke => "poke",
@@ -402,9 +474,14 @@ fn deliver(
     };
     let who = who(&entry.role);
     message.pending = true;
-    let mut message = append(root, message)?;
+    let copies = match staged.as_deref_mut() {
+        Some(staged) => Copies::Place(staged),
+        None => Copies::None,
+    };
+    let mut message = append_checked(root, message, None, copies)?;
+    let typed = typed_text(&message);
     let begun = Instant::now();
-    let refusal = match host.send(&entry.id, typed, seen, deadline) {
+    let refusal = match host.send(&entry.id, &typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
         Ok(Sent::Held) if begun.elapsed() >= QUIET => Some(format!(
             "there is unsent text in {who}'s terminal; send or clear it there, then send your \
@@ -419,8 +496,17 @@ fn deliver(
     };
     message.pending = false;
     message.delivered = Some(refusal.is_none());
+    let copies = match staged {
+        Some(staged) if refusal.is_some() => {
+            for attachment in &mut message.attachments {
+                attachment.path = None;
+            }
+            Copies::Remove(staged)
+        }
+        _ => Copies::None,
+    };
     message.reason = refusal;
-    append(root, message)
+    append_checked(root, message, None, copies)
 }
 
 fn delivery(message: &Message) -> Delivery {
@@ -440,18 +526,20 @@ pub fn who(role: &str) -> String {
     format!("the {role}")
 }
 
-/// Delivers what the learner says unasked to a session of this vault, by id or name, if it
-/// talks to the learner and can take it now, as `reply` does. A tell to a session of the
-/// vault is logged, delivered or not, and leaves its open question open.
+/// Delivers what the learner says unasked, with the files `attached` for it, to a session of
+/// this vault, by id or name, if it talks to the learner and can take it now, as `reply`
+/// does. A tell to a session of the vault is logged, delivered or not, keeps its files only
+/// if delivered, and leaves its open question open.
 pub fn tell(
     root: &Path,
     host: Option<&dyn Host>,
     target: &str,
     text: &str,
+    mut attached: Option<Staged>,
     wait: Duration,
     now: Time,
 ) -> Result<Delivery> {
-    let text = check_text(text)?;
+    let text = check_words(text, &attached)?;
     let Some(host) = host else {
         return Ok(Delivery {
             delivered: false,
@@ -483,8 +571,13 @@ pub fn tell(
         let refusal = match status {
             Ok(seen) => {
                 let message = Message::new(&entry, Kind::Tell, text, now);
-                let typed = format!("[tell] {text}");
-                let told = deliver(root, host, &entry, message, &typed, &seen, deadline)?;
+                let sending = Sending {
+                    host,
+                    entry: &entry,
+                    seen: &seen,
+                    deadline,
+                };
+                let told = deliver(root, sending, message, attached.as_mut())?;
                 return Ok(delivery(&told));
             }
             Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
@@ -498,6 +591,7 @@ pub fn tell(
         let mut message = Message::new(&entry, Kind::Tell, text, now);
         message.delivered = Some(refusal.is_none());
         message.reason = refusal.clone();
+        message.attachments = unplaced(&attached);
         append(root, message)?;
         return Ok(Delivery {
             delivered: refusal.is_none(),
@@ -524,17 +618,27 @@ fn still_working(who: &str, wait: Duration, what: &str) -> String {
     }
 }
 
-/// Logs a reply to `ask`, delivered unless there is a refusal, and says what happened.
+/// The files of a message that was not sent, which keeps no copies of them.
+fn unplaced(attached: &Option<Staged>) -> Vec<Attachment> {
+    attached
+        .as_ref()
+        .map(Staged::attachments)
+        .unwrap_or_default()
+}
+
+/// Logs a reply to `ask` that was not sent, and says why.
 fn log_reply(
     root: &Path,
     ask: &Message,
     text: &str,
+    attached: &Option<Staged>,
     refusal: Option<String>,
     now: Time,
 ) -> Result<Delivery> {
     let mut reply = reply_message(ask, text, now);
     reply.delivered = Some(refusal.is_none());
     reply.reason = refusal.clone();
+    reply.attachments = unplaced(attached);
     append(root, reply)?;
     Ok(Delivery {
         delivered: refusal.is_none(),
@@ -559,6 +663,7 @@ fn reply_message(ask: &Message, text: &str, now: Time) -> Message {
         pending: false,
         run: ask.run,
         results: false,
+        attachments: Vec::new(),
     }
 }
 
@@ -570,10 +675,31 @@ enum Refusal {
     Other(String),
 }
 
-/// What the asking session receives: the learner's text after the question's id, so it can
-/// tell an answer to an older question from one to its latest.
-fn delivered_text(ask: &Message, text: &str) -> String {
-    format!("[{}] {text}", ask.id)
+/// What opsi types into the session for a message from the learner. Its head is opsi's: the
+/// id of the question it answers, so the session can tell an answer to an older question
+/// from one to its latest, or `[tell]`. For a message with files, the head also gives the
+/// message's id and how many files it has, and is a line of its own; a line per file follows,
+/// then the learner's words. What the learner wrote thus never stands where opsi's lines do.
+fn typed_text(message: &Message) -> String {
+    let mark = match (&message.kind, &message.answers) {
+        (Kind::Poke, _) => return message.text.clone(),
+        (Kind::Reply, Some(ask)) => ask.as_str(),
+        _ => "tell",
+    };
+    if message.attachments.is_empty() {
+        return format!("[{mark}] {}", message.text);
+    }
+    let files = crate::render::count(message.attachments.len(), "file");
+    let mut typed = format!("[{mark}; message {} has {files}]", message.id);
+    for attachment in &message.attachments {
+        typed.push('\n');
+        typed.push_str(&attachment.typed_line());
+    }
+    if !message.text.is_empty() {
+        typed.push('\n');
+        typed.push_str(&message.text);
+    }
+    typed
 }
 
 /// Whether this registry entry is the session that asked. The same id with another role or a
@@ -705,7 +831,13 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         None => POKE_UNASKED,
     };
     let message = Message::new(&entry, Kind::Poke, text, now);
-    let poke = deliver(root, host, &entry, message, text, &seen, deadline)?;
+    let sending = Sending {
+        host,
+        entry: &entry,
+        seen: &seen,
+        deadline,
+    };
+    let poke = deliver(root, sending, message, None)?;
     if let Some(reason) = &poke.reason {
         bail!("{reason}");
     }
@@ -874,6 +1006,10 @@ pub fn messages_text(views: &[MessageView], now: Time) -> String {
         if let Some(answers) = &message.answers {
             head.push_str(&format!(" to {answers}"));
         }
+        if !message.attachments.is_empty() {
+            let files = crate::render::count(message.attachments.len(), "file");
+            head.push_str(&format!(", {files}"));
+        }
         if message.delivered == Some(false) {
             let reason = message.reason.as_deref().unwrap_or("no reason given");
             head.push_str(&format!(", not delivered: {reason}"));
@@ -883,6 +1019,9 @@ pub fn messages_text(views: &[MessageView], now: Time) -> String {
         }
         text.push_str(&head);
         text.push('\n');
+        for attachment in &message.attachments {
+            text.push_str(&format!("    {}\n", attachment.typed_line()));
+        }
         for line in message.text.lines() {
             let indented = format!("    {line}");
             text.push_str(indented.trim_end());
@@ -974,7 +1113,16 @@ mod tests {
             Some(second.id.clone())
         );
 
-        let refused = reply(root, Some(&host), "m1", "a String", Duration::ZERO, at(3)).unwrap();
+        let refused = reply(
+            root,
+            Some(&host),
+            "m1",
+            "a String",
+            None,
+            Duration::ZERO,
+            at(3),
+        )
+        .unwrap();
         assert!(!refused.delivered);
         assert!(texts(&host).is_empty());
         let done = reply(
@@ -982,6 +1130,7 @@ mod tests {
             Some(&host),
             &second.id,
             "  an i32\n",
+            None,
             Duration::ZERO,
             at(4),
         )
@@ -1035,11 +1184,12 @@ mod tests {
         ];
         for (status, reason) in refusals {
             set_status(&host, status);
-            let refused = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(2)).unwrap();
+            let refused =
+                reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
             assert_eq!(refused.reason.as_deref(), Some(reason));
         }
         host.live.borrow_mut().clear();
-        let ended = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(3)).unwrap();
+        let ended = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(3)).unwrap();
         assert_eq!(ended.reason.unwrap(), "the tutor has closed");
 
         // Another session with the same id, started after the ask, is not the one that asked.
@@ -1052,11 +1202,11 @@ mod tests {
             status: Some("idle".to_string()),
             place: None,
         });
-        let other = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(5)).unwrap();
+        let other = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(5)).unwrap();
         assert_eq!(other.reason.unwrap(), "the tutor that asked has closed");
         assert!(texts(&host).is_empty());
 
-        let unknown = reply(root, Some(&host), "m9", "yes", Duration::ZERO, at(6)).unwrap();
+        let unknown = reply(root, Some(&host), "m9", "yes", None, Duration::ZERO, at(6)).unwrap();
         assert_eq!(unknown.reason.unwrap(), "there is no such question");
         assert_eq!(
             read(root).unwrap().len(),
@@ -1195,6 +1345,7 @@ mod tests {
             Some(&host),
             "name-t1",
             "I am lost",
+            None,
             Duration::ZERO,
             at(2),
         )
@@ -1216,12 +1367,30 @@ mod tests {
         );
 
         set_status(&host, Some("working"));
-        let busy = tell(root, Some(&host), "t1", "slower", Duration::ZERO, at(3)).unwrap();
+        let busy = tell(
+            root,
+            Some(&host),
+            "t1",
+            "slower",
+            None,
+            Duration::ZERO,
+            at(3),
+        )
+        .unwrap();
         assert_eq!(
             busy.reason.as_deref(),
             Some("the tutor is still working; send your message again shortly")
         );
-        let builder = tell(root, Some(&host), "t2", "hello", Duration::ZERO, at(4)).unwrap();
+        let builder = tell(
+            root,
+            Some(&host),
+            "t2",
+            "hello",
+            None,
+            Duration::ZERO,
+            at(4),
+        )
+        .unwrap();
         assert_eq!(
             builder.reason.as_deref(),
             Some("the builder does not take messages from you")
@@ -1234,7 +1403,16 @@ mod tests {
         );
         assert_eq!(log[3].delivered, Some(false));
 
-        let unknown = tell(root, Some(&host), "t9", "hello", Duration::ZERO, at(5)).unwrap();
+        let unknown = tell(
+            root,
+            Some(&host),
+            "t9",
+            "hello",
+            None,
+            Duration::ZERO,
+            at(5),
+        )
+        .unwrap();
         assert_eq!(unknown.reason.as_deref(), Some("there is no such session"));
         assert_eq!(read(root).unwrap().len(), 5);
         assert_eq!(texts(&host).len(), 1);
@@ -1255,7 +1433,7 @@ mod tests {
             "the --help of reply, tell and poke says 5 s"
         );
         let begun = Instant::now();
-        let held = reply(root, Some(&host), "m1", "yes", Duration::ZERO, at(2)).unwrap();
+        let held = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
         assert!(begun.elapsed() < MARGIN + Duration::from_secs(1));
         assert_eq!(
             held.reason.as_deref(),
@@ -1365,5 +1543,119 @@ mod tests {
             "a host that cannot say closes nothing"
         );
         assert_eq!(reachable(root, None).unwrap(), None);
+    }
+
+    #[test]
+    fn ids_count_past_any_fixed_width_and_stop_at_the_last() {
+        let logged = |id: &str| {
+            let mut message = Message::new(&entry("t1", "tutor"), Kind::Say, "hi", at(1));
+            message.id = id.to_string();
+            message
+        };
+        assert_eq!(next_id(&[logged("m2147483647")]).unwrap(), "m2147483648");
+        assert!(next_id(&[logged(&format!("m{}", u64::MAX))]).is_err());
+    }
+
+    #[test]
+    fn copies_whose_line_is_not_written_go_before_the_lock_is_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("drawing.txt");
+        std::fs::write(&file, "a box").unwrap();
+        let limits = crate::attach::Limits {
+            max_files: 8,
+            max_mb: 20,
+        };
+        // The log reads but cannot be written.
+        std::fs::create_dir_all(root.join(".opsimath")).unwrap();
+        std::fs::write(path(root), "").unwrap();
+        let mut permissions = std::fs::metadata(path(root)).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(path(root), permissions).unwrap();
+        let mut staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let message = Message::new(&entry("t1", "tutor"), Kind::Tell, "", at(1));
+        assert!(append_checked(root, message, None, Copies::Place(&mut staged)).is_err());
+        assert!(
+            !root.join(".opsimath/attachments/m1").exists(),
+            "gone while the lock is held, not later, when m1 may be another message's"
+        );
+    }
+
+    #[test]
+    fn copies_stay_while_the_log_still_names_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        let mut host = host_with(&["t1"], Some("idle"));
+        host.breaks = Some(path(root));
+        let file = root.join("drawing.txt");
+        std::fs::write(&file, "a box").unwrap();
+        let limits = crate::attach::Limits {
+            max_files: 8,
+            max_mb: 20,
+        };
+        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
+            .unwrap()
+            .unwrap();
+        let failed = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(1));
+        assert!(failed.is_err());
+        std::fs::remove_dir(path(root)).unwrap();
+        std::fs::rename(root.join(".opsimath/messages.jsonl.aside"), path(root)).unwrap();
+        let log = read(root).unwrap();
+        assert!(log[0].pending, "{log:?}");
+        assert_eq!(
+            log[0].attachments[0].path.as_deref(),
+            Some(".opsimath/attachments/m1/drawing.txt")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".opsimath/attachments/m1/drawing.txt")).unwrap(),
+            "a box",
+            "the line that names the copy is the last word on it"
+        );
+    }
+
+    #[test]
+    fn the_copy_and_the_log_line_succeed_or_fail_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        let host = host_with(&["t1"], Some("idle"));
+        let file = root.join("drawing.txt");
+        std::fs::write(&file, "a box").unwrap();
+        let limits = crate::attach::Limits {
+            max_files: 8,
+            max_mb: 20,
+        };
+        let attachments = root.join(".opsimath").join("attachments");
+
+        // The log cannot be written: nothing is sent and no copy stays.
+        std::fs::create_dir_all(path(root)).unwrap();
+        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
+            .unwrap()
+            .unwrap();
+        let failed = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(1));
+        assert!(failed.is_err());
+        assert!(!attachments.join("m1").exists());
+        assert_eq!(
+            std::fs::read_dir(attachments.join(".incoming"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(texts(&host).is_empty());
+
+        std::fs::remove_dir(path(root)).unwrap();
+        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
+            .unwrap()
+            .unwrap();
+        let told = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(2)).unwrap();
+        assert!(told.delivered, "{told:?}");
+        assert_eq!(
+            std::fs::read_to_string(attachments.join("m1").join("drawing.txt")).unwrap(),
+            "a box"
+        );
     }
 }

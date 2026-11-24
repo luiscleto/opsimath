@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod appeal;
+pub mod attach;
 pub mod channel;
 pub mod cli;
 pub mod clock;

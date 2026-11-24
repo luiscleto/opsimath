@@ -38,8 +38,12 @@ impl Focus {
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub budget_minutes: u32,
-    /// One per topic with a resume note, the most recently written first.
+    /// One per topic with a resume note, the most recently written first. Held topics are
+    /// out of the day, so their notes are in `held_resumes` instead.
     pub resumes: Vec<Resume>,
+    /// The resume notes of held topics, in the same form and order, for a surface that
+    /// shows a topic on its own.
+    pub held_resumes: Vec<Resume>,
     pub reviews: Vec<ReviewItem>,
     pub review_minutes: u32,
     pub reviews_left: usize,
@@ -62,7 +66,8 @@ pub struct Today {
     pub minutes_done: u32,
     /// The title of each node named above.
     pub titles: BTreeMap<String, String>,
-    /// Topics out of the day while their hold lasts. Nothing above comes from them.
+    /// Topics out of the day while their hold lasts. Nothing above comes from them but
+    /// `held_resumes`.
     pub held: Vec<Held>,
     /// What to call each topic, by the name in node keys and commands.
     pub topic_titles: BTreeMap<String, String>,
@@ -478,7 +483,9 @@ pub fn today(
     }
     let unheld = vault::unheld(all, now);
     let topics = unheld.as_slice();
-    let resumes = resumes(all, topics, now)?;
+    let (held_resumes, resumes): (Vec<Resume>, Vec<Resume>) = resumes(all, now)?
+        .into_iter()
+        .partition(|resume| held.iter().any(|hold| hold.topic == resume.topic));
     let nodes = || in_topics(topics, state);
 
     let mut due: Vec<String> = Vec::new();
@@ -686,6 +693,7 @@ pub fn today(
     Ok(Today {
         budget_minutes,
         resumes,
+        held_resumes,
         reviews: kept,
         review_minutes,
         reviews_left,
@@ -1101,9 +1109,9 @@ fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
 }
 
 /// The resume note of each of `topics` that has one, the most recently written first, with
-/// who wrote it. An untouched template or a note with no lines is none. `all` holds every
-/// topic, for the strikes in their logs.
-fn resumes(all: &[Topic], topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
+/// who wrote it. An untouched template or a note with no lines is none. `topics` holds
+/// every topic, since the strikes in all their logs say who wrote each note.
+fn resumes(topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
     let Some(first) = topics.first() else {
         return Ok(Vec::new());
     };
@@ -1117,7 +1125,7 @@ fn resumes(all: &[Topic], topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
         unread(err);
         Vec::new()
     });
-    let strikes = strike::struck_runs(all);
+    let strikes = strike::struck_runs(topics);
     let mut runs: Option<Vec<runs::Run>> = None;
     let mut found = Vec::new();
     for topic in topics {
@@ -1861,6 +1869,21 @@ covers = { "a" = 1.0 }
         write(&topics[0], "# Resume\n\n", 4_000);
         let found = resumes(&topics);
         assert_eq!(found.len(), 1, "a note with no lines is no note");
+
+        write(&topics[0], "Stopped at r1.3.\n", 5_000);
+        let held = format!("hold = {{ until = \"2026-11-12\" }}\n{text}");
+        topics[2].graph = toml::from_str::<Graph>(&held).unwrap();
+        let day = today(&topics, &state, &config, now, 45).unwrap();
+        let topics_of = |found: &[Resume]| -> Vec<String> {
+            found.iter().map(|resume| resume.topic.clone()).collect()
+        };
+        assert_eq!(topics_of(&day.resumes), ["noted"]);
+        assert_eq!(
+            topics_of(&day.held_resumes),
+            ["other"],
+            "a held topic's note is apart from the day's"
+        );
+        assert_eq!(day.held_resumes[0].lines, vec!["Read chapter 2."]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::agent;
 use crate::appeal;
+use crate::attach;
 use crate::channel;
 use crate::clock::{self, Time};
 use crate::config::{self, Change, Config};
@@ -207,6 +208,10 @@ enum Command {
         /// The answer; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
+        /// A file to send with it, copied into the vault for the session to read; give
+        /// one per file. With files, the text may be left out
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+        attach: Vec<PathBuf>,
         /// While the session is still working, wait up to this long for it to stop. opsi
         /// answers within this plus 5 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
@@ -249,6 +254,10 @@ enum Command {
         /// The message; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
+        /// A file to send with it, copied into the vault for the session to read; give
+        /// one per file. With files, the text may be left out
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+        attach: Vec<PathBuf>,
         /// While the session is still working, wait up to this long for it to stop. opsi
         /// answers within this plus 5 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
@@ -558,9 +567,10 @@ pub fn run() -> Result<i32> {
         Command::Reply {
             ask,
             text,
+            attach,
             wait,
             json,
-        } => reply(&ask, text, wait, json),
+        } => reply(&ask, text, &attach, wait, json),
         Command::Messages {
             previous: Some(back),
             all,
@@ -576,9 +586,10 @@ pub fn run() -> Result<i32> {
         Command::Tell {
             session,
             text,
+            attach,
             wait,
             json,
-        } => tell(&session, text, wait, json),
+        } => tell(&session, text, &attach, wait, json),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -1659,31 +1670,80 @@ fn post(kind: channel::Kind, results: bool, text: Option<String>) -> Result<i32>
     Ok(0)
 }
 
-fn reply(ask: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> {
+fn reply(ask: &str, text: Option<String>, files: &[PathBuf], wait: u64, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
     if !vault.config.learner.channel {
         return print_delivery(&channel_off(), json);
     }
-    let text = text_or_stdin(text, "reply")?;
+    let text = learner_text(text, files, "reply")?;
+    let limits = vault.config.learner.attachment_limits();
+    let attached = match attach::stage(&vault.root, files, limits)? {
+        Ok(attached) => attached,
+        Err(reason) => return print_delivery(&not_attached(reason), json),
+    };
     let host = host::find();
     let wait = std::time::Duration::from_secs(wait);
     let now = clock::now()?;
-    let delivery = channel::reply(&vault.root, host.as_deref(), ask, &text, wait, now)?;
+    let delivery = channel::reply(
+        &vault.root,
+        host.as_deref(),
+        ask,
+        &text,
+        attached,
+        wait,
+        now,
+    )?;
     print_delivery(&delivery, json)
 }
 
-fn tell(target: &str, text: Option<String>, wait: u64, json: bool) -> Result<i32> {
+fn tell(
+    target: &str,
+    text: Option<String>,
+    files: &[PathBuf],
+    wait: u64,
+    json: bool,
+) -> Result<i32> {
     let vault = Vault::find()?;
     let delivery = if vault.config.learner.channel {
-        let text = text_or_stdin(text, "message")?;
+        let text = learner_text(text, files, "message")?;
+        let limits = vault.config.learner.attachment_limits();
+        let attached = match attach::stage(&vault.root, files, limits)? {
+            Ok(attached) => attached,
+            Err(reason) => return print_delivery(&not_attached(reason), json),
+        };
         let host = host::find();
         let wait = std::time::Duration::from_secs(wait);
         let now = clock::now()?;
-        channel::tell(&vault.root, host.as_deref(), target, &text, wait, now)?
+        channel::tell(
+            &vault.root,
+            host.as_deref(),
+            target,
+            &text,
+            attached,
+            wait,
+            now,
+        )?
     } else {
         channel_off()
     };
     print_delivery(&delivery, json)
+}
+
+/// A message refused for its files before anything was sent or logged.
+fn not_attached(reason: String) -> channel::Delivery {
+    channel::Delivery {
+        delivered: false,
+        reason: Some(reason),
+    }
+}
+
+/// The learner's text, from the argument or stdin. With files attached it may be empty, and
+/// a terminal on stdin then gives none rather than waiting for one.
+fn learner_text(text: Option<String>, files: &[PathBuf], what: &str) -> Result<String> {
+    if text.is_none() && !files.is_empty() && std::io::stdin().is_terminal() {
+        return Ok(String::new());
+    }
+    text_or_stdin(text, what)
 }
 
 fn channel_off() -> channel::Delivery {

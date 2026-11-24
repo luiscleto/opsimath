@@ -116,6 +116,13 @@ counts once, so a rerun gives feedback but adds nothing.
   misconception note. Each grade rests on one message from the learner, so ask
   one graded question at a time and record its grade before the next. Never
   write or grade an answer the learner did not send.
+- A reply or tell may carry files: `--attach <path>`, once per file, up to
+  `max_attachments` files of `max_attachment_mb` MB each, set under
+  `[learner]`. opsi copies them to `.opsimath/attachments/<message id>/`. The
+  session gets a head that counts them, such as
+  `[m4; message m7 has 2 files]`, one `[attachment] <path> (<type>, <size>)`
+  line per file, then the learner's words. A file attached to an answer is
+  part of that answer.
 - Inside a session opsi started, opsi knows who is speaking; `OPSI_ROLE` and
   `OPSI_SESSION` are for sessions it did not start, and it refuses them when
   they differ.
@@ -205,8 +212,10 @@ counts once, so a rerun gives feedback but adds nothing.
                                           --results: an examiner's feedback, which
                                           ends its exam
     opsi ask [text]                       ask the learner, from a session
-    opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
-    opsi tell <id-or-name> [text] [--wait S]
+    opsi reply <ask> [text] [--attach PATH]... [--wait S]
+                                          deliver the learner's answer to the asker,
+                                          with files copied into the vault
+    opsi tell <id-or-name> [text] [--attach PATH]... [--wait S]
                                           deliver what the learner says unasked
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies

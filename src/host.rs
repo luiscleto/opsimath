@@ -123,6 +123,9 @@ pub mod fake {
         pub sent: RefCell<Vec<(String, String)>>,
         /// `send` holds every text until the deadline, as for a draft.
         pub holds: bool,
+        /// `send` fails, after moving this file to `<file>.aside` and putting a folder in
+        /// its place, so that the next write to it fails too.
+        pub breaks: Option<std::path::PathBuf>,
     }
 
     impl FakeHost {
@@ -143,6 +146,7 @@ pub mod fake {
                 shows: true,
                 sent: RefCell::new(Vec::new()),
                 holds: false,
+                breaks: None,
             }
         }
     }
@@ -195,6 +199,13 @@ pub mod fake {
             };
             if session.status.as_deref() != Some(seen) {
                 bail!("{id} is no longer {seen}");
+            }
+            if let Some(file) = &self.breaks {
+                let mut aside = file.clone().into_os_string();
+                aside.push(".aside");
+                std::fs::rename(file, aside)?;
+                std::fs::create_dir(file)?;
+                bail!("the fake host broke {}", file.display());
             }
             if self.holds {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));

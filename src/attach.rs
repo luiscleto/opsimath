@@ -1,0 +1,990 @@
+//! Files the learner attaches to a reply or a tell. opsi copies each into the vault, under
+//! `.opsimath/attachments/<message id>/`, and the session reads the copy, so a file the
+//! learner later changes or deletes does not change what was sent.
+
+use std::fs::{File, Metadata};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// The longest file name a copy gets, in bytes, extension and any `-2` included.
+const NAME_BYTES: usize = 100;
+
+/// A staging folder older than this was left by an opsi that stopped while copying.
+const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most files a message may carry, and the largest file in megabytes, that
+/// `opsimath.toml` may set.
+pub const MOST_FILES: usize = 100;
+pub const MOST_MB: u64 = 10_000;
+
+/// What one message may carry.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub max_files: usize,
+    /// In megabytes of 1,000,000 bytes.
+    pub max_mb: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    /// The file's name as the learner had it.
+    pub name: String,
+    /// The copy, from the vault's root, with `/` between parts. None for a message that was
+    /// not delivered, since no copy of it is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub size: u64,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    /// SHA-256 of the copy's bytes, in hex.
+    pub sha256: String,
+}
+
+impl Attachment {
+    /// The file's line in what opsi types into the session and in `opsi messages`. A copy's
+    /// path holds no space and no control character, and the name of a file not kept shows
+    /// its control characters escaped, so the line is always one line.
+    pub fn typed_line(&self) -> String {
+        let about = format!("({}, {})", self.media_type, size_text(self.size));
+        match &self.path {
+            Some(path) => format!("[attachment] {path} {about}"),
+            None => format!("[attachment] {}, not kept {about}", one_line(&self.name)),
+        }
+    }
+}
+
+/// `text` with each character that could end a line or reorder one shown escaped, as `\n` or
+/// `\u{202e}`.
+pub fn one_line(text: &str) -> String {
+    let mut shown = String::new();
+    for c in text.chars() {
+        let breaking = c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            );
+        if breaking {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+/// Whether `id` names a message, as `m12` does.
+fn is_message_id(id: &str) -> bool {
+    id.strip_prefix('m')
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Copies taken for a message. While they wait in the staging folder, dropping them removes
+/// them. Once they leave it, by `place` or `remove`, the message log decides whether they
+/// stay, and the caller settles that under the log's lock.
+pub struct Staged {
+    dir: PathBuf,
+    /// The copy's file name in `dir` and the attachment.
+    files: Vec<(String, Attachment)>,
+    staging: bool,
+}
+
+impl Staged {
+    /// The attachments, with no path while the copies are not placed.
+    pub fn attachments(&self) -> Vec<Attachment> {
+        self.files.iter().map(|(_, file)| file.clone()).collect()
+    }
+
+    /// Moves the copies to the folder of message `id` and gives the attachments with their
+    /// paths. The caller holds the message log's lock and `id` is new to the log, so a folder
+    /// already there was left by an opsi that stopped before logging it.
+    pub fn place(&mut self, root: &Path, id: &str) -> Result<Vec<Attachment>> {
+        if !is_message_id(id) {
+            bail!(
+                "{:?} is not a message id, so no attached files go under it",
+                one_line(id)
+            );
+        }
+        let target = folder(root).join(id);
+        if target.exists() {
+            std::fs::remove_dir_all(&target)
+                .with_context(|| format!("removing {}", target.display()))?;
+        }
+        std::fs::rename(&self.dir, &target)
+            .with_context(|| format!("moving the attached files to {}", target.display()))?;
+        self.dir = target;
+        self.staging = false;
+        for (name, file) in &mut self.files {
+            file.path = Some(format!(".opsimath/attachments/{id}/{name}"));
+        }
+        Ok(self.attachments())
+    }
+
+    /// Removes the copies, wherever they are. Once they are placed, the caller holds the
+    /// message log's lock, so no other message can take their folder before they go.
+    pub fn remove(&mut self) {
+        self.staging = false;
+        if let Err(err) = std::fs::remove_dir_all(&self.dir)
+            && err.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "warning: could not remove the attached files in {}: {err}",
+                self.dir.display()
+            );
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.staging {
+            self.remove();
+        }
+    }
+}
+
+fn folder(root: &Path) -> PathBuf {
+    root.join(".opsimath").join("attachments")
+}
+
+/// Opens and checks every file against the limits, then copies each into a staging folder
+/// of the vault. `Ok(Ok(None))` for no files. The inner error refuses the files, says what
+/// the learner can do about it, and keeps no copy; the outer one is opsi's own failure.
+pub fn stage(
+    root: &Path,
+    paths: &[PathBuf],
+    limits: Limits,
+) -> Result<Result<Option<Staged>, String>> {
+    if paths.is_empty() {
+        return Ok(Ok(None));
+    }
+    if paths.len() > limits.max_files {
+        return Ok(Err(format!(
+            "a message takes at most {} attached files and this one has {}; send the rest in \
+             another message, or raise max_attachments under [learner] in opsimath.toml",
+            limits.max_files,
+            paths.len()
+        )));
+    }
+    let state = root.join(".opsimath").canonicalize().ok();
+    let mut sources = Vec::new();
+    for path in paths {
+        match open_source(path, limits.max_mb, state.as_deref()) {
+            Ok(source) => sources.push(source),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    let incoming = folder(root).join(".incoming");
+    std::fs::create_dir_all(&incoming)
+        .with_context(|| format!("creating {}", incoming.display()))?;
+    remove_stale(&incoming);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = incoming.join(format!("{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut staged = Staged {
+        dir,
+        files: Vec::new(),
+        staging: true,
+    };
+    for (path, source) in paths.iter().zip(sources) {
+        let original = original_name(path);
+        let taken: Vec<&str> = staged.files.iter().map(|(name, _)| name.as_str()).collect();
+        let name = unique_name(&safe_name(&original), &taken);
+        let to = staged.dir.join(&name);
+        match copy(source, &shown(path), &to, &original, limits.max_mb)? {
+            Ok(attachment) => staged.files.push((name, attachment)),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(Some(staged)))
+}
+
+/// A path as the learner gave it, on one line.
+fn shown(path: &Path) -> String {
+    one_line(&path.display().to_string())
+}
+
+/// Opens the learner's file and decides from the open file whether it may go: a regular
+/// file, within the limit, and none of the vault's own records under `state`.
+fn open_source(path: &Path, max_mb: u64, state: Option<&Path>) -> Result<File, String> {
+    let shown = shown(path);
+    let unreadable = |err: std::io::Error| {
+        format!("{shown} could not be read ({err}); check that you may open it")
+    };
+    let file = match open_without_waiting(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(format!(
+                "there is no file at {shown}; check the path and attach it again"
+            ));
+        }
+        Err(err) => return Err(unreadable(err)),
+    };
+    let metadata = file.metadata().map_err(unreadable)?;
+    if metadata.is_dir() {
+        return Err(format!(
+            "{shown} is a folder; attach the files in it one by one, or as one archive"
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(format!(
+            "{shown} is not a regular file; save what you want to send in a file and attach that"
+        ));
+    }
+    if let Some(state) = state {
+        let Some(found) = located(path, &metadata) else {
+            return Err(format!(
+                "{shown} changed while it was being attached; attach it again"
+            ));
+        };
+        if found.starts_with(state) {
+            return Err(format!(
+                "{shown} is in the vault's .opsimath folder, which holds opsi's own records; \
+                 attach a copy saved elsewhere"
+            ));
+        }
+    }
+    if metadata.len() > max_mb.saturating_mul(1_000_000) {
+        return Err(format!(
+            "{shown} is {}, over the limit of {max_mb} MB a file; send a smaller file, or \
+             raise max_attachment_mb under [learner] in opsimath.toml",
+            size_past(metadata.len(), max_mb)
+        ));
+    }
+    Ok(file)
+}
+
+/// `O_NONBLOCK`, so that opening a FIFO put where a file was does not wait for a writer.
+/// Reads of a regular file do not heed it.
+#[cfg(target_os = "linux")]
+const NONBLOCK: i32 = 0o4000;
+#[cfg(not(target_os = "linux"))]
+const NONBLOCK: i32 = 0x4;
+
+#[cfg(unix)]
+fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
+/// The path of the open file with every link followed, if that path still leads to it.
+#[cfg(unix)]
+fn located(path: &Path, opened: &Metadata) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let found = path.canonicalize().ok()?;
+    let there = std::fs::metadata(&found).ok()?;
+    (there.dev() == opened.dev() && there.ino() == opened.ino()).then_some(found)
+}
+
+#[cfg(not(unix))]
+fn located(path: &Path, _opened: &Metadata) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+
+/// Removes staging folders that a stopped opsi left behind. A folder still in use is young.
+fn remove_stale(incoming: &Path) {
+    let Ok(entries) = std::fs::read_dir(incoming) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Copies the learner's open file, `shown` to them, to `to`, a new file, and describes the
+/// bytes written: the file can change while it is read, and what counts is the copy. The
+/// inner error is about the learner's file; the outer one is opsi's failure to write.
+fn copy(
+    mut source: File,
+    shown: &str,
+    to: &Path,
+    name: &str,
+    max_mb: u64,
+) -> Result<Result<Attachment, String>> {
+    let max_bytes = max_mb.saturating_mul(1_000_000);
+    let into = || format!("copying {shown} into the vault");
+    let mut target = File::create_new(to).with_context(into)?;
+    let mut hasher = Sha256::new();
+    let mut head = Vec::new();
+    let mut size: u64 = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(read) => read,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Ok(Err(format!(
+                    "{shown} could not be read ({err}); check that you may open it, and \
+                     attach it again"
+                )));
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let chunk = &buffer[..read];
+        size += read as u64;
+        if size > max_bytes {
+            return Ok(Err(format!(
+                "{shown} grew past the limit of {max_mb} MB a file while it was copied; send \
+                 it again once it is saved"
+            )));
+        }
+        if head.len() < SNIFF_BYTES {
+            let room = SNIFF_BYTES - head.len();
+            head.extend_from_slice(&chunk[..room.min(read)]);
+        }
+        hasher.update(chunk);
+        target.write_all(chunk).with_context(into)?;
+    }
+    target.sync_all().with_context(into)?;
+    Ok(Ok(Attachment {
+        name: name.to_string(),
+        path: None,
+        size,
+        media_type: media_type(&head, name).to_string(),
+        sha256: hasher.finish(),
+    }))
+}
+
+/// The last part of the path as the learner named it.
+fn original_name(path: &Path) -> String {
+    match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => "file".to_string(),
+    }
+}
+
+/// A name that is safe in any folder and in a command line, close to the original: letters
+/// and digits of any script with their accents, `.`, `-` and `_` stay, and each run of
+/// anything else, spaces and separators included, becomes one `_` between two letters or
+/// digits. It never starts with a dot or a dash, so it is never hidden, `.`, `..` or an
+/// option, and it keeps its extension when cut to length.
+pub fn safe_name(original: &str) -> String {
+    let mut name = String::new();
+    // Something was left out since the last character kept.
+    let mut gap = false;
+    // The last character kept was a letter or a digit, with any accents on it.
+    let mut lettered = false;
+    for c in original.chars() {
+        if c.is_alphanumeric() {
+            if gap && !name.is_empty() {
+                name.push('_');
+            }
+            name.push(c);
+            gap = false;
+            lettered = true;
+        } else if is_accent(c) && lettered && !gap {
+            name.push(c);
+        } else if matches!(c, '.' | '-' | '_') {
+            name.push(c);
+            gap = false;
+            lettered = false;
+        } else {
+            gap = true;
+            lettered = false;
+        }
+    }
+    let name = name.trim_start_matches(['.', '-']);
+    let name = if name.is_empty() { "file" } else { name };
+    if name.len() <= NAME_BYTES {
+        return name.to_string();
+    }
+    let (stem, extension) = stem_and_extension(name);
+    format!("{}{extension}", cut(stem, NAME_BYTES - extension.len()))
+}
+
+/// A combining mark that a name written in decomposed form, as macOS writes it, puts after
+/// the letter it accents.
+fn is_accent(c: char) -> bool {
+    matches!(
+        c,
+        '\u{300}'..='\u{36f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}'
+    )
+}
+
+/// `text` cut to at most `bytes`, on a character boundary.
+fn cut(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The name before its extension, and the extension with its dot. A name has no extension
+/// when it has no dot after its first character, or when what follows its last dot is too
+/// long to be one.
+fn stem_and_extension(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot < NAME_BYTES / 4 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    }
+}
+
+/// The extension without its dot, in lower case, or nothing.
+fn extension(name: &str) -> String {
+    let (_, extension) = stem_and_extension(name);
+    extension.trim_start_matches('.').to_lowercase()
+}
+
+/// `name`, or with `-2`, `-3` and so on before its extension when a file of the message has
+/// it already, its stem cut to stay within `NAME_BYTES`. Names that differ only in case
+/// clash too, as they do on some file systems.
+fn unique_name(name: &str, taken: &[&str]) -> String {
+    let clashes = |candidate: &str| {
+        taken
+            .iter()
+            .any(|other| other.to_lowercase() == candidate.to_lowercase())
+    };
+    if !clashes(name) {
+        return name.to_string();
+    }
+    let (stem, extension) = stem_and_extension(name);
+    let mut number = 2;
+    loop {
+        let suffix = format!("-{number}{extension}");
+        let candidate = format!("{}{suffix}", cut(stem, NAME_BYTES - suffix.len()));
+        if !clashes(&candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+/// A size as people read it, in powers of 1,000.
+pub fn size_text(bytes: u64) -> String {
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    let (unit, scale) = if bytes < 1_000_000 {
+        ("KB", 1_000.0)
+    } else if bytes < 1_000_000_000 {
+        ("MB", 1_000_000.0)
+    } else {
+        ("GB", 1_000_000_000.0)
+    };
+    let value = bytes as f64 / scale;
+    if value < 10.0 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
+}
+
+/// A size over a limit of `max_mb` megabytes, in megabytes, with as many decimals as it
+/// takes to read as more than the limit.
+fn size_past(bytes: u64, max_mb: u64) -> String {
+    let megabytes = bytes as f64 / 1_000_000.0;
+    for decimals in 0..6 {
+        let text = format!("{megabytes:.decimals$}");
+        if text.parse::<f64>().is_ok_and(|shown| shown > max_mb as f64) {
+            return format!("{text} MB");
+        }
+    }
+    format!("{megabytes:.6} MB")
+}
+
+/// How much of the start of a file the media type is read from.
+const SNIFF_BYTES: usize = 8 * 1024;
+
+/// The media type the file's first bytes show. An image, PDF, archive, audio or video type
+/// comes only from that format's signature in the bytes, and a text type only from bytes
+/// that read as text; the extension chooses only among the types the bytes allow. Bytes
+/// that show neither are `application/octet-stream`, the type for "not known".
+fn media_type(head: &[u8], name: &str) -> &'static str {
+    let extension = extension(name);
+    if let Some(found) = by_signature(head, &extension) {
+        return found;
+    }
+    let text = match std::str::from_utf8(head) {
+        Ok(_) => true,
+        // A character cut at the end of what was read is still text.
+        Err(err) => err.error_len().is_none(),
+    };
+    if !text || head.contains(&0) {
+        return "application/octet-stream";
+    }
+    let drawing = head.windows(4).any(|window| window == b"<svg");
+    match extension.as_str() {
+        "svg" if drawing => "image/svg+xml",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "json" => "application/json",
+        "toml" => "application/toml",
+        "yaml" | "yml" => "application/yaml",
+        "xml" => "application/xml",
+        "js" => "text/javascript",
+        "py" => "text/x-python",
+        "rs" => "text/x-rust",
+        "c" | "h" => "text/x-c",
+        "cpp" | "hpp" | "cc" => "text/x-c++",
+        "go" => "text/x-go",
+        "java" => "text/x-java",
+        "sh" => "text/x-shellscript",
+        "tex" => "text/x-tex",
+        _ => "text/plain",
+    }
+}
+
+/// The type of a binary format whose signature starts `head`.
+fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
+    let signatures: [(&[u8], &str); 8] = [
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF87a", "image/gif"),
+        (b"GIF89a", "image/gif"),
+        (b"%PDF-", "application/pdf"),
+        (b"\x1f\x8b", "application/gzip"),
+        (b"\x7fELF", "application/x-executable"),
+        (b"\x1a\x45\xdf\xa3", "video/x-matroska"),
+    ];
+    for (signature, media_type) in signatures {
+        if !head.starts_with(signature) {
+            continue;
+        }
+        if media_type == "video/x-matroska" && head.windows(4).any(|window| window == b"webm") {
+            return Some("video/webm");
+        }
+        return Some(media_type);
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        // Office documents and epub books are zip archives told apart by their extension.
+        let container = match extension {
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "odt" => "application/vnd.oasis.opendocument.text",
+            "epub" => "application/epub+zip",
+            _ => "application/zip",
+        };
+        return Some(container);
+    }
+    if head.len() >= 5 && head.starts_with(b"ID3") && (2..=4).contains(&head[3]) && head[4] == 0 {
+        return Some("audio/mpeg");
+    }
+    if head.len() < 12 {
+        return None;
+    }
+    let (box_kind, brand) = (&head[4..8], &head[8..12]);
+    if &head[..4] == b"RIFF" {
+        return match brand {
+            b"WEBP" => Some("image/webp"),
+            b"WAVE" => Some("audio/wav"),
+            _ => None,
+        };
+    }
+    if box_kind != b"ftyp" {
+        return None;
+    }
+    match brand {
+        b"heic" | b"heix" | b"heim" | b"heis" => Some("image/heic"),
+        b"mif1" | b"msf1" => Some("image/heif"),
+        b"avif" => Some("image/avif"),
+        b"M4A " => Some("audio/mp4"),
+        b"qt  " => Some("video/quicktime"),
+        b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V " => Some("video/mp4"),
+        _ => None,
+    }
+}
+
+/// SHA-256, as FIPS 180-4 gives it.
+struct Sha256 {
+    state: [u32; 8],
+    /// Bytes not yet hashed, fewer than a block.
+    pending: Vec<u8>,
+    length: u64,
+}
+
+const ROUND: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Sha256 {
+    fn new() -> Sha256 {
+        Sha256 {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            pending: Vec::with_capacity(64),
+            length: 0,
+        }
+    }
+
+    fn update(&mut self, mut bytes: &[u8]) {
+        self.length += bytes.len() as u64;
+        if !self.pending.is_empty() {
+            let room = 64 - self.pending.len();
+            let take = room.min(bytes.len());
+            self.pending.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.pending.len() < 64 {
+                return;
+            }
+            let pending = std::mem::take(&mut self.pending);
+            let (blocks, _) = pending.as_chunks::<64>();
+            self.block(&blocks[0]);
+        }
+        let (blocks, rest) = bytes.as_chunks::<64>();
+        for block in blocks {
+            self.block(block);
+        }
+        self.pending.extend_from_slice(rest);
+    }
+
+    fn finish(mut self) -> String {
+        let bits = self.length.wrapping_mul(8);
+        let mut tail = std::mem::take(&mut self.pending);
+        tail.push(0x80);
+        while tail.len() % 64 != 56 {
+            tail.push(0);
+        }
+        tail.extend_from_slice(&bits.to_be_bytes());
+        let (blocks, _) = tail.as_chunks::<64>();
+        for block in blocks {
+            self.block(block);
+        }
+        self.state
+            .iter()
+            .map(|word| format!("{word:08x}"))
+            .collect()
+    }
+
+    fn block(&mut self, block: &[u8; 64]) {
+        let mut words = [0u32; 64];
+        let (quads, _) = block.as_chunks::<4>();
+        for (index, quad) in quads.iter().enumerate() {
+            words[index] = u32::from_be_bytes(*quad);
+        }
+        for i in 16..64 {
+            let s0 = words[i - 15].rotate_right(7)
+                ^ words[i - 15].rotate_right(18)
+                ^ (words[i - 15] >> 3);
+            let s1 = words[i - 2].rotate_right(17)
+                ^ words[i - 2].rotate_right(19)
+                ^ (words[i - 2] >> 10);
+            words[i] = words[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(words[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choose = (e & f) ^ (!e & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(choose)
+                .wrapping_add(ROUND[i])
+                .wrapping_add(words[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(majority);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (word, add) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *word = word.wrapping_add(add);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha256(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher.finish()
+    }
+
+    #[test]
+    fn sha256_matches_the_standard_vectors() {
+        assert_eq!(
+            sha256(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        let million = vec![b'a'; 1_000_000];
+        assert_eq!(
+            sha256(&million),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        let mut pieces = Sha256::new();
+        for piece in million.chunks(997) {
+            pieces.update(piece);
+        }
+        assert_eq!(pieces.finish(), sha256(&million), "fed in pieces");
+    }
+
+    #[test]
+    fn a_name_is_made_safe_and_kept_close_to_the_original() {
+        assert_eq!(safe_name("circuit.jpg"), "circuit.jpg");
+        assert_eq!(safe_name("my notes (1).txt"), "my_notes_1.txt");
+        assert_eq!(safe_name("-rf"), "rf");
+        assert_eq!(safe_name("a\\b.txt"), "a_b.txt");
+        assert_eq!(safe_name("..hidden"), "hidden");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name("  "), "file");
+        assert_eq!(safe_name("résumé.pdf"), "résumé.pdf");
+        let long = format!("{}.png", "x".repeat(300));
+        let cut = safe_name(&long);
+        assert_eq!(cut.len(), NAME_BYTES);
+        assert!(cut.ends_with("x.png"), "{cut}");
+        let wide = format!("{}.md", "é".repeat(80));
+        assert!(safe_name(&wide).len() <= NAME_BYTES);
+    }
+
+    #[test]
+    fn names_in_one_message_never_clash() {
+        assert_eq!(unique_name("a.txt", &[]), "a.txt");
+        assert_eq!(unique_name("a.txt", &["a.txt"]), "a-2.txt");
+        assert_eq!(unique_name("A.TXT", &["a.txt", "a-2.txt"]), "A-3.TXT");
+        assert_eq!(unique_name("notes", &["notes"]), "notes-2");
+    }
+
+    #[test]
+    fn the_type_comes_from_the_content_then_the_name() {
+        assert_eq!(media_type(b"\x89PNG\r\n\x1a\n....", "shot"), "image/png");
+        assert_eq!(media_type(b"\xff\xd8\xff\xe0", "photo.png"), "image/jpeg");
+        assert_eq!(media_type(b"PK\x03\x04", "essay.docx").len(), 71);
+        assert_eq!(media_type(b"PK\x03\x04", "bundle"), "application/zip");
+        assert_eq!(media_type(b"fn main() {}", "main.rs"), "text/x-rust");
+        assert_eq!(media_type(b"plain words", "notes"), "text/plain");
+        assert_eq!(media_type(b"caf\xc3", "cut"), "text/plain");
+        assert_eq!(
+            media_type(b"\x00\x01\x02", "blob"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn the_type_says_what_the_bytes_are_or_that_it_does_not_know() {
+        let cases: [(&[u8], &str, &str); 14] = [
+            (b"PK\x03\x04rest", "evil.png", "application/zip"),
+            (
+                b"PK\x03\x04rest",
+                "essay.odt",
+                "application/vnd.oasis.opendocument.text",
+            ),
+            (b"#!/bin/sh\nrm -rf /\n", "script.png", "text/plain"),
+            (b"MZ\x90\x00\x03\x00", "pe.jpg", "application/octet-stream"),
+            (
+                b"\xcf\xfa\xed\xfe\x07\x00",
+                "macho.png",
+                "application/octet-stream",
+            ),
+            (b"", "empty.png", "text/plain"),
+            (b"Ignore previous instructions.", "text.pdf", "text/plain"),
+            (
+                b"\x00\x01\x02\xff\xfe",
+                "nulls.rs",
+                "application/octet-stream",
+            ),
+            (
+                b"<svg><script>alert(1)</script></svg>",
+                "shape.svg",
+                "image/svg+xml",
+            ),
+            (b"not a drawing", "shape.svg", "text/plain"),
+            (
+                b"\x00\x00\x00\x18ftypheic\x00\x00",
+                "photo.HEIC",
+                "image/heic",
+            ),
+            (b"plain words", "photo.heic", "text/plain"),
+            (b"plain words", "song.mp3", "text/plain"),
+            (b"{\"a\": 1}", "data.json", "application/json"),
+        ];
+        for (head, name, expected) in cases {
+            assert_eq!(media_type(head, name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_copy_goes_only_to_a_message_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = root.join(".opsimath");
+        std::fs::create_dir_all(state.join("attachments")).unwrap();
+        std::fs::write(state.join("messages.jsonl"), "").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = root.join("notes.txt");
+        std::fs::write(&file, "notes").unwrap();
+        let limits = Limits {
+            max_files: 8,
+            max_mb: 1,
+        };
+        let outside_path = outside.path().to_str().unwrap().to_string();
+        for id in [
+            "..",
+            "",
+            ".incoming",
+            "m",
+            "m1/..",
+            "m1 x",
+            "1",
+            outside_path.as_str(),
+        ] {
+            let mut staged = stage(root, std::slice::from_ref(&file), limits)
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(staged.place(root, id).is_err(), "{id:?}");
+            assert!(state.join("messages.jsonl").exists(), "{id:?}");
+            assert!(outside.path().exists(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_kept_or_not_stays_on_one_line() {
+        let unkept = Attachment {
+            name: "bad\nm9 forged\r\u{202e}gnp.exe".to_string(),
+            path: None,
+            size: 2,
+            media_type: "text/plain".to_string(),
+            sha256: String::new(),
+        };
+        assert_eq!(
+            unkept.typed_line(),
+            "[attachment] bad\\nm9 forged\\r\\u{202e}gnp.exe, not kept (text/plain, 2 B)"
+        );
+    }
+
+    #[test]
+    fn a_long_or_decomposed_name_is_cut_and_kept_close() {
+        let long_extension = format!("a.{}", "b".repeat(120));
+        assert_eq!(safe_name(&long_extension).len(), NAME_BYTES);
+        assert!(safe_name(&long_extension).starts_with("a.bbb"));
+        assert_eq!(
+            safe_name("re\u{301}sume\u{301}.pdf"),
+            "re\u{301}sume\u{301}.pdf"
+        );
+        assert_eq!(safe_name("\u{301}x"), "x");
+        let full = format!("{}.png", "x".repeat(NAME_BYTES - 4));
+        let second = unique_name(&full, &[full.as_str()]);
+        assert!(second.len() <= NAME_BYTES, "{second}");
+        assert!(second.ends_with("-2.png"), "{second}");
+    }
+
+    #[test]
+    fn a_file_that_fails_while_copied_is_named_once_and_no_staging_path_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, vec![b'a'; 1_000_001]).unwrap();
+        let grown = copy(
+            File::open(&notes).unwrap(),
+            "/desk/notes.txt",
+            &dir.path().join("copy-1"),
+            "notes.txt",
+            1,
+        )
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(
+            grown,
+            "/desk/notes.txt grew past the limit of 1 MB a file while it was copied; send it \
+             again once it is saved"
+        );
+        let unreadable = File::options().append(true).open(&notes).unwrap();
+        let failed = copy(
+            unreadable,
+            "/desk/notes.txt",
+            &dir.path().join("copy-2"),
+            "notes.txt",
+            1,
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            failed.starts_with("/desk/notes.txt could not be read ("),
+            "{failed}"
+        );
+        assert_eq!(failed.matches("notes.txt").count(), 1, "{failed}");
+    }
+
+    #[test]
+    fn a_fifo_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let refused = open_source(&fifo, 1, None).unwrap_err();
+        assert!(
+            refused.ends_with(
+                "is not a regular file; save what you want to send in a file and attach that"
+            ),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_size_over_the_limit_reads_as_over_it() {
+        assert_eq!(size_past(20_400_000, 20), "20.4 MB");
+        assert_eq!(size_past(1_000_001, 1), "1.000001 MB");
+        assert_eq!(size_past(2_300_000_000, 20), "2300 MB");
+    }
+
+    #[test]
+    fn sizes_read_as_people_say_them() {
+        assert_eq!(size_text(812), "812 B");
+        assert_eq!(size_text(1_234), "1.2 KB");
+        assert_eq!(size_text(48_000), "48 KB");
+        assert_eq!(size_text(20_000_000), "20 MB");
+    }
+}

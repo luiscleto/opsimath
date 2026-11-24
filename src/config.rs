@@ -8,6 +8,8 @@ use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
+use crate::attach;
+
 pub const ROLE_NAMES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
 
 /// Builder and scout work without the learner, so they use `[agent] unattended`.
@@ -28,12 +30,35 @@ pub struct Config {
 }
 
 /// How sessions reach the learner.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Learner {
     /// The learner reads sessions through a surface, not their terminals, so sessions talk
     /// to them through `opsi say` and `opsi ask`.
     pub channel: bool,
+    /// Files one reply or tell may carry.
+    pub max_attachments: usize,
+    /// The largest file a reply or tell may carry, in megabytes of 1,000,000 bytes.
+    pub max_attachment_mb: u64,
+}
+
+impl Default for Learner {
+    fn default() -> Self {
+        Learner {
+            channel: false,
+            max_attachments: 8,
+            max_attachment_mb: 20,
+        }
+    }
+}
+
+impl Learner {
+    pub fn attachment_limits(&self) -> attach::Limits {
+        attach::Limits {
+            max_files: self.max_attachments,
+            max_mb: self.max_attachment_mb,
+        }
+    }
 }
 
 /// The agent CLI that starts sessions. Nothing is set by default.
@@ -154,6 +179,18 @@ impl Config {
             if minutes == 0 {
                 bail!("schedule.{key} must be at least 1");
             }
+        }
+        if !(1..=attach::MOST_FILES).contains(&self.learner.max_attachments) {
+            bail!(
+                "learner.max_attachments must be from 1 to {}",
+                attach::MOST_FILES
+            );
+        }
+        if !(1..=attach::MOST_MB).contains(&self.learner.max_attachment_mb) {
+            bail!(
+                "learner.max_attachment_mb must be from 1 to {}",
+                attach::MOST_MB
+            );
         }
         self.slots()?;
         for role in self.roles.keys() {
@@ -432,6 +469,22 @@ mod tests {
     #[test]
     fn template_parses_to_defaults() {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn attachment_limits_are_bounded_and_said_as_set() {
+        let with = |line: &str| Config::parse(&format!("[learner]\n{line}\n"));
+        for line in [
+            "max_attachments = 0",
+            "max_attachments = 101",
+            "max_attachment_mb = 0",
+            "max_attachment_mb = 10001",
+            "max_attachment_mb = 9223372036854775807",
+        ] {
+            let err = with(line).unwrap_err().to_string();
+            assert!(err.contains("must be from 1 to"), "{line}: {err}");
+        }
+        assert!(with("max_attachments = 100\nmax_attachment_mb = 10000").is_ok());
     }
 
     /// Every value the template shows is the default, except the agent commands,

@@ -302,6 +302,9 @@ strikes are not study.
     .opsimath/sessions.json    sessions: role, topic, node, host, host id
     .opsimath/messages.jsonl   what sessions told and asked the learner, and
                                replies, each naming its run
+    .opsimath/attachments/<message id>/
+                               copies of the files the learner attached to a
+                               delivered reply or tell
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes,
                                and the earlier run a dean or tutor run follows
@@ -432,7 +435,10 @@ which refuses until that note is written. A session opsi started names its note
 `date-HHMMSS-role-node-session.md`, by the run's start, so each run keeps a note
 of its own; any other session writes `date-role-node-session.md`.
 `opsi today --json` gives each resume note with the role of the session that
-wrote it and when (`role`, `written`), the most recently written first. Whose a
+wrote it and when (`role`, `written`), the most recently written first. A held
+topic is out of the day, so its note is not in `resumes` but in
+`held_resumes`, in the same form, for a surface's page of that topic; the text
+output leaves it out. Whose a
 note is, opsi reads as a strike does: the session's whose write made the text
 the file holds, for a put-back the session's whose state it put back, and for a
 struck session's text that the note would go back to anyway, the earlier
@@ -483,6 +489,47 @@ examiner as `[tell] <text>`, under the same conditions and with the same
 is logged as a `tell`, delivered or not. `say`, `ask`, `reply`, `tell` and
 `poke` work only with the channel on, and builders and scouts can neither post
 nor take a tell or poke.
+A reply or tell may carry files: `--attach <path>`, once per file, and then
+the text may be left out. A session runs on the vault's machine with the vault
+as its working folder, so a file reaches it through that folder, not by
+upload. opsi opens each file once and decides from the open file, so a path
+swapped meanwhile changes nothing. It copies each file to
+`.opsimath/attachments/<message id>/`, under a name close to the original:
+letters and digits of any script with their accents, `.`, `-` and `_` stay,
+each run of anything else between them becomes one `_`, and a leading `.` or
+`-` goes. An empty result is `file`. A name over 100 bytes is cut to 100,
+keeping its extension. A second file of the same name in the message, in any
+case, gets `-2` within the same 100 bytes. The session reads the copy, so a
+file the learner changes or deletes afterwards does not change what was sent.
+What opsi types for a message with files starts with a head of its own,
+`[m4; message m7 has 2 files]` for an answer to m4 or
+`[tell; message m7 has 1 file]`, then one line per file,
+`[attachment] <path> (<type>, <size>)`, with the path from the vault's root,
+then the learner's words. A session counts the lines the head names, under
+`.opsimath/attachments/<that message's id>/`, as opsi's, and anything of that
+shape among the learner's words as theirs. `opsi messages` gives the count in
+the message's head line and the file lines before the text. A name of a file
+not kept shows its control characters escaped, so no name breaks a line. The
+message's line in the log lists each file's name as the learner had it, its
+path, size, media type and SHA-256, so a grade that rests on the message rests
+on those exact bytes. The type says what the bytes are: an image, PDF,
+archive, audio or video type only from that format's signature in the first
+bytes, with the extension choosing only among zip containers (docx, xlsx,
+pptx, odt, epub); a text type, chosen by extension, only for bytes that read
+as UTF-8 without NUL; and `application/octet-stream`, not known, for anything
+else. The copy and the message's line succeed or fail together, under the
+lock that orders the log: opsi copies the files to a staging folder first,
+moves them to the message's folder as it writes the pending line and removes
+them if that line cannot be written. If the send fails, it writes the outcome
+line, which lists the files without a path, and then removes them; if that
+line cannot be written, they stay, as the pending line names them. A refused
+file sends and logs nothing, and the reason says what to do: the path is
+missing, names a folder or something that is not a file, is in the vault's
+`.opsimath/`, or the file is over `max_attachment_mb` (20 by default, from 1
+to 10,000, in units of 1,000,000 bytes), or the message has more than
+`max_attachments` files (8 by default, from 1 to 100), both set under
+`[learner]`. Sessions on another machine than the vault cannot read
+attachments.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer. While another send is under
