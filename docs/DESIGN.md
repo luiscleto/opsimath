@@ -101,6 +101,17 @@ streak, the node's lab counts once however often its check passes, and practice
 counts once per question text. Reruns are still logged and still give feedback.
 Practice in older logs without question text counts as a task of its own.
 
+A check run outside any session, as a surface or the learner's own terminal
+runs it, records nothing while a tutor session for that lesson is open. Only
+the tutor knows whether it helped, so the tutor records the check, and opsi
+tells the learner to say they ran it. The checker still runs and its output
+is kept. A tutor opened for a subject without a lesson counts as open for
+each of its lessons. With no tutor open for the lesson, such a check records,
+and so does one the learner calls `--assisted`, which cannot overstate. opsi
+sees the sessions its host lists; when the host cannot list them, a registered
+tutor counts as open, since a check held back can still be recorded and an
+unassisted pass recorded in error cannot.
+
 A `diagnostic` places a node at 0 to 4. A placement above 0 shows as
 provisional until a review, a passing gate or an override settles it. A node
 placed at 3 or below also settles when three different tasks in a row earn it
@@ -138,12 +149,18 @@ question-only teaching loses, and sets a problem first for one who has a model.
    `opsi check` writes the `machine` grader. opsi keeps each lesson's last
    check in the vault, in `.opsimath/checks/`, with the last 64 KiB of the
    checker's output; bytes that are not UTF-8 are kept as replacement
-   characters. That file is not evidence: a check that could not run leaves
-   the one before it, a strike leaves it, and a check whose file cannot be
-   written still counts, with a warning. `opsi lab <topic> <node>` shows it
-   with the lab's folder, its task in `README.md` and a worked example in
-   `example.md`, if the lab has one. A lesson whose `check` is `question` and
-   that has no `check_cmd` or folder has no lab, and `opsi lab` says so.
+   characters, and whether the check was recorded and, if not, why. That file
+   is not evidence: a check that could not run leaves the one before it, a
+   strike leaves it, and a check whose file cannot be written still counts,
+   with a warning. `opsi lab <topic> <node>` shows it with the lab's folder,
+   its task in `README.md` and a worked example in `example.md`, if the lab
+   has one. A lesson whose `check` is `question` and that has no `check_cmd`
+   or folder has no lab, and `opsi lab` says so.
+   `opsi check --json` prints the outcome as fields: whether the checker ran,
+   its exit code, the verdict, whether a record was made or why not, and the
+   level after it. Its standard output holds only that, so the checker's
+   output goes to standard error, and a surface reads it, as kept, from
+   `opsi lab --json`.
 2. **A fresh examiner session otherwise.** It writes the rubric before it asks
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.

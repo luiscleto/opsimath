@@ -133,6 +133,10 @@ counts once, so a rerun gives feedback but adds nothing.
 - Each role records only its own kinds: the dean diagnostics; a tutor lessons,
   practice and labs; an examiner reviews, gates and teach checks. Builders and
   scouts record nothing. Only `opsi check` records a `machine` grade.
+- A check the learner runs outside any session, while a tutor for that lesson
+  is open, records nothing: only the tutor knows whether it helped. The tutor
+  reads its verdict and output with `opsi lab <topic> <node>` and records the
+  lab by running `opsi check` itself, with `--assisted` if it helped.
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
   edits clutter the learner's view, and `opsi` keeps the format `today` reads.
@@ -169,8 +173,11 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi resources <topic> [node]         sources listed for each node
     opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
                 [--grader G] [--question TEXT] [--note TEXT]
-    opsi check <topic> <node> [--assisted] [--no-record]
-                                          run the node's checker
+    opsi check <topic> <node> [--assisted] [--no-record] [--json]
+                                          run the node's checker; run outside
+                                          a session while the node's tutor is
+                                          open, it records nothing and the tutor
+                                          records the check
     opsi lab <topic> <node>               the node's lab: task, worked example,
                                           folder and last check with its output
     opsi override <topic> <node> <level> --note TEXT
@@ -225,7 +232,7 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 `init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
-`lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
+`check`, `lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.

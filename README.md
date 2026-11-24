@@ -141,8 +141,11 @@ opsimath up when you ask.
     opsi resources <topic> [node]         sources listed for each lesson
     opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
                 [--grader G] [--question TEXT] [--note TEXT]
-    opsi check <topic> <node> [--assisted] [--no-record]
-                                          run the lesson's checker
+    opsi check <topic> <node> [--assisted] [--no-record] [--json]
+                                          run the lesson's checker; run outside
+                                          a session while the lesson's tutor is
+                                          open, it records nothing and the tutor
+                                          records the check
     opsi lab <topic> <node>               the lesson's lab: task, worked example,
                                           folder and last check with its output
     opsi override <topic> <node> <level> --note TEXT
@@ -200,7 +203,7 @@ In the arguments, a topic is a subject, a node is a lesson and a module is a
 part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
 `init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
-`lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
+`check`, `lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks

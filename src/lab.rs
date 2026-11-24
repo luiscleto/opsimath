@@ -39,10 +39,61 @@ pub struct LastCheck {
     /// What the checker printed, its standard output and error as they came, up to its
     /// last 64 KiB. Bytes that are not UTF-8 are replacement characters.
     pub output: String,
-    /// It was logged as a lab record; false for `--no-record`, or when the record was
-    /// refused.
+    /// It was logged as a lab record.
     pub recorded: bool,
     pub assisted: bool,
+    /// Why it was not logged, where opsi knows: a check kept before opsi said why has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrecorded: Option<Unrecorded>,
+}
+
+/// Why an `opsi check` recorded nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unrecorded {
+    /// It was run with `--no-record`.
+    NoRecord,
+    /// It ran outside any session while a tutor for the lesson was open. Only the tutor
+    /// knows whether it helped, so it records the check.
+    Tutor,
+    /// The record was refused after the checker ran.
+    Refused,
+    /// The checker could not run. Such a check is never kept.
+    CouldNotRun,
+}
+
+/// What `opsi check --json` prints. The checker's output is not in it: opsi keeps it for
+/// `opsi lab`.
+#[derive(Debug, Serialize)]
+pub struct CheckView {
+    /// The lesson, as a `topic/id` key.
+    pub node: String,
+    /// The checker ran to its end: false when it was not found, not executable, or stopped
+    /// by a signal.
+    pub ran: bool,
+    /// The checker's exit code; none when a signal stopped it.
+    pub exit: Option<i32>,
+    pub passed: bool,
+    pub recorded: bool,
+    pub unrecorded: Option<Unrecorded>,
+    /// The name of the open tutor session that records the check instead.
+    pub tutor: Option<String>,
+    pub assisted: bool,
+    /// The lesson's level after the record, as the level line gives it; none when nothing
+    /// was recorded.
+    pub outcome: Option<LevelLine>,
+    pub notes: Vec<String>,
+    pub warnings: Vec<String>,
+    /// What stopped the check or its record, also printed as the error. opsi exits 1.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LevelLine {
+    pub level: u8,
+    /// Placed by a diagnostic and not yet confirmed.
+    pub provisional: bool,
+    pub next_review: Option<Time>,
 }
 
 /// What `opsi lab` shows.
@@ -99,9 +150,10 @@ pub fn last(root: &Path, topic: &str, node: &str) -> Result<Option<LastCheck>> {
 }
 
 /// Runs `command` with `sh -c` in `dir`, its output piped. What it prints goes to opsi's
-/// own output as it comes, and its last 64 KiB is returned too. Once the checker exits,
-/// output still coming is waited for only `OUTPUT_WAIT`.
-pub fn run(command: &str, dir: &Path) -> Result<(ExitStatus, String)> {
+/// own output as it comes, or all of it to opsi's standard error with `all_to_stderr`, and
+/// its last 64 KiB is returned too. Once the checker exits, output still coming is waited
+/// for only `OUTPUT_WAIT`.
+pub fn run(command: &str, dir: &Path, all_to_stderr: bool) -> Result<(ExitStatus, String)> {
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(command)
@@ -114,7 +166,10 @@ pub fn run(command: &str, dir: &Path) -> Result<(ExitStatus, String)> {
     let (ended, ends) = mpsc::channel();
     let mut copies = 0;
     if let Some(stdout) = child.stdout.take() {
-        copy(stdout, std::io::stdout(), Arc::clone(&kept), ended.clone());
+        match all_to_stderr {
+            true => copy(stdout, std::io::stderr(), Arc::clone(&kept), ended.clone()),
+            false => copy(stdout, std::io::stdout(), Arc::clone(&kept), ended.clone()),
+        }
         copies += 1;
     }
     if let Some(stderr) = child.stderr.take() {
@@ -228,9 +283,14 @@ pub fn text(view: &LabView) -> String {
                 true => "passed".to_string(),
                 false => format!("failed (exit {})", check.exit),
             };
-            let recorded = match check.recorded {
-                true => "",
-                false => ", not recorded",
+            let recorded = match (check.recorded, check.unrecorded) {
+                (true, _) => "",
+                (false, Some(Unrecorded::NoRecord)) => ", not recorded: --no-record",
+                (false, Some(Unrecorded::Tutor)) => {
+                    ", not recorded: a tutor was open for the lesson and records it"
+                }
+                (false, Some(Unrecorded::Refused)) => ", not recorded: the record was refused",
+                (false, _) => ", not recorded",
             };
             let assisted = match check.assisted {
                 true => ", assisted",

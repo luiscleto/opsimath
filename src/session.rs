@@ -293,6 +293,16 @@ fn caller_in(sessions: &[Entry], caller: Option<&str>, roles: &[&str]) -> Option
     None
 }
 
+/// The tutor among `sessions` that teaches `node` of `topic`: one opened for that lesson,
+/// or for the subject without a lesson, which may teach any of its lessons.
+pub fn teaching<'a>(sessions: &'a [Entry], topic: &str, node: &str) -> Option<&'a Entry> {
+    sessions.iter().find(|session| {
+        session.role == TUTOR
+            && session.topic.as_deref() == Some(topic)
+            && session.node.as_deref().is_none_or(|own| own == node)
+    })
+}
+
 /// Live dean sessions other than `except`.
 pub fn other_deans<'a>(sessions: &'a [Entry], except: &str) -> Vec<&'a Entry> {
     let mut deans = Vec::new();
@@ -592,6 +602,20 @@ mod tests {
             node: None,
             started: now(),
         }
+    }
+
+    #[test]
+    fn a_tutor_teaches_its_own_lesson_or_any_lesson_of_its_subject() {
+        let mut lesson = entry("t1", "tutor", "rust");
+        lesson.node = Some("r1.2".to_string());
+        let subject = entry("t2", "tutor", "go");
+        let examiner = entry("t3", "examiner", "rust");
+        let sessions = vec![examiner, lesson, subject];
+        let id = |topic, node| teaching(&sessions, topic, node).map(|entry| entry.id.as_str());
+        assert_eq!(id("rust", "r1.2"), Some("t1"));
+        assert_eq!(id("rust", "r1.1"), None, "another lesson of the subject");
+        assert_eq!(id("go", "g1"), Some("t2"));
+        assert_eq!(id("python", "p1"), None);
     }
 
     fn started(decision: Decision) -> Retire {
