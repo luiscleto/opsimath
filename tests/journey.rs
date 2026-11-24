@@ -529,7 +529,7 @@ case "$1" in
 get)
   if [ -f "$dir/get-$2" ]; then cat "$dir/get-$2"; else echo '{{"error":{{"kind":"not_found"}}}}'; exit 3; fi ;;
 ls)
-  cat "$dir/ls" ;;
+  echo "${{HC_TERMINAL_ID:-untagged}}" >> "$dir/listed"; cat "$dir/ls" ;;
 run)
   printf '%s\n' "$@" > "$dir/run-args"; echo '{{"address":"t13z","labels":{{}},"state":"live"}}' ;;
 kill)
@@ -539,7 +539,7 @@ send)
   while [ "$1" != "--" ]; do if [ "$1" = "--if" ]; then guard="$2"; fi; shift; done
   shift
   if [ -f "$dir/refuse-$1" ]; then echo '{{"error":{{"kind":"blocked","message":"'"$1"' is blocked (waiting)"}}}}'; exit 9; fi
-  if [ -f "$dir/hold-$1" ]; then sleep "$(cat "$dir/hold-$1")"; fi
+  if [ -f "$dir/hold-$1" ]; then echo "$1" >> "$dir/holding"; sleep "$(cat "$dir/hold-$1")"; fi
   printf '%s %s if=%s\n%s\n--\n' "$1" "${{HC_TERMINAL_ID:-untagged}}" "$guard" "$2" >> "$dir/sent"; echo '{{"started":true}}' ;;
 esac
 "#,
@@ -561,10 +561,40 @@ echo '{{"ok": true}}'
         dir.display()
     );
     for (name, script) in [("hc", hc), ("herdr-app", herdr_app)] {
-        let path = bin.join(name);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        write_program(&bin.join(name), &script);
+    }
+}
+
+/// Writes a stand-in program through a child process, so this process never holds it open
+/// for writing. An `opsi` another test starts meanwhile would inherit that descriptor
+/// until it runs, and running the stand-in then fails as "Text file busy".
+fn write_program(path: &Path, text: &str) {
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+            "sh",
+            text,
+        ])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{} was not written", path.display());
+}
+
+/// How many times terminal `caller` has asked the stand-in host for its live list. A send
+/// waiting for a working session asks once each time it looks again.
+fn listings(fake: &Path, caller: &str) -> usize {
+    let listed = std::fs::read_to_string(fake.join("listed")).unwrap_or_default();
+    listed.lines().filter(|line| *line == caller).count()
+}
+
+/// Waits for `done`, and fails the test, naming `what`, if it does not come soon.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -1300,10 +1330,7 @@ fn fake_programs(dir: &Path, programs: &[&str]) -> std::path::PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     for program in programs {
-        let path = bin.join(program);
-        std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        write_program(&bin.join(program), "#!/bin/sh\n");
     }
     bin
 }
@@ -3095,11 +3122,14 @@ fn a_reply_waits_for_a_working_session_without_holding_up_others() {
         ],
     );
 
+    let before = listings(&fake, "t4");
     let waiting = fake_command(vault, "t4", &["reply", "m1", "line 4", "--wait", "20"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    wait_for("the reply looking again", || {
+        listings(&fake, "t4") >= before + 2
+    });
     let started = std::time::Instant::now();
     let (delivered, json) = reply_json(vault, "m2", "rust");
     assert!(delivered, "{json}");
@@ -3292,7 +3322,7 @@ fn opsi_stopped_mid_send_leaves_the_reply_unconfirmed_and_unsent() {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_for("the send to the tutor", || fake.join("holding").exists());
     reply.kill().unwrap();
     reply.wait().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(4));
@@ -7462,6 +7492,7 @@ fn a_tell_that_waited_goes_only_to_the_run_it_was_for() {
             ("t5", "opsi-dean", Some("idle")),
         ],
     );
+    let before = listings(&fake, "t4");
     let child = fake_command(
         vault,
         "t4",
@@ -7471,8 +7502,13 @@ fn a_tell_that_waited_goes_only_to_the_run_it_was_for() {
     .stderr(std::process::Stdio::piped())
     .spawn()
     .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    // t1 closes, and the host gives its id to a new builder, idle.
+    wait_for("the tell looking again", || {
+        listings(&fake, "t4") >= before + 2
+    });
+    // t1 closes, and the host gives its id to a new builder, idle. The tell looks at the
+    // registry and the host under this lock, so it sees both changes or neither.
+    let looking = std::fs::File::create(vault.join(".opsimath").join("reply.lock")).unwrap();
+    looking.lock().unwrap();
     let path = vault.join(".opsimath").join("sessions.json");
     let text = read(&path).replace(
         r#""role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00""#,
@@ -7487,6 +7523,7 @@ fn a_tell_that_waited_goes_only_to_the_run_it_was_for() {
             ("t5", "opsi-dean", Some("idle")),
         ],
     );
+    drop(looking);
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success(), "{output:?}");
     assert!(
@@ -8691,8 +8728,17 @@ fn resume_notes_come_most_recently_written_first_whatever_the_files_times() {
     .unwrap();
     // rust's file changes last, as a strike that put its note back would leave it.
     std::fs::write(vault.join("go").join("resume.md"), go).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
     std::fs::write(vault.join("rust").join("resume.md"), rust).unwrap();
+    let go_changed = std::fs::metadata(vault.join("go").join("resume.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(vault.join("rust").join("resume.md"))
+        .unwrap()
+        .set_modified(go_changed + std::time::Duration::from_secs(1))
+        .unwrap();
     write_runs(
         vault,
         &[("e1", "examiner", "r1.1", "2026-11-02T09:00:00Z", None)],
