@@ -2767,7 +2767,7 @@ fn sessions(json: bool) -> Result<i32> {
         return Ok(0);
     };
     let sessions = Sessions::load(&vault.root, host.as_ref())?;
-    let mut views = session::session_views(&sessions.entries, &sessions.live);
+    let mut views = session::session_views(&sessions.entries, &sessions.live, host.as_ref());
     let log = channel::read(&vault.root)?;
     let runs = runs::all(&vault.root)?;
     for (view, entry) in views.iter_mut().zip(session::sorted(&sessions.entries)) {
@@ -2938,6 +2938,8 @@ struct Focused {
     id: Option<String>,
     name: Option<String>,
     reason: Option<String>,
+    /// The command that puts a terminal on the session, while it is live.
+    attach: Option<Vec<String>>,
 }
 
 fn focus(target: &str, json: bool) -> Result<i32> {
@@ -2949,6 +2951,7 @@ fn focus(target: &str, json: bool) -> Result<i32> {
             id: None,
             name: None,
             reason: Some(format!("no session can be shown here: {}", host::MISSING)),
+            attach: None,
         },
     };
     if json {
@@ -2970,6 +2973,7 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
             id: None,
             name: None,
             reason: Some("there is no such session".to_string()),
+            attach: None,
         });
     };
     let who = channel::who(&entry.role);
@@ -2978,11 +2982,13 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
         id: Some(entry.id.clone()),
         name: Some(entry.name.clone()),
         reason: None,
+        attach: None,
     };
     if sessions.live(&entry.id).is_none() {
         focused.reason = Some(format!("{who} has closed"));
         return Ok(focused);
     }
+    focused.attach = Some(host.attach(&entry.id));
     match host.show(&entry.id) {
         Ok(true) => focused.shown = true,
         Ok(false) => {

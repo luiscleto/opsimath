@@ -84,6 +84,9 @@ pub trait Host {
     /// Brings the session to the front, with the keyboard in it, even when it shares the
     /// learner's tab. False when the host has no place to show it.
     fn show(&self, id: &str) -> Result<bool>;
+    /// The command that puts a terminal on the session, for a terminal emulator to run where
+    /// the host has no window to show it in.
+    fn attach(&self, id: &str) -> Vec<String>;
     /// Types the text into the session as one message and submits it, by the deadline or not
     /// at all, even if this process dies first. `seen` is the status the caller saw; where
     /// the host can, it types nothing if the session has left it since. An error means
@@ -190,6 +193,10 @@ pub mod fake {
 
         fn show(&self, _id: &str) -> Result<bool> {
             Ok(self.shows)
+        }
+
+        fn attach(&self, id: &str) -> Vec<String> {
+            vec!["fake".to_string(), "attach".to_string(), id.to_string()]
         }
 
         fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {

@@ -143,6 +143,10 @@ impl Host for Herdr {
         }
     }
 
+    fn attach(&self, id: &str) -> Vec<String> {
+        vec![PROGRAM.to_string(), "attach".to_string(), id.to_string()]
+    }
+
     fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
         let mut args = vec!["send", "--json"];
         // `hc send --if` guards only `idle`; for `done` the caller's check has to do.

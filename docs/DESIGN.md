@@ -438,10 +438,18 @@ setup or when a session is blocked on its own prompt.
 [The opsimath app](APP.md) gives its design.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
-focus, send), with one adapter per host. herdr-core is the only host today. A
-surface names its vault with `--vault`, so an inherited `OPSI_VAULT` cannot
-redirect it, and brings a session forward with `opsi sessions focus`, which
-also puts the keyboard in the session's pane, even one in the learner's own tab.
+focus, attach, send), with one adapter per host. herdr-core is the only host
+today. A surface names its vault with `--vault`, so an inherited `OPSI_VAULT`
+cannot redirect it, and brings a session forward with `opsi sessions focus`,
+which also puts the keyboard in the session's pane, even one in the learner's
+own tab. A session blocked on a prompt of its own, such as a permission
+question or a login, needs the learner at its terminal. Where the host has no
+window to show it in, `focus --json` answers `"shown": false`, and the surface
+runs the session's `attach` in a terminal emulator instead. `attach` is the
+host's command that puts a terminal on the session, as an array of arguments,
+such as `["hc", "attach", "t1"]` for herdr-core. `opsi sessions --json` gives
+it for each live session, and `opsi sessions focus --json` for the session it
+was asked to show, while that session is live.
 
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each session's role, topic, node, host and id

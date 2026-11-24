@@ -207,6 +207,9 @@ teach-back and a placement check.
 `init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
 `check`, `lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
+`sessions --json` and `sessions focus --json` give a live session's `attach`:
+the command, as an array of arguments, that puts a terminal on it, for a
+surface whose host cannot show the session.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks
 `OPSI_VAULT`.

@@ -1033,6 +1033,8 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
     assert_eq!(json[0]["id"], "t5");
     assert_eq!(json[0]["role"], "dean");
     assert_eq!(json[0]["where"], "learning / 2");
+    assert_eq!(json[0]["attach"], serde_json::json!(["hc", "attach", "t5"]));
+    assert_eq!(json[1]["attach"], serde_json::json!(["hc", "attach", "t2"]));
     let without = without_hc(vault, &[], &["sessions"]);
     assert_eq!(
         without,
@@ -2498,21 +2500,24 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
     let shown: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(shown["shown"], true);
     assert_eq!(shown["id"], "t5");
+    assert_eq!(shown["attach"], serde_json::json!(["hc", "attach", "t5"]));
     assert_eq!(
         read(&fake.join("herdr-app")),
         "do pane.focus --terminal t5\n"
     );
     clear(&fake);
 
+    let attach_t2 = serde_json::json!(["hc", "attach", "t2"]);
     let cases = [
-        ("t9", "the tutor has closed\n"),
-        ("t3", "there is no such session\n"),
+        ("t9", "the tutor has closed\n", serde_json::Value::Null),
+        ("t3", "there is no such session\n", serde_json::Value::Null),
         (
             "t2",
             "the examiner is not open in a tab of your window, so it cannot be shown\n",
+            attach_t2,
         ),
     ];
-    for (target, reason) in cases {
+    for (target, reason, attach) in cases {
         let error = fake_refused(vault, "t4", &["sessions", "focus", target]);
         assert!(error.ends_with(reason), "{target}: {error}");
         let reason = reason.trim_end();
@@ -2521,6 +2526,7 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
         let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["shown"], false);
         assert_eq!(answer["reason"], reason, "{answer}");
+        assert_eq!(answer["attach"], attach, "{answer}");
     }
     assert!(!fake.join("herdr-app").exists());
 

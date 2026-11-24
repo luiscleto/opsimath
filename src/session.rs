@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::agent;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::host::{Live, Opened};
+use crate::host::{Host, Live, Opened};
 use crate::record;
 use crate::registry::Entry;
 use crate::runs::Follows;
@@ -325,6 +325,8 @@ pub struct SessionView {
     pub status: Option<String>,
     #[serde(rename = "where")]
     pub place: Option<String>,
+    /// The command that puts a terminal on it, for a surface whose host cannot show it.
+    pub attach: Vec<String>,
     /// The id of its open question to the learner, if it has one.
     pub question: Option<String>,
     /// Which run of its id this is: its start, as `opsi messages` gives each message's run.
@@ -354,7 +356,7 @@ pub fn sorted(entries: &[Entry]) -> Vec<Entry> {
 }
 
 /// The live sessions of this vault, dean first, then by role, topic and name.
-pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
+pub fn session_views(entries: &[Entry], live: &[Live], host: &dyn Host) -> Vec<SessionView> {
     let mut views = Vec::new();
     for entry in sorted(entries) {
         let live = live.iter().find(|session| session.id == entry.id);
@@ -367,6 +369,7 @@ pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
             started: entry.started,
             status: live.and_then(|live| live.status.clone()),
             place: live.and_then(|live| live.place.clone()),
+            attach: host.attach(&entry.id),
             question: None,
             run: entry.started,
             follows: None,
@@ -465,7 +468,7 @@ pub fn shell_line(argv: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::config::Change;
-    use crate::host::Live;
+    use crate::host::fake::FakeHost;
     use chrono::DateTime;
 
     fn configured(command: &str) -> Config {
@@ -786,7 +789,7 @@ mod tests {
             live("t5", None, None),
             live("t8", Some("working"), None),
         ];
-        let views = session_views(&entries, &live);
+        let views = session_views(&entries, &live, &FakeHost::new(&[], None));
         assert_eq!(
             sessions_text(&views),
             "dean      -              name-t5                    -\n\
@@ -796,7 +799,7 @@ mod tests {
         let json = serde_json::to_string(&views[2]).unwrap();
         assert_eq!(
             json,
-            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3","question":null,"run":"2026-11-14T19:02:11Z"}"#
+            r#"{"id":"t1","name":"name-t1","role":"tutor","topic":"rust","node":null,"started":"2026-11-14T19:02:11Z","status":"idle","where":"learning / 3","attach":["fake","attach","t1"],"question":null,"run":"2026-11-14T19:02:11Z"}"#
         );
         assert_eq!(sessions_text(&[]), "no live sessions in this vault\n");
     }
