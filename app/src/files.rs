@@ -1,6 +1,7 @@
 //! Draws files: the chips of what waits in a box, its attach button and drop target, the
 //! files under a message in the thread, and a picture opened larger.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -11,7 +12,6 @@ use gpui_kit::*;
 use gpui_kit::component::tooltip::Tooltip;
 
 use crate::drafts::{self, Draft};
-use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
 
@@ -24,6 +24,8 @@ pub type OnNothing = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 pub struct Tray {
     /// Names the box's elements apart from another box's.
     pub id: &'static str,
+    /// Where its pictures are kept once read: see `Shelf::images`.
+    pub images: Entity<RetainAllImageCache>,
     pub draft: Draft,
     pub on_remove: OnIndex,
     pub on_pick: OnNothing,
@@ -53,6 +55,7 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
             .when(file.image, |el| {
                 el.child(
                     img(file.path.clone())
+                        .image_cache(&tray.images)
                         .flex_none()
                         .size(px(32.))
                         .rounded(px(5.))
@@ -79,25 +82,28 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
                             .child(drafts::size_words(file.size)),
                     ),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{}-remove-{index}", tray.id)))
-                    .flex_none()
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .text_size(px(14.))
-                    .text_color(p.muted)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(p.hover).text_color(p.ink))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_remove(index, window, cx)
-                    })
-                    .child("×"),
-            )
+            // A file on its way to opsi stays until the send is done.
+            .when(!draft.sending(index), |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{}-remove-{index}", tray.id)))
+                        .flex_none()
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .text_size(px(14.))
+                        .text_color(p.muted)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(p.hover).text_color(p.ink))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_remove(index, window, cx)
+                        })
+                        .child("×"),
+                )
+            })
     });
     Some(
         v_flex()
@@ -254,26 +260,40 @@ pub fn takes_drops(el: Div, tray: &Tray, p: Palette) -> Div {
 /// how to open them.
 #[derive(Clone)]
 pub struct Shelf {
-    pub root: PathBuf,
-    /// Opens a picture larger, by its full path.
-    pub on_view: OnKey,
-    /// Opens a file with the system's opener, by its full path.
-    pub on_open: OnKey,
+    /// Each message's files, by its id, in its order: where each really is, when it is a
+    /// plain file in that message's folder of the vault, else none.
+    pub files: Rc<HashMap<String, Vec<Option<PathBuf>>>>,
+    /// Where pictures are kept once read, which the window empties when it holds many and
+    /// lets go of with the vault, rather than GPUI's own store, which keeps every picture
+    /// for good.
+    pub images: Entity<RetainAllImageCache>,
+    /// Opens a picture larger.
+    pub on_view: OnPath,
+    /// Opens a file with the system's opener.
+    pub on_open: OnPath,
 }
 
+/// Acts on a file.
+pub type OnPath = Rc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
+
 /// A message's files under its text: pictures small, which open larger, and other files
-/// as a row with name, type and size, which open with the system's opener.
+/// as a row with name, type and size, which open with the system's opener. Only a file
+/// found in its message's folder of the vault shows or opens; any other is a row that
+/// opens nothing.
 pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) -> Option<Div> {
     if files.is_empty() {
         return None;
     }
-    let picture = |file: &Attachment| file.media.starts_with("image/") && file.path.is_some();
-    let pictures = files.iter().enumerate().filter(|(_, file)| picture(file));
-    let others = files.iter().enumerate().filter(|(_, file)| !picture(file));
-    let full = |file: &Attachment| file.path.as_deref().map(|path| shelf.root.join(path));
-    let pictures = pictures.filter_map(|(index, file)| {
-        let path = full(file)?;
-        let key = path.display().to_string();
+    let found = shelf.files.get(id);
+    let full = |index: usize| found.and_then(|paths| paths.get(index)).cloned().flatten();
+    let picture = |(index, file): &(usize, &Attachment)| {
+        file.media.starts_with("image/") && full(*index).is_some()
+    };
+    let pictures = files.iter().enumerate().filter(picture);
+    let others = files.iter().enumerate().filter(|item| !picture(item));
+    let pictures = pictures.filter_map(|(index, _)| {
+        let path = full(index)?;
+        let key = path.clone();
         let on_view = shelf.on_view.clone();
         Some(
             div()
@@ -289,6 +309,7 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
                 .bg(p.sunk)
                 .child(
                     img(path)
+                        .image_cache(&shelf.images)
                         .w(px(180.))
                         .h(px(120.))
                         .object_fit(ObjectFit::Contain),
@@ -296,7 +317,8 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
         )
     });
     let rows = others.map(|(index, file)| {
-        let path = full(file);
+        let path = full(index);
+        let lost = path.is_none();
         let on_open = shelf.on_open.clone();
         let row = h_flex()
             .id(SharedString::from(format!("{id}-file-{index}")))
@@ -311,10 +333,9 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
             .bg(p.raised)
             .font_family(SANS)
             .when_some(path, |el, path| {
-                let key = path.display().to_string();
                 el.cursor_pointer()
                     .hover(|el| el.bg(p.hover))
-                    .on_click(move |_, window, cx| on_open(&key, window, cx))
+                    .on_click(move |_, window, cx| on_open(&path, window, cx))
             })
             .child(
                 div()
@@ -330,9 +351,14 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
                     .text_size(px(12.))
                     .text_color(p.muted)
                     .child(format!(
-                        "{} · {}",
+                        "{} · {}{}",
                         drafts::type_words(&file.media),
-                        drafts::size_words(file.size)
+                        drafts::size_words(file.size),
+                        if lost {
+                            " · not found in the vault"
+                        } else {
+                            ""
+                        }
                     )),
             );
         h_flex().child(row)
@@ -347,7 +373,12 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
 }
 
 /// A picture opened larger over the window; a click anywhere closes it.
-pub fn viewer(path: &Path, on_close: OnNothing, p: Palette) -> Stateful<Div> {
+pub fn viewer(
+    path: &Path,
+    images: &Entity<RetainAllImageCache>,
+    on_close: OnNothing,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id("picture-viewer")
         .absolute()
@@ -364,6 +395,7 @@ pub fn viewer(path: &Path, on_close: OnNothing, p: Palette) -> Stateful<Div> {
         .on_click(move |_, window, cx| on_close(window, cx))
         .child(
             img(path.to_path_buf())
+                .image_cache(images)
                 .size_full()
                 .object_fit(ObjectFit::Contain),
         )

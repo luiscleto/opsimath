@@ -1,0 +1,142 @@
+//! Where opsi names a file or folder the app reads or opens: its real place, links
+//! followed, and only when that is inside the vault where it belongs. A vault is data
+//! anyone may have shaped, and the system's opener runs whatever it is handed.
+
+use std::path::{Component, Path, PathBuf};
+
+/// The lab folder opsi named, as the system names it, when it is a folder inside the
+/// vault.
+pub fn lab_folder(vault: &Path, folder: &Path) -> Option<PathBuf> {
+    let vault = vault.canonicalize().ok()?;
+    let folder = folder.canonicalize().ok()?;
+    let inside = folder.starts_with(&vault) && folder != vault;
+    (inside && folder.is_dir()).then_some(folder)
+}
+
+/// The file of an attachment to the message `message`, as the system names it, when
+/// opsi's `path`, from the vault's root, is a plain file in
+/// `.opsimath/attachments/<message>/`. Nothing on the way may lead elsewhere.
+pub fn attachment(vault: &Path, message: &str, path: &str) -> Option<PathBuf> {
+    let plain = |text: &str| {
+        let parts: Vec<Component> = Path::new(text).components().collect();
+        !parts.is_empty() && parts.iter().all(|c| matches!(c, Component::Normal(_)))
+    };
+    if !plain(path) || !plain(message) || Path::new(message).components().count() != 1 {
+        return None;
+    }
+    let vault = vault.canonicalize().ok()?;
+    let folder = vault.join(".opsimath").join("attachments").join(message);
+    let file = vault.join(path);
+    if !file.starts_with(&folder) || file == folder {
+        return None;
+    }
+    let real = file.canonicalize().ok()?;
+    let regular = std::fs::metadata(&real).is_ok_and(|meta| meta.is_file());
+    (real.starts_with(&folder) && regular).then_some(real)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{attachment, lab_folder};
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    /// A vault of its own under the system's temporary folder, with a message's file, a
+    /// lab, and a folder outside it.
+    fn vault(name: &str) -> (PathBuf, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("opsimath-confine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vault = root.join("vault");
+        let files = vault.join(".opsimath/attachments/m8");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("shot.png"), "png").unwrap();
+        std::fs::create_dir_all(vault.join("go/labs/g3.1")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::fs::write(root.join("outside/evil.desktop"), "[Desktop Entry]").unwrap();
+        (root, vault)
+    }
+
+    #[test]
+    fn an_attachment_is_read_only_from_its_messages_folder() {
+        let (root, vault) = vault("attachment");
+        let real = vault.canonicalize().unwrap();
+        assert_eq!(
+            attachment(&vault, "m8", ".opsimath/attachments/m8/shot.png"),
+            Some(real.join(".opsimath/attachments/m8/shot.png"))
+        );
+        let outside = root.join("outside/evil.desktop");
+        for (message, path) in [
+            ("m8", outside.to_str().unwrap()),
+            ("m8", "../outside/evil.desktop"),
+            (
+                "m8",
+                ".opsimath/attachments/m8/../../../../outside/evil.desktop",
+            ),
+            ("m8", "./.opsimath/attachments/m8/shot.png"),
+            ("m9", ".opsimath/attachments/m8/shot.png"),
+            ("m8", ".opsimath/attachments/m8"),
+            ("m8", "go/labs/g3.1"),
+            ("../m8", ".opsimath/attachments/m8/shot.png"),
+            ("m8", ""),
+            ("m8", ".opsimath/attachments/m8/missing.png"),
+        ] {
+            assert_eq!(attachment(&vault, message, path), None, "{message} {path}");
+        }
+
+        let files = vault.join(".opsimath/attachments/m8");
+        symlink(&outside, files.join("link.png")).unwrap();
+        assert_eq!(
+            attachment(&vault, "m8", ".opsimath/attachments/m8/link.png"),
+            None,
+            "a link that leads out"
+        );
+        std::fs::create_dir_all(files.join("sub")).unwrap();
+        assert_eq!(
+            attachment(&vault, "m8", ".opsimath/attachments/m8/sub"),
+            None,
+            "a folder is no file"
+        );
+        symlink("/dev/zero", files.join("zero.png")).unwrap();
+        assert_eq!(
+            attachment(&vault, "m8", ".opsimath/attachments/m8/zero.png"),
+            None,
+            "a device is no file"
+        );
+        std::fs::remove_dir_all(files.join("sub")).unwrap();
+        std::fs::remove_dir_all(&files).unwrap();
+        symlink(root.join("outside"), &files).unwrap();
+        assert_eq!(
+            attachment(&vault, "m8", ".opsimath/attachments/m8/evil.desktop"),
+            None,
+            "the message's folder itself leads out"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_lab_folder_opens_only_inside_the_vault() {
+        let (root, vault) = vault("lab");
+        let real = vault.canonicalize().unwrap();
+        assert_eq!(
+            lab_folder(&vault, &vault.join("go/labs/g3.1")),
+            Some(real.join("go/labs/g3.1"))
+        );
+        assert_eq!(
+            lab_folder(&vault, &vault.join("go/labs/../labs/g3.1")),
+            Some(real.join("go/labs/g3.1"))
+        );
+        symlink(root.join("outside"), vault.join("go/labs/g3.2")).unwrap();
+        assert_eq!(
+            lab_folder(&vault, &vault.join("go/labs/g3.2")),
+            None,
+            "a link out"
+        );
+        std::fs::write(vault.join("go/labs/g3.3"), "not a folder").unwrap();
+        assert_eq!(lab_folder(&vault, &vault.join("go/labs/g3.3")), None);
+        assert_eq!(lab_folder(&vault, &root.join("outside")), None);
+        assert_eq!(lab_folder(&vault, &vault), None, "the vault is no lab");
+        assert_eq!(lab_folder(&vault, &vault.join("go/labs/none")), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -5,6 +5,7 @@
 //! Without a vault it opens the one it opened last, or first open.
 
 mod alert;
+mod confine;
 mod day;
 mod drafts;
 mod files;

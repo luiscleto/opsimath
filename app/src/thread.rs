@@ -17,7 +17,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::files::{self, Shelf};
-use crate::model::{Appeal, Blocked, DayStep, Head, Next, Outcome, Results, Row, Terminal};
+use gpui_kit::component::tooltip::Tooltip;
+
+use crate::model::{self, Appeal, Blocked, DayStep, Head, Next, Outcome, Results, Row, Terminal};
 use crate::subjects::OnKey;
 use crate::syntax::{self, Token};
 use crate::theme::{MONO, Palette, SANS, SERIF, Syntax};
@@ -1208,9 +1210,26 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
             TextView::markdown(SharedString::from(id.to_string()), text)
                 .selectable(true)
                 .style(style)
-                .inline_code_style(inline),
+                .inline_code_style(inline)
+                // Anything a session wrote may hold a link: only a web address is one,
+                // with where it leads shown before it is followed.
+                .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
+                .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
+                .on_link_click(|url, _, _, cx| open_web(url, cx)),
         )
         .into_any_element()
+}
+
+/// Opens a web address with the system's browser, and nothing that is not one.
+pub fn open_web(url: &str, cx: &mut App) {
+    if model::web_link(url) {
+        cx.open_url(url);
+    }
+}
+
+/// Where a link leads, shown while the pointer is over it.
+pub fn web_tooltip(url: &str, window: &mut Window, cx: &mut App) -> AnyView {
+    Tooltip::new(url.to_string()).build(window, cx)
 }
 
 /// One code block of a figure: its info string and its text.

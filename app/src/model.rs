@@ -278,12 +278,15 @@ pub fn after_send(current: &str, sent: &str) -> Option<String> {
 /// What the box holds after "Appeal this result": the appeal's first words, after an
 /// appeal already there. None when it holds a draft to someone else, which stays as it
 /// is.
-pub fn appeal_text(typed: &str, draft: &str, appealing: bool) -> Option<String> {
+/// `files`: files wait in the box, which are someone else's too unless it holds an
+/// appeal already.
+pub fn appeal_text(typed: &str, files: bool, draft: &str, appealing: bool) -> Option<String> {
     let typed = typed.trim();
-    match (typed.is_empty(), appealing) {
-        (true, _) => Some(draft.to_string()),
-        (false, true) => Some(format!("{typed}\n\n{draft}")),
-        (false, false) => None,
+    match (appealing, typed.is_empty()) {
+        (true, true) => Some(draft.to_string()),
+        (true, false) => Some(format!("{typed}\n\n{draft}")),
+        (false, true) if !files => Some(draft.to_string()),
+        (false, _) => None,
     }
 }
 
@@ -293,9 +296,13 @@ pub fn still_appealing(text: &str, draft: &str) -> bool {
 }
 
 /// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
-/// session the rest was typed for.
-pub fn pin_after_send(rest: &str, pin: Option<Pin>) -> Option<Pin> {
-    if rest.trim().is_empty() { None } else { pin }
+/// session the rest was typed or the files attached for.
+pub fn pin_after_send(rest: &str, files: bool, pin: Option<Pin>) -> Option<Pin> {
+    if rest.trim().is_empty() && !files {
+        None
+    } else {
+        pin
+    }
 }
 
 /// A session waiting on a prompt in its own terminal, such as a permission question or a
@@ -332,10 +339,17 @@ pub fn alerts(before: Option<&[Session]>, after: &[Session]) -> Vec<String> {
     };
     let mut out = Vec::new();
     for session in after.iter().filter(|s| s.role.speaks()) {
-        let was = before.iter().find(|s| s.id == session.id);
+        // A host gives ids again: the same session is the same id and the same run.
+        let was = before
+            .iter()
+            .find(|s| s.id == session.id && s.run == session.run);
         let who = session.role.name();
-        if session.blocked() && !was.is_some_and(Session::blocked) {
-            out.push(format!("The {who} needs you in its terminal"));
+        if session.blocked() {
+            if !was.is_some_and(Session::blocked) {
+                out.push(format!("The {who} needs you in its terminal"));
+            }
+            // Its question waits behind the prompt: nothing written here reaches it.
+            continue;
         }
         let asked = session.question.is_some()
             && was.and_then(|s| s.question.as_ref()) != session.question.as_ref();
@@ -344,6 +358,20 @@ pub fn alerts(before: Option<&[Session]>, after: &[Session]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The notifications to send after a read of the sessions: none while the learner turned
+/// them off or the window is the one in use, where what waits shows.
+pub fn to_notify(
+    before: Option<&[Session]>,
+    after: &[Session],
+    on: bool,
+    in_use: bool,
+) -> Vec<String> {
+    match on && !in_use {
+        true => alerts(before, after),
+        false => Vec::new(),
+    }
 }
 
 /// What came of asking to show a blocked session's terminal.
@@ -2580,6 +2608,18 @@ pub fn split_title(text: &str) -> (Option<String>, String) {
     }
 }
 
+/// A link the app may follow: a web address, `http` or `https`, with a site and nothing
+/// that is not printable in it. Anything a session wrote can hold a link, and the
+/// system's opener would run whatever another scheme or a file names.
+pub fn web_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let printable = url.chars().all(|c| !c.is_whitespace() && !c.is_control());
+    web && printable && site(url).is_some() && !rest.starts_with('/')
+}
+
 /// A link's site, as a reading's second line: "go.dev" for "https://go.dev/blog/x".
 pub fn site(url: &str) -> Option<&str> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -3199,6 +3239,24 @@ mod tests {
             ["The examiner is waiting for your answer"],
             "a session that opened asking"
         );
+        let reused = Session {
+            run: at("2026-11-24T19:00:00Z"),
+            ..blocked.clone()
+        };
+        assert_eq!(
+            alerts(Some(&still), &[reused]),
+            ["The tutor needs you in its terminal"],
+            "a new run in an id the host gave again is a new session"
+        );
+        let both = Session {
+            question: Some("m9".into()),
+            ..blocked.clone()
+        };
+        assert_eq!(
+            alerts(Some(&quiet), &[both]),
+            ["The tutor needs you in its terminal"],
+            "nothing written here reaches it until it is answered there"
+        );
         let builder = Session {
             status: Some(Status::Blocked),
             ..session("t9", Role::Other, "2026-11-24T18:00:00Z")
@@ -3207,6 +3265,23 @@ mod tests {
             alerts(Some(&quiet), &[builder]),
             Vec::<String>::new(),
             "a session the learner does not talk to"
+        );
+    }
+
+    #[test]
+    fn a_notification_waits_for_the_window_to_be_elsewhere_and_for_the_setting() {
+        let quiet = [tutor("t1", "2026-11-24T17:00:00Z")];
+        let asking = [Session {
+            question: Some("m4".into()),
+            ..quiet[0].clone()
+        }];
+        let sent = |on, in_use| to_notify(Some(&quiet), &asking, on, in_use).len();
+        assert_eq!(sent(true, false), 1);
+        assert_eq!(sent(true, true), 0, "the window in use shows it");
+        assert_eq!(sent(false, false), 0, "turned off");
+        assert!(
+            to_notify(None, &asking, true, false).is_empty(),
+            "the first read"
         );
     }
 
@@ -4545,14 +4620,27 @@ mod tests {
     #[test]
     fn an_appeal_never_takes_up_a_draft_to_someone_else() {
         let draft = "I think the grade on Moves and copies is wrong because";
-        assert_eq!(appeal_text("", draft, false), Some(draft.to_string()));
         assert_eq!(
-            appeal_text("Yes, the second arm.", draft, false),
+            appeal_text("", false, draft, false),
+            Some(draft.to_string())
+        );
+        assert_eq!(
+            appeal_text("Yes, the second arm.", false, draft, false),
             None,
             "a reply to the tutor stays the tutor's, untouched"
         );
         assert_eq!(
-            appeal_text("I think the grade on Moves is wrong because I", draft, true),
+            appeal_text("", true, draft, false),
+            None,
+            "a file waiting for the tutor is not sent with the appeal"
+        );
+        assert_eq!(
+            appeal_text(
+                "I think the grade on Moves is wrong because I",
+                false,
+                draft,
+                true
+            ),
             Some(format!(
                 "I think the grade on Moves is wrong because I\n\n{draft}"
             )),
@@ -4572,11 +4660,16 @@ mod tests {
             run: at("2026-11-24T09:00:00Z"),
             role: Role::Tutor,
         });
-        assert_eq!(pin_after_send("", pin.clone()), None);
+        assert_eq!(pin_after_send("", false, pin.clone()), None);
         assert_eq!(
-            pin_after_send("Also about lifetimes", pin.clone()),
+            pin_after_send("Also about lifetimes", false, pin.clone()),
             pin,
             "what was typed during the send stays with the session it was typed for"
+        );
+        assert_eq!(
+            pin_after_send("", true, pin.clone()),
+            pin,
+            "so does a file attached during the send"
         );
     }
 
@@ -5790,6 +5883,33 @@ mod tests {
             split_title("# Alone"),
             (Some("Alone".into()), String::new())
         );
+    }
+
+    #[test]
+    fn only_a_web_address_is_a_link_to_follow() {
+        for url in [
+            "https://doc.rust-lang.org/book/",
+            "http://example.org",
+            "HTTPS://go.dev/blog",
+        ] {
+            assert!(web_link(url), "{url}");
+        }
+        for url in [
+            "file:///home/me/evil.desktop",
+            "ssh://attacker",
+            "javascript:alert(1)",
+            "mailto:me@example.org",
+            "/etc/passwd",
+            "https://",
+            "https:/example.org",
+            "https://exa mple.org",
+            "https://example.org/\nfile:///x",
+            "https://example.org/\u{0}",
+            "",
+            "-x",
+        ] {
+            assert!(!web_link(url), "{url:?}");
+        }
     }
 
     #[test]

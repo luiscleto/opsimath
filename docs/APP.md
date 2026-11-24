@@ -172,6 +172,8 @@ may be files alone. A pasted picture is saved to a temporary file, which the
 app removes once it is sent or taken off. In the thread, a message's files
 show under its words: pictures small, which open larger on a click, and other
 files as a row with name, type and size, which open with the system's opener.
+A file shows and opens only from its own message's folder in the vault, links
+followed; any other is a row that opens nothing.
 With an opsi that gives no limits, no box offers to attach files, and each box
 has no "+" and no room kept for one.
 
@@ -327,6 +329,9 @@ with Resume.
   window is in use, and none on a system without `notify-send`.
 - When `opsi` refuses to deliver a message, the app says why and what happens
   next in plain words, and names a session by its role.
+- A link in anything a session wrote, a reading or a lab's files opens only
+  when it is a web address, `http` or `https`, and shows where it leads before
+  it is followed. Any other link reads as plain text.
 
 ## When a terminal appears
 

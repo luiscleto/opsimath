@@ -8,7 +8,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Context as _;
 use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -32,7 +31,7 @@ use crate::views::{
     Delivery, Kind, Lab, Limits, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time,
     Today,
 };
-use crate::{SwitchTheme, alert, day, home, lab, room, subjects, terminal};
+use crate::{SwitchTheme, alert, confine, day, home, lab, room, subjects, terminal};
 
 /// Below this width the day column folds into a button in the top bar, and the lab drawer
 /// opens over the thread.
@@ -45,6 +44,8 @@ const REFRESH: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(1500);
 /// How often the file watcher's events are collected.
 const SETTLE: Duration = Duration::from_millis(250);
+/// How many pictures stay decoded before the window lets go of them all.
+const KEPT_PICTURES: usize = 32;
 /// How many runs `opsi sessions --past` is asked for, and how many more per earlier day
 /// the thread reaches back, for the results cards of past chapters.
 const PAST_RUNS: usize = 20;
@@ -211,6 +212,17 @@ impl Drop for Checking {
     }
 }
 
+/// Another vault opens in its place: the app's copies of pasted pictures waiting in its
+/// boxes go, away from the window.
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let files = self.temporary_files();
+        if !files.is_empty() {
+            std::thread::spawn(move || files.iter().for_each(drafts::discard));
+        }
+    }
+}
+
 /// Asks the window around the workspace to open the vault in another folder, readied
 /// for the app, or, with false, to set one up there.
 pub struct OpenVault(pub PathBuf, pub bool);
@@ -251,7 +263,6 @@ pub struct Workspace {
     ask: Entity<TextareaState>,
     pick: Option<Pick>,
     pin: Option<Pin>,
-    /// The box holds an appeal's words, which are told, never sent as an answer.
     /// The appeal's first words while the box holds an appeal, which is told, never sent
     /// as an answer.
     appealing: Option<String>,
@@ -293,6 +304,11 @@ pub struct Workspace {
     hold_error: Option<(String, String)>,
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
+    /// The pictures of messages, chips and the viewer, once read; let go of with the
+    /// workspace.
+    images: Entity<RetainAllImageCache>,
+    /// Where each message's files are, from the last read of the messages.
+    attachment_files: Rc<Found>,
     /// What came of showing the terminal of each session waiting on one, by session id.
     terminals: HashMap<String, Terminal>,
     /// The app notifies when a session starts to wait for the learner.
@@ -404,11 +420,13 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, _| {
                 this.window_active = window.is_window_active();
             }),
-            // The app ends before the background can stop a check gently.
+            // The app ends before the background can stop a check gently, or remove the
+            // app's copies of pasted pictures.
             cx.on_app_quit(|this, _| {
                 if let Some(checking) = &this.checking {
                     checking.stop.end_now();
                 }
+                this.temporary_files().iter().for_each(drafts::discard);
                 async {}
             }),
         ];
@@ -468,6 +486,8 @@ impl Workspace {
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
             terminals: HashMap::new(),
+            attachment_files: Rc::new(HashMap::new()),
+            images: RetainAllImageCache::new(cx),
             notifications,
             window_active: window.is_window_active(),
             lab: None,
@@ -492,6 +512,12 @@ impl Workspace {
         this
     }
 
+    /// The app's own copies of pasted pictures waiting in any box.
+    fn temporary_files(&self) -> Vec<Attached> {
+        let files = self.drafts.values().flat_map(|draft| draft.files.iter());
+        files.filter(|file| file.temporary).cloned().collect()
+    }
+
     pub fn composer(&self) -> Entity<TextareaState> {
         self.composer.clone()
     }
@@ -502,16 +528,26 @@ impl Workspace {
     }
 
     /// Asks for the sessions' status often while one works, so "is writing" clears soon
-    /// after it stops, and reads every view at the quiet rate otherwise.
+    /// after it stops, every other tick while one is open, and reads every view at the
+    /// quiet rate otherwise.
     fn keep_up(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let mut tick: u64 = 0;
             loop {
                 cx.background_executor().timer(TICK).await;
+                tick += 1;
                 let alive = this.update(cx, |this, cx| {
+                    // A session stopped on a prompt in its terminal writes nothing the
+                    // watcher sees: while one is open, the sessions are asked now and then.
+                    let open = this.sessions().iter().any(|s| s.role.speaks());
+                    let busy = model::busy(this.sessions()) || this.sending.is_some();
                     if this.last_read.elapsed() >= REFRESH {
                         this.refresh(cx);
                         this.watch_lab(cx);
-                    } else if model::busy(this.sessions()) || this.sending.is_some() {
+                        if this.limits.is_none() {
+                            this.read_limits(cx);
+                        }
+                    } else if busy || (open && tick.is_multiple_of(2)) {
                         this.poll_sessions(cx);
                     }
                 });
@@ -543,7 +579,7 @@ impl Workspace {
                     _ => true,
                 };
                 if changed {
-                    this.keep_sessions(began, sessions);
+                    this.keep_sessions(began, sessions, cx);
                     this.rebuild(cx);
                     this.refresh(cx);
                 }
@@ -598,6 +634,13 @@ impl Workspace {
                     relevant(&vault, event)
                         && event.paths.iter().any(|p| p.ends_with("resources.md"))
                 });
+                let config = events.iter().any(|event| {
+                    relevant(&vault, event)
+                        && event
+                            .paths
+                            .iter()
+                            .any(|p| p == &vault.join("opsimath.toml"))
+                });
                 let folders = new_folders(&vault, &events);
                 let made = !folders.is_empty();
                 if !folders.is_empty() {
@@ -640,6 +683,9 @@ impl Workspace {
                     if sources {
                         this.reading_asked.clear();
                     }
+                    if config {
+                        this.read_limits(cx);
+                    }
                     this.refresh(cx);
                 });
                 if alive.is_err() {
@@ -670,10 +716,11 @@ impl Workspace {
                         let map = scope.spawn(|| opsi.map());
                         let past = scope.spawn(|| opsi.past(runs));
                         let messages = opsi.messages();
+                        let files = found_files(opsi.vault(), &messages);
                         (
                             joined(today),
                             joined(sessions),
-                            messages,
+                            (messages, files),
                             joined(map),
                             joined(past),
                         )
@@ -682,8 +729,8 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.today.set_read(began, today);
-                this.keep_sessions(began, sessions);
-                this.messages.set_read(began, messages);
+                this.keep_sessions(began, sessions, cx);
+                this.keep_messages(began, messages);
                 this.map.set_read(began, map);
                 this.past.set_read(began, past);
                 if this.home.is_none() && this.sessions.value.is_some() {
@@ -707,23 +754,44 @@ impl Workspace {
     /// Keeps a read of the sessions, and notifies of what started to wait for the learner
     /// since the read before, unless the learner turned that off or the window is the
     /// one in use, where it shows.
-    fn keep_sessions(&mut self, began: Instant, read: anyhow::Result<Vec<Session>>) {
+    fn keep_sessions(
+        &mut self,
+        began: Instant,
+        read: anyhow::Result<Vec<Session>>,
+        cx: &mut Context<Self>,
+    ) {
         let before = self.sessions.value.clone();
         self.sessions.set_read(began, read);
         let Some(after) = &self.sessions.value else {
             return;
         };
-        let summaries = model::alerts(before.as_deref(), after);
-        if summaries.is_empty() || !self.notifications || self.window_active {
+        let summaries = model::to_notify(
+            before.as_deref(),
+            after,
+            self.notifications,
+            self.window_active,
+        );
+        if summaries.is_empty() {
             return;
         }
-        std::thread::spawn(move || {
-            for summary in summaries {
-                if let Err(error) = alert::send(&summary) {
-                    eprintln!("could not notify: {error:#}");
+        cx.background_executor()
+            .spawn(async move {
+                for summary in summaries {
+                    if let Err(error) = alert::send(&summary) {
+                        eprintln!("could not notify: {error:#}");
+                    }
                 }
-            }
-        });
+            })
+            .detach();
+    }
+
+    /// Keeps a read of the messages, with where their files are found in the vault.
+    fn keep_messages(&mut self, began: Instant, read: (anyhow::Result<Vec<Message>>, Found)) {
+        let (messages, files) = read;
+        self.messages.set_read(began, messages);
+        if self.messages.read == Some(began) {
+            self.attachment_files = Rc::new(files);
+        }
     }
 
     fn sessions(&self) -> &[Session] {
@@ -772,9 +840,14 @@ impl Workspace {
     /// Holds the box to whom it names now if it has text, else lets it follow again.
     fn pin_box(&mut self, cx: &App) {
         self.pin = None;
-        if !self.composer.read(cx).value().trim().is_empty() {
+        if self.thread_has_draft(cx) {
             self.pin = Pin::from(&self.recipient(cx));
         }
+    }
+
+    /// The thread's box holds words or files for whom it names.
+    fn thread_has_draft(&self, cx: &App) -> bool {
+        !self.composer.read(cx).value().trim().is_empty() || self.has_files(Which::Thread)
     }
 
     /// The room, unless the learner stepped out of this run's.
@@ -819,6 +892,20 @@ impl Workspace {
             .collect();
         for id in gone {
             self.terminals.remove(&id);
+        }
+        // A subject gone from the map takes its sheet with it.
+        let gone = self.subjects.as_ref().is_some_and(|sheet| {
+            self.map.value.is_some() && !self.map().iter().any(|t| t.name == sheet.topic)
+        });
+        if gone {
+            self.subjects = None;
+        }
+        // Once the exam is over, what waited in its boxes belongs to no question.
+        let exam_files = [Which::Answer, Which::Ask]
+            .iter()
+            .any(|which| self.drafts.get(which).is_some_and(|d| !d.is_empty()));
+        if exam_files && model::room(self.views()).is_none() {
+            self.clear_drafts(&[Which::Answer, Which::Ask], cx);
         }
         let lesson = lesson_key(recipient.session());
         if let Some(key) = &lesson {
@@ -1022,6 +1109,34 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens the lab's folder with the system's opener, only where it really is a folder
+    /// inside the vault: opsi names it from data anyone may have shaped.
+    fn open_lab_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let (Some(vault), Some(key)) = (
+            self.opsi.vault().map(Path::to_path_buf),
+            self.lab.as_ref().map(|state| state.key.clone()),
+        ) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { confine::lab_folder(&vault, &folder) })
+                .await;
+            let _ = this.update(cx, |this, cx| match found {
+                Some(folder) => cx.open_with_system(&folder),
+                None => {
+                    let said = "The lab folder is not a folder inside your vault, so it is not \
+                                opened."
+                        .to_string();
+                    this.check_said = Some((key, model::Said::new(vec![said]), this.lab_reads));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn stop_check(&mut self, cx: &mut Context<Self>) {
         if let Some(checking) = &self.checking {
             checking.stop.ask();
@@ -1070,7 +1185,7 @@ impl Workspace {
             InputEvent::Change => {
                 self.notice = None;
                 let text = self.composer.read(cx).value().to_string();
-                let empty = text.trim().is_empty();
+                let empty = !self.thread_has_draft(cx);
                 if self
                     .appealing
                     .as_ref()
@@ -1110,7 +1225,8 @@ impl Workspace {
     /// examiner if one is open, else to the dean, who files it once the learner sends it.
     fn appeal(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.composer.read(cx).value().to_string();
-        let Some(text) = model::appeal_text(&typed, draft, self.appealing.is_some()) else {
+        let files = self.has_files(Which::Thread);
+        let Some(text) = model::appeal_text(&typed, files, draft, self.appealing.is_some()) else {
             self.notice = Some(Notice::Occupied(self.recipient(cx).role()));
             self.notice_box = Which::Thread;
             self.focus_composer(window, cx);
@@ -1225,10 +1341,11 @@ impl Workspace {
         } else {
             Which::Thread
         };
-        let files = self.drafts.get(&which).map(Draft::args).unwrap_or_default();
-        if self.sending.is_some() || (text.is_empty() && files.is_empty()) {
+        let no_files = self.drafts.get(&which).is_none_or(Draft::is_empty);
+        if self.sending.is_some() || self.viewing.is_some() || (text.is_empty() && no_files) {
             return;
         }
+        let files = self.drafts.entry(which).or_default().begin_send();
         let role = recipient.role();
         let mark = self.messages().last().map(|m| m.id.clone());
         let from_home = field == self.dean_draft;
@@ -1247,20 +1364,29 @@ impl Workspace {
                     let outcome =
                         hand_over(&opsi, &recipient, question, &sent, &files, mark.as_deref());
                     let began = Instant::now();
-                    (outcome, began, opsi.messages(), opsi.sessions())
+                    let messages = opsi.messages();
+                    let files = found_files(opsi.vault(), &messages);
+                    (outcome, began, (messages, files), opsi.sessions())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = None;
                 this.sending_box = None;
-                this.messages.set_read(began, messages);
-                this.keep_sessions(began, sessions);
+                this.keep_messages(began, messages);
+                this.keep_sessions(began, sessions, cx);
+                let delivered = matches!(
+                    outcome,
+                    Some(Delivery {
+                        delivered: true,
+                        ..
+                    })
+                );
+                let gone = this.drafts.entry(which).or_default().sent(delivered);
+                discard_later(gone, cx);
                 match outcome {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
-                        let sent = this.drafts.entry(which).or_default().sent(true);
-                        discard_later(sent, cx);
                         let current = field.read(cx).value().to_string();
                         if let Some(rest) = model::after_send(&current, &text) {
                             field.update(cx, |state, cx| state.set_value(rest, window, cx));
@@ -1280,7 +1406,8 @@ impl Workspace {
                             if rest.trim().is_empty() {
                                 this.appealing = None;
                             }
-                            this.pin = model::pin_after_send(&rest, this.pin.take());
+                            let files = this.has_files(Which::Thread);
+                            this.pin = model::pin_after_send(&rest, files, this.pin.take());
                         }
                     }
                     Some(Delivery { reason, .. }) => {
@@ -1545,14 +1672,14 @@ impl Workspace {
                 width,
                 sheet,
                 output_scroll: self.output_scroll.clone(),
-                on_folder: Box::new(move |_, _, cx| {
-                    if let Some(folder) = &folder {
-                        cx.open_with_system(folder);
+                on_folder: Box::new(cx.listener(move |this, _, _, cx| {
+                    if let Some(folder) = folder.clone() {
+                        this.open_lab_folder(folder, cx);
                     }
-                }),
+                })),
                 on_check: Box::new(cx.listener(|this, _, _, cx| this.run_check(cx))),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| this.stop_check(cx))),
-                on_link: Rc::new(|url, _, cx| cx.open_url(url)),
+                on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, _, cx| {
                     this.drawer = None;
                     cx.notify();
@@ -1667,7 +1794,10 @@ impl Workspace {
                 .spawn(async move { opsi.config() })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.limits = config.ok().and_then(|config| config.attachments);
+                // A read that failed keeps what was known; the next refresh asks again.
+                if let Ok(config) = config {
+                    this.limits = config.attachments;
+                }
                 cx.notify();
             });
         })
@@ -1676,17 +1806,18 @@ impl Workspace {
 
     /// Where the thread finds a message's files, and how it opens them.
     fn shelf(&self, cx: &mut Context<Self>) -> Option<Shelf> {
-        let root = self.opsi.vault()?.to_path_buf();
+        self.opsi.vault()?;
         let viewer = cx.entity();
         Some(Shelf {
-            root,
+            files: self.attachment_files.clone(),
+            images: self.images.clone(),
             on_view: Rc::new(move |path, _, cx| {
                 viewer.update(cx, |this, cx| {
-                    this.viewing = Some(PathBuf::from(path));
+                    this.viewing = Some(path.to_path_buf());
                     cx.notify();
                 })
             }),
-            on_open: Rc::new(|path, _, cx| cx.open_with_system(Path::new(path))),
+            on_open: Rc::new(|path, _, cx| cx.open_with_system(path)),
         })
     }
 
@@ -1699,6 +1830,7 @@ impl Workspace {
         let drop = cx.entity();
         Some(Tray {
             id,
+            images: self.images.clone(),
             draft: self.drafts.get(&which).cloned().unwrap_or_default(),
             on_remove: Rc::new(move |index, _, cx| {
                 remove.update(cx, |this, cx| this.remove_file(which, index, cx))
@@ -1738,7 +1870,7 @@ impl Workspace {
                         let mut found: Vec<Result<Attached, String>> = pictures
                             .iter()
                             .map(|picture| {
-                                save_picture(picture).map_err(|error| {
+                                keep_picture(picture).map_err(|error| {
                                     format!("the pasted picture could not be kept: {error:#}")
                                 })
                             })
@@ -1760,30 +1892,39 @@ impl Workspace {
                         found
                     })
                     .await;
-            let _ = this.update(cx, |this, cx| {
+            let kept: Vec<Attached> = found.iter().flatten().cloned().collect();
+            let added = this.update(cx, |this, cx| {
                 let limits = this.limits;
-                let draft = this.drafts.entry(which).or_default();
-                let mut unused = Vec::new();
-                for file in found {
-                    match file {
-                        Ok(file) => {
-                            if !draft.add(file.clone(), limits) {
-                                unused.push(file);
-                            }
-                        }
-                        Err(why) => draft.refused = Some(why),
-                    }
-                }
+                let unused = this.drafts.entry(which).or_default().add_all(found, limits);
                 discard_later(unused, cx);
+                if which == Which::Thread {
+                    this.pin_box(cx);
+                }
                 cx.notify();
             });
+            // The window went away meanwhile: nothing holds the app's own copies now.
+            if added.is_err() {
+                kept.iter().for_each(drafts::discard);
+            }
         })
         .detach();
+    }
+
+    /// Empties boxes of their files, removing the app's own copies.
+    fn clear_drafts(&mut self, boxes: &[Which], cx: &mut Context<Self>) {
+        for which in boxes {
+            let gone = self.drafts.entry(*which).or_default().clear();
+            discard_later(gone, cx);
+        }
     }
 
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
         if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
             discard_later(vec![file], cx);
+        }
+        if which == Which::Thread {
+            self.pin_box(cx);
+            self.rebuild(cx);
         }
         cx.notify();
     }
@@ -1813,7 +1954,26 @@ impl Workspace {
     }
 
     /// The box that has the keyboard, if one that sends to a session does.
+    /// The box that has the keyboard's focus and shows; none while a sheet, the picture
+    /// viewer or the folded day column covers the boxes.
     fn focused_box(&self, window: &Window, cx: &App) -> Option<Which> {
+        if self.overlaid(window, cx) {
+            return None;
+        }
+        self.box_with_focus(window, cx)
+    }
+
+    /// Something covers the boxes of the view: Subjects, Settings, the picture viewer, or
+    /// the day column open over the thread.
+    fn overlaid(&self, window: &Window, cx: &App) -> bool {
+        let narrow = window.viewport_size().width < px(NARROW);
+        let folded = narrow || self.drawer_open(&self.recipient(cx));
+        let settings = self.settings.is_some() && self.home == Some(true);
+        let day = self.day_open && folded && self.home != Some(true) && self.room().is_none();
+        self.subjects.is_some() || settings || self.viewing.is_some() || day
+    }
+
+    fn box_with_focus(&self, window: &Window, cx: &App) -> Option<Which> {
         if self.composer.read(cx).focus_handle(cx).is_focused(window) {
             Some(Which::Thread)
         } else if self.dean_draft.read(cx).focus_handle(cx).is_focused(window) {
@@ -1841,20 +2001,18 @@ impl Workspace {
         };
         let mut paths = Vec::new();
         let mut pictures = Vec::new();
-        let mut words = false;
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(image) => pictures.push(image.clone()),
                 ClipboardEntry::ExternalPaths(found) => paths.extend(found.paths().iter().cloned()),
                 ClipboardEntry::String(text) => {
-                    match drafts::pasted_paths(text.text(), |path| path.is_file()) {
-                        Some(found) => paths.extend(found),
-                        None => words = true,
-                    }
+                    paths.extend(drafts::pasted_paths(text.text()).unwrap_or_default())
                 }
             }
         }
-        if words || (pictures.is_empty() && paths.is_empty()) {
+        // A picture or files may come with words beside them, such as a file's name: the
+        // files are what was copied. Words alone paste as words.
+        if pictures.is_empty() && paths.is_empty() {
             return false;
         }
         self.attach(which, paths, pictures, cx);
@@ -1887,8 +2045,10 @@ impl Workspace {
                 session: Some(id),
                 after: self.messages().len(),
             });
-            self.pin = None;
-            self.pin_box(cx);
+            // What waits in the box goes to the session it was written for.
+            if !self.thread_has_draft(cx) {
+                self.pin = None;
+            }
         }
         self.rebuild(cx);
         self.land(None, cx);
@@ -2259,7 +2419,11 @@ impl Workspace {
         let reading = lesson_key(recipient.session()).and_then(|key| {
             self.readings
                 .get(&key)
-                .and_then(|sources| sources.iter().find(|s| s.url.is_some()))
+                .and_then(|sources| {
+                    sources
+                        .iter()
+                        .find(|s| s.url.as_deref().is_some_and(model::web_link))
+                })
                 .cloned()
         });
         let minutes = plan.map(|t| t.budget_minutes).unwrap_or(0);
@@ -2328,11 +2492,13 @@ impl Workspace {
             })
             .when_some(reading.filter(|_| !lab), |el, source| {
                 let url = source.url.clone().unwrap_or_default();
+                let tip = url.clone();
                 el.child(
                     quiet("reading", format!("{} ↗", source.text))
                         .max_w(px(if narrow { 150. } else { 260. }))
                         .truncate()
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
+                        .on_click(move |_, _, cx| thread::open_web(&url, cx)),
                 )
             })
             .when(left_room, |el| {
@@ -2883,7 +3049,7 @@ impl Workspace {
                 on_lesson: Rc::new(move |key, _, cx| {
                     lesson_entity.update(cx, |this, cx| this.open_lesson(key, cx))
                 }),
-                on_link: Rc::new(|url, _, cx| cx.open_url(url)),
+                on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, _, cx| {
                     this.subjects = None;
                     cx.notify();
@@ -2897,11 +3063,18 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
+        // Each picture read stays decoded until let go of: past a few dozen, start again.
+        self.images.update(cx, |images, cx| {
+            if images.len() > KEPT_PICTURES {
+                images.clear(window, cx);
+            }
+        });
         let switch = cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx));
         let viewer = self.viewing.as_ref().map(|path| {
             let entity = cx.entity();
             files::viewer(
                 path,
+                &self.images,
                 Rc::new(move |_, cx| {
                     entity.update(cx, |this, cx| {
                         this.viewing = None;
@@ -2925,11 +3098,23 @@ impl Render for Workspace {
                     for field in [&self.answer, &self.ask] {
                         field.update(cx, |state, cx| state.set_value("", window, cx));
                     }
+                    // A file attached for one question is not sent with the next.
+                    self.clear_drafts(&[Which::Answer, Which::Ask], cx);
                 }
                 self.focused_question = open;
                 self.answer.update(cx, |state, cx| state.focus(window, cx));
-            } else if window.focused(cx).is_none() {
-                self.focus.focus(window, cx);
+            } else if matches!(
+                self.box_with_focus(window, cx),
+                Some(Which::Thread | Which::Dean)
+            ) || window.focused(cx).is_none()
+                || (open.is_some() && self.focus.is_focused(window))
+            {
+                // Focus left in a box of the thread or the home page would take keys
+                // meant for the room.
+                match open {
+                    Some(_) => self.answer.update(cx, |state, cx| state.focus(window, cx)),
+                    None => self.focus.focus(window, cx),
+                }
             }
             return div()
                 .id("workspace")
@@ -2961,7 +3146,11 @@ impl Render for Workspace {
                 .into_any_element();
         }
         if self.home == Some(true) {
-            if self.composer_focused || window.focused(cx).is_none() {
+            let elsewhere = matches!(
+                self.box_with_focus(window, cx),
+                Some(Which::Thread | Which::Answer | Which::Ask)
+            );
+            if elsewhere || window.focused(cx).is_none() || self.focus.is_focused(window) {
                 self.dean_draft
                     .update(cx, |state, cx| state.focus(window, cx));
             }
@@ -2978,7 +3167,13 @@ impl Render for Workspace {
                 .child(self.home_view(window, cx))
                 .into_any_element();
         }
-        if self.dean_focused {
+        // The room's own focus, a click there, or a box of another view would take keys
+        // meant for the thread.
+        if matches!(
+            self.box_with_focus(window, cx),
+            Some(Which::Dean | Which::Answer | Which::Ask)
+        ) || self.focus.is_focused(window)
+        {
             self.focus_composer(window, cx);
         }
         let width = window.viewport_size().width;
@@ -3159,9 +3354,8 @@ impl Render for Workspace {
     }
 }
 
-/// Writes a pasted picture to a folder of its own under the system's temporary one, for
-/// opsi to copy when it is sent.
-fn save_picture(picture: &Image) -> anyhow::Result<Attached> {
+/// Keeps a pasted picture for opsi to copy when it is sent: see `drafts::keep_picture`.
+fn keep_picture(picture: &Image) -> anyhow::Result<Attached> {
     let extension = match picture.format {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg => "jpg",
@@ -3173,12 +3367,7 @@ fn save_picture(picture: &Image) -> anyhow::Result<Attached> {
         ImageFormat::Ico => "ico",
         ImageFormat::Pnm => "pnm",
     };
-    let folder =
-        std::env::temp_dir().join(format!("opsimath-{}-{}", std::process::id(), picture.id));
-    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
-    let path = folder.join(format!("pasted-image.{extension}"));
-    std::fs::write(&path, &picture.bytes).with_context(|| format!("writing {}", path.display()))?;
-    Ok(Attached::new(path, picture.bytes.len() as u64, true))
+    drafts::keep_picture(&picture.bytes, extension, picture.id, &std::env::temp_dir())
 }
 
 /// Removes the app's own copies of pasted pictures, away from the window.
@@ -3187,19 +3376,8 @@ fn discard_later(files: Vec<Attached>, cx: &App) {
         return;
     }
     cx.background_executor()
-        .spawn(async move { files.iter().for_each(discard) })
+        .spawn(async move { files.iter().for_each(drafts::discard) })
         .detach();
-}
-
-/// Removes the app's own copy of a pasted picture, and its folder.
-fn discard(file: &Attached) {
-    if !file.temporary {
-        return;
-    }
-    let _ = std::fs::remove_file(&file.path);
-    if let Some(folder) = file.path.parent() {
-        let _ = std::fs::remove_dir(folder);
-    }
 }
 
 /// Puts `rows` in place of `old`, changing only the rows that differ so the list keeps
@@ -3296,7 +3474,7 @@ fn hand_over(
     recipient: &Recipient,
     question: Option<String>,
     text: &str,
-    files: &[String],
+    files: &[PathBuf],
     mark: Option<&str>,
 ) -> Option<Delivery> {
     // The log records seconds; a second early leaves no doubt the send's line counts.
@@ -3359,6 +3537,28 @@ fn hand_over(
             reason: Some(format!("{error:#}")),
         }),
     }
+}
+
+/// Each message's files, by message id, where they are found: see `confine::attachment`.
+type Found = HashMap<String, Vec<Option<PathBuf>>>;
+
+/// Where the files of `messages` are, each only when it is a plain file in its message's
+/// folder of the vault. Reads the disk, so it runs away from the window.
+fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>) -> Found {
+    let (Some(vault), Ok(messages)) = (vault, messages) else {
+        return HashMap::new();
+    };
+    messages
+        .iter()
+        .filter(|message| !message.attachments.is_empty())
+        .map(|message| {
+            let paths = message.attachments.iter().map(|file| {
+                let path = file.path.as_deref()?;
+                confine::attachment(vault, &message.id, path)
+            });
+            (message.id.clone(), paths.collect())
+        })
+        .collect()
 }
 
 fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> anyhow::Result<T> {

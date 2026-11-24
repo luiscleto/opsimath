@@ -1,6 +1,7 @@
 //! Runs the `opsi` binary. Every call blocks, so the window runs them on GPUI's
 //! background executor.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -107,18 +108,17 @@ impl Opsi {
         self.vault.as_deref()
     }
 
-    // The app is not an agent session. A variable inherited from a terminal it was
-    // launched in would make opsi treat that terminal as the caller, and `opsi start`
-    // closes its caller.
-    fn run(&self, args: &[&str]) -> Result<Ran> {
+    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Ran> {
         self.run_with(args, None, READ_LIMIT)
     }
 
-    /// Runs opsi, writing `input` to it when given, and stops it after `limit`. A message
-    /// goes on its input rather than as an argument, which the system caps in length.
     /// The command that runs opsi with `args`: in the vault, or outside any, and never
-    /// with the variables of a session the app was started from.
-    fn command(&self, args: &[&str]) -> Command {
+    /// with the variables of a session the app was started from. A word from data, such
+    /// as a lesson or a session's id, goes after `--`, so it is never read as an option.
+    // The app is not an agent session. A variable inherited from a terminal it was
+    // launched in would make opsi treat that terminal as the caller, and `opsi start`
+    // closes its caller.
+    fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut command = Command::new(&self.program);
         match &self.vault {
             // Joined to its flag, so a folder whose name starts with `-` is still the
@@ -140,7 +140,14 @@ impl Opsi {
         command
     }
 
-    fn run_with(&self, args: &[&str], input: Option<&str>, limit: Duration) -> Result<Ran> {
+    /// Runs opsi, writing `input` to it when given, and stops it after `limit`. A message
+    /// goes on its input rather than as an argument, which the system caps in length.
+    fn run_with<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: Option<&str>,
+        limit: Duration,
+    ) -> Result<Ran> {
         self.run_until(self.command(args), input, limit, None)
     }
 
@@ -155,6 +162,9 @@ impl Opsi {
     ) -> Result<Ran> {
         if stop.is_some() {
             own_group(&mut command);
+        }
+        if stop.is_some_and(Stop::asked) {
+            bail!(STOPPED);
         }
         let mut child = command
             .stdin(if input.is_some() {
@@ -171,6 +181,12 @@ impl Opsi {
             })?;
         if let Some(stop) = stop {
             stop.group.store(child.id(), Ordering::Relaxed);
+            // Asked between the look above and the start, the group was not known yet.
+            if stop.asked() {
+                end(&mut child, true);
+                stop.group.store(0, Ordering::Relaxed);
+                bail!(STOPPED);
+            }
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -228,46 +244,45 @@ impl Opsi {
         })
     }
 
-    fn view<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
-        let mut full = args.to_vec();
-        full.push("--json");
-        let ran = self.run(&full)?;
+    /// A `--json` view: `command` and its options, then `words` from data after `--`.
+    fn view<T: DeserializeOwned>(&self, command: &[&str], words: &[&str]) -> Result<T> {
+        let ran = self.run(&with_words(&[command, &["--json"]].concat(), words))?;
         if !ran.ok {
             bail!("{}", first_line(&ran.stderr));
         }
-        parse(args[0], &ran.stdout)
+        parse(command[0], &ran.stdout)
     }
 
     pub fn today(&self) -> Result<Today> {
-        self.view(&["today"])
+        self.view(&["today"], &[])
     }
 
     pub fn set_minutes(&self, minutes: u32) -> Result<Today> {
-        self.view(&["today", "--minutes", &minutes.to_string()])
+        self.view(&["today", "--minutes", &minutes.to_string()], &[])
     }
 
     pub fn sessions(&self) -> Result<Vec<Session>> {
-        self.view(&["sessions"])
+        self.view(&["sessions"], &[])
     }
 
     /// The newest runs, `count` of them, closed ones too, with what each graded.
     pub fn past(&self, count: usize) -> Result<Vec<PastRun>> {
-        self.view(&["sessions", "--past", "-n", &count.to_string()])
+        self.view(&["sessions", "--past", "-n", &count.to_string()], &[])
     }
 
     /// Keeps a subject out of the learner's days: `until` is `--today`, `--until DAY`, or
     /// nothing, for until it is resumed.
     pub fn hold(&self, topic: &str, until: &[String]) -> Result<()> {
-        let mut args = vec!["topic", "hold", topic];
+        let mut args = vec!["topic", "hold"];
         args.extend(until.iter().map(String::as_str));
-        self.change(&args)
+        self.change(&with_words(&args, &[topic]))
     }
 
     pub fn resume(&self, topic: &str) -> Result<()> {
-        self.change(&["topic", "resume", topic])
+        self.change(&with_words(&["topic", "resume"], &[topic]))
     }
 
-    fn change(&self, args: &[&str]) -> Result<()> {
+    fn change<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<()> {
         let ran = self.run(args)?;
         if !ran.ok {
             bail!("{}", first_line(&ran.stderr));
@@ -278,7 +293,7 @@ impl Opsi {
     /// Each role's command, the known agents and the session host; outside a vault, the
     /// agents and the host alone.
     pub fn config(&self) -> Result<Config> {
-        self.view(&["config", "show"])
+        self.view(&["config", "show"], &[])
     }
 
     /// Makes a vault with `opsi init`, given all its arguments.
@@ -302,19 +317,18 @@ impl Opsi {
     }
 
     pub fn messages(&self) -> Result<Vec<Message>> {
-        self.view(&["messages"])
+        self.view(&["messages"], &[])
     }
 
     pub fn map(&self) -> Result<Vec<MapTopic>> {
-        self.view(&["map"])
+        self.view(&["map"], &[])
     }
 
     /// The newest records, `count` of them, of one subject or all.
     pub fn log(&self, topic: Option<&str>, count: usize) -> Result<Vec<LogEntry>> {
         let count = count.to_string();
-        let mut args = vec!["log", "-n", &count];
-        args.extend(topic);
-        self.view(&args)
+        let topic: Vec<&str> = topic.into_iter().collect();
+        self.view(&["log", "-n", &count], &topic)
     }
 
     /// The sources listed for the lesson `topic/node`.
@@ -322,14 +336,14 @@ impl Opsi {
         let Some((topic, node)) = key.split_once('/') else {
             bail!("{key} names no lesson");
         };
-        let sections: Vec<Reading> = self.view(&["resources", topic, node])?;
+        let sections: Vec<Reading> = self.view(&["resources"], &[topic, node])?;
         Ok(sections.into_iter().flat_map(|s| s.items).collect())
     }
 
     /// Asks the host to bring the session's window forward. opsi answers whether it did,
     /// and the command that attaches a terminal to the session, whichever way it went.
     pub fn focus(&self, session: &str) -> Result<Focused> {
-        let ran = self.run(&["sessions", "focus", session, "--json"])?;
+        let ran = self.run(&with_words(&["sessions", "focus", "--json"], &[session]))?;
         match parse::<Focused>("sessions focus", &ran.stdout) {
             Ok(focused) => Ok(focused),
             Err(_) if !ran.ok => bail!("{}", first_line(&ran.stderr)),
@@ -342,7 +356,7 @@ impl Opsi {
         let Some((topic, node)) = key.split_once('/') else {
             bail!("{key} names no lesson");
         };
-        self.view(&["lab", topic, node])
+        self.view(&["lab"], &[topic, node])
     }
 
     /// Runs the lesson's check with `opsi check --json`, which records it, or leaves it
@@ -354,7 +368,7 @@ impl Opsi {
         let Some((topic, node)) = key.split_once('/') else {
             bail!("{key} names no lesson");
         };
-        let command = self.command(&["check", topic, node, "--json"]);
+        let command = self.command(&with_words(&["check", "--json"], &[topic, node]));
         let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
         if let Ok(run) = parse::<CheckRun>("check", &ran.stdout) {
             if let Some(error) = run.error {
@@ -364,7 +378,7 @@ impl Opsi {
         }
         if ran.stdout.trim().is_empty() && ran.stderr.contains("unexpected argument '--json'") {
             // An opsi from before `check --json`: the checker has not run yet.
-            let command = self.command(&["check", topic, node]);
+            let command = self.command(&with_words(&["check"], &[topic, node]));
             let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
             return checked(&ran.stdout, &ran.stderr).map(|()| Vec::new());
         }
@@ -377,9 +391,8 @@ impl Opsi {
     }
 
     pub fn start(&self, args: &[String]) -> Result<Started> {
-        let mut full: Vec<&str> = vec!["start"];
-        full.extend(args.iter().map(String::as_str));
-        full.push("--json");
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        let full = with_words(&["start", "--json"], &words);
         let ran = self.run_with(&full, None, START_LIMIT)?;
         match parse::<Started>("start", &ran.stdout) {
             Ok(started) => Ok(started),
@@ -396,15 +409,24 @@ impl Opsi {
         question: Option<&str>,
         session: &str,
         text: &str,
-        files: &[String],
+        files: &[PathBuf],
     ) -> Result<Option<Delivery>> {
         let how = match question {
             Some(question) => ["reply", question],
             None => ["tell", session],
         };
-        let mut args = vec![how[0], how[1], "--wait", SEND_WAIT_SECONDS];
-        args.extend(files.iter().map(String::as_str));
-        args.push("--json");
+        let mut args: Vec<OsString> = [how[0], "--wait", SEND_WAIT_SECONDS]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        // Joined to its flag, and never through text, so any file's name reaches opsi as
+        // it is.
+        for file in files {
+            let mut flag = OsString::from("--attach=");
+            flag.push(file);
+            args.push(flag);
+        }
+        args.extend(["--json", "--", how[1]].map(OsString::from));
         let ran = self.run_with(&args, Some(text), SEND_LIMIT)?;
         if let Ok(delivery) = parse::<Delivery>(how[0], &ran.stdout) {
             return Ok(Some(delivery));
@@ -415,6 +437,17 @@ impl Opsi {
             reason: Some(reason),
         }))
     }
+}
+
+/// `args`, then `--` and `words` when there are any: words from data, such as a lesson or
+/// a session's id, after the end of opsi's options.
+fn with_words<'a>(args: &[&'a str], words: &[&'a str]) -> Vec<&'a str> {
+    let mut full = args.to_vec();
+    if !words.is_empty() {
+        full.push("--");
+        full.extend(words);
+    }
+    full
 }
 
 /// What `Opsi::check` says when the learner stopped the check.
@@ -535,10 +568,15 @@ pub mod tests {
     /// moment, and running the script then fails as "Text file busy".
     pub type Turn = std::sync::MutexGuard<'static, ()>;
 
+    /// Takes the turn to write and run a stand-in program.
+    pub fn turn() -> Turn {
+        TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// A folder of its own under the system's temporary one, with a stand-in opsi that
     /// keeps its arguments and its input and prints `answer`.
     fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi, Turn) {
-        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let turn = turn();
         let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -565,24 +603,78 @@ pub mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), text);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(args.starts_with(&format!("--vault={}\n", dir.display())));
-        assert!(args.contains("reply\nq1\n--wait\n30\n--json\n"));
+        assert!(
+            args.ends_with("reply\n--wait\n30\n--json\n--\nq1\n"),
+            "{args}"
+        );
         assert!(!args.contains("not-a-flag"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_whose_name_is_not_utf8_reaches_opsi_as_it_is() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let (dir, opsi, _turn) = scripted(
+            "attach-bytes",
+            "for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > \"$(dirname \"$0\")/args\"; \
+             cat >/dev/null; echo '{\"delivered\": true}'",
+        );
+        let name = std::ffi::OsString::from_vec(b"/tmp/caf\xe9.png".to_vec());
+        opsi.send(None, "t1", "", &[std::path::PathBuf::from(&name)])
+            .unwrap();
+        let args = std::fs::read(dir.join("args")).unwrap();
+        let mut wanted = b"--attach=".to_vec();
+        wanted.extend_from_slice(name.as_bytes());
+        assert!(
+            args.windows(wanted.len()).any(|w| w == wanted.as_slice()),
+            "{}",
+            String::from_utf8_lossy(&args)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn words_from_opsis_data_come_after_the_end_of_its_options() {
+        let (dir, opsi, _turn) = scripted(
+            "positional",
+            "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/args\"; echo '{}'",
+        );
+        let _ = opsi.lab("--no-record/-v");
+        let _ = opsi.reading("rust/-x");
+        let _ = opsi.log(Some("-n"), 5);
+        let _ = opsi.hold("-go", &["--until".to_string(), "2026-12-01".to_string()]);
+        let _ = opsi.resume("-go");
+        let _ = opsi.start(&["tutor".to_string(), "--help".to_string()]);
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        let calls = args
+            .split(&format!("--vault={}\n", dir.display()))
+            .collect::<Vec<_>>();
+        let wanted = [
+            "lab\n--json\n--\n--no-record\n-v\n",
+            "resources\n--json\n--\nrust\n-x\n",
+            "log\n-n\n5\n--json\n--\n-n\n",
+            "topic\nhold\n--until\n2026-12-01\n--\n-go\n",
+            "topic\nresume\n--\n-go\n",
+            "start\n--json\n--\ntutor\n--help\n",
+        ];
+        assert_eq!(&calls[1..], wanted);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn files_go_to_opsi_as_attach_arguments_and_may_come_alone() {
         let (dir, opsi, _turn) = stand_in("attach", r#"{"delivered": true}"#);
-        let files = ["--attach".to_string(), "/tmp/a b.png".to_string()];
+        let files = [std::path::PathBuf::from("/tmp/a b.png")];
         assert!(
-            opsi.send(None, "t1", "", &files)
+            opsi.send(None, "-t1", "", &files)
                 .unwrap()
                 .unwrap()
                 .delivered
         );
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(
-            args.contains("tell\nt1\n--wait\n30\n--attach\n/tmp/a b.png\n--json\n"),
+            args.ends_with("tell\n--wait\n30\n--attach=/tmp/a b.png\n--json\n--\n-t1\n"),
             "{args}"
         );
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), "");
@@ -712,7 +804,7 @@ pub mod tests {
             ["could not keep the last check: disk full"]
         );
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.ends_with("check\ngo\ng3.1\n--json\n"), "{args}");
+        assert!(args.ends_with("check\n--json\n--\ngo\ng3.1\n"), "{args}");
         std::fs::remove_dir_all(dir).unwrap();
 
         drop(turn);
@@ -786,7 +878,10 @@ pub mod tests {
         assert!(!focused.shown);
         assert_eq!(focused.attach.unwrap(), ["hc", "attach", "t1"]);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.ends_with("sessions\nfocus\nt1\n--json\n"), "{args}");
+        assert!(
+            args.ends_with("sessions\nfocus\n--json\n--\nt1\n"),
+            "{args}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
 
         drop(turn);
@@ -901,6 +996,21 @@ pub mod tests {
         };
         std::fs::remove_dir_all(dir).unwrap();
         (took, said, pid)
+    }
+
+    #[test]
+    fn a_check_stopped_before_it_starts_never_starts() {
+        let (dir, opsi, _turn) = scripted(
+            "stopped-early",
+            "echo ran > \"$(dirname \"$0\")/ran\"; sleep 30",
+        );
+        let stop = Arc::new(Stop::default());
+        stop.ask();
+        let error = opsi.check("go/g3.1", stop).unwrap_err();
+        assert_eq!(format!("{error:#}"), STOPPED);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!dir.join("ran").exists(), "opsi was started");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

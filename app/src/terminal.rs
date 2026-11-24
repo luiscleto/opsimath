@@ -45,7 +45,14 @@ pub fn open(argv: &[String]) -> Result<()> {
     let Some(program) = on_path(TERMINAL_EXEC) else {
         bail!("{TERMINAL_EXEC} is not installed");
     };
-    start(&program, argv)
+    open_with(&program, argv)
+}
+
+/// The terminal program takes `argv` after `--`, so a word of it is never its option.
+fn open_with(program: &Path, argv: &[String]) -> Result<()> {
+    let mut words = vec!["--".to_string()];
+    words.extend(argv.iter().cloned());
+    start(program, &words)
 }
 
 /// Starts `program` with `argv` and leaves it to run; a thread waits for it, so it is
@@ -64,13 +71,41 @@ pub fn start(program: &Path, argv: &[String]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{find, start};
+pub mod tests {
+    use super::{find, open_with};
+    use crate::opsi::tests::turn;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// A stand-in program at `path` that keeps its arguments in `args`, one to a line,
+    /// written whole once it has them all.
+    pub fn recorder(path: &Path, args: &Path) {
+        std::fs::write(
+            path,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// What the stand-in was given, once it has written it.
+    pub fn recorded(args: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !args.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::read_to_string(args).unwrap()
+    }
 
     #[test]
     fn the_terminal_program_is_found_on_the_path_or_not_at_all() {
+        let _turn = turn();
         let root = std::env::temp_dir().join(format!("opsimath-terminal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         let (empty, plain, bin) = (root.join("empty"), root.join("plain"), root.join("bin"));
         std::fs::create_dir_all(empty.join("xdg-terminal-exec")).unwrap();
         std::fs::create_dir_all(&plain).unwrap();
@@ -83,15 +118,7 @@ mod tests {
             "neither a folder nor a file that may not run"
         );
         let program = bin.join("xdg-terminal-exec");
-        std::fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}/args'\n",
-                root.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        recorder(&program, &root.join("args"));
         assert_eq!(
             find("xdg-terminal-exec", Some(&path)),
             Some(program.clone())
@@ -99,24 +126,19 @@ mod tests {
         assert_eq!(find("xdg-terminal-exec", None), None);
 
         let argv = [
-            "hc".to_string(),
+            "--dir=/".to_string(),
             "attach".to_string(),
             "my studies".to_string(),
         ];
-        start(&program, &argv).unwrap();
-        let args = root.join("args");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !args.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        open_with(&program, &argv).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&args).unwrap(),
-            "hc\nattach\nmy studies\n",
-            "each word stays one"
+            recorded(&root.join("args")),
+            "--\n--dir=/\nattach\nmy studies\n",
+            "each word stays one, and none of opsi's is read as the terminal's option"
         );
         std::fs::write(&program, "#!/nonexistent/sh\n").unwrap();
         assert!(
-            start(&program, &argv).is_err(),
+            open_with(&program, &argv).is_err(),
             "a terminal program that cannot start"
         );
         std::fs::remove_dir_all(root).unwrap();

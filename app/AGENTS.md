@@ -28,7 +28,10 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/day.rs           draws the day column and the day's parts of the home page
     src/lab.rs           draws the lab drawer
     src/home.rs          draws the home page
-    src/drafts.rs        files waiting in a box: opsi's limits and what a send keeps
+    src/drafts.rs        files waiting in a box: opsi's limits, what a send keeps,
+                         and the app's own copies of pasted pictures
+    src/confine.rs       where a file or folder opsi names really is, and whether it
+                         lies inside the vault
     src/files.rs         draws files: chips, the "+" attach button, a message's
                          files, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
@@ -62,8 +65,8 @@ Plain Rust, written to be read by people new to Rust.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
 - Logic that needs no window lives in `model.rs`, `views.rs`, `syntax.rs`,
-  `setup.rs`, `settings.rs` and `drafts.rs`, and is tested there. Drawing code
-  stays out of them.
+  `setup.rs`, `settings.rs`, `drafts.rs` and `confine.rs`, and is tested there.
+  Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

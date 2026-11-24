@@ -1224,6 +1224,10 @@ impl Settings {
     /// Readies the vault in `dir`, if it is one, away from the window, then asks for it
     /// to open; another folder goes to first open.
     fn open_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        // A save that started while the picker was open finishes first.
+        if self.busy {
+            return;
+        }
         self.busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1246,6 +1250,9 @@ impl Settings {
     }
 
     fn open_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let picked = cx.prompt_for_paths(one_folder());
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;

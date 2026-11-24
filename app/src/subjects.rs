@@ -10,7 +10,7 @@ use gpui_kit::*;
 use crate::home;
 use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
 use crate::theme::{Palette, SANS};
-use crate::thread::{Frame, OnClick, quiet_button};
+use crate::thread::{self, Frame, OnClick, quiet_button};
 use crate::views::{MapTopic, Source};
 
 /// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
@@ -385,8 +385,9 @@ fn lesson_detail(
     p: Palette,
 ) -> Div {
     let links = reading.iter().enumerate().filter_map(|(index, source)| {
-        let url = source.url.clone()?;
+        let url = source.url.clone().filter(|url| model::web_link(url))?;
         let on_link = on_link.clone();
+        let tip = url.clone();
         Some(
             quiet_button(("reading", index), &format!("{} ↗", source.text), p)
                 .max_w(px(320.))
@@ -394,6 +395,7 @@ fn lesson_detail(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(p.ink2)
+                .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
                 .on_click(move |_, window, cx| on_link(&url, window, cx)),
         )
     });

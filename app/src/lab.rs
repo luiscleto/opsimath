@@ -390,9 +390,11 @@ fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Sta
                     )
                 }),
         )
-        .when_some(url, |el, url| {
+        .when_some(url.filter(|url| model::web_link(url)), |el, url| {
+            let tip = url.clone();
             el.cursor_pointer()
                 .hover(|el| el.bg(p.hover))
+                .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
                 .on_click(move |_, window, cx| on_link(&url, window, cx))
                 .child(div().flex_none().text_color(p.muted).child("↗"))
         })
