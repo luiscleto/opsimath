@@ -21,6 +21,7 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page
     src/home.rs          draws the home page
+    src/settings.rs      what the app remembers between runs, in the config folder
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
     tools/               a demo vault and a private headless session

@@ -2,13 +2,12 @@
 //! elements read the palette.
 
 use std::borrow::Cow;
-use std::ffi::OsString;
-use std::fs;
-use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::{App, Hsla, Window, WindowAppearance};
+
+use crate::settings;
 
 pub const SERIF: &str = "Source Serif 4";
 pub const SANS: &str = "Geist";
@@ -76,19 +75,13 @@ impl Choice {
 
     /// The choice saved by the last run, or the system's appearance.
     pub fn remembered() -> Choice {
-        choice_file()
-            .and_then(|path| fs::read_to_string(path).ok())
+        settings::read("theme")
             .and_then(|word| Choice::from_word(&word))
             .unwrap_or(Choice::System)
     }
 
     pub fn remember(self) -> Result<()> {
-        let path = choice_file().context("no folder for settings: HOME is not set")?;
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
-        }
-        fs::write(&path, format!("{}\n", self.word()))
-            .with_context(|| format!("writing {}", path.display()))
+        settings::write("theme", self.word())
     }
 
     fn dark(self, appearance: WindowAppearance) -> bool {
@@ -101,28 +94,6 @@ impl Choice {
             Choice::Dark => true,
         }
     }
-}
-
-fn choice_file() -> Option<PathBuf> {
-    let folder = settings_folder(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-        std::env::var_os("APPDATA"),
-    )?;
-    Some(folder.join("opsimath").join("theme"))
-}
-
-/// Where per-user settings live: XDG's config folder, else `~/.config`, else Windows'
-/// roaming application data.
-fn settings_folder(
-    xdg: Option<OsString>,
-    home: Option<OsString>,
-    appdata: Option<OsString>,
-) -> Option<PathBuf> {
-    let set = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
-    set(xdg)
-        .or_else(|| set(home).map(|home| home.join(".config")))
-        .or_else(|| set(appdata))
 }
 
 pub fn apply(choice: Choice, window: &mut Window, cx: &mut App) {
@@ -427,23 +398,5 @@ mod tests {
             );
         }
         assert_eq!(Choice::from_word("sepia"), None);
-    }
-
-    #[test]
-    fn settings_go_to_the_config_folder_the_system_names() {
-        let some = |text: &str| Some(OsString::from(text));
-        assert_eq!(
-            settings_folder(some("/x"), some("/home/a"), None),
-            Some(PathBuf::from("/x"))
-        );
-        assert_eq!(
-            settings_folder(some(""), some("/home/a"), None),
-            Some(PathBuf::from("/home/a/.config"))
-        );
-        assert_eq!(
-            settings_folder(None, None, some("C:\\AppData")),
-            Some(PathBuf::from("C:\\AppData"))
-        );
-        assert_eq!(settings_folder(None, None, None), None);
     }
 }

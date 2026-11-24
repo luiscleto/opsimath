@@ -251,9 +251,17 @@ pub mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Held while a test writes a stand-in and runs it. A test that starts a program
+    /// while another has a script open for writing hands that file to its child for a
+    /// moment, and running the script then fails as "Text file busy".
+    pub type Turn = std::sync::MutexGuard<'static, ()>;
+
     /// A folder of its own under the system's temporary one, with a stand-in opsi that
     /// keeps its arguments and its input and prints `answer`.
-    fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi) {
+    fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi, Turn) {
+        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -268,12 +276,12 @@ pub mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let opsi = Opsi::with_program(dir.clone(), script);
-        (dir, opsi)
+        (dir, opsi, turn)
     }
 
     #[test]
     fn a_message_goes_to_opsi_on_its_input_whatever_its_length() {
-        let (dir, opsi) = stand_in("send", r#"{"delivered": true}"#);
+        let (dir, opsi, _turn) = stand_in("send", r#"{"delivered": true}"#);
         let text = format!("--not-a-flag {}", "x".repeat(200 * 1024));
         let outcome = opsi.send(Some("q1"), "t1", &text).unwrap().unwrap();
         assert!(outcome.delivered);
@@ -287,7 +295,7 @@ pub mod tests {
 
     #[test]
     fn an_opsi_that_hangs_is_stopped_and_says_so() {
-        let (dir, opsi) = stand_in("hang", "");
+        let (dir, opsi, _turn) = stand_in("hang", "");
         std::fs::write(dir.join("opsi"), "#!/bin/sh\nexec sleep 30\n").unwrap();
         let started = std::time::Instant::now();
         let error = opsi
@@ -305,7 +313,7 @@ pub mod tests {
         let error = missing.send(None, "t1", "hello").unwrap_err();
         assert!(format!("{error:#}").contains("not installed"), "{error:#}");
 
-        let (dir, silent) = stand_in("silent", "");
+        let (dir, silent, _turn) = stand_in("silent", "");
         assert_eq!(
             silent.send(None, "t1", "hello").unwrap(),
             None,
@@ -324,15 +332,15 @@ pub mod tests {
     }
 
     /// A stand-in opsi that runs `body` as its script.
-    pub fn scripted(name: &str, body: &str) -> (PathBuf, Opsi) {
-        let (dir, opsi) = stand_in(name, "");
+    pub fn scripted(name: &str, body: &str) -> (PathBuf, Opsi, Turn) {
+        let (dir, opsi, turn) = stand_in(name, "");
         std::fs::write(dir.join("opsi"), format!("#!/bin/sh\n{body}\n")).unwrap();
-        (dir, opsi)
+        (dir, opsi, turn)
     }
 
     #[test]
     fn a_refusal_reads_from_opsis_answer_or_else_its_error() {
-        let (dir, opsi) = scripted(
+        let (dir, opsi, turn) = scripted(
             "refused",
             r#"cat >/dev/null; echo '{"delivered": false, "reason": "the tutor is still working"}'; exit 3"#,
         );
@@ -344,7 +352,8 @@ pub mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted(
+        drop(turn);
+        let (dir, opsi, _turn) = scripted(
             "failed",
             "cat >/dev/null; echo 'error: no question m9\n  hint: opsi messages' >&2; exit 2",
         );
@@ -356,7 +365,7 @@ pub mod tests {
 
     #[test]
     fn a_start_reads_what_opsi_answered_or_why_it_could_not() {
-        let (dir, opsi) = scripted(
+        let (dir, opsi, turn) = scripted(
             "start",
             r#"echo '{"id": "t5", "role": "dean", "started": true, "shown": false}'"#,
         );
@@ -364,7 +373,8 @@ pub mod tests {
         assert!(started.started);
         std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
+        drop(turn);
+        let (dir, opsi, _turn) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
         let error = opsi.start(&["dean".to_string()]).unwrap_err();
         assert_eq!(format!("{error:#}"), "no agent is set");
         std::fs::remove_dir_all(dir).unwrap();

@@ -55,7 +55,8 @@ the window, with no day column beside it, since it holds the day itself:
 - the conversations open now, each with what it is, who with and when. The
   one waiting for the learner's answer comes first, marked as now. With none
   open, one quiet line says so. Under them, "Earlier conversations" opens
-  the thread at its closed chapters;
+  the thread at its end, with the latest closed chapters folded above the
+  open one;
 - at the foot, a box to the dean with a draft of its own. Once the message
   arrives, the thread opens on the dean's chapter.
 
@@ -63,8 +64,10 @@ The top bar holds Home and Subjects buttons, on the home page and in the
 thread.
 
 In a wide window the plan stands beside the rest; at about 780 pixels it all
-runs in one column. Starting a step or opening a conversation goes to the
-thread. A session that ends leaves the thread on its chapter, closed by its
+runs in one column. Starting a step, opening a conversation, sending from the
+box or going back to the thread lands at the thread's end: the newest message
+sits just above the reply box, which has focus. A done exam or review in the
+plan is the one exception: it opens its run's chapter at the results card. A session that ends leaves the thread on its chapter, closed by its
 results or its end line.
 
 ![A lesson: the day column on the left, the thread with the tutor's code, the compiler output and an open question, and the reply box addressed to the tutor](img/app/lesson.png)
@@ -122,6 +125,10 @@ single done exam or review names its lesson. "Not today…" beside a subject
 offers Not today, Next week, a date picked from the next four weeks, or On
 hold until it is resumed; a subject put off shows until when, with Resume.
 Dates are openings, and the column says so: nothing is lost by coming later.
+Each step's title sits beside its Start, and its detail wraps on the line
+below across the whole row; nothing the learner needs ends in an ellipsis.
+The column's edge drags to widen or narrow it, within limits; the app
+remembers the width, and a double click on the edge restores the usual one.
 In a window narrower than about 1000 pixels, the column folds into a button in
 the top bar, such as "Today · 45 min".
 
@@ -268,23 +275,25 @@ signing and updates come last.
   folder and last check with the checker's output. `opsi check` runs the checker.
 - `opsi sessions --past --json` gives each run's results, for the results
   card of a past chapter.
+- `opsi sessions --json` gives each examiner run `examining`, true until it
+  posts its feedback with `opsi say --results`, so the exam room closes on it
+  rather than on the plan.
+- The resume notes for "Where you left off" do not name what an exam covers.
+  That is a rule of the role prompts, not a check in the engine; the notes are
+  the sessions' own words.
 
 ## What the engine will provide
 
 None of these exists yet. Each serves the panel too.
 
-1. Notes for "Where you left off" on the home page that do not name what an
-   exam covers. The notes are the sessions' own words.
-2. A mark in the record of the moment an examiner moves from asking to its
-   results, so the exam room closes on it rather than on the plan.
-3. A way to ask the examiner about a question without answering it, which
+1. A way to ask the examiner about a question without answering it, which
    leaves the question open.
-4. Closed questions: a question with options, and a reply that names one.
-5. Whether a passing practice or lab record was assisted, and so did not
+2. Closed questions: a question with options, and a reply that names one.
+3. Whether a passing practice or lab record was assisted, and so did not
    count toward level 3, shown to the learner.
-6. A way for a surface to show a session's terminal inside itself: the host
+4. A way for a surface to show a session's terminal inside itself: the host
    interface says how to attach to it.
-7. The checker's verdict for each test, where the lab's checker reports
+5. The checker's verdict for each test, where the lab's checker reports
    tests one by one.
 
 ## What it leaves out

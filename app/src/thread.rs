@@ -2,9 +2,15 @@
 //! figures, the quiet working row, the next step after a chapter's end and the results
 //! card.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate};
+use gpui_kit::base::text::CodeBlock;
 use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1096,7 +1102,7 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
     let natural = parts
         .iter()
         .enumerate()
-        .map(|(index, part)| part_width(part, index > 0))
+        .map(|(index, part)| part_width(part, index > 0).max(head_width(part, index > 0)))
         .fold(0., f32::max);
     let width = px(natural).max(look.narrowest).min(look.widest);
     let sections = parts.iter().enumerate().map(|(index, part)| {
@@ -1121,6 +1127,8 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                     .child(
                         div()
                             .flex_none()
+                            .w(px(part_width(part, output) - 2.))
+                            .min_w(relative(1.))
                             .px(px(16.))
                             .py(px(12.))
                             .whitespace_nowrap()
@@ -1147,25 +1155,37 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                     ),
                 ))
             })
-            .when_some(label, |el, label| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(6.))
-                        .right(px(8.))
-                        .px(px(6.))
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .bg(background)
-                        .font_family(SANS)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(look.label)
-                        .child(label),
-                )
-            })
+            .child(
+                h_flex()
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(8.))
+                    .font_family(SANS)
+                    .text_size(px(11.5))
+                    .line_height(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look.label)
+                    .when_some(label, |el, label| {
+                        el.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(3.))
+                                .rounded(px(4.))
+                                .bg(background)
+                                .child(label),
+                        )
+                    })
+                    .child(CopyButton {
+                        id: SharedString::from(format!("{id}-copy-{index}")),
+                        text: copied_text(part).to_string(),
+                        ground: background,
+                        ink: look.ink,
+                        hover: look.rule,
+                    }),
+            )
     });
     v_flex()
+        .group(FIGURE)
         .w(width)
         .flex_none()
         .rounded(px(9.))
@@ -1174,6 +1194,110 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
         .overflow_hidden()
         .children(sections)
         .into_any_element()
+}
+
+/// The group a figure's parts hover as, so each part's Copy shows while any is hovered.
+const FIGURE: &str = "code-figure";
+
+/// How long "Copied" stays after a copy.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// What a part's Copy button puts on the clipboard: its text as written, without the
+/// line breaks that end it.
+pub fn copied_text(part: &Part) -> &str {
+    part.code.trim_end_matches(['\n', '\r'])
+}
+
+/// A figure part's Copy button. It shows while the figure is hovered or the button has
+/// the keyboard's focus, and says "Copied" for a moment after it copies.
+#[derive(IntoElement)]
+struct CopyButton {
+    id: SharedString,
+    text: String,
+    ground: Hsla,
+    ink: Hsla,
+    hover: Hsla,
+}
+
+/// What a Copy button keeps between frames.
+struct CopyState {
+    focus: FocusHandle,
+    copied: Option<Instant>,
+}
+
+impl RenderOnce for CopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| CopyState {
+            focus: cx.focus_handle().tab_stop(true),
+            copied: None,
+        });
+        let focus = state.read(cx).focus.clone();
+        let copied = state
+            .read(cx)
+            .copied
+            .is_some_and(|at| at.elapsed() < COPIED_FOR);
+        let copy = Rc::new(move |cx: &mut App| {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
+            state.update(cx, |state, cx| {
+                state.copied = Some(Instant::now());
+                cx.notify();
+            });
+            let later = state.downgrade();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(COPIED_FOR).await;
+                let _ = later.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        });
+        let on_click = copy.clone();
+        div()
+            .id(self.id)
+            .track_focus(&focus)
+            .w(px(COPY_WIDTH))
+            .text_center()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(self.ground)
+            .cursor_pointer()
+            .opacity(if copied { 1. } else { 0. })
+            .group_hover(FIGURE, |style| style.opacity(1.))
+            .focus_visible(|style| style.opacity(1.).bg(self.hover))
+            .hover(|style| style.bg(self.hover).text_color(self.ink))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| on_click(cx))
+            .on_key_down(move |event, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    copy(cx);
+                }
+            })
+            .child(if copied { "Copied" } else { "Copy" })
+    }
+}
+
+/// The label and Copy button in a part's top right corner, with their gaps, so a figure
+/// can be wide enough that its first line ends before them. The label is set at 11.5 px,
+/// about 0.55 em a character, and the button fits "Copied".
+const COPY_WIDTH: f32 = 52.;
+
+fn corner_width(part: &Part) -> f32 {
+    let label = match part.label.as_str() {
+        "" | "text" | "txt" | "plain" => 0.,
+        label => label.chars().count() as f32 * 11.5 * 0.55 + 12.,
+    };
+    8. + label + COPY_WIDTH + 12.
+}
+
+/// How wide a part must be for its first line to end before the corner's label and button.
+fn head_width(part: &Part, output: bool) -> f32 {
+    let size = if output { OUTPUT_SIZE } else { CODE_SIZE };
+    let first = part
+        .code
+        .lines()
+        .next()
+        .map_or(0, |line| line.chars().count());
+    first as f32 * size * 0.6 + FIGURE_INSET + corner_width(part)
 }
 
 /// How wide a part's longest line sets in the mono face, whose every character is 0.6 em
@@ -1216,22 +1340,37 @@ fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> Text
         .with_code_block(block)
         .with_dark(frame.dark);
     let fence = "`".repeat(longest_backtick_run(&part.code).max(2) + 1);
-    let label = part.label.clone();
-    let colours = frame.palette.syntax;
     TextView::markdown(
         SharedString::from(id.to_string()),
         format!("{fence}\n{}\n{fence}", part.code),
     )
     .selectable(true)
     .style(style)
-    .code_block_highlighter(move |block| highlights(&label, &block.code(), colours))
+    .shared_code_block_highlighter(highlighter(&part.label, frame.dark, frame.palette.syntax))
 }
 
-fn highlights(
-    label: &str,
-    code: &str,
-    colours: Syntax,
-) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
+
+thread_local! {
+    static HIGHLIGHTERS: RefCell<HashMap<(String, bool), Highlighter>> = RefCell::new(HashMap::new());
+}
+
+// A code view resets its selection whenever its highlighter is a different one, which a
+// closure made each frame always is; a drag across the code then selects nothing. So
+// each language and theme keeps one highlighter for the life of the app.
+fn highlighter(label: &str, dark: bool, colours: Syntax) -> Highlighter {
+    HIGHLIGHTERS.with(|all| {
+        all.borrow_mut()
+            .entry((label.to_string(), dark))
+            .or_insert_with(|| {
+                let label = label.to_string();
+                Arc::new(move |block: &CodeBlock| highlights(&label, &block.code(), colours))
+            })
+            .clone()
+    })
+}
+
+fn highlights(label: &str, code: &str, colours: Syntax) -> Vec<(Range<usize>, HighlightStyle)> {
     syntax::tokens(label, code)
         .into_iter()
         .map(|(range, token)| {
@@ -1245,6 +1384,9 @@ fn highlights(
                 Token::Warning => (colours.kind, Some(FontWeight::SEMIBOLD), false),
                 Token::Help => (colours.help, Some(FontWeight::SEMIBOLD), false),
                 Token::Gutter => (colours.comment, None, false),
+                Token::Command => (colours.keyword, Some(FontWeight::MEDIUM), false),
+                Token::Flag => (colours.kind, None, false),
+                Token::Variable => (colours.help, None, false),
             };
             let style = HighlightStyle {
                 color: Some(color),
@@ -1281,7 +1423,52 @@ pub fn plain_as_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Part, blocks, plain_as_markdown};
+    use super::{Block, Part, blocks, copied_text, highlighter, plain_as_markdown};
+    use crate::theme::Syntax;
+    use gpui_kit::hsla;
+
+    #[test]
+    fn copy_takes_a_parts_text_as_written_without_its_last_line_breaks() {
+        let body = "Run:\n\n```console\n$ cargo build\n   Compiling demo\n\n```\n\n```text\nerror[E0308]: mismatched types\n```";
+        let found = blocks(body);
+        let [Block::Prose(_), Block::Code(parts)] = found.as_slice() else {
+            panic!("one figure after the prose");
+        };
+        assert_eq!(copied_text(&parts[0]), "$ cargo build\n   Compiling demo");
+        assert_eq!(copied_text(&parts[1]), "error[E0308]: mismatched types");
+        let tabs = Part {
+            label: "make".into(),
+            code: "all:\n\tcc -o x x.c  \n".into(),
+        };
+        assert_eq!(copied_text(&tabs), "all:\n\tcc -o x x.c  ");
+    }
+
+    #[test]
+    fn a_figure_keeps_one_highlighter_per_language_and_theme() {
+        let grey = hsla(0., 0., 0.5, 1.);
+        let colours = Syntax {
+            keyword: grey,
+            string: grey,
+            kind: grey,
+            number: grey,
+            comment: grey,
+            error: grey,
+            help: grey,
+        };
+        let first = highlighter("bash", false, colours);
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &highlighter("bash", false, colours)),
+            "a new one each frame would drop a selection being dragged"
+        );
+        assert!(!std::sync::Arc::ptr_eq(
+            &first,
+            &highlighter("bash", true, colours)
+        ));
+        assert!(!std::sync::Arc::ptr_eq(
+            &first,
+            &highlighter("rust", false, colours)
+        ));
+    }
 
     #[test]
     fn code_and_its_output_share_one_figure() {

@@ -768,11 +768,7 @@ impl Place<'_, '_> {
             return None;
         }
         let examiner = views.sessions.iter().find(|s| chapter.is_run(&s.id, s.run));
-        if live
-            && views
-                .today
-                .is_none_or(|today| examiner.is_none_or(|e| examining(today, e)))
-        {
+        if live && examiner.is_none_or(|e| examining(views.today, e) != Some(false)) {
             return None;
         }
         let past = views.past.iter().find(|p| chapter.is_run(&p.id, p.run));
@@ -952,10 +948,25 @@ pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
     }
 }
 
-/// Where opening the chapter whose head is at `head` scrolls to: its results card, else
-/// its head.
-pub fn landing(rows: &[Row], head: usize) -> usize {
-    rows.iter()
+/// Where the thread lands when it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// The newest row, just above the box.
+    End,
+    Row(usize),
+}
+
+/// Where the thread lands: at a done examined step's results card when `results_of` names
+/// that run's chapter, else at that chapter's head; everywhere else, and when the chapter
+/// is not in the thread, at its end.
+pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
+    let Some(head) =
+        results_of.and_then(|key| rows.iter().position(|row| head_key(row) == Some(key)))
+    else {
+        return Landing::End;
+    };
+    let card = rows
+        .iter()
         .enumerate()
         .skip(head + 1)
         .take_while(|(_, row)| {
@@ -965,7 +976,22 @@ pub fn landing(rows: &[Row], head: usize) -> usize {
             )
         })
         .find(|(_, row)| matches!(row, Row::Results(_)))
-        .map_or(head, |(index, _)| index)
+        .map_or(head, |(index, _)| index);
+    Landing::Row(card)
+}
+
+/// The role of the open session whose chapter `key` names, for pointing the box at it.
+pub fn conversation_role(sessions: &[Session], key: &str) -> Option<Role> {
+    sessions
+        .iter()
+        .find(|s| s.role.speaks() && chapter_key(&s.id, s.run, false) == key)
+        .map(|s| s.role)
+}
+
+/// The thread shows a chapter that has closed, folded or open, above the box's.
+pub fn shows_past(rows: &[Row]) -> bool {
+    rows.iter()
+        .any(|row| matches!(row, Row::Chapter(head) if !head.current))
 }
 
 /// The key of the chapter a head row names.
@@ -977,10 +1003,19 @@ pub fn head_key(row: &Row) -> Option<&str> {
 }
 
 /// Whether the examiner still has work in today's plan: an examined step not done.
+/// Whether an examiner's run is still examining: what opsi says, which is true until the
+/// run posts its results. An opsi that does not say leaves it to the plan; with no plan
+/// read yet, none.
+fn examining(today: Option<&Today>, examiner: &Session) -> Option<bool> {
+    examiner
+        .examining
+        .or_else(|| today.map(|today| examined_work_open(today, examiner)))
+}
+
 /// The examiner still has examined work open: a step of its subject with a lesson this
 /// run has not graded yet. What lies beyond today's time counts only for a run that has
 /// graded nothing, which was started on it.
-fn examining(today: &Today, examiner: &Session) -> bool {
+fn examined_work_open(today: &Today, examiner: &Session) -> bool {
     let graded: Vec<&str> = today
         .results
         .iter()
@@ -1023,7 +1058,7 @@ pub struct Room {
 /// last words, the feedback and the next step, then belong to the thread.
 pub fn room(views: Views) -> Option<Room> {
     let examiner = views.sessions.iter().find(|s| s.role == Role::Examiner)?;
-    if !examining(views.today?, examiner) {
+    if examining(views.today, examiner) != Some(true) {
         return None;
     }
     let run: Vec<&Message> = views.messages.iter().filter(|m| own(m, examiner)).collect();
@@ -2135,6 +2170,7 @@ mod tests {
             question: None,
             run: at(started),
             follows: None,
+            examining: None,
         }
     }
 
@@ -3692,7 +3728,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_chapter_lands_on_its_own_results_or_its_head() {
+    fn the_thread_lands_at_its_end_unless_a_done_exam_opens_its_results() {
         let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
         let messages = exam_run(&examiner);
         let mut plan = today(vec![lesson_step()]);
@@ -3716,16 +3752,44 @@ mod tests {
             .iter()
             .position(|r| head_key(r) == Some(&chapter_key("t5", dean.run, false)))
             .unwrap();
+        let planning_key = chapter_key("t5", dean.run, false);
         assert_eq!(
-            landing(&rows, planning),
-            planning,
-            "the dean's chapter has no card"
+            landing(&rows, Some(&planning_key)),
+            Landing::Row(planning),
+            "a chapter with no card opens at its head"
         );
-        let exam = rows
-            .iter()
-            .position(|r| head_key(r) == Some(&chapter_key("t2", examiner.run, false)))
-            .unwrap();
-        assert!(matches!(rows[landing(&rows, exam)], Row::Results(_)));
+        let exam_key = chapter_key("t2", examiner.run, false);
+        let Landing::Row(card) = landing(&rows, Some(&exam_key)) else {
+            panic!("a done exam opens at its results");
+        };
+        assert!(matches!(rows[card], Row::Results(_)));
+        assert_eq!(
+            landing(&rows, None),
+            Landing::End,
+            "a conversation, Earlier conversations, a start, a send and Back land at the end"
+        );
+        assert_eq!(landing(&rows, Some("t9@0")), Landing::End);
+        assert!(shows_past(&rows), "the folded dean and examiner chapters");
+    }
+
+    #[test]
+    fn opening_a_conversation_points_the_box_at_its_session() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let tutor = session("t1", Role::Tutor, "2026-11-24T09:00:00Z");
+        let sessions = [dean.clone(), tutor.clone()];
+        assert_eq!(
+            conversation_role(&sessions, &chapter_key("t5", dean.run, false)),
+            Some(Role::Dean)
+        );
+        assert_eq!(
+            conversation_role(&sessions, &chapter_key("t1", tutor.run, false)),
+            Some(Role::Tutor)
+        );
+        assert_eq!(
+            conversation_role(&sessions, &chapter_key("t1", dean.run, false)),
+            None,
+            "an earlier run of the same session is closed"
+        );
     }
 
     #[test]
@@ -4178,6 +4242,52 @@ mod tests {
             room(views(&messages, &sessions, Some(&go))),
             None,
             "an examiner of one subject does not examine another"
+        );
+    }
+
+    #[test]
+    fn the_room_follows_opsis_mark_of_the_exam_over_the_plan() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let open = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let done = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Done,
+            &["rust/r9.1"],
+            None,
+        )]);
+
+        examiner.examining = Some(false);
+        let sessions = [examiner.clone()];
+        assert_eq!(
+            room(views(&messages, &sessions, Some(&open))),
+            None,
+            "the examiner posted its results, though the plan still holds the exam"
+        );
+
+        examiner.examining = Some(true);
+        let sessions = [examiner.clone()];
+        assert!(
+            room(views(&messages, &sessions, Some(&done))).is_some(),
+            "no results posted yet, though the plan counts the exam done"
+        );
+        assert!(
+            room(views(&messages, &sessions, None)).is_some(),
+            "the mark needs no plan"
+        );
+
+        examiner.examining = None;
+        let sessions = [examiner];
+        assert!(room(views(&messages, &sessions, Some(&open))).is_some());
+        assert_eq!(
+            room(views(&messages, &sessions, Some(&done))),
+            None,
+            "an opsi that does not mark the exam leaves it to the plan"
         );
     }
 

@@ -16,8 +16,9 @@ use gpui_kit::*;
 use notify::event::{CreateKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::model::{self, Pick, Pin, Recipient, Room, Row, Show, Views};
+use crate::model::{self, Landing, Pick, Pin, Recipient, Room, Row, Show, Views};
 use crate::opsi::Opsi;
+use crate::settings;
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::{self, Card, Frame, MEASURE, OnAppeal, WIDE};
 use crate::views::{
@@ -135,6 +136,9 @@ pub struct Workspace {
     polling: bool,
     last_read: Instant,
     theme: Choice,
+    /// The day column's width, and whether the learner is dragging its edge.
+    day_width: f32,
+    resizing: bool,
     day_open: bool,
     composer_focused: bool,
     dean_focused: bool,
@@ -258,6 +262,8 @@ impl Workspace {
             polling: false,
             last_read: Instant::now(),
             theme,
+            day_width: settings::remembered_day_width(),
+            resizing: false,
             day_open: false,
             composer_focused: false,
             dean_focused: false,
@@ -613,6 +619,7 @@ impl Workspace {
         self.pin_box(cx);
         self.notice = None;
         self.rebuild(cx);
+        self.land(None, cx);
         self.focus_composer(window, cx);
     }
 
@@ -645,6 +652,7 @@ impl Workspace {
         self.pin_box(cx);
         self.notice = None;
         self.rebuild(cx);
+        self.land(None, cx);
         self.focus_composer(window, cx);
     }
 
@@ -752,10 +760,10 @@ impl Workspace {
                                 role: Role::Dean,
                                 after: before,
                             });
-                            this.home = Some(false);
-                            this.subjects = None;
-                            this.scroller
-                                .update(cx, |state, cx| state.scroll_to_end(cx));
+                            this.leave_home();
+                            this.rebuild(cx);
+                            this.land(None, cx);
+                            this.focus_composer(window, cx);
                         } else {
                             this.appealing = false;
                             this.pin_box(cx);
@@ -783,10 +791,9 @@ impl Workspace {
         self.starting = true;
         self.start_error = None;
         self.pick = None;
-        self.home = Some(false);
-        self.subjects = None;
-        self.day_open = false;
-        cx.notify();
+        self.leave_home();
+        self.rebuild(cx);
+        self.land(None, cx);
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -806,6 +813,8 @@ impl Workspace {
                     Ok(Err(reason)) => Some(reason),
                     Err(error) => Some(format!("{error:#}")),
                 };
+                this.rebuild(cx);
+                this.land(None, cx);
                 this.refresh(cx);
             });
         })
@@ -836,6 +845,61 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Sets the day column's width while its edge is dragged.
+    fn drag_day_edge(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let width = settings::day_width(f32::from(x));
+        if width != self.day_width {
+            self.day_width = width;
+            cx.notify();
+        }
+    }
+
+    /// Keeps the day column's width for the next run; with `reset`, goes back to the
+    /// usual width first.
+    fn keep_day_width(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.resizing = false;
+        if reset {
+            self.day_width = settings::DAY_WIDTH;
+        }
+        let width = self.day_width;
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = settings::write("day-width", &width.to_string()) {
+                    eprintln!("the day column's width will not be remembered: {error:#}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// The day column's edge, which drags to resize the column and resets on a double
+    /// click.
+    fn day_edge(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = Palette::get(cx);
+        div()
+            .id("day-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(self.day_width - 3.))
+            .w(px(6.))
+            .cursor_col_resize()
+            .hover(|el| el.bg(p.rule2.opacity(0.5)))
+            .when(self.resizing, |el| el.bg(p.rule2.opacity(0.5)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.keep_day_width(true, cx);
+                    } else {
+                        this.resizing = true;
+                        cx.notify();
+                    }
+                }),
+            )
     }
 
     fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,12 +954,45 @@ impl Workspace {
         }
     }
 
-    /// Opens a chapter in the thread and scrolls to its results card, else its head,
-    /// reaching back to its day.
-    fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+    /// Shows the thread and lands it: at the end, its newest message above the box, or
+    /// at a done examined step's results card when `results_of` names its chapter.
+    fn land(&mut self, results_of: Option<&str>, cx: &mut Context<Self>) {
+        let landing = model::landing(&self.rows, results_of);
+        self.scroller.update(cx, |state, cx| match landing {
+            Landing::End => state.scroll_to_end(cx),
+            Landing::Row(index) => {
+                state.scroll_to_item(index, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn leave_home(&mut self) {
         self.home = Some(false);
         self.subjects = None;
         self.day_open = false;
+    }
+
+    /// Opens an open session's conversation: the box writes to it and the thread lands at
+    /// its newest message.
+    fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_home();
+        if let Some(role) = model::conversation_role(self.sessions(), key) {
+            self.pick = Some(Pick {
+                role,
+                after: self.messages().len(),
+            });
+            self.pin = None;
+            self.pin_box(cx);
+        }
+        self.rebuild(cx);
+        self.land(None, cx);
+        self.focus_composer(window, cx);
+    }
+
+    /// Opens a done examined step's chapter at its results card, reaching back to its day.
+    fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.leave_home();
         self.rebuild(cx);
         let days = self.days;
         while self.days < self.earlier
@@ -914,15 +1011,7 @@ impl Workspace {
         if shut {
             self.toggle(key, cx);
         }
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|row| model::head_key(row) == Some(key))
-        {
-            let to = model::landing(&self.rows, index);
-            self.scroller
-                .update(cx, |state, cx| state.scroll_to_item(to, cx));
-        }
+        self.land(Some(key), cx);
         let more_runs = self
             .past
             .value
@@ -934,15 +1023,27 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the thread at its top, where the closed chapters are.
-    fn open_earlier(&mut self, cx: &mut Context<Self>) {
-        self.home = Some(false);
-        self.subjects = None;
-        self.day_open = false;
+    /// Opens the thread at its end with the latest closed chapters folded above the box's,
+    /// reaching back to the day of the last of them, so the learner scrolls up into the
+    /// past.
+    fn open_earlier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_home();
         self.rebuild(cx);
-        self.scroller
-            .update(cx, |state, cx| state.scroll_to_item(0, cx));
-        cx.notify();
+        let days = self.days;
+        while self.days < self.earlier && !model::shows_past(&self.rows) {
+            self.days += 1;
+            self.rebuild(cx);
+        }
+        self.land(None, cx);
+        self.focus_composer(window, cx);
+        let more_runs = self
+            .past
+            .value
+            .as_ref()
+            .is_some_and(|past| past.len() >= PAST_RUNS);
+        if self.days > days && more_runs {
+            self.refresh(cx);
+        }
     }
 
     /// Opens Subjects on the next step's subject, else the first.
@@ -1119,6 +1220,7 @@ impl Workspace {
             day.as_ref(),
             self.today.error.as_deref(),
             Local::now(),
+            self.day_width,
             p,
             actions,
             Box::new(move |_, window, cx| {
@@ -1584,21 +1686,22 @@ impl Workspace {
                     })
                 }),
                 conversations,
-                on_conversation: Rc::new(move |key, _, cx| {
-                    conversation.update(cx, |this, cx| this.open_chapter(key, cx))
+                on_conversation: Rc::new(move |key, window, cx| {
+                    conversation.update(cx, |this, cx| this.open_conversation(key, window, cx))
                 }),
-                on_earlier: Box::new(cx.listener(|this, _, _, cx| this.open_earlier(cx))),
+                on_earlier: Box::new(
+                    cx.listener(|this, _, window, cx| this.open_earlier(window, cx)),
+                ),
                 on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
                 back: Some(match open {
                     Some(role) => format!("Back to the {}", role.name()),
                     None => "Conversation".to_string(),
                 }),
-                on_back: Box::new(cx.listener(|this, _, _, cx| {
-                    this.home = Some(false);
-                    this.subjects = None;
+                on_back: Box::new(cx.listener(|this, _, window, cx| {
+                    this.leave_home();
                     this.rebuild(cx);
-                    this.scroller
-                        .update(cx, |state, cx| state.scroll_to_end(cx));
+                    this.land(None, cx);
+                    this.focus_composer(window, cx);
                 })),
                 on_theme: Box::new(move |_, window, cx| {
                     theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
@@ -1762,7 +1865,7 @@ impl Render for Workspace {
         let pane = if narrow {
             width
         } else {
-            width - px(day::WIDTH)
+            width - px(self.day_width)
         };
         let measure = px(MEASURE).min(pane - px(48.));
         let wide = px(WIDE).min(pane - px(48.)).max(measure);
@@ -1831,6 +1934,7 @@ impl Render for Workspace {
                 )
         });
 
+        let edge = (!narrow).then(|| self.day_edge(cx));
         h_flex()
             .id("workspace")
             .relative()
@@ -1839,9 +1943,24 @@ impl Render for Workspace {
             .text_color(p.ink)
             .font_family(SANS)
             .on_action(switch)
+            .when(self.resizing, |el| {
+                el.cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            this.drag_day_edge(event.position.x, cx);
+                        } else {
+                            this.keep_day_width(false, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.keep_day_width(false, cx)),
+                    )
+            })
             .when(!narrow, |el| el.child(self.day_column(cx)))
             .child(pane_view)
             .children(overlay)
+            .children(edge)
             .into_any_element()
     }
 }
@@ -2060,7 +2179,7 @@ mod tests {
 
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
-        let (dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
+        let (dir, opsi, _turn) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
         let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", None).unwrap();
         assert!(!refused.delivered);
         assert_eq!(
@@ -2077,7 +2196,7 @@ mod tests {
     fn a_send_opsi_did_not_answer_is_read_from_the_log() {
         let log = r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"},
                       {"id":"m2","ts":"2026-11-24T16:01:00Z","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}]"#;
-        let (dir, opsi) = scripted(
+        let (dir, opsi, _turn) = scripted(
             "unanswered",
             &format!("case \"$3\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
         );
@@ -2091,6 +2210,7 @@ mod tests {
             question: None,
             run: chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap(),
             follows: None,
+            examining: None,
         };
         let outcome =
             hand_over(&opsi, &Recipient::Session(tutor), None, "hello", Some("m1")).unwrap();

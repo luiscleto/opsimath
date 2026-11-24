@@ -16,8 +16,15 @@ pub enum Token {
     Warning,
     /// "help" and "note".
     Help,
-    /// The line numbers, bars and arrow down the left of a compiler's message.
+    /// The line numbers, bars and arrow down the left of a compiler's message, and a
+    /// terminal's prompt.
     Gutter,
+    /// The program a shell command runs.
+    Command,
+    /// A shell command's option, such as `--bare`.
+    Flag,
+    /// A shell variable, such as `$HOME`, and the name an assignment sets.
+    Variable,
 }
 
 /// What a language looks like to the lexer.
@@ -182,18 +189,11 @@ const C_LIKE: Language = Language {
     capital_types: true,
 };
 
-const SHELL: Language = Language {
-    keywords: &[
-        "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
-        "in", "local", "return", "then", "while",
-    ],
-    types: &[],
-    line_comment: &["#"],
-    block_comment: None,
-    quotes: &['"', '\''],
-    chars: false,
-    capital_types: false,
-};
+/// Words a shell reads as its own, not as a program to run.
+const SHELL_KEYWORDS: &[&str] = &[
+    "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if", "in",
+    "local", "return", "then", "until", "while",
+];
 
 const TOML: Language = Language {
     keywords: &["false", "true"],
@@ -221,8 +221,21 @@ fn terminal(label: &str) -> bool {
     )
 }
 
+/// How a figure's label says to read its code.
+enum Reading {
+    Code(&'static Language),
+    Shell,
+}
+
 /// The language a figure's label names, by name or by a file's extension.
-fn language(label: &str) -> Option<&'static Language> {
+fn language(label: &str) -> Option<Reading> {
+    if terminal(label) {
+        return Some(Reading::Shell);
+    }
+    code_language(label).map(Reading::Code)
+}
+
+fn code_language(label: &str) -> Option<&'static Language> {
     match label_word(label).as_str() {
         "rust" | "rs" => Some(&RUST),
         "go" | "golang" => Some(&GO),
@@ -231,28 +244,182 @@ fn language(label: &str) -> Option<&'static Language> {
         | "typescript" | "jsx" | "tsx" | "kotlin" | "kt" | "swift" | "cs" | "csharp" => {
             Some(&C_LIKE)
         }
-        "sh" | "bash" | "zsh" | "shell" | "console" => Some(&SHELL),
         "toml" => Some(&TOML),
         _ => None,
     }
 }
 
 /// The coloured spans of one code block, as byte ranges. Code in a programming language
-/// its label names is read in that language. Anything else, a terminal's output too, is
-/// read as a compiler's message when it holds one; code in a language the lexer does not
-/// know stays plain.
+/// its label names is read in that language. A terminal's commands are read as shell
+/// commands, and what it printed, like anything else, as a compiler's message when it
+/// holds one; code in a language the lexer does not know stays plain.
 pub fn tokens(label: &str, code: &str) -> Vec<(Range<usize>, Token)> {
-    let language = language(label);
-    if let Some(language) = language.filter(|_| !terminal(label)) {
-        return lex(language, code);
-    }
-    if compiler_output(code) {
-        return compiler(code);
-    }
-    match language {
-        Some(language) => lex(language, code),
+    match language(label) {
+        Some(Reading::Code(language)) => lex(language, code),
+        Some(Reading::Shell) => terminal_lines(code),
+        None if compiler_output(code) => compiler(code),
         None => Vec::new(),
     }
+}
+
+/// A terminal's lines. When some line starts with a `$ ` prompt, those lines are commands
+/// and the rest is what they printed; otherwise every line is a command, unless the
+/// block is a compiler's message.
+fn terminal_lines(code: &str) -> Vec<(Range<usize>, Token)> {
+    let prompted = code.lines().any(|line| line.starts_with("$ "));
+    if !prompted && compiler_output(code) {
+        return compiler(code);
+    }
+    let mut out = Vec::new();
+    let mut offset = 0;
+    let mut continued = false;
+    for line in code.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        if !prompted {
+            continued = shell_line(body, offset, continued, &mut out);
+        } else if let Some(command) = body.strip_prefix("$ ") {
+            out.push((offset..offset + 1, Token::Gutter));
+            continued = shell_line(command, offset + 2, false, &mut out);
+        } else if continued {
+            continued = shell_line(body, offset, true, &mut out);
+        } else {
+            out.extend(
+                compiler(body)
+                    .into_iter()
+                    .map(|(range, token)| (range.start + offset..range.end + offset, token)),
+            );
+        }
+        offset += line.len();
+    }
+    out
+}
+
+/// One line of shell, whose text starts at `offset` in the block. `continued` says the
+/// line before ended in a backslash, so this one carries on its command. Returns whether
+/// this line ends in one.
+fn shell_line(
+    line: &str,
+    offset: usize,
+    continued: bool,
+    out: &mut Vec<(Range<usize>, Token)>,
+) -> bool {
+    let mut command = !continued;
+    let mut index = 0;
+    while index < line.len() {
+        let rest = &line[index..];
+        let Some(c) = rest.chars().next() else { break };
+        let at = offset + index;
+        if c.is_whitespace() {
+            index += c.len_utf8();
+            continue;
+        }
+        if c == '#' {
+            out.push((at..offset + line.len(), Token::Comment));
+            break;
+        }
+        if matches!(c, ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>') {
+            command = matches!(c, ';' | '|' | '&' | '(' | '{');
+            index += 1;
+            continue;
+        }
+        let end = word_end(rest);
+        let word = &rest[..end];
+        if command {
+            match word.split_once('=') {
+                Some((name, _)) if is_name(name) => {
+                    out.push((at..at + name.len(), Token::Variable));
+                    word_parts(&word[name.len() + 1..], at + name.len() + 1, out);
+                }
+                _ if SHELL_KEYWORDS.contains(&word) => out.push((at..at + end, Token::Keyword)),
+                _ if word.starts_with(['"', '\'', '$']) => {
+                    word_parts(word, at, out);
+                    command = false;
+                }
+                _ => {
+                    out.push((at..at + end, Token::Command));
+                    command = false;
+                }
+            }
+        } else if word.starts_with('-') && word.len() > 1 {
+            let flag = word.find('=').unwrap_or(word.len());
+            out.push((at..at + flag, Token::Flag));
+            word_parts(&word[flag..], at + flag, out);
+        } else if SHELL_KEYWORDS.contains(&word) {
+            out.push((at..at + end, Token::Keyword));
+            command = matches!(
+                word,
+                "then" | "do" | "else" | "elif" | "if" | "while" | "until"
+            );
+        } else {
+            word_parts(word, at, out);
+        }
+        index += end;
+    }
+    line.trim_end().ends_with('\\')
+}
+
+/// Where a shell word that opens `text` ends: at a space or an operator outside quotes.
+fn word_end(text: &str) -> usize {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') {
+            return index;
+        }
+    }
+    text.len()
+}
+
+/// The strings and variables inside one shell word that starts at `offset`.
+fn word_parts(word: &str, offset: usize, out: &mut Vec<(Range<usize>, Token)>) {
+    let mut index = 0;
+    while index < word.len() {
+        let rest = &word[index..];
+        let Some(c) = rest.chars().next() else { break };
+        let at = offset + index;
+        if c == '"' || c == '\'' {
+            let end = string_end(rest, c).unwrap_or(rest.len());
+            out.push((at..at + end, Token::String));
+            index += end;
+        } else if c == '$' {
+            let end = variable_end(rest);
+            if end > 1 {
+                out.push((at..at + end, Token::Variable));
+            }
+            index += end;
+        } else {
+            index += c.len_utf8();
+        }
+    }
+}
+
+/// Where a variable that opens `text` with `$` ends: `$NAME`, `${…}`, `$1` or `$?`.
+fn variable_end(text: &str) -> usize {
+    let after = &text[1..];
+    if after.starts_with('{') {
+        return after.find('}').map_or(text.len(), |close| close + 2);
+    }
+    if after.starts_with(|c: char| c.is_ascii_digit() || "?@#*!$-".contains(c)) {
+        return 2;
+    }
+    1 + after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(after.len())
+}
+
+fn is_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn compiler_output(code: &str) -> bool {
@@ -526,6 +693,82 @@ mod tests {
         assert!(
             named(shell, &tokens("console", shell)).contains(&("error[E0308]", Token::Error)),
             "a terminal's output is still read as a compiler's"
+        );
+    }
+
+    #[test]
+    fn every_shell_label_colours_a_plain_command_block() {
+        let code = "cd ~/studies/ml\nuv init --bare\nuv add numpy torch matplotlib pytest";
+        for label in [
+            "bash",
+            "sh",
+            "shell",
+            "zsh",
+            "console",
+            "Bash",
+            "install.sh",
+        ] {
+            assert_eq!(
+                named(code, &tokens(label, code)),
+                [
+                    ("cd", Token::Command),
+                    ("uv", Token::Command),
+                    ("--bare", Token::Flag),
+                    ("uv", Token::Command),
+                ],
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_colours_flags_strings_variables_comments_and_each_command() {
+        let code = "export PATH=\"$HOME/bin:$PATH\" # for uv\nNAME=x cargo test -q --jobs=2 'a b' | grep -v ${NAME} && echo $?\nif true; then ls; fi";
+        assert_eq!(
+            named(code, &tokens("bash", code)),
+            [
+                ("export", Token::Keyword),
+                ("PATH", Token::Variable),
+                ("\"$HOME/bin:$PATH\"", Token::String),
+                ("# for uv", Token::Comment),
+                ("NAME", Token::Variable),
+                ("cargo", Token::Command),
+                ("-q", Token::Flag),
+                ("--jobs", Token::Flag),
+                ("'a b'", Token::String),
+                ("grep", Token::Command),
+                ("-v", Token::Flag),
+                ("${NAME}", Token::Variable),
+                ("echo", Token::Command),
+                ("$?", Token::Variable),
+                ("if", Token::Keyword),
+                ("true", Token::Command),
+                ("then", Token::Keyword),
+                ("ls", Token::Command),
+                ("fi", Token::Keyword),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_console_colours_its_prompted_commands_and_reads_the_rest_as_output() {
+        let code = "$ cargo build \\\n    --release\nerror[E0308]: mismatched types\n$ ls";
+        assert_eq!(
+            named(code, &tokens("console", code)),
+            [
+                ("$", Token::Gutter),
+                ("cargo", Token::Command),
+                ("--release", Token::Flag),
+                ("error[E0308]", Token::Error),
+                ("$", Token::Gutter),
+                ("ls", Token::Command),
+            ]
+        );
+        let printed = "error[E0308]: mismatched types\n --> src/lib.rs:4:5";
+        assert_eq!(
+            named(printed, &tokens("bash", printed))[0],
+            ("error[E0308]", Token::Error),
+            "a terminal block with only a compiler's message is read as one"
         );
     }
 

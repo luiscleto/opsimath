@@ -14,8 +14,6 @@ use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::OnClick;
 
-pub const WIDTH: f32 = 272.;
-
 /// The day lengths offered, in minutes.
 pub const MINUTES: [u32; 4] = [30, 45, 60, 120];
 
@@ -63,10 +61,12 @@ pub struct Hold {
     pub on_hold: OnHold,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn column(
     day: Option<&Day>,
     error: Option<&str>,
     now: DateTime<Local>,
+    width: f32,
     p: Palette,
     actions: Actions,
     on_theme: OnClick,
@@ -74,7 +74,7 @@ pub fn column(
 ) -> Stateful<Div> {
     let mut col = v_flex()
         .id("day")
-        .w(px(WIDTH))
+        .w(px(width))
         .h_full()
         .flex_none()
         .overflow_y_scroll()
@@ -92,6 +92,7 @@ pub fn column(
 
     col = col.child(
         v_flex()
+            .flex_none()
             .child(
                 div()
                     .text_size(px(15.))
@@ -112,6 +113,7 @@ pub fn column(
     if let Some(error) = error {
         col = col.child(
             div()
+                .flex_none()
                 .text_size(px(13.))
                 .text_color(p.ink2)
                 .child(format!("The plan could not be read: {error}")),
@@ -121,12 +123,14 @@ pub fn column(
     if let Some(day) = day {
         col = col.child(
             v_flex()
+                .flex_none()
                 .child(label("In this order", p))
                 .child(steps(day, &actions, p, false)),
         );
         if !day.more.is_empty() {
             col = col.child(
                 v_flex()
+                    .flex_none()
                     .child(label("If you have more time", p))
                     .child(more(day, &actions, p, false)),
             );
@@ -134,6 +138,7 @@ pub fn column(
         if !day.coming.is_empty() {
             col = col.child(
                 v_flex()
+                    .flex_none()
                     .child(label("Coming up", p))
                     .child(coming(&day.coming, p)),
             );
@@ -142,6 +147,7 @@ pub fn column(
     let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
     col.child(
         v_flex()
+            .flex_none()
             .mt_auto()
             .pt(px(14.))
             .border_t_1()
@@ -230,12 +236,32 @@ pub fn steps(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
         .steps
         .iter()
         .position(|s| s.state != StepState::Done && s.start.is_some() && !s.live);
+    let gutter = Some(gutter(day.steps.len()));
     v_flex()
         .gap(px(if wide { 6. } else { 10. }))
         .children(day.steps.iter().enumerate().map(|(i, s)| {
             let lead = wide && Some(i) == next;
-            step(("step", i), Some(i + 1), s, actions, p, wide, lead)
+            let mark = if s.state == StepState::Done {
+                "✓".to_string()
+            } else {
+                (i + 1).to_string()
+            };
+            step(
+                ("step", i),
+                gutter.map(|w| (w, mark)),
+                s,
+                actions,
+                p,
+                wide,
+                lead,
+            )
         }))
+}
+
+/// The width of the numbers' column: room for the widest number of `count` steps, or a
+/// tick.
+fn gutter(count: usize) -> f32 {
+    (count.to_string().len() as f32 * 7.5).max(10.)
 }
 
 /// The steps beyond today's time, and those the daily limit holds back. `wide` sets them
@@ -254,9 +280,11 @@ pub fn more(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
         }))
 }
 
+/// One step: its number or tick in a column of `mark`'s width, when it has one, the
+/// title beside its Start, and under them, across the row, the detail and why it waits.
 fn step(
     id: (&'static str, usize),
-    number: Option<usize>,
+    mark: Option<(f32, String)>,
     step: &DayStep,
     actions: &Actions,
     p: Palette,
@@ -265,13 +293,9 @@ fn step(
 ) -> Stateful<Div> {
     let done = step.state == StepState::Done;
     let now = step.state == StepState::Now;
-    let mark = match (done, number) {
-        (true, _) => "✓".to_string(),
-        (false, Some(n)) => n.to_string(),
-        (false, None) => String::new(),
-    };
-    let more = number.is_none();
+    let more = mark.is_none();
     let startable = !done && !step.live && step.start.is_some();
+    let big = lead && wide;
     let start = step.start.clone().filter(|_| startable).map(|args| {
         let on_start = actions.on_start.clone();
         let word = if now { "Continue" } else { "Start" };
@@ -281,15 +305,15 @@ fn step(
             .px(px(if lead { 14. } else { 9. }))
             .py(px(if lead { 8. } else { 4. }))
             .rounded(px(7.))
+            .border_1()
             .text_size(px(13.))
             .line_height(px(15.))
             .font_weight(FontWeight::MEDIUM)
             .map(|el| {
                 if lead {
-                    el.bg(p.ink).text_color(p.paper)
+                    el.border_color(p.ink).bg(p.ink).text_color(p.paper)
                 } else {
-                    el.border_1()
-                        .border_color(p.rule2)
+                    el.border_color(p.rule2)
                         .text_color(p.ink2)
                         .hover(|el| el.bg(p.hover).text_color(p.ink))
                         .active(|el| el.bg(p.selected))
@@ -304,19 +328,24 @@ fn step(
             })
             .child(word)
     });
+    let title_line = if big { 22. } else { 20. };
+    // Centres the title's first line on the button beside it.
+    let button = if lead { 33. } else { 25. };
+    let lift = if start.is_some() {
+        (button - title_line) / 2.
+    } else {
+        0.
+    };
+    let indent = mark.as_ref().map_or(0., |(width, _)| width + 7.);
     let chapter = step.chapter.clone();
     let on_chapter = actions.on_chapter.clone();
-    h_flex()
+    v_flex()
         .id(id)
-        .items_start()
-        .gap(px(8.))
         .px(px(8.))
         .mx(px(-8.))
         .py(px(if wide { 8. } else { 4. }))
         .rounded(px(7.))
-        .when(lead && wide, |el| {
-            el.bg(p.raised).border_1().border_color(p.rule2)
-        })
+        .when(big, |el| el.bg(p.raised).border_1().border_color(p.rule2))
         .when_some(chapter, |el, key| {
             el.cursor_pointer()
                 .hover(|el| el.bg(p.hover))
@@ -324,23 +353,29 @@ fn step(
                 .on_click(move |_, window, cx| on_chapter(&key, window, cx))
         })
         .child(
-            div()
-                .w(px(18.))
-                .flex_none()
-                .text_size(px(12.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if now { p.accent } else { p.muted })
-                .child(mark),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
+            h_flex()
+                .items_start()
+                .gap(px(7.))
+                .when_some(mark, |el, (width, mark)| {
+                    el.child(
+                        div()
+                            .w(px(width))
+                            .flex_none()
+                            .mt(px(lift))
+                            .text_size(px(12.))
+                            .line_height(px(title_line))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if now { p.accent } else { p.muted })
+                            .child(mark),
+                    )
+                })
                 .child(
                     div()
-                        .text_size(px(if lead && wide { 16. } else { 14. }))
-                        .line_height(px(20.))
+                        .flex_1()
+                        .min_w_0()
+                        .mt(px(lift))
+                        .text_size(px(if big { 16. } else { 14. }))
+                        .line_height(px(title_line))
                         .font_weight(if done || more {
                             FontWeight::NORMAL
                         } else {
@@ -355,43 +390,51 @@ fn step(
                         })
                         .child(step.title.clone()),
                 )
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .text_size(px(13.))
-                        .line_height(relative(1.4))
-                        .text_color(p.muted)
-                        .when(now, |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .mr(px(6.))
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(p.accent_soft)
-                                    .text_size(px(11.))
-                                    .line_height(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.accent)
-                                    .child("now"),
-                            )
-                        })
-                        .child(div().min_w_0().truncate().child(step.detail.clone())),
-                )
-                .when_some(step.held_back.clone(), |el, why| {
+                .children(start),
+        )
+        .child(
+            h_flex()
+                .items_start()
+                .pl(px(indent))
+                .mt(px(1.))
+                .text_size(px(13.))
+                .line_height(relative(1.4))
+                .text_color(p.muted)
+                .when(now, |el| {
                     el.child(
                         div()
+                            .flex_none()
                             .mt(px(2.))
-                            .text_size(px(12.5))
-                            .line_height(relative(1.4))
-                            .text_color(p.muted)
-                            .child(why),
+                            .mr(px(6.))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(p.accent_soft)
+                            .text_size(px(11.))
+                            .line_height(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .child("now"),
                     )
-                }),
+                })
+                .child(div().flex_1().min_w_0().child(unbroken(&step.detail))),
         )
-        .children(start)
+        .when_some(step.held_back.clone(), |el, why| {
+            el.child(
+                div()
+                    .pl(px(indent))
+                    .mt(px(2.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.4))
+                    .text_color(p.muted)
+                    .child(why),
+            )
+        })
+}
+
+/// A duration such as "15 min" kept on one line when the detail wraps.
+fn unbroken(text: &str) -> String {
+    text.replace(" min", "\u{a0}min")
 }
 
 pub fn coming(coming: &[Coming], p: Palette) -> Div {

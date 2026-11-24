@@ -7,6 +7,7 @@ mod home;
 mod model;
 mod opsi;
 mod room;
+mod settings;
 mod subjects;
 mod syntax;
 mod theme;

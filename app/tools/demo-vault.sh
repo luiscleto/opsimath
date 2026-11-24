@@ -24,6 +24,10 @@
 # subjects: as results; the shot opens Rust on the Subjects sheet.
 # beyond: as results, but the examiner has closed and the day is 20 minutes, so nothing
 #   is left within it.
+# placements: as home, with two more subjects, AI models and training and Electronics and
+#   circuit design, each waiting for its placement check, and a two-hour day.
+# shell: the dean is open and has given commands to run: a bash figure, and a console
+#   figure wider than its box.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
@@ -144,6 +148,14 @@ id = "g3.1"
 title = "Errors as values"
 module = "g3"
 EOF
+if [ "$scene" = placements ]; then
+  for subject in "ai:AI models and training:Neural networks" "electronics:Electronics and circuit design:Ohm's law"; do
+    IFS=: read -r topic title first <<<"$subject"
+    "$opsi" --vault "$dir" topic new "$topic" >/dev/null
+    printf 'title = "%s"\n\n[[module]]\nid = "m1"\ntitle = "Basics"\n\n[[node]]\nid = "m1.1"\ntitle = "%s"\nmodule = "m1"\n' \
+      "$title" "$first" >"$dir/$topic/graph.toml"
+  done
+fi
 OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
 OPSI_NOW=$(ago 43200) "$opsi" --vault "$dir" override rust r4.1 4 --note "placed by hand" >/dev/null
 cat >>"$dir/rust/resources.md" <<'EOF'
@@ -155,7 +167,7 @@ EOF
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | earlier | hold | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
+case $scene in home | earlier | hold | placements | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
 mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
@@ -273,7 +285,7 @@ chapters)
   keep "$noon" 195
   keep "$dean"
   ;;
-home | earlier | hold)
+home | earlier | hold | placements)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
@@ -285,6 +297,9 @@ home | earlier | hold)
   live ""
   keep "$tutor" $((back + 3))
   keep "$dean" 28
+  if [ "$scene" = placements ]; then
+    "$opsi" --vault "$dir" today --minutes 120 >/dev/null
+  fi
   if [ "$scene" = hold ]; then
     "$opsi" --vault "$dir" topic hold go --until "$(date -d '7 days' +%F)" >/dev/null
   fi
@@ -320,6 +335,29 @@ struck)
 writing)
   live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust working)"
   ;;
+shell)
+  register "$dean"
+  live "$(term t5 opsi-dean idle)"
+  as t5 6 say "$(cat <<'EOF'
+Set up the project for the AI subject first:
+
+```bash
+cd ~/studies/ai
+uv init --bare
+uv add numpy torch matplotlib pytest
+```
+
+Then check that the tests run. Yours should end like this:
+
+```console
+$ uv run pytest -q --maxfail=1 tests/test_tensors.py::test_shapes_broadcast_across_the_batch_dimension
+.                                                                        [100%]
+1 passed in 0.42s
+```
+EOF
+)"
+  keep "$dean"
+  ;;
 exam)
   register "$dean"
   examiner
@@ -332,7 +370,7 @@ results | subjects | beyond)
   as "" 12 reply "$second" "let n = value.parse::<u16>()?; Ok(n). The caller gets 0 when the line is port=x."
   as t2 11 record rust r9.1 gate fail --question "what ? returns | parse_port" \
     --note "Recall was right. On the problem you said the caller gets 0 for \`port=x\`. \`?\` hands the \`Err\` from \`parse\` straight back, so the caller gets \`Err(ParseIntError)\`; nothing turns into 0."
-  as t2 9 say "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
+  as t2 9 say --results "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
   as t2 8 ask "Next is the placement check for Go, about 15 minutes. Start it now, or stop for today?"
   keep "$dean"
   if [ "$scene" = beyond ]; then

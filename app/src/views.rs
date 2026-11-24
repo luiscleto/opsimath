@@ -138,6 +138,10 @@ pub struct Session {
     /// The earlier session this one continues.
     #[serde(default)]
     pub follows: Option<Follows>,
+    /// An examiner's run: true until it posts its results, which end its exam. None from
+    /// an opsi that does not say.
+    #[serde(default)]
+    pub examining: Option<bool>,
 }
 
 /// A session as opsi prints it. An opsi older than runs gives none; the start stands in.
@@ -158,6 +162,8 @@ struct SessionView {
     run: Option<Time>,
     #[serde(default)]
     follows: Option<Follows>,
+    #[serde(default)]
+    examining: Option<bool>,
 }
 
 impl From<SessionView> for Session {
@@ -172,6 +178,7 @@ impl From<SessionView> for Session {
             status: view.status,
             question: view.question,
             follows: view.follows,
+            examining: view.examining,
         }
     }
 }
