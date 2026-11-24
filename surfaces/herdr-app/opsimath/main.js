@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, CalendarState } from "gpui-base";
 import Prism from "./prism.js";
+import { ROLES, plural, clock, stamp, MONTHS, runsOf, isLive, layout, runFacts, times, head, rowNote, continues, boxLine } from "./conversation.js";
 import { props, exec, watchFolder, terminals, theme, settings, notify, home, window } from "herdr";
 
 const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
@@ -101,7 +102,6 @@ const capital = (text) => text[0].toUpperCase() + text.slice(1);
 const contested = (result) => Boolean(result.appeal) || (!result.passed && result.appealable);
 const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString();
 
-const ROLES = { dean: "Dean", tutor: "Tutor", examiner: "Examiner" };
 const SAY = {
   review: "A few questions to check it stuck.",
   exam: "Exam: a fresh examiner checks you can do it alone.",
@@ -111,7 +111,6 @@ const SAY = {
   pale: "A pale bar is a placement that a review or exam has not confirmed yet.",
 };
 const subjectOf = (key) => key.split("/")[0];
-const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 // A warning in the learner's words. A kind the panel does not know shows opsi's own text.
 function plain(warning, subject = (name) => name) {
@@ -183,19 +182,8 @@ function sessionStatus(status, t) {
 const mono = () => settings().font_family ?? "monospace";
 
 const LINE = "21px";
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // A chat session shows this many messages at first, and this many more on each request.
 const PAGE = 60;
-
-function clock(ts) {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
-function day(ts) {
-  const d = new Date(ts);
-  return d.toDateString() === new Date().toDateString() ? "today" : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
-}
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // Coming up shows this many dated items before "Show N more".
@@ -238,8 +226,6 @@ function holdText(hold) {
   if (hold.until === dayFromNow(1)) return "Not today, back tomorrow";
   return `On hold until ${calendarDay(localDay(hold.until))}`;
 }
-
-const stamp = (ts) => (day(ts) === "today" ? clock(ts) : `${day(ts)} ${clock(ts)}`);
 
 function textLines(text) {
   return text.split("\n").map((row) => div().whitespace_normal().child(row || " "));
@@ -513,7 +499,7 @@ function links(items, t, { notes = true, key = "" } = {}) {
 export default class Opsimath extends View {
   init(_props, cx) {
     this.vault = props()?.vault?.replace(/^~(?=$|[\\/])/, home()) ?? null;
-    this.views = { today: {}, map: {}, sessions: {}, messages: {} };
+    this.views = { today: {}, map: {}, sessions: {}, messages: {}, past: {} };
     // One view per lesson whose reading is shown, by node.
     this.reading = {};
     this.queues = {};
@@ -586,6 +572,7 @@ export default class Opsimath extends View {
         return Promise.all([
           ...[...lessons].map((node) => load((this.reading[node] ??= {}), () => sources(vault, node))),
           today.channel && load(views.messages, () => opsi(vault, ["messages"])),
+          today.channel && load(views.past, () => opsi(vault, ["sessions", "--past"])),
         ]);
       }),
       load(views.map, () => opsi(vault, ["map"])),
@@ -735,98 +722,96 @@ export default class Opsimath extends View {
       .child(tab("plan", "Plan"));
   }
 
-  // Messages by run, in the order the runs first spoke: a run is one session id from its start
-  // to its close, and a terminal id comes back for a later session. A message whose run opsi
-  // does not give goes by the start of the latest session seen under its id: what was said
-  // before it belongs to an earlier one. What a struck run said is a group of its own.
-  sessionsOf(messages) {
-    for (const s of this.views.sessions.value ?? []) this.began.set(s.id, Date.parse(s.run ?? s.started));
-    const groups = new Map();
-    const struck = new Map();
-    for (const message of messages) {
-      const run = message.run ? Date.parse(message.run) : null;
-      const earlier = !run && Date.parse(message.ts) < this.began.get(message.session);
-      const at = run ? `${message.session}@${run}` : earlier ? `${message.session}:earlier` : message.session;
-      const key = !message.struck ? at
-        : run ? `${at}:struck` : struck.get(message.session) ?? `${message.session}:struck:${message.id}`;
-      struck.set(message.session, message.struck ? key : null);
-      if (!groups.has(key)) groups.set(key, { id: message.session, run, first: message, messages: [], struck: Boolean(message.struck), earlier });
-      groups.get(key).messages.push(message);
-    }
-    return [...groups.values()];
-  }
-
-  // The session the box writes to, in full. Above it, one collapsed row per other open session,
-  // and the closed ones together behind one row.
+  // From the top: closed sessions, together behind one row when there are several; one
+  // collapsed row per other open session; the session that has just ended, in full with its
+  // end card; and last the conversation of the session the box writes to, in full.
   conversation(messages, t) {
-    const { title } = this.index();
-    const groups = this.sessionsOf(messages);
+    const { title, subject } = this.index();
+    const sessions = this.views.sessions.value ?? [];
+    const speakers = this.speakers();
     const target = this.target();
-    // The picked session, else one that waits for an answer, else the last to say anything.
-    const spoke = messages.findLast((m) => !m.struck)?.session;
-    const shown = this.picked()?.id ?? (target?.question ? target.id : spoke ?? target?.id);
-    // A live session's own run, else the latest run of the id.
-    const live = (this.views.sessions.value ?? []).find((s) => s.id === shown);
-    const runs = groups.filter((g) => g.id === shown && !g.struck && !g.earlier);
-    const current = live?.run ? runs.find((g) => g.run === Date.parse(live.run)) : runs.at(-1);
-    const { subject } = this.index();
+    const groups = runsOf(messages, sessions, this.began);
+    const { bottom, held, closed, live } = layout(groups, speakers, target, messages);
+    const facts = runFacts(sessions, this.views.past.value);
+    const when = (g) => times(g, facts, isLive(g, sessions));
     const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
     const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
-    const sessions = this.views.sessions.value ?? [];
-    const isOpen = (g) => !g.struck && !g.earlier
-      && sessions.some((s) => s.id === g.id && (!g.run || g.run === Date.parse(s.run ?? s.started)));
-    const others = groups.filter((g) => g !== current);
-    const closed = others.filter((g) => !isOpen(g));
-    const folded = closed.length > 1;
+    // An ended session's card waits while a question does.
+    const quiet = Boolean(this.views.sessions.value) && !speakers.some((s) => s.question);
     const items = [];
+    const folded = closed.length > 1;
     if (folded) {
       const open = this.open.has("sessions:closed");
       items.push(h_flex().id("sessions:closed").min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
-        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle("sessions:closed", cx))
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => {
+          if (open) this.looking = null;
+          this.toggle("sessions:closed", cx);
+        })
         .child(chevron(open, t))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Earlier sessions"))
         .child(div().flex_none().text_size(11.5).text_color(t.dim).child(plural(closed.length, "session", "sessions"))));
     }
     const hidden = folded && !this.open.has("sessions:closed");
-    for (const group of [...closed, ...others.filter(isOpen)]) {
-      if (hidden && !isOpen(group)) continue;
+    for (const group of [...closed, ...live]) {
+      if (hidden && closed.includes(group)) continue;
       const key = `session:${group.id}:${group.first.id}`;
       const open = this.open.has(key);
       if (group.struck) {
         const at = group.first.ts;
-        const when = isToday(at) ? `today at ${clock(at)}` : `${calendarDay(at) === "Yesterday" ? "yesterday" : `on ${calendarDay(at)}`} at ${clock(at)}`;
+        const on = isToday(at) ? `today at ${clock(at)}` : `${calendarDay(at) === "Yesterday" ? "yesterday" : `on ${calendarDay(at)}`} at ${clock(at)}`;
         const role = (ROLES[group.first.role] ?? group.first.role ?? "").toLowerCase();
         items.push(h_flex().flex_wrap().gap(6).items_center().px(2).text_size(12).text_color(t.dim)
-          .child(div().whitespace_normal().child(`A ${role ? `${role} ` : ""}session ${when} was struck from the record`))
+          .child(div().whitespace_normal().child(`A ${role ? `${role} ` : ""}session ${on} was struck from the record`))
           .child(div().id(key).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
-            .on_click((_e, cx) => this.toggle(key, cx)).child(open ? "Hide" : "Show")));
+            .on_click((_e, cx) => this.look(key, cx)).child(open ? "Hide" : "Show")));
         if (open) items.push(div().opacity(0.6).child(this.thread(group, t, key)));
         continue;
       }
-      items.push(h_flex().id(key).min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
-        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
+      const { start, end, follows } = when(group);
+      items.push(h_flex().id(key).min_h(34).px(10).py(5).gap(8).items_center().rounded(8).border_1().border_color(t.border)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.look(key, cx))
         .child(chevron(open, t))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(who(group.first)))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim)
-          .child(`${day(group.first.ts)} · ${plural(group.messages.length, "message", "messages")}`)));
-      if (open) items.push(this.thread(group, t, key));
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().truncate().text_size(12.5).child(who(group.first)))
+          .child(div().truncate().text_size(11.5).text_color(t.dim).child(rowNote(start, end, group.messages.length)))));
+      if (open) items.push(this.chapter(null, follows, this.thread(group, t, key), t));
     }
-    if (current) {
-      items.push(h_flex().gap(8).items_center().pt(items.length ? 6 : 0)
-        .child(div().flex_1().h(1).bg(t.border))
-        .child(div().flex_none().max_w("80%").truncate().text_size(11.5).text_color(t.dim)
-          .child(`${who(current.first)} · ${day(current.first.ts)}`))
-        .child(div().flex_1().h(1).bg(t.border)));
-      items.push(this.thread(current, t, `current:${current.id}`));
-      const over = this.views.sessions.value && !this.speakers().some((s) => s.id === current.id || s.question);
-      if (over) items.push(this.ended(current, t));
+    if (held) {
+      const { start, end, follows } = when(held);
+      items.push(this.chapter(head(who(held.first), start, end), follows, this.thread(held, t, `chapter:${held.id}:${held.first.id}`), t, items.length > 0));
+      if (quiet) items.push(this.ended(held, t));
+    }
+    if (bottom) {
+      const { start, end, follows } = when(bottom);
+      items.push(this.chapter(head(who(bottom.first), start, end), follows, this.thread(bottom, t, `chapter:${bottom.id}:${bottom.first.id}`), t, items.length > 0));
+      if (!target && quiet) items.push(this.ended(bottom, t));
     } else if (target) {
-      items.push(div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
-        .child(`Nothing said yet. Write to the ${target.role} below; it answers here.`));
+      const start = Date.parse(target.run ?? target.started);
+      items.push(this.chapter(head(who(target), start, null), target.follows, div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
+        .child(`Nothing said yet. Write to the ${target.role} below; it answers here.`), t, items.length > 0));
     } else if (!groups.length) {
       items.push(div().py(24).text_size(12.5).text_color(t.dim).text_center().child("No messages yet."));
     }
     return items;
+  }
+
+  // A session's messages under the divider that names it, and the run it continues, if any.
+  chapter(name, follows, body, t, gap = false) {
+    const from = continues(follows);
+    return v_flex().gap(6).pt(gap && name ? 6 : 0)
+      .when(Boolean(name), (el) => el.child(h_flex().gap(8).items_center()
+        .child(div().flex_1().h(1).bg(t.border))
+        .child(div().flex_none().max_w("80%").truncate().text_size(11.5).text_color(t.dim).child(name))
+        .child(div().flex_1().h(1).bg(t.border))))
+      .when(Boolean(from), (el) => el.child(div().text_center().text_size(11.5).text_color(t.dim).whitespace_normal().child(from)))
+      .child(body);
+  }
+
+  // Opening an earlier session's row puts it in view, so the line above the box says that
+  // what the learner writes goes to the session open now.
+  look(key, cx) {
+    this.looking = this.open.has(key) ? null : key;
+    this.toggle(key, cx);
   }
 
   // Under a session that has closed, with nothing waiting for the learner: that it is over,
@@ -950,21 +935,8 @@ export default class Opsimath extends View {
     const status = session && (new Map(terminals().map((term) => [term.address, term.status])).get(session.id) ?? session.status);
     const { subject } = this.index();
     const label = (s) => (s.role === "dean" ? "Dean" : [ROLES[s.role], s.node ? title(`${s.topic}/${s.node}`) : s.topic && subject(s.topic)].filter(Boolean).join(" · "));
-    let doing;
-    let closed = null;
-    if (!session) {
-      closed = "Nobody is open. Ask the dean, or start a lesson from the plan.";
-    } else if (this.sending) {
-      doing = "sending, waiting while it works";
-    } else if (status === "blocked") {
-      closed = `The ${session.role} needs you in its terminal.`;
-    } else if (session.question) {
-      doing = status === "working" ? "asked you a question, still working" : "asked you a question";
-    } else if (status === "working") {
-      doing = "working; your message waits for it";
-    } else {
-      doing = "waiting for you";
-    }
+    const looking = Boolean(this.looking) && this.open.has(this.looking);
+    const { doing, closed = null } = boxLine(session, { status, sending: Boolean(this.sending), looking });
     const chip = (s) => div().id(`to-${s.id}`).flex_none().max_w(220).h(22).px(8).flex().items_center().rounded(11).text_size(12).truncate()
       .when(s.id === session?.id, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
       .when(s.id !== session?.id, (el) => el.text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.write(s.id, cx)))
@@ -978,7 +950,7 @@ export default class Opsimath extends View {
         .child("To")
         .when(sessions.length > 1, (el) => el.children(sessions.map(chip)))
         .when(sessions.length <= 1, (el) => el.child(div().font_medium().text_color(t.foreground).child(`the ${session.role}`)))
-        .child(div().text_color(t.dim).child(`· ${doing}`));
+        .child(div().min_w(0).whitespace_normal().text_color(t.dim).child(`· ${doing}`));
     const empty = !this.box.value().trim();
     return v_flex().flex_none().w_full().max_w(720).mx_auto().px(12).pt(8).pb(10).gap(6)
       .child(div().px(4).child(top))
@@ -1009,7 +981,10 @@ export default class Opsimath extends View {
       if (!this.viewport || !this.content) return;
       const gap = this.content.y + this.content.height - (this.viewport.y + this.viewport.height);
       this.away = Math.max(0, gap + (event.delta?.y ?? 0));
-      if (this.away < 40) this.fresh = false;
+      if (this.away < 40) {
+        this.fresh = false;
+        this.looking = null;
+      }
     };
     return v_flex().flex_1().min_h(0)
       .child(div().flex_1().min_h(0).relative()
@@ -1027,6 +1002,7 @@ export default class Opsimath extends View {
 
   toEnd(cx) {
     this.fresh = false;
+    this.looking = null;
     this.away = 0;
     this.chat.scroll_to_item(1);
     cx?.notify();

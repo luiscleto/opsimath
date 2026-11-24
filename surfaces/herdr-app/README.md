@@ -2,8 +2,8 @@
 
 A [Herdr app](https://herdr.dev) mod that is the learner's desk: what to do
 next, who is around, and how to ask for help. It runs `opsi today`, `map`,
-`sessions`, `resources` and `messages` with `--json` in the vault and draws
-what they return. It refreshes when the vault changes and once a minute. It
+`sessions`, `sessions --past`, `resources` and `messages` with `--json` in the
+vault and draws what they return. It refreshes when the vault changes and once a minute. It
 uses the learner's words, not opsi's: a lesson, not a node; a subject, not a
 topic; an exam, not a gate.
 
@@ -64,16 +64,33 @@ waits; Plan holds everything above. A dot on Conversation means a question is
 open or a message arrived since the learner last looked. A start button or Ask
 the dean switches to Conversation.
 
-Conversation reads like a chat. The current session's messages fill the pane,
-newest at the bottom. Another open session is one row above it (who, lesson,
-date, message count) that opens on click. Closed sessions sit together behind
-one row, "Earlier sessions", and each is a row of its own once that is opened.
-The current session is the one the
-learner picked, else the one that asked a question, else the last to speak.
+Conversation reads like a chat, newest at the bottom. What the learner reads
+at the bottom of the pane is always the conversation with whoever the box
+writes to: the session the learner picked, else the one that asked a
+question, else the last to speak, else the newest. Its messages sit under a
+divider that names it and its time, such as "Tutor · Lifetimes · 09:50 to
+now". With only the dean open, that is the dean's conversation, under a
+divider naming the dean even before the dean has said anything. With nobody
+open, the last session to speak is at the bottom.
+
+A session that has just ended stays open above the box's conversation, so its
+last words can be read, under a divider such as "Tutor · Lifetimes · 09:50 to
+10:41 · ended". It folds like the other closed ones once the learner writes
+to anyone or starts the next step, a tutor or examiner. Another open session
+is one row above (who, lesson, time, message count) that opens on click.
+Closed sessions sit together behind one row, "Earlier sessions", and each is
+a row of its own once that is opened. A closed session's row says when it
+ran and that it ended, such as "09:50 to 10:41 · ended · 14 messages", with
+the date before it on other days, so sessions of one role on one day are told
+apart. The time it ended is when opsi closed it, from `opsi sessions --past`,
+else its last message. A session that continues an earlier one says
+"Continues the conversation from 09:00" under its divider, or at the top of
+its row once opened.
+
 What a session the dean struck from the record said folds behind one quiet
 line, "A tutor session on Mon 16 Nov at 18:52 was struck from the record ·
-Show"; it is never the current session, and never picks the tab or the card
-that ends a conversation. A terminal id that comes back for a later session
+Show"; it is never at the bottom, never held open, and never picks the tab or
+the card that ends a conversation. A terminal id that comes back for a later session
 starts a row of its own, and a session opsi has open is not struck, even when
 an earlier session under the same id was. A long session shows its last
 60 messages and a row that adds 60 more. Each run of messages starts with the speaker and
@@ -89,8 +106,8 @@ has an accent edge and "Waiting for your answer". New messages scroll into view
 only while the learner is at the end; otherwise a "New messages" button jumps
 there.
 
-When the current session closes and no question waits, its messages stay, and
-under them a line says it is over, followed by a card with what the session
+Under the session that has just ended, while no question waits, a line says
+it is over, followed by a card with what the session
 graded that did not pass or went to appeal, and for a dean the appeals it
 ruled, with the reason, as under Today; then the next thing the plan offers:
 the day's first open step without its reading, with its button and a link to
@@ -100,7 +117,11 @@ the next dated review or exam. The tab stays on Conversation, so a goodbye can b
 from the window the panel opens on its default tab again.
 
 Under the messages, one line says who the box writes to and what that session
-is doing; when several sessions are open, their names switch between them. An
+is doing; when several sessions are open, their names switch between them.
+Once the learner opens an earlier session's row, until they are back at the
+end, the line says the box writes to the session open now and that this is a
+new message: "To the dean · open now · a new message, not a reply to the
+conversation above". An
 open question is answered with `opsi reply`; anything else goes through
 `opsi tell`. The box grows as the learner types. Enter or Send sends;
 Shift+Enter starts a new line. A message waits up to 30 seconds for a working
@@ -146,6 +167,11 @@ The bundle covers HTML and XML, CSS, JavaScript, TypeScript, C, C++, Arduino,
 C#, Java, Kotlin, Swift, Go, Python, Rust, TOML, YAML, JSON, shell, SQL, diff,
 make, CMake, Verilog and VHDL. The panel also reads fence names such as `rs`,
 `zsh`, `c++`, `h`, `hpp`, `cc`, `golang`, `jsx` and `tsx` as one of these.
+
+`opsimath/conversation.js` holds what the Conversation tab shows and the
+words it uses, apart from drawing. Check them with node:
+
+    node surfaces/herdr-app/conversation.test.mjs
 
 The panel needs no settings of its own. It writes to the vault only through
 `opsi start`, `opsi reply`, `opsi tell`, `opsi today --minutes`, and
