@@ -2,7 +2,10 @@
 //! followed, and only when that is inside the vault where it belongs. A vault is data
 //! anyone may have shaped, and the system's opener runs whatever it is handed.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+
+use crate::views::Message;
 
 /// The lab folder opsi named, as the system names it, when it is a folder inside the
 /// vault.
@@ -33,6 +36,28 @@ pub fn attachment(vault: &Path, message: &str, path: &str) -> Option<PathBuf> {
     let real = file.canonicalize().ok()?;
     let regular = std::fs::metadata(&real).is_ok_and(|meta| meta.is_file());
     (real.starts_with(&folder) && regular).then_some(real)
+}
+
+/// Each message's files, by message id, where they are found: see `attachment`.
+pub type Found = HashMap<String, Vec<Option<PathBuf>>>;
+
+/// Where the files of `messages` are, each only when it is a plain file in its message's
+/// folder of the vault. Reads the disk, so it runs away from the window.
+pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>) -> Found {
+    let (Some(vault), Ok(messages)) = (vault, messages) else {
+        return HashMap::new();
+    };
+    messages
+        .iter()
+        .filter(|message| !message.attachments.is_empty())
+        .map(|message| {
+            let paths = message.attachments.iter().map(|file| {
+                let path = file.path.as_deref()?;
+                attachment(vault, &message.id, path)
+            });
+            (message.id.clone(), paths.collect())
+        })
+        .collect()
 }
 
 #[cfg(test)]

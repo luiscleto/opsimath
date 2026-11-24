@@ -1,0 +1,507 @@
+//! The thread's pane: its top bar, its rows, its reply box, and where the thread lands when
+//! it opens.
+
+use std::rc::Rc;
+
+use chrono::Local;
+use gpui_kit::component::input::Textarea;
+use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::drafts::Which;
+use crate::files;
+use crate::model::{self, Landing, Recipient, Row};
+use crate::theme::{Palette, SANS};
+use crate::thread::{self, Card, Frame, OnAppeal};
+use crate::views::{Kind, Role, Session};
+use crate::{day, send, subjects};
+
+use super::Workspace;
+
+/// The keys of the boxes that send on Enter, and of the exam's answer field.
+pub(super) const ENTER_SENDS: &str = "Enter sends. Shift+Enter starts a new line.";
+pub(super) const CTRL_ENTER_SENDS: &str = "Enter starts a new line. Ctrl+Enter sends your answer.";
+
+/// The keys a text field takes, shown under it while it has focus.
+fn enter_hint(text: &'static str, p: Palette) -> Div {
+    div()
+        .mt(px(6.))
+        .px(px(4.))
+        .text_size(px(11.5))
+        .text_color(p.muted)
+        .child(text)
+}
+
+impl Workspace {
+    /// The bar over the thread: where the thread is, the lab or the reading, and the ways
+    /// to other pages. `today`: the day column is folded, so its button stands in the bar.
+    pub(super) fn top_bar(
+        &self,
+        recipient: &Recipient,
+        narrow: bool,
+        today: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = Palette::get(cx);
+        let plan = self.today.value.as_ref();
+        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let (place, detail) = match model::heading(&self.rows, top) {
+            Some(head) => (head.what.clone(), (!narrow).then(|| head.who())),
+            None => (format!("The {}", recipient.role().name()), None),
+        };
+        let button = |id: &'static str, label: String, on: bool| {
+            thread::quiet_button(id, &label, p).when(on, |el| el.bg(p.selected))
+        };
+        let quiet = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(6.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .line_height(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                .active(|el| el.bg(p.selected))
+                .child(label)
+        };
+        let reading = recipient
+            .session()
+            .and_then(Session::lesson_key)
+            .and_then(|key| {
+                self.readings
+                    .get(&key)
+                    .and_then(|sources| {
+                        sources
+                            .iter()
+                            .find(|s| s.url.as_deref().is_some_and(model::web_link))
+                    })
+                    .cloned()
+            });
+        let minutes = plan.map(|t| t.budget_minutes).unwrap_or(0);
+        let lab = self.current_lab().is_some();
+        let drawer_open = self.drawer_open(recipient);
+        let run = recipient.run();
+        let left_room = self.left_room.is_some() && model::room(self.views()).is_some();
+        h_flex()
+            .h(px(46.))
+            .flex_none()
+            .px(px(16.))
+            .gap(px(10.))
+            .items_center()
+            .border_b_1()
+            .border_color(p.rule)
+            .bg(p.paper)
+            .text_size(px(13.5))
+            .child(
+                button("home", "Home".into(), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(
+                button("subjects", "Subjects".into(), self.subjects.is_some()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if this.subjects.is_some() {
+                            this.subjects = None;
+                            cx.notify();
+                        } else {
+                            this.open_any_subject(cx);
+                        }
+                    }),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(place),
+                    )
+                    .when_some(detail, |el, detail| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(detail),
+                        )
+                    }),
+            )
+            .when(lab, |el| {
+                el.child(
+                    button("lab", "Lab and reading".into(), drawer_open).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.drawer_run = if drawer_open { None } else { run.clone() };
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .when_some(reading.filter(|_| !lab), |el, source| {
+                let url = source.url.clone().unwrap_or_default();
+                let tip = url.clone();
+                el.child(
+                    quiet("reading", format!("{} ↗", source.text))
+                        .max_w(px(if narrow { 150. } else { 260. }))
+                        .truncate()
+                        .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
+                        .on_click(move |_, _, cx| thread::open_web(&url, cx)),
+                )
+            })
+            .when(left_room, |el| {
+                el.child(
+                    button("back-to-exam", "Back to the exam".into(), false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.left_room = None;
+                            this.notice = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .when(today, |el| {
+                el.child(
+                    button(
+                        "today",
+                        format!("Today · {}", day::minutes_label(minutes)),
+                        self.day_open,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.day_open = !this.day_open;
+                        cx.notify();
+                    })),
+                )
+            })
+            .when(
+                recipient.role() != Role::Dean || matches!(recipient, Recipient::Closed(_)),
+                |el| {
+                    el.child(
+                        button("ask-dean", "Ask the dean".into(), false).on_click(
+                            cx.listener(|this, _, window, cx| this.ask_the_dean(window, cx)),
+                        ),
+                    )
+                },
+            )
+    }
+
+    /// The reply box under the thread, with whom it writes to above it and what came of
+    /// the last send below it.
+    pub(super) fn reply_box_view(
+        &mut self,
+        recipient: &Recipient,
+        measure: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = Palette::get(cx);
+        let examining = model::room(self.views()).map(|room| room.examiner.id);
+        let question =
+            model::answers(recipient, examining.as_deref(), self.appealing.is_some()).is_some();
+        let working = recipient.session().is_some_and(Session::working);
+        let closed = matches!(recipient, Recipient::Closed(_));
+        let empty = !self.has_draft(Which::Thread, cx) || closed;
+        let wanted = send::placeholder(recipient, working, question);
+        if self.reply_placeholder != wanted {
+            self.reply_placeholder = wanted;
+            self.reply_box
+                .update(cx, |state, cx| state.set_placeholder(wanted, window, cx));
+        }
+        let scrolled_up = self.scroller.read(cx).is_scrolled_up();
+        let fresh = self.reading_back(cx);
+        let subject = model::twin_subject(recipient, self.sessions(), self.today.value.as_ref());
+        let (who, state) = model::to_line(recipient, question, fresh, subject.as_deref());
+        let blocked = recipient.session().is_some_and(Session::blocked);
+        let to = h_flex()
+            .mb(px(8.))
+            .gap(px(8.))
+            .items_center()
+            .text_size(px(13.))
+            .line_height(px(13.))
+            .text_color(p.muted)
+            .when(question || blocked, |el| {
+                el.child(div().size(px(7.)).rounded_full().bg(p.accent))
+            })
+            .child("To")
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink)
+                    .child(who),
+            )
+            .when_some(state, |el, state| {
+                el.child(
+                    div()
+                        .when(blocked, |el| el.text_color(p.accent))
+                        .child(format!("· {state}")),
+                )
+            })
+            .when(scrolled_up, |el| {
+                el.child(div().flex_1()).child(
+                    div()
+                        .id("jump-to-latest")
+                        .cursor_pointer()
+                        .hover(|el| el.text_color(p.ink))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scroller
+                                .update(cx, |state, cx| state.scroll_to_end(cx))
+                        }))
+                        .child("Jump to latest ↓"),
+                )
+            });
+        let sending = self.sending_box == Some(Which::Thread);
+        let tray = self.tray(Which::Thread, "thread-files", cx);
+        let send = h_flex()
+            .id("send")
+            .flex_none()
+            .h(px(files::CONTROL))
+            .px(px(12.))
+            .pt(px(files::LABEL_DROP))
+            .rounded(px(7.))
+            .text_size(px(13.))
+            .line_height(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .map(|el| {
+                if empty || sending {
+                    el.text_color(p.muted)
+                } else {
+                    el.bg(p.ink)
+                        .text_color(p.paper)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                }
+            })
+            .child(if sending { "Sending…" } else { "Send" });
+        let focused = self.reply_focused;
+        let field = h_flex()
+            .items_end()
+            .gap(px(10.))
+            .min_h(px(52.))
+            .pl(px(if tray.is_some() { 12. } else { 16. }))
+            .pr(px(12.))
+            .py(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(if focused || question {
+                p.accent
+            } else {
+                p.rule2
+            })
+            .bg(p.raised)
+            .when(focused, |el| {
+                el.shadow(vec![BoxShadow {
+                    color: p.accent_soft,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                    inset: false,
+                }])
+            })
+            .children(tray.as_ref().map(|tray| {
+                files::beside_line(files::attach_button(tray, files::Look::reply(p)), 1.)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pb(px(1.))
+                    .text_size(px(15.5))
+                    .text_color(p.ink)
+                    .child(Textarea::new(&self.reply_box).appearance(false)),
+            )
+            .child(files::beside_line(send, 1.));
+        let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
+        let field = match &tray {
+            Some(tray) => files::takes_drops(field, tray, p),
+            None => field,
+        };
+        let notice = self.notice_text(&[Which::Thread], true);
+        h_flex()
+            .flex_none()
+            .w_full()
+            .justify_center()
+            .px(px(24.))
+            .pb(px(16.))
+            .pt(px(8.))
+            .child(
+                v_flex()
+                    .w(measure)
+                    .font_family(SANS)
+                    .child(to)
+                    .children(chips)
+                    .child(field)
+                    .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
+                    .when_some(notice, |el, notice| {
+                        el.child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(12.5))
+                                .line_height(relative(1.4))
+                                .text_color(p.ink2)
+                                .child(notice),
+                        )
+                    }),
+            )
+    }
+
+    /// The thread's rows, with the cards' buttons and the chapters' toggles.
+    pub(super) fn list(
+        &self,
+        measure: Pixels,
+        wide: Pixels,
+        cx: &mut Context<Self>,
+    ) -> MessageScroller {
+        let rows = self.rows.clone();
+        let entity = cx.entity();
+        let now = Local::now();
+        let starting = self.starting;
+        let start_error: Option<Rc<str>> = self.start_error.as_deref().map(Rc::from);
+        let appeal_entity = cx.entity();
+        let on_appeal: OnAppeal = Rc::new(move |draft, window, cx| {
+            appeal_entity.update(cx, |this, cx| this.appeal(draft, window, cx))
+        });
+        let toggle_entity = cx.entity();
+        let on_toggle: subjects::OnKey =
+            Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
+        let shelf = self.shelf(cx);
+        let terminals = self.terminals_view(cx);
+        MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
+            let Some(row) = rows.get(index) else {
+                return div().into_any_element();
+            };
+            let continues = match (index.checked_sub(1).and_then(|i| rows.get(i)), row) {
+                (Some(Row::Message(before)), Row::Message(message)) => {
+                    before.session == message.session
+                        && matches!(before.kind, Kind::Say | Kind::Ask)
+                        && (message.ts - before.ts).num_minutes() < 10
+                }
+                _ => false,
+            };
+            let frame = Frame {
+                palette: Palette::get(cx),
+                dark: Palette::is_dark(cx),
+                measure,
+                wide,
+                now,
+                continues,
+                files: shelf.clone(),
+            };
+            let next = match row {
+                Row::Next(next) => Some(Some(next)),
+                Row::Results(card) => Some(card.next.as_ref()),
+                _ => None,
+            };
+            let card = next.map(|next| {
+                let entity = entity.clone();
+                let args = next.and_then(|n| n.step.start.clone());
+                Card {
+                    starting,
+                    error: start_error.as_deref(),
+                    on_start: Box::new(move |_, _, cx| {
+                        if let Some(args) = args.clone() {
+                            entity.update(cx, |this, cx| this.start(args, cx));
+                        }
+                    }),
+                    on_appeal: on_appeal.clone(),
+                }
+            });
+            if let Row::Blocked {
+                blocked,
+                full: true,
+            } = row
+            {
+                return thread::blocked_row(blocked, &terminals, &frame);
+            }
+            thread::row(row, &frame, card, &on_toggle)
+        })
+        .jump_button(false)
+        .with_list_style(StyleRefinement::default().pt(px(4.)).pb(px(22.)))
+        .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(0.)))
+        .size_full()
+    }
+
+    /// Opens or folds a chapter, or shows the next earlier day.
+    fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == thread::EARLIER {
+            self.show_earlier(cx);
+            return;
+        }
+        if !self.toggled.remove(key) {
+            self.toggled.insert(key.to_string());
+        }
+        self.rebuild(cx);
+    }
+
+    /// Reaches the thread one day further back, and reads more past runs if the last read
+    /// may not hold that day's.
+    fn show_earlier(&mut self, cx: &mut Context<Self>) {
+        if self.days_back >= self.most_days_back {
+            return;
+        }
+        self.days_back += 1;
+        self.rebuild(cx);
+        if self.more_past_runs() {
+            self.refresh(cx);
+        }
+    }
+
+    /// Shows the next earlier day once the learner has scrolled up to its row.
+    pub(super) fn reach_back(&mut self, cx: &mut Context<Self>) {
+        let state = self.scroller.read(cx);
+        let top = state.logical_scroll_top().item_ix;
+        if top == 0 && state.is_scrolled_up() && matches!(self.rows.first(), Some(Row::Earlier(_)))
+        {
+            self.show_earlier(cx);
+        }
+    }
+
+    /// Shows the thread and lands it: at the end, its newest message above the box, or
+    /// at a done examined step's results card when `results_of` names its chapter.
+    pub(super) fn land(&mut self, results_of: Option<&str>, cx: &mut Context<Self>) {
+        let landing = model::landing(&self.rows, results_of);
+        self.scroller.update(cx, |state, cx| match landing {
+            Landing::End => state.scroll_to_end(cx),
+            Landing::Row(index) => {
+                state.scroll_to_item(index, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Opens a done examined step's chapter at its results card, reaching back to its day.
+    pub(super) fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.leave_home();
+        self.rebuild(cx);
+        let days = self.days_back;
+        while self.days_back < self.most_days_back
+            && !self
+                .rows
+                .iter()
+                .any(|row| model::head_key(row) == Some(key))
+        {
+            self.days_back += 1;
+            self.rebuild(cx);
+        }
+        let shut = self
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Chapter(h) | Row::Struck(h) if h.key == key && !h.open));
+        if shut {
+            self.toggle(key, cx);
+        }
+        self.land(Some(key), cx);
+        if self.days_back > days && self.more_past_runs() {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+}

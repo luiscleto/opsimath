@@ -21,7 +21,22 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/syntax.rs        the colours of code and compiler output, as tokens
     src/terminal.rs      opens a terminal on a blocked session, through the system's
                          terminal emulator
-    src/window.rs        the window: loading, watching, sending, layout
+    src/window.rs        the window's state, `Workspace`, and where it is made
+    src/window/          what the window does, one concern to a file:
+      loading.rs         reading opsi's views, and watching the vault
+      sending.rs         what the boxes send, and the notice when a send did not arrive
+      starting.rs        starting a step, the day's minutes, putting a subject off
+      attachments.rs     files in the boxes, and a message's files in the thread
+      terminals.rs       sessions blocked on a prompt in their own terminal
+      lab_drawer.rs      the lab of the lesson the box writes to, and its check
+      subjects_sheet.rs  the Subjects sheet
+      settings_page.rs   Settings, the theme and notifications
+      home_page.rs       the home page and the ways off it
+      thread_pane.rs     the thread's top bar, rows and reply box
+      layout.rs          what shows where as the width allows, and where focus goes
+    src/send.rs          what a send does through opsi, and the words of a send that
+                         did not arrive
+    src/watch.rs         what the app watches in the vault, and which writes matter
     src/thread.rs        draws the thread's rows, cards and code figures
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
@@ -65,7 +80,8 @@ Plain Rust, written to be read by people new to Rust.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
 - Logic that needs no window lives in `model.rs`, `views.rs`, `syntax.rs`,
-  `setup.rs`, `settings.rs`, `drafts.rs` and `confine.rs`, and is tested there.
+  `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`, `send.rs` and `watch.rs`,
+  and is tested there.
   Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.

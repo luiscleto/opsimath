@@ -37,6 +37,11 @@ impl Recipient {
             Recipient::NewDean | Recipient::Closed(_) => None,
         }
     }
+
+    /// The run the box writes to, by session id and start: a host gives ids again.
+    pub fn run(&self) -> Option<(String, Time)> {
+        self.session().map(|s| (s.id.clone(), s.run))
+    }
 }
 
 /// Whom the box wrote to when the learner began typing. It holds until the box is empty

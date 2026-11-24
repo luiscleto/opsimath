@@ -14,6 +14,7 @@ mod lab;
 mod model;
 mod opsi;
 mod room;
+mod send;
 mod settings;
 mod setup;
 mod setup_view;
@@ -23,6 +24,7 @@ mod terminal;
 mod theme;
 mod thread;
 mod views;
+mod watch;
 mod window;
 
 use std::path::PathBuf;
@@ -117,8 +119,8 @@ impl Root {
                 root.switch(event.0.clone(), event.1, window, cx)
             },
         ));
-        let composer = workspace.read(cx).composer();
-        composer.update(cx, |state, cx| state.focus(window, cx));
+        let reply_box = workspace.read(cx).reply_box();
+        reply_box.update(cx, |state, cx| state.focus(window, cx));
         self.screen = Some(Screen::Vault(workspace));
         cx.notify();
     }

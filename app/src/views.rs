@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -223,6 +224,19 @@ impl Session {
     /// It waits on a prompt in its own terminal, such as a permission question or a login.
     pub fn blocked(&self) -> bool {
         self.status == Some(Status::Blocked)
+    }
+
+    /// The `topic/node` of a tutor's lesson.
+    pub fn lesson_key(&self) -> Option<String> {
+        match self {
+            Session {
+                role: Role::Tutor,
+                topic: Some(topic),
+                node: Some(node),
+                ..
+            } => Some(format!("{topic}/{node}")),
+            _ => None,
+        }
     }
 }
 
@@ -824,9 +838,44 @@ pub fn parse<T: serde::de::DeserializeOwned>(what: &str, json: &str) -> Result<T
     serde_json::from_str(json).with_context(|| format!("reading what `opsi {what}` printed"))
 }
 
+/// The last good value of a view, and why the latest read failed, if it did.
+pub struct Loaded<T> {
+    pub value: Option<T>,
+    pub error: Option<String>,
+    /// When the read that gave them began.
+    pub read: Option<Instant>,
+}
+impl<T> Default for Loaded<T> {
+    fn default() -> Self {
+        Loaded {
+            value: None,
+            error: None,
+            read: None,
+        }
+    }
+}
+impl<T> Loaded<T> {
+    /// Keeps what a read that began at `began` gave, unless a read that began later has
+    /// already been kept: reads finish in any order.
+    pub fn set_read(&mut self, began: Instant, result: anyhow::Result<T>) {
+        if self.read.is_some_and(|read| read > began) {
+            return;
+        }
+        self.read = Some(began);
+        match result {
+            Ok(value) => {
+                self.value = Some(value);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(format!("{error:#}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn init_and_sessions_read_what_surfaces_need() {
@@ -1251,5 +1300,21 @@ mod tests {
             ..none
         };
         assert!(folder.has_lab());
+    }
+
+    #[test]
+    fn a_read_that_began_earlier_never_replaces_a_newer_one() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(5);
+        let mut sessions: Loaded<u32> = Loaded::default();
+        sessions.set_read(second, Ok(2));
+        sessions.set_read(first, Ok(1));
+        assert_eq!(sessions.value, Some(2), "the older read finished last");
+        sessions.set_read(
+            second + Duration::from_millis(5),
+            Err(anyhow::anyhow!("gone")),
+        );
+        assert_eq!(sessions.value, Some(2));
+        assert_eq!(sessions.error.as_deref(), Some("gone"));
     }
 }

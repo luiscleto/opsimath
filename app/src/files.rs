@@ -1,7 +1,6 @@
 //! Draws files: the chips of what waits in a box, its attach button and drop target, the
 //! files under a message in the thread, and a picture opened larger.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -11,6 +10,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
+use crate::confine;
 use crate::drafts::{self, Draft};
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
@@ -262,7 +262,7 @@ pub fn takes_drops(el: Div, tray: &Tray, p: Palette) -> Div {
 pub struct Shelf {
     /// Each message's files, by its id, in its order: where each really is, when it is a
     /// plain file in that message's folder of the vault, else none.
-    pub files: Rc<HashMap<String, Vec<Option<PathBuf>>>>,
+    pub files: Rc<confine::Found>,
     /// Where pictures are kept once read, which the window empties when it holds many and
     /// lets go of with the vault, rather than GPUI's own store, which keeps every picture
     /// for good.

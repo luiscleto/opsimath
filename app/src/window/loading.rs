@@ -1,0 +1,366 @@
+//! Reading opsi's views and keeping them current: every view at once, the sessions
+//! alone while one works, opsi's limits on files and a lesson's sources, and the watcher
+//! that reads again when the vault changes.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use notify::{RecursiveMode, Watcher as _};
+
+use crate::model;
+use crate::views::{Message, Session};
+use crate::{alert, confine, watch};
+
+use super::Workspace;
+
+/// The longest the window goes without reading every view, as the herdr-app panel does.
+const REFRESH: Duration = Duration::from_secs(60);
+/// How often the window asks whether a working session has stopped.
+const TICK: Duration = Duration::from_millis(1500);
+/// How often the file watcher's events are collected.
+const SETTLE: Duration = Duration::from_millis(250);
+/// How many runs `opsi sessions --past` is asked for, and how many more per earlier day
+/// the thread reaches back, for the results cards of past chapters.
+const PAST_RUNS: usize = 20;
+const PAST_RUNS_PER_DAY: usize = 10;
+
+impl Workspace {
+    /// Asks for the sessions' status often while one works, so "is writing" clears soon
+    /// after it stops, every other tick while one is open, and reads every view at the
+    /// quiet rate otherwise.
+    pub(super) fn keep_up(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut tick: u64 = 0;
+            loop {
+                cx.background_executor().timer(TICK).await;
+                tick += 1;
+                let alive = this.update(cx, |this, cx| {
+                    // A session stopped on a prompt in its terminal writes nothing the
+                    // watcher sees: while one is open, the sessions are asked now and then.
+                    let open = this.sessions().iter().any(|s| s.role.speaks());
+                    let busy = model::busy(this.sessions()) || this.sending.is_some();
+                    if this.last_read.elapsed() >= REFRESH {
+                        this.refresh(cx);
+                        this.watch_lab(cx);
+                        if this.limits.is_none() {
+                            this.read_limits(cx);
+                        }
+                    } else if busy || (open && tick.is_multiple_of(2)) {
+                        this.poll_sessions(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads the sessions alone; a change reads every view.
+    fn poll_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.polling || self.loading {
+            return;
+        }
+        self.polling = true;
+        let opsi = self.opsi.clone();
+        let began = Instant::now();
+        cx.spawn(async move |this, cx| {
+            let sessions = cx
+                .background_executor()
+                .spawn(async move { opsi.sessions() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.polling = false;
+                let changed = match (&sessions, &this.sessions.value) {
+                    (Ok(new), Some(old)) => new != old,
+                    _ => true,
+                };
+                if changed {
+                    this.keep_sessions(began, sessions, cx);
+                    this.rebuild(cx);
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Watches the vault from the background, since setting up the watches reads its
+    /// folders. Without a watcher the views are still read every minute.
+    pub(super) fn start_watching(&self, cx: &mut Context<Self>) {
+        let Some(vault) = self.opsi.vault().map(Path::to_path_buf) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    // Events name the folder as the system does, which a relative path
+                    // or a link in the one given would not match.
+                    let root = vault.canonicalize().unwrap_or(vault);
+                    watch::vault(&root).map(|(watcher, events)| (watcher, events, root))
+                })
+                .await;
+            match made {
+                Ok((watcher, events, root)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.watcher = Some(Arc::new(Mutex::new(watcher)));
+                        this.watch_root = Some(root.clone());
+                        this.watch_lab(cx);
+                        this.follow_changes(events, root, cx);
+                    });
+                }
+                Err(error) => eprintln!("the vault is not watched: {error}"),
+            }
+        })
+        .detach();
+    }
+
+    /// Collects the watcher's events every little while: a write that changes what the
+    /// window shows reads every view, and one in the lab's folders reads or watches the lab.
+    fn follow_changes(
+        &self,
+        events: Receiver<notify::Result<notify::Event>>,
+        vault: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SETTLE).await;
+                let events: Vec<notify::Event> = events.try_iter().filter_map(Result::ok).collect();
+                let changed = events.iter().any(|event| watch::relevant(&vault, event));
+                let sources = events.iter().any(|event| {
+                    watch::relevant(&vault, event)
+                        && event.paths.iter().any(|p| p.ends_with("resources.md"))
+                });
+                let config = events.iter().any(|event| {
+                    watch::relevant(&vault, event)
+                        && event
+                            .paths
+                            .iter()
+                            .any(|p| p == &vault.join("opsimath.toml"))
+                });
+                let folders = watch::new_folders(&vault, &events);
+                let made = !folders.is_empty();
+                if made {
+                    let watcher = this.update(cx, |this, _| this.watcher.clone());
+                    if let Ok(Some(watcher)) = watcher {
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Ok(mut watcher) = watcher.lock() {
+                                    for folder in &folders {
+                                        let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+                                    }
+                                }
+                            })
+                            .await;
+                    }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    let Some(key) = this.lab_state.as_ref().map(|state| state.key.clone()) else {
+                        return;
+                    };
+                    let change = events
+                        .iter()
+                        .map(|event| watch::touches_lab(&vault, &key, event))
+                        .max()
+                        .unwrap_or(watch::LabChange::None);
+                    // A subject's folder made just now may already hold the lab's.
+                    if change == watch::LabChange::Folders || made {
+                        this.watch_lab(cx);
+                    } else if change == watch::LabChange::Files {
+                        this.read_lab(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+                if !changed {
+                    continue;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    if sources {
+                        this.reading_asked.clear();
+                    }
+                    if config {
+                        this.read_limits(cx);
+                    }
+                    this.refresh(cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads every view. One read at a time; a change during a read asks for one more.
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.load_again = true;
+            return;
+        }
+        self.loading = true;
+        let opsi = self.opsi.clone();
+        let runs = PAST_RUNS + self.days_back * PAST_RUNS_PER_DAY;
+        let began = Instant::now();
+        cx.spawn(async move |this, cx| {
+            let (today, sessions, messages, map, past) = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|scope| {
+                        let today = scope.spawn(|| opsi.today());
+                        let sessions = scope.spawn(|| opsi.sessions());
+                        let map = scope.spawn(|| opsi.map());
+                        let past = scope.spawn(|| opsi.past(runs));
+                        let messages = opsi.messages();
+                        let files = confine::found_files(opsi.vault(), &messages);
+                        (
+                            joined(today),
+                            joined(sessions),
+                            (messages, files),
+                            joined(map),
+                            joined(past),
+                        )
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.today.set_read(began, today);
+                this.keep_sessions(began, sessions, cx);
+                this.keep_messages(began, messages);
+                this.map.set_read(began, map);
+                this.past.set_read(began, past);
+                if this.home.is_none() && this.sessions.value.is_some() {
+                    let open = this.sessions().iter().any(|s| s.role.speaks());
+                    this.home = Some(!open);
+                }
+                this.loading = false;
+                this.last_read = Instant::now();
+                this.rebuild(cx);
+                if this.subjects.is_some() {
+                    this.load_subject_log(cx);
+                }
+                if std::mem::take(&mut this.load_again) {
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The last read of past runs came back full, so reaching further back may need more.
+    pub(super) fn more_past_runs(&self) -> bool {
+        self.past
+            .value
+            .as_ref()
+            .is_some_and(|past| past.len() >= PAST_RUNS)
+    }
+
+    /// Keeps a read of the sessions, and notifies of what started to wait for the learner
+    /// since the read before, unless the learner turned that off or the window is the
+    /// one in use, where it shows.
+    pub(super) fn keep_sessions(
+        &mut self,
+        began: Instant,
+        read: anyhow::Result<Vec<Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.sessions.value.clone();
+        self.sessions.set_read(began, read);
+        let Some(after) = &self.sessions.value else {
+            return;
+        };
+        let summaries = model::to_notify(
+            before.as_deref(),
+            after,
+            self.notifications,
+            self.window_active,
+        );
+        if summaries.is_empty() {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                for summary in summaries {
+                    if let Err(error) = alert::send(&summary) {
+                        eprintln!("could not notify: {error:#}");
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// Keeps a read of the messages, with where their files are found in the vault.
+    pub(super) fn keep_messages(
+        &mut self,
+        began: Instant,
+        read: (anyhow::Result<Vec<Message>>, confine::Found),
+    ) {
+        let (messages, files) = read;
+        self.messages.set_read(began, messages);
+        if self.messages.read == Some(began) {
+            self.attachment_files = Rc::new(files);
+        }
+    }
+
+    /// Reads opsi's limits on attached files. An opsi that gives none cannot attach
+    /// them, and no box offers to.
+    pub(super) fn read_limits(&self, cx: &mut Context<Self>) {
+        let opsi = self.opsi.clone();
+        cx.spawn(async move |this, cx| {
+            let config = cx
+                .background_executor()
+                .spawn(async move { opsi.config() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that failed keeps what was known; the next refresh asks again.
+                if let Ok(config) = config {
+                    this.limits = config.attachments;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads a lesson's sources once, for the top bar's link and the Subjects sheet.
+    pub(super) fn want_reading(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.reading_asked.insert(key.clone()) {
+            return;
+        }
+        let opsi = self.opsi.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = key.clone();
+            let sources = cx
+                .background_executor()
+                .spawn(async move { opsi.reading(&asked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match sources {
+                    Ok(sources) => {
+                        this.readings.insert(key, sources);
+                    }
+                    Err(_) => {
+                        this.reading_asked.remove(&key);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// What a read on its own thread gave, or why it gave nothing.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> anyhow::Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("reading opsi stopped unexpectedly")))
+}
