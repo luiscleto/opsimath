@@ -16,6 +16,7 @@ pub const MISSING: &str = "hc is not on PATH";
 pub struct NewSession<'a> {
     /// Unique among the host's live sessions.
     pub name: &'a str,
+    /// The vault's root. A host may keep bookkeeping of its own under `.opsimath/` there.
     pub cwd: &'a Path,
     pub argv: &'a [String],
     /// The learner works with it, so the host puts it where they can reach it.

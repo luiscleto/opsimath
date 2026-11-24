@@ -517,7 +517,7 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 /// draft), and a
 /// stand-in `herdr-app` that records its calls, fails the first renames while
 /// `rename-fails` counts down, finds no pane for a terminal with a `no-pane-<id>` file, and
-/// answers `status` from the file `status`.
+/// answers `status` from the file `status` and `ls` from the file `app-ls`.
 fn fake_tools(vault: &Path) {
     let dir = vault.join("fake-hc");
     let bin = vault.join("fake-bin");
@@ -549,6 +549,7 @@ esac
         r#"#!/bin/sh
 dir='{}'
 if [ "$1" = status ]; then if [ -f "$dir/status" ]; then cat "$dir/status"; exit 0; fi; exit 1; fi
+if [ "$1" = ls ]; then if [ -f "$dir/app-ls" ]; then cat "$dir/app-ls"; exit 0; fi; exit 1; fi
 echo "$*" >> "$dir/herdr-app"
 if [ "$2" = pane.focus ] && [ -f "$dir/no-pane-$4" ]; then echo '{{"error": "no such pane"}}'; exit 1; fi
 if [ "$2" = tab.rename ] && [ -f "$dir/rename-fails" ]; then
@@ -881,6 +882,76 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
     std::fs::remove_file(fake.join("status")).unwrap();
     let unseen = with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.1"]);
     assert!(unseen.contains("Open it with: hc attach"), "{unseen}");
+}
+
+#[test]
+fn a_vaults_sessions_open_in_the_space_they_were_last_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let kept = vault.join(".opsimath").join("herdr-core.json");
+    let opened_in = || {
+        read(&fake.join("run-args"))
+            .lines()
+            .find_map(|line| line.strip_prefix("herdr.space="))
+            .map(str::to_string)
+    };
+    let remembered = || {
+        let text = read(&kept);
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        value["learner_space"].as_str().map(str::to_string)
+    };
+    std::fs::write(fake.join("status"), r#"{"space":"spS","tab":"tbS"}"#).unwrap();
+    std::fs::write(
+        fake.join("app-ls"),
+        r#"{"spaces":[{"id":"sp7"},{"id":"spS"}]}"#,
+    )
+    .unwrap();
+
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.2"]);
+    assert_eq!(opened_in().as_deref(), Some("sp7"), "beside the dean");
+    assert_eq!(remembered().as_deref(), Some("sp7"));
+    clear(&fake);
+
+    std::fs::remove_file(fake.join("get-t1")).unwrap();
+    std::fs::remove_file(fake.join("get-t5")).unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.3"]);
+    assert_eq!(
+        opened_in().as_deref(),
+        Some("sp7"),
+        "with no session of the vault in a space, the space they were last in, not the one shown"
+    );
+    clear(&fake);
+
+    std::fs::write(fake.join("app-ls"), r#"{"spaces":[{"id":"spS"}]}"#).unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.4"]);
+    assert_eq!(opened_in().as_deref(), Some("spS"), "sp7 is gone");
+    assert_eq!(remembered().as_deref(), Some("spS"), "and replaced");
+    clear(&fake);
+
+    std::fs::write(&kept, "garbled").unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.1"]);
+    assert_eq!(opened_in().as_deref(), Some("spS"));
+    assert_eq!(remembered().as_deref(), Some("spS"));
+    clear(&fake);
+    std::fs::remove_file(&kept).unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.2"]);
+    assert_eq!(opened_in().as_deref(), Some("spS"));
+    clear(&fake);
+
+    std::fs::write(
+        fake.join("get-t4"),
+        r#"{"address":"t4","name":"opsi-examiner-rust-3","labels":{"herdr.space":"spC"}}"#,
+    )
+    .unwrap();
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    assert_eq!(remembered().as_deref(), Some("spC"), "the dean's space");
+    assert!(
+        !fake.join("herdr-app").exists(),
+        "{}",
+        read(&fake.join("herdr-app"))
+    );
 }
 
 #[test]

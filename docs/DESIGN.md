@@ -291,6 +291,9 @@ strikes are not study.
                                replies, each naming its run
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes
+    .opsimath/herdr-core.json  the herdr-core host's own bookkeeping: the
+                               herdr-app space the learner's sessions were
+                               last in
     .opsimath/written.jsonl    who wrote each note and misconception, in
                                which run and role, a fingerprint of each note,
                                the text each resume note replaced, and what
@@ -333,9 +336,9 @@ was printed, to pass it on. A scout's third argument is the module it drafts.
 Run from outside any session, as a surface runs it, `opsi start` closes no
 caller and shows a tutor or examiner already open for the same work instead of
 starting another. The new tab opens in the herdr-app space of the vault's live
-sessions, or with none live, in the space the window shows, where the learner
-is. `--json` prints the session and whether it was started or shown, or why
-not.
+sessions, or with none live, in the space they were last in, as Layers
+describes. `--json` prints the session and whether it was started or shown, or
+why not.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
 can also give a role its own command. opsimath names no model, so the CLI's
@@ -368,8 +371,17 @@ also puts the keyboard in the session's pane, even one in the learner's own tab.
 
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each session's role, topic, node, host and id
-on that host, so a host only has to run terminals. Listing sessions joins the
-registry with the host's live list and changes neither. `opsi start` and
+on that host, so a host only has to run terminals. A host may keep a file of its
+own there, named after it. The herdr-core host keeps `.opsimath/herdr-core.json`,
+whose `learner_space` is the herdr-app space a learner-facing session last
+started in or the dean was last claimed in. A learner-facing session opens in
+the caller's space; with no caller, in the space of another live session of the
+vault; then in the remembered space, if `herdr-app ls` still lists it; then in
+the space the window shows. So a learner looking at another project's space
+when a surface starts their session still finds it with the vault's others.
+A missing, unreadable or stale file only skips that step.
+Listing sessions joins the registry with the host's live list and changes
+neither. `opsi start` and
 `opsi role claim` drop entries whose session has ended, and only those they read
 before asking the host, so a session registered meanwhile stays. A host answer
 opsi cannot trust, such as one that omits the session opsi runs in, is an error,

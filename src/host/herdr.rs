@@ -10,10 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::{Host, Live, NewSession, Opened, Sent, Started};
 use crate::config::Config;
 use crate::session;
+use crate::vault;
 
 pub const PROGRAM: &str = "hc";
 pub const NAME: &str = "herdr-core";
@@ -61,6 +63,7 @@ impl Host for Herdr {
         };
         let opened = match &tab {
             Some(tab) => {
+                remember_space(session.cwd, &tab.space);
                 let app = session::on_path(APP);
                 if app {
                     name_tab(&tab.id, session.title);
@@ -242,14 +245,17 @@ struct Tab {
 }
 
 /// A new herdr-app tab for a session the learner works in: in the caller's space, or with
-/// no caller, in the space of the vault's sessions, else the space the window shows.
+/// no caller, in the space of the vault's sessions, else the space they were last in, else
+/// the space the window shows.
 fn learner_tab(session: &NewSession) -> Option<Tab> {
     if !session.learner_facing {
         return None;
     }
     let space = match Herdr.current().ok().flatten() {
         Some(caller) => hc_get(&caller)?.label(SPACE_LABEL)?.to_string(),
-        None => vault_space(session.beside).or_else(shown_space)?,
+        None => vault_space(session.beside)
+            .or_else(|| remembered_space(session.cwd))
+            .or_else(shown_space)?,
     };
     Some(Tab {
         space,
@@ -267,6 +273,84 @@ fn vault_space(ids: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// What this host keeps in a vault, in a file of its own: `.opsimath/herdr-core.json`.
+#[derive(Serialize, Deserialize)]
+struct Bookkeeping {
+    /// The herdr-app space the vault's learner-facing sessions last started in.
+    learner_space: Option<String>,
+}
+
+fn bookkeeping_path(root: &Path) -> PathBuf {
+    root.join(".opsimath").join(format!("{NAME}.json"))
+}
+
+/// The space the vault's learner-facing sessions were last in, if herdr-app still has it.
+fn remembered_space(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(bookkeeping_path(root)).ok()?;
+    let space = learner_space_in(&text)?;
+    app_spaces()?.contains(&space).then_some(space)
+}
+
+fn learner_space_in(text: &str) -> Option<String> {
+    let kept: Bookkeeping = serde_json::from_str(text).ok()?;
+    let space = kept.learner_space?.trim().to_string();
+    if space.is_empty() {
+        return None;
+    }
+    Some(space)
+}
+
+/// Remembers the space a learner-facing session of the vault is in. The session runs either
+/// way, so a file that cannot be written costs only a warning.
+fn remember_space(root: &Path, space: &str) {
+    let kept = Bookkeeping {
+        learner_space: Some(space.to_string()),
+    };
+    let written = serde_json::to_string_pretty(&kept)
+        .context("encoding the herdr-core bookkeeping")
+        .and_then(|text| vault::write_atomic(&bookkeeping_path(root), &format!("{text}\n")));
+    if let Err(err) = written {
+        eprintln!("warning: could not remember the learner's herdr-app space: {err:#}");
+    }
+}
+
+/// Remembers the space of terminal `id`, when it has one, as for a dean claimed there.
+pub fn remember_space_of(root: &Path, id: &str) {
+    if let Some(terminal) = hc_get(id)
+        && let Some(space) = terminal.label(SPACE_LABEL)
+    {
+        remember_space(root, space);
+    }
+}
+
+/// The ids of the spaces in the open herdr-app window, from `herdr-app ls`.
+fn app_spaces() -> Option<Vec<String>> {
+    if !session::on_path(APP) {
+        return None;
+    }
+    let output = Command::new(APP)
+        .arg("ls")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    space_ids(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn space_ids(json: &str) -> Option<Vec<String>> {
+    let listed: serde_json::Value = serde_json::from_str(json).ok()?;
+    let spaces = listed.get("spaces")?.as_array()?;
+    Some(
+        spaces
+            .iter()
+            .filter_map(|space| space.get("id")?.as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// The space the herdr-app window shows, when it is open.
@@ -707,6 +791,38 @@ mod tests {
             "hc run --bg --json --outlive-parent --name opsi-examiner-rust --cwd /v --label herdr.space=sp7 --label herdr.tab=tb0123456789abcdef0123456789abcdef -- claude 'hi there'"
         );
         assert!(learner_tab(&new_session(&argv, false)).is_none());
+    }
+
+    #[test]
+    fn the_learner_space_is_kept_in_a_file_of_the_hosts_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bookkeeping_path(dir.path());
+        assert!(path.ends_with(".opsimath/herdr-core.json"));
+        assert_eq!(remembered_space(dir.path()), None, "no file yet");
+
+        remember_space(dir.path(), "sp7");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(learner_space_in(&text).as_deref(), Some("sp7"));
+        remember_space(dir.path(), "sp9");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(learner_space_in(&text).as_deref(), Some("sp9"));
+
+        for unreadable in ["", "not json", "[]", "{}", r#"{"learner_space":" "}"#] {
+            assert_eq!(learner_space_in(unreadable), None, "{unreadable}");
+        }
+        assert_eq!(
+            learner_space_in(r#"{"learner_space":"sp7","later":1}"#).as_deref(),
+            Some("sp7")
+        );
+    }
+
+    #[test]
+    fn herdr_app_ls_gives_the_ids_of_its_spaces() {
+        let listed = r#"{"spaces":[{"id":"sp7","name":"Learning","tabs":[{"id":"tb1"}]},{"id":"spW","name":"Work"},{"name":"no id"}]}"#;
+        assert_eq!(space_ids(listed).unwrap(), ["sp7", "spW"]);
+        assert_eq!(space_ids(r#"{"spaces":[]}"#).unwrap(), Vec::<String>::new());
+        assert_eq!(space_ids("herdr-app: window not open"), None);
+        assert_eq!(space_ids("{}"), None);
     }
 
     #[test]

@@ -1709,6 +1709,9 @@ fn role_claim(role: &str) -> Result<i32> {
         started: now,
     };
     registry::add(&vault.root, entry)?;
+    if host.name() == herdr::NAME {
+        herdr::remember_space_of(&vault.root, &id);
+    }
     println!("this session is now the dean");
     for dean in session::other_deans(&sessions.entries, &id) {
         println!("another dean session is open: {}", dean.name);
