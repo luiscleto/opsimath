@@ -18,7 +18,6 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/day.rs           draws the day column
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
-    patches/             a patched crate, carried through [patch.crates-io]
     tools/               a demo vault and a private headless session
 
 The fonts are embedded from `../third_party/`.

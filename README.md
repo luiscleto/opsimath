@@ -218,7 +218,4 @@ License 1.1: [Source Serif 4](https://github.com/adobe-fonts/source-serif),
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono). Each font and its
 licence is in [`third_party/source-serif-4/`](third_party/source-serif-4/),
 [`third_party/geist/`](third_party/geist/) and
-[`third_party/jetbrains-mono/`](third_party/jetbrains-mono/). The app also
-carries a copy of GPUI's Linux platform crate, `gpui-pre-linux` 0.3.14
-(Apache-2.0), with a three-line fix, in
-[`app/patches/`](app/patches/).
+[`third_party/jetbrains-mono/`](third_party/jetbrains-mono/).

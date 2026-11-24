@@ -19,7 +19,3 @@ gpui-kit = "=0.11.0"
 notify = "8.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-
-[patch.crates-io]
-# Zed issue #64660: GPUI panics at startup when Wayland sends keyboard modifiers before a keymap.
-gpui-pre-linux = { path = "patches/gpui-pre-linux-0.3.14" }
