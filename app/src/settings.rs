@@ -1,9 +1,12 @@
 //! What the app remembers between runs, each in a small file of its own in the user's
 //! config folder: the theme, the day column's width and the vault it last opened.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result};
 
@@ -12,14 +15,14 @@ pub const DAY_WIDTH: f32 = 272.;
 pub const DAY_NARROWEST: f32 = 220.;
 pub const DAY_WIDEST: f32 = 440.;
 
-/// The file a setting lives in.
-fn file(name: &str) -> Option<PathBuf> {
-    let folder = settings_folder(
+/// The folder settings live in.
+fn folder() -> Option<PathBuf> {
+    settings_folder(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
         std::env::var_os("APPDATA"),
-    )?;
-    Some(folder.join("opsimath").join(name))
+    )
+    .map(|folder| folder.join("opsimath"))
 }
 
 /// Where per-user settings live: XDG's config folder, else `~/.config`, else Windows'
@@ -35,19 +38,70 @@ fn settings_folder(
         .or_else(|| set(appdata))
 }
 
-/// A setting's text, or none when it was never written or cannot be read.
+/// A setting's text without its line break, or none when it was never written or cannot
+/// be read. Spaces stay: a vault's folder may end in one.
 pub fn read(name: &str) -> Option<String> {
-    file(name)
-        .and_then(|path| fs::read_to_string(path).ok())
-        .map(|text| text.trim().to_string())
+    read_in(&folder()?, name)
 }
 
-pub fn write(name: &str, value: &str) -> Result<()> {
-    let path = file(name).context("no folder for settings: HOME is not set")?;
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+fn read_in(folder: &Path, name: &str) -> Option<String> {
+    fs::read_to_string(folder.join(name))
+        .ok()
+        .map(|text| text.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// The newest ticket handed out for each setting.
+static TICKETS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// Held while a setting is written, so writes of one setting land in ticket order.
+static WRITING: Mutex<()> = Mutex::new(());
+/// Names each temporary file apart from another written at the same moment.
+static TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+/// A place in line for writing `name`: take it when the value is chosen, then write
+/// with it from the background. A write whose ticket is no longer the newest is skipped,
+/// so an older value never lands after a newer one.
+pub fn ticket(name: &str) -> u64 {
+    let mut tickets = TICKETS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = tickets
+        .get_or_insert_with(HashMap::new)
+        .entry(name.to_string())
+        .or_insert(0);
+    *entry += 1;
+    *entry
+}
+
+/// Writes `value` for `name` if `ticket` is still the newest, and says whether it did.
+pub fn write(name: &str, value: &str, ticket: u64) -> Result<bool> {
+    let folder = folder().context("no folder for settings: HOME is not set")?;
+    write_in(&folder, name, value, ticket)
+}
+
+fn write_in(folder: &Path, name: &str, value: &str, ticket: u64) -> Result<bool> {
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let newest = TICKETS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|tickets| tickets.get(name).copied());
+    if newest.is_some_and(|newest| newest != ticket) {
+        return Ok(false);
     }
-    fs::write(&path, format!("{value}\n")).with_context(|| format!("writing {}", path.display()))
+    fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let path = folder.join(name);
+    // Written beside it and moved into place, so a reader never sees half a value.
+    let temporary = folder.join(format!(
+        ".{name}.{}-{}",
+        std::process::id(),
+        TEMPORARY.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&temporary, format!("{value}\n"))
+        .with_context(|| format!("writing {}", temporary.display()))?;
+    fs::rename(&temporary, &path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(true)
 }
 
 /// The vault the app last opened.
@@ -64,15 +118,22 @@ pub fn day_width(width: f32) -> f32 {
 
 /// The remembered day column width, or the usual one.
 pub fn remembered_day_width() -> f32 {
-    read("day-width")
-        .and_then(|text| text.parse::<f32>().ok())
+    width_from(read("day-width").as_deref())
+}
+
+/// A width read back: within the limits, or the usual one for anything not a number.
+fn width_from(text: Option<&str>) -> f32 {
+    text.and_then(|text| text.trim().parse::<f32>().ok())
         .filter(|width| width.is_finite())
         .map_or(DAY_WIDTH, day_width)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_NARROWEST, DAY_WIDEST, day_width, settings_folder};
+    use super::{
+        DAY_NARROWEST, DAY_WIDEST, DAY_WIDTH, day_width, read_in, settings_folder, ticket,
+        width_from, write_in,
+    };
     use std::ffi::OsString;
     use std::path::PathBuf;
 
@@ -99,5 +160,34 @@ mod tests {
         assert_eq!(day_width(300.), 300.);
         assert_eq!(day_width(40.), DAY_NARROWEST);
         assert_eq!(day_width(2000.), DAY_WIDEST);
+        assert_eq!(width_from(Some("330\n")), 330.);
+        for odd in ["NaN", "inf", "-inf", "wide", ""] {
+            assert_eq!(width_from(Some(odd)), DAY_WIDTH, "{odd}");
+        }
+        assert_eq!(width_from(Some("-50")), DAY_NARROWEST);
+        assert_eq!(width_from(None), DAY_WIDTH);
+    }
+
+    #[test]
+    fn a_setting_reads_back_as_written_and_only_the_newest_write_lands() {
+        let folder = std::env::temp_dir().join(format!("opsimath-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let name = "vault-test";
+        let first = ticket(name);
+        let second = ticket(name);
+        assert!(write_in(&folder, name, "/home/a/My studies ", second).unwrap());
+        assert!(
+            !write_in(&folder, name, "/home/a/old", first).unwrap(),
+            "an older choice written last is skipped"
+        );
+        assert_eq!(
+            read_in(&folder, name).as_deref(),
+            Some("/home/a/My studies "),
+            "a folder's trailing space stays"
+        );
+        assert_eq!(read_in(&folder, "never-written"), None);
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "no temporary file stays behind");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

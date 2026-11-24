@@ -80,10 +80,6 @@ impl Choice {
             .unwrap_or(Choice::System)
     }
 
-    pub fn remember(self) -> Result<()> {
-        settings::write("theme", self.word())
-    }
-
     fn dark(self, appearance: WindowAppearance) -> bool {
         match self {
             Choice::System => matches!(
@@ -94,6 +90,19 @@ impl Choice {
             Choice::Dark => true,
         }
     }
+}
+
+/// Applies `choice` and keeps it for the next run, written away from the window.
+pub fn choose(choice: Choice, window: &mut Window, cx: &mut App) {
+    let ticket = settings::ticket("theme");
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(error) = settings::write("theme", choice.word(), ticket) {
+                eprintln!("the theme will not be remembered: {error:#}");
+            }
+        })
+        .detach();
+    apply(choice, window, cx);
 }
 
 pub fn apply(choice: Choice, window: &mut Window, cx: &mut App) {

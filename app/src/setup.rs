@@ -16,8 +16,9 @@ pub const ROLES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
 #[derive(Debug, Clone, PartialEq)]
 pub enum Launch {
     Open(PathBuf),
-    /// The first-open screens: no vault given and none remembered.
-    FirstOpen,
+    /// The first-open screens: no vault given, and none remembered or, named here, the
+    /// one remembered is no longer a vault.
+    FirstOpen(Option<PathBuf>),
 }
 
 /// The folder given on the command line opens; without one, the vault the app last
@@ -36,9 +37,10 @@ pub fn launch(
         }
         return Ok(Launch::Open(dir));
     }
-    Ok(remembered
-        .filter(|dir| is_vault(dir))
-        .map_or(Launch::FirstOpen, Launch::Open))
+    Ok(match remembered {
+        Some(dir) if is_vault(&dir) => Launch::Open(dir),
+        gone => Launch::FirstOpen(gone),
+    })
 }
 
 pub fn is_vault(dir: &Path) -> bool {
@@ -51,23 +53,68 @@ pub fn default_folder(home: &Path) -> PathBuf {
 }
 
 /// The folder the learner typed: `~` stands for their home, and a relative path is read
-/// from it too. None for nothing typed.
-pub fn typed_folder(text: &str, home: &Path) -> Option<PathBuf> {
+/// from it too; `.` and `..` are resolved. `~name`, another person's home, is refused
+/// rather than made into a folder of that name.
+pub fn typed_folder(text: &str, home: &Path) -> Result<PathBuf, String> {
     let text = text.trim();
     if text.is_empty() {
-        return None;
+        return Err("Write the folder where your studies should live.".to_string());
     }
     let path = match text.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => {
             home.join(rest.trim_start_matches('/'))
         }
-        _ => PathBuf::from(text),
+        Some(_) => {
+            let name = text.split('/').next().unwrap_or(text);
+            return Err(format!(
+                "{name} names another person's home. Write the whole path, such as /home/{}/study.",
+                name.trim_start_matches('~')
+            ));
+        }
+        None => PathBuf::from(text),
     };
-    Some(if path.is_absolute() {
+    let path = if path.is_absolute() {
         path
     } else {
         home.join(path)
-    })
+    };
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(out)
+}
+
+/// What a folder chosen for a vault holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    /// Not there yet: opsi makes it.
+    Missing,
+    Empty,
+    Vault,
+    /// Other files, which opsi's go beside.
+    Files,
+    /// A file, or anything else that is not a folder.
+    File,
+}
+
+/// Looks at the folder, which reads the disk: run it away from the window.
+pub fn folder_kind(dir: &Path) -> Folder {
+    match std::fs::metadata(dir) {
+        Err(_) => Folder::Missing,
+        Ok(meta) if !meta.is_dir() => Folder::File,
+        Ok(_) if is_vault(dir) => Folder::Vault,
+        Ok(_) => match std::fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => Folder::Empty,
+            _ => Folder::Files,
+        },
+    }
 }
 
 /// A folder as the learner reads it: under their home, from `~`.
@@ -108,33 +155,52 @@ impl Pick {
         Pick { agent, model }
     }
 
-    /// The agent and model as `--agent` and `--model` arguments.
-    fn agent_args(&self) -> Vec<String> {
-        let mut args = vec!["--agent".to_string()];
+    /// The agent's name or the whole command.
+    fn word(&self) -> &str {
         match &self.agent {
-            Agent::Known(name) => args.push(name.clone()),
-            Agent::Command(command) => args.push(command.clone()),
+            Agent::Known(name) => name,
+            Agent::Command(command) => command,
         }
-        if !self.model.is_empty() {
-            args.extend(["--model".to_string(), self.model.clone()]);
-        }
+    }
+
+    /// The model as an argument, joined to its flag so a model that starts with `-` is
+    /// still the model.
+    fn model_arg(&self) -> Option<String> {
+        (!self.model.is_empty()).then(|| format!("--model={}", self.model))
+    }
+
+    /// The agent and model as `--agent=` and `--model=` arguments.
+    fn agent_args(&self) -> Vec<String> {
+        let mut args = vec![format!("--agent={}", self.word())];
+        args.extend(self.model_arg());
         args
+    }
+
+    /// A model or a command is one line: a line break would end the value early in the
+    /// file opsi writes.
+    pub fn check(&self) -> Result<(), String> {
+        if self.word().contains(['\n', '\r']) || self.model.contains(['\n', '\r']) {
+            return Err("A model or a command is one line.".to_string());
+        }
+        Ok(())
     }
 }
 
 /// One agent for every role, and the roles that have their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choices {
-    pub every: Pick,
+    /// None for a vault with no agent set yet.
+    pub every: Option<Pick>,
     pub own: BTreeMap<String, Pick>,
 }
 
 /// `opsi init` for a new vault in `dir` with the agent every role shares, the learner
 /// channel on, and its answer as JSON.
 pub fn init_args(dir: &Path, choices: &Choices) -> Vec<String> {
-    let mut args = vec!["init".to_string(), dir.display().to_string()];
-    args.extend(choices.every.agent_args());
+    let mut args = vec!["init".to_string()];
+    args.extend(choices.every.iter().flat_map(Pick::agent_args));
     args.extend(["--channel".to_string(), "--json".to_string()]);
+    args.extend(["--".to_string(), dir.display().to_string()]);
     args
 }
 
@@ -143,10 +209,11 @@ pub fn role_args(role: &str, pick: Option<&Pick>) -> Vec<String> {
     let mut args = vec!["config".to_string(), "role".to_string(), role.to_string()];
     match pick {
         None => args.push("--default".to_string()),
+        // After `--`, a command that starts with `-` is still the command.
         Some(Pick {
             agent: Agent::Command(command),
             ..
-        }) => args.push(command.clone()),
+        }) => args.extend(["--".to_string(), command.clone()]),
         Some(known) => args.extend(known.agent_args()),
     }
     args
@@ -155,8 +222,8 @@ pub fn role_args(role: &str, pick: Option<&Pick>) -> Vec<String> {
 /// `opsi config agent`: the agent every role without its own runs.
 fn every_args(pick: &Pick) -> Vec<String> {
     let mut args = vec!["config".to_string(), "agent".to_string()];
-    let agent = pick.agent_args();
-    args.extend(agent.into_iter().skip(1));
+    args.extend(pick.model_arg());
+    args.extend(["--".to_string(), pick.word().to_string()]);
     args
 }
 
@@ -173,12 +240,26 @@ pub fn after_init(choices: &Choices) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// What to run after `opsi init` to finish setting up: the changes from what the vault
+/// holds, `left`, which a failed earlier attempt may have left, to `wanted`; each role's
+/// own choice when the vault could not be read back.
+pub fn finish_steps(left: Option<&Choices>, wanted: &Choices) -> Vec<Vec<String>> {
+    match left {
+        Some(left) => changes(left, wanted),
+        None => after_init(wanted),
+    }
+}
+
 /// What to run to turn the vault's choices `now` into `wanted`: the shared agent first,
 /// then each role whose own agent changed, was given, or was taken away.
 pub fn changes(now: &Choices, wanted: &Choices) -> Vec<Vec<String>> {
     let mut out = Vec::new();
-    if now.every != wanted.every {
-        out.push(every_args(&wanted.every));
+    if let Some(every) = wanted
+        .every
+        .as_ref()
+        .filter(|every| now.every.as_ref() != Some(every))
+    {
+        out.push(every_args(every));
     }
     for role in ROLES {
         let wanted_own = wanted.own.get(role);
@@ -190,30 +271,73 @@ pub fn changes(now: &Choices, wanted: &Choices) -> Vec<Vec<String>> {
 }
 
 /// The vault's choices as `opsi config show` gives them; none outside a vault. The
-/// shared agent is read from a role that has no command of its own, the dean, tutor or
-/// examiner first, since builder and scout run it unattended.
+/// shared agent is opsi's `agent`; from an opsi that does not give it, it is read from a
+/// role with no command of its own, the dean, tutor or examiner first, since builder and
+/// scout run it unattended.
 pub fn current(config: &Config) -> Option<Choices> {
     let roles = config.roles.as_ref()?;
-    let pick = |role: &crate::views::RoleCommand| Pick {
-        agent: match &role.agent {
-            Some(name) => Agent::Known(name.clone()),
-            None => Agent::Command(role.command.clone()),
-        },
-        model: role.model.clone().unwrap_or_default(),
+    let pick = |role: &crate::views::RoleCommand| {
+        let agent = match (&role.agent, &role.command) {
+            (Some(name), _) => Agent::Known(name.clone()),
+            (None, Some(command)) => Agent::Command(command.clone()),
+            (None, None) => return None,
+        };
+        Some(Pick {
+            agent,
+            model: role.model.clone().unwrap_or_default(),
+        })
     };
     let shared = roles
         .iter()
         .filter(|r| !r.own)
         .min_by_key(|r| !matches!(r.role.as_str(), "dean" | "tutor" | "examiner"))
-        .or_else(|| roles.first())?;
+        .or_else(|| roles.first());
+    let every = match &config.agent {
+        Some(agent) => match (&agent.agent, &agent.command) {
+            (Some(name), _) => Some(Pick {
+                agent: Agent::Known(name.clone()),
+                model: agent.model.clone().unwrap_or_default(),
+            }),
+            (None, Some(command)) => Some(Pick {
+                agent: Agent::Command(command.clone()),
+                model: String::new(),
+            }),
+            (None, None) => None,
+        },
+        None => shared.and_then(pick),
+    };
     Some(Choices {
-        every: pick(shared),
+        every,
         own: roles
             .iter()
             .filter(|r| r.own)
-            .map(|r| (r.role.clone(), pick(r)))
+            .filter_map(|r| Some((r.role.clone(), pick(r)?)))
             .collect(),
     })
+}
+
+/// What opsi doubts about the roles' commands, in the learner's words: one that runs a
+/// program not installed here, and one opsi finds a problem with.
+pub fn warnings(config: &Config) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for role in config.roles.iter().flatten() {
+        let whose = if role.own {
+            format!("The {}'s command", role.role)
+        } else {
+            "The shared command".to_string()
+        };
+        let line = match (&role.problem, role.on_path, &role.program) {
+            (Some(problem), _, _) => format!("{whose}: {}.", problem.trim_end_matches('.')),
+            (None, Some(false), Some(program)) => {
+                format!("{whose} runs {program}, which is not installed here.")
+            }
+            _ => continue,
+        };
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// The agent a new vault starts with: the first known one that is installed, else the
@@ -233,8 +357,8 @@ pub fn first_choice(config: &Config) -> Option<Pick> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Agent, Choices, Launch, Pick, after_init, changes, current, first_choice, init_args,
-        launch, role_args, shown, typed_folder,
+        Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
+        first_choice, folder_kind, init_args, launch, role_args, shown, typed_folder, warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -265,11 +389,14 @@ mod tests {
             launch(None, b(), is_vault).unwrap(),
             Launch::Open("/v/b".into())
         );
-        assert_eq!(launch(None, None, is_vault).unwrap(), Launch::FirstOpen);
+        assert_eq!(
+            launch(None, None, is_vault).unwrap(),
+            Launch::FirstOpen(None)
+        );
         assert_eq!(
             launch(None, Some("/gone".into()), is_vault).unwrap(),
-            Launch::FirstOpen,
-            "a remembered folder that is no longer a vault"
+            Launch::FirstOpen(Some("/gone".into())),
+            "a remembered folder that is no longer a vault, which first open names"
         );
         let error = launch(Some("/notes".into()), b(), is_vault).unwrap_err();
         assert!(
@@ -281,17 +408,41 @@ mod tests {
     #[test]
     fn a_typed_folder_reads_from_home() {
         let home = Path::new("/home/a");
+        assert_eq!(typed_folder(" ~/study ", home), Ok("/home/a/study".into()));
+        assert_eq!(typed_folder("~", home), Ok("/home/a".into()));
+        assert_eq!(typed_folder("study", home), Ok("/home/a/study".into()));
+        assert_eq!(typed_folder("/srv/v", home), Ok("/srv/v".into()));
         assert_eq!(
-            typed_folder(" ~/study ", home),
-            Some("/home/a/study".into())
+            typed_folder("~/notes/../study/./v", home),
+            Ok("/home/a/study/v".into())
         );
-        assert_eq!(typed_folder("~", home), Some("/home/a".into()));
-        assert_eq!(typed_folder("study", home), Some("/home/a/study".into()));
-        assert_eq!(typed_folder("/srv/v", home), Some("/srv/v".into()));
-        assert_eq!(typed_folder("~bob/x", home), Some("/home/a/~bob/x".into()));
-        assert_eq!(typed_folder("  ", home), None);
+        assert!(
+            typed_folder("~bob/x", home)
+                .unwrap_err()
+                .contains("another person's home"),
+            "never a folder named ~bob"
+        );
+        assert!(typed_folder("  ", home).is_err());
         assert_eq!(shown(Path::new("/home/a/opsimath"), home), "~/opsimath");
         assert_eq!(shown(Path::new("/srv/v"), home), "/srv/v");
+    }
+
+    #[test]
+    fn a_folder_says_what_it_holds() {
+        let root = std::env::temp_dir().join(format!("opsimath-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.txt"), "x").unwrap();
+        std::fs::create_dir_all(root.join("vault")).unwrap();
+        std::fs::write(root.join("vault/opsimath.toml"), "").unwrap();
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert_eq!(folder_kind(&root.join("none")), Folder::Missing);
+        assert_eq!(folder_kind(&root.join("empty")), Folder::Empty);
+        assert_eq!(folder_kind(&root.join("notes")), Folder::Files);
+        assert_eq!(folder_kind(&root.join("vault")), Folder::Vault);
+        assert_eq!(folder_kind(&root.join("file")), Folder::File);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -306,38 +457,48 @@ mod tests {
             },
         );
         let choices = Choices {
-            every: known("claude", "sonnet"),
+            every: Some(known("claude", "sonnet")),
             own,
         };
         assert_eq!(
             init_args(Path::new("/home/a/opsimath"), &choices),
             strings(&[
                 "init",
-                "/home/a/opsimath",
-                "--agent",
-                "claude",
-                "--model",
-                "sonnet",
+                "--agent=claude",
+                "--model=sonnet",
                 "--channel",
-                "--json"
+                "--json",
+                "--",
+                "/home/a/opsimath",
             ])
         );
         assert_eq!(
             after_init(&choices),
             [
                 strings(&[
-                    "config", "role", "examiner", "--agent", "codex", "--model", "gpt-5"
+                    "config",
+                    "role",
+                    "examiner",
+                    "--agent=codex",
+                    "--model=gpt-5"
                 ]),
-                strings(&["config", "role", "scout", "mycli --flag {message}"]),
+                strings(&["config", "role", "scout", "--", "mycli --flag {message}"]),
             ]
         );
         let plain = Choices {
-            every: known("opencode", ""),
+            every: Some(known("opencode", "")),
             own: BTreeMap::new(),
         };
         assert_eq!(
             init_args(Path::new("/v"), &plain),
-            strings(&["init", "/v", "--agent", "opencode", "--channel", "--json"])
+            strings(&[
+                "init",
+                "--agent=opencode",
+                "--channel",
+                "--json",
+                "--",
+                "/v"
+            ])
         );
         assert!(after_init(&plain).is_empty());
     }
@@ -370,24 +531,196 @@ mod tests {
         let mut own = BTreeMap::new();
         own.insert("examiner".to_string(), known("codex", ""));
         let now = Choices {
-            every: known("claude", ""),
+            every: Some(known("claude", "")),
             own,
         };
         assert!(changes(&now, &now).is_empty());
 
         let mut wanted = now.clone();
-        wanted.every = known("gemini", "pro");
+        wanted.every = Some(known("gemini", "pro"));
         wanted.own.remove("examiner");
         wanted.own.insert("tutor".into(), known("claude", "opus"));
         assert_eq!(
             changes(&now, &wanted),
             [
-                strings(&["config", "agent", "gemini", "--model", "pro"]),
-                strings(&[
-                    "config", "role", "tutor", "--agent", "claude", "--model", "opus"
-                ]),
+                strings(&["config", "agent", "--model=pro", "--", "gemini"]),
+                strings(&["config", "role", "tutor", "--agent=claude", "--model=opus"]),
                 strings(&["config", "role", "examiner", "--default"]),
             ]
+        );
+    }
+
+    #[test]
+    fn typed_words_reach_opsi_as_values_never_as_flags() {
+        let dashed = |command: &str| Pick {
+            agent: Agent::Command(command.into()),
+            model: String::new(),
+        };
+        assert_eq!(
+            role_args("examiner", Some(&dashed("--default"))),
+            strings(&["config", "role", "examiner", "--", "--default"]),
+            "a command that reads like a flag is the command"
+        );
+        assert_eq!(
+            role_args("examiner", Some(&dashed("-mycli"))),
+            strings(&["config", "role", "examiner", "--", "-mycli"])
+        );
+        assert_eq!(
+            role_args("tutor", Some(&known("claude", "-fast"))),
+            strings(&["config", "role", "tutor", "--agent=claude", "--model=-fast"])
+        );
+        let mut every = Choices {
+            every: Some(dashed("--help")),
+            own: BTreeMap::new(),
+        };
+        let none = Choices {
+            every: None,
+            own: BTreeMap::new(),
+        };
+        assert_eq!(
+            changes(&none, &every),
+            [strings(&["config", "agent", "--", "--help"])]
+        );
+        every.every = Some(known("claude", "--model opus"));
+        assert_eq!(
+            changes(&none, &every),
+            [strings(&[
+                "config",
+                "agent",
+                "--model=--model opus",
+                "--",
+                "claude"
+            ])]
+        );
+        assert_eq!(
+            init_args(Path::new("-v"), &every),
+            strings(&[
+                "init",
+                "--agent=claude",
+                "--model=--model opus",
+                "--channel",
+                "--json",
+                "--",
+                "-v"
+            ])
+        );
+        assert_eq!(
+            Pick::new(Agent::Known("claude".into()), "opus\n--help", true).check(),
+            Err("A model or a command is one line.".to_string())
+        );
+        assert_eq!(known("claude", "opus").check(), Ok(()));
+    }
+
+    #[test]
+    fn a_retried_setup_undoes_what_the_failed_attempt_left() {
+        let mut own = BTreeMap::new();
+        own.insert("examiner".to_string(), known("codex", ""));
+        let left = Choices {
+            every: Some(known("claude", "")),
+            own,
+        };
+        let mut wanted = Choices {
+            every: Some(known("claude", "")),
+            own: BTreeMap::new(),
+        };
+        wanted.own.insert("tutor".into(), known("claude", "opus"));
+        assert_eq!(
+            finish_steps(Some(&left), &wanted),
+            [
+                strings(&["config", "role", "tutor", "--agent=claude", "--model=opus"]),
+                strings(&["config", "role", "examiner", "--default"]),
+            ]
+        );
+        assert_eq!(
+            finish_steps(None, &wanted),
+            after_init(&wanted),
+            "a vault opsi cannot read back gets each role's own choice"
+        );
+    }
+
+    #[test]
+    fn the_shared_agent_comes_from_opsi_when_it_says() {
+        let own = |role: &str, command: &str, agent: &str| {
+            format!(
+                r#"{{"role":"{role}","command":"{command}","agent":"{agent}","model":null,"own":true}}"#
+            )
+        };
+        let roles = ["dean", "tutor", "examiner", "builder", "scout"]
+            .map(|role| own(role, "claude", "claude"))
+            .join(",");
+        let with = format!(
+            r#"{{"vault":"v","host":{{"present":true}},"agents":[],"roles":[{roles}],
+              "agent":{{"command":"gemini","agent":"gemini","model":null}}}}"#
+        );
+        let config: Config = parse("config show", &with).unwrap();
+        assert_eq!(
+            current(&config).unwrap().every,
+            Some(known("gemini", "")),
+            "every role has its own, so only opsi knows the shared one"
+        );
+        let unset = with.replace(
+            r#""agent":{"command":"gemini","agent":"gemini","model":null}"#,
+            r#""agent":{"command":null,"agent":null,"model":null}"#,
+        );
+        let config: Config = parse("config show", &unset).unwrap();
+        assert_eq!(current(&config).unwrap().every, None);
+    }
+
+    #[test]
+    fn opsis_doubts_about_a_command_reach_the_learner() {
+        let json = r#"{"vault":"v","host":{"present":true},"agents":[],"roles":[
+            {"role":"dean","command":"gemini","program":"gemini","on_path":false,"problem":null,"agent":"gemini","own":false},
+            {"role":"builder","command":"gemini","program":"gemini","on_path":false,"problem":null,"agent":"gemini","own":false},
+            {"role":"tutor","command":"mycli {message}","program":"mycli","on_path":false,"problem":null,"own":true},
+            {"role":"scout","command":"x \"unclosed","program":null,"on_path":null,"problem":"the command has an unclosed quote","own":true}]}"#;
+        let config: Config = parse("config show", json).unwrap();
+        assert_eq!(
+            warnings(&config),
+            [
+                "The shared command runs gemini, which is not installed here.",
+                "The tutor's command runs mycli, which is not installed here.",
+                "The scout's command: the command has an unclosed quote.",
+            ]
+        );
+    }
+
+    #[test]
+    fn clearing_a_model_sends_the_agent_alone() {
+        let now = Choices {
+            every: Some(known("claude", "opus")),
+            own: BTreeMap::new(),
+        };
+        let wanted = Choices {
+            every: Some(known("claude", "")),
+            own: BTreeMap::new(),
+        };
+        assert_eq!(
+            changes(&now, &wanted),
+            [strings(&["config", "agent", "--", "claude"])]
+        );
+    }
+
+    #[test]
+    fn a_vault_with_no_agent_set_reads_and_saves() {
+        let json = r#"{"vault":"v","channel":false,"host":{"present":true},
+          "agents":[{"name":"claude","label":"Claude Code","program":"claude","installed":true,"names_model":true}],
+          "roles":[
+            {"role":"dean","command":null,"agent":null,"model":null,"own":false},
+            {"role":"tutor","command":null,"agent":null,"model":null,"own":false},
+            {"role":"examiner","command":null,"agent":null,"model":null,"own":false},
+            {"role":"builder","command":null,"agent":null,"model":null,"own":false},
+            {"role":"scout","command":null,"agent":null,"model":null,"own":false}]}"#;
+        let config: Config = parse("config show", json).unwrap();
+        let now = current(&config).unwrap();
+        assert_eq!(now.every, None, "no agent is set yet");
+        let wanted = Choices {
+            every: Some(known("claude", "")),
+            own: BTreeMap::new(),
+        };
+        assert_eq!(
+            changes(&now, &wanted),
+            [strings(&["config", "agent", "--", "claude"])],
+            "saving sets the shared agent"
         );
     }
 
@@ -404,7 +737,7 @@ mod tests {
             {"role":"scout","command":"claude --permission-mode auto --model sonnet","agent":"claude","model":"sonnet","own":false}]}"#;
         let config: Config = parse("config show", json).unwrap();
         let choices = current(&config).unwrap();
-        assert_eq!(choices.every, known("claude", "sonnet"));
+        assert_eq!(choices.every, Some(known("claude", "sonnet")));
         assert_eq!(
             choices.own.get("tutor"),
             Some(&Pick {

@@ -56,6 +56,14 @@ impl Opsi {
     }
 
     #[cfg(test)]
+    pub fn outside_with_program(program: PathBuf) -> Opsi {
+        Opsi {
+            vault: None,
+            program,
+        }
+    }
+
+    #[cfg(test)]
     pub fn with_program(vault: PathBuf, program: PathBuf) -> Opsi {
         Opsi {
             vault: Some(vault),
@@ -76,19 +84,33 @@ impl Opsi {
 
     /// Runs opsi, writing `input` to it when given, and stops it after `limit`. A message
     /// goes on its input rather than as an argument, which the system caps in length.
-    fn run_with(&self, args: &[&str], input: Option<&str>, limit: Duration) -> Result<Ran> {
+    /// The command that runs opsi with `args`: in the vault, or outside any, and never
+    /// with the variables of a session the app was started from.
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         match &self.vault {
-            Some(vault) => command.arg("--vault").arg(vault),
+            // Joined to its flag, so a folder whose name starts with `-` is still the
+            // folder.
+            Some(vault) => {
+                let mut flag = std::ffi::OsString::from("--vault=");
+                flag.push(vault);
+                command.arg(flag)
+            }
             // Outside a vault, a working directory inside one must not choose it.
             None => command.current_dir(std::env::temp_dir()),
         };
-        let mut child = command
+        command
             .args(args)
             .env_remove("HC_TERMINAL_ID")
             .env_remove("OPSI_SESSION")
             .env_remove("OPSI_ROLE")
-            .env_remove("OPSI_VAULT")
+            .env_remove("OPSI_VAULT");
+        command
+    }
+
+    fn run_with(&self, args: &[&str], input: Option<&str>, limit: Duration) -> Result<Ran> {
+        let mut child = self
+            .command(args)
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -333,7 +355,7 @@ pub mod tests {
         assert!(outcome.delivered);
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), text);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.starts_with("--vault\n"));
+        assert!(args.starts_with(&format!("--vault={}\n", dir.display())));
         assert!(args.contains("reply\nq1\n--wait\n30\n--json\n"));
         assert!(!args.contains("not-a-flag"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -355,6 +377,68 @@ pub mod tests {
             "{args}"
         );
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), "");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn outside_a_vault_opsi_gets_no_vault_and_a_working_folder_of_its_own() {
+        let (dir, _, _turn) = scripted(
+            "outside",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; pwd > \"$(dirname \"$0\")/cwd\"; \
+             echo '{\"existed\":false,\"settings\":{\"agents\":[],\"host\":{\"present\":true}}}'",
+        );
+        let outside = Opsi::outside_with_program(dir.join("opsi"));
+        let made = outside
+            .init(&["init".to_string(), "--".to_string(), "/v".to_string()])
+            .unwrap();
+        assert!(!made.existed);
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert_eq!(args, "init\n--\n/v\n", "no --vault");
+        let cwd = std::fs::read_to_string(dir.join("cwd")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd.trim()).unwrap(),
+            std::fs::canonicalize(std::env::temp_dir()).unwrap(),
+            "a vault the app was started in does not choose for it"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opsi_never_takes_the_apps_caller_for_its_own() {
+        let inside = Opsi::new(PathBuf::from("-v"));
+        let command = inside.command(&["config", "show"]);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["--vault=-v", "config", "show"]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        for name in ["HC_TERMINAL_ID", "OPSI_SESSION", "OPSI_ROLE", "OPSI_VAULT"] {
+            assert!(removed.contains(&name.to_string()), "{name}");
+        }
+        let outside = Opsi::outside().command(&["config", "show"]);
+        assert_eq!(outside.get_args().collect::<Vec<_>>(), ["config", "show"]);
+        assert_eq!(
+            outside.get_current_dir(),
+            Some(std::env::temp_dir().as_path())
+        );
+    }
+
+    #[test]
+    fn config_changes_say_why_in_opsis_words() {
+        let (dir, opsi, _turn) = scripted(
+            "configure",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+             case \"$2\" in config) echo 'error: no known agent \"x\"' >&2; exit 1 ;; esac",
+        );
+        let error = opsi
+            .configure(&["config".into(), "agent".into(), "--".into(), "x".into()])
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "no known agent \"x\"");
+        assert!(opsi.channel_on().is_err());
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.ends_with("config\nchannel\non\n--json\n"), "{args}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::SwitchTheme;
 use crate::opsi::Opsi;
-use crate::setup::{self, Agent, Choices, Pick, ROLES};
+use crate::setup::{self, Agent, Choices, Folder, Pick, ROLES};
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::quiet_button;
 use crate::views::{Config, Host, KnownAgent};
@@ -107,11 +107,24 @@ impl AgentsForm {
             command.update(cx, |state, cx| state.set_value(text, window, cx));
             picked
         };
-        self.every = show(&choices.every, &self.model, &self.command, window, cx);
+        self.every = match &choices.every {
+            Some(every) => show(every, &self.model, &self.command, window, cx),
+            // A vault with no agent set yet offers the first one installed.
+            None => setup::first_choice(config)
+                .map(|first| show(&first, &self.model, &self.command, window, cx))
+                .unwrap_or(Picked::Command),
+        };
+        let empty = Pick {
+            agent: Agent::Command(String::new()),
+            model: String::new(),
+        };
         for row in &mut self.roles {
             row.picked = match choices.own.get(row.role) {
                 Some(pick) => show(pick, &row.model, &row.command, window, cx),
-                None => Picked::Shared,
+                None => {
+                    show(&empty, &row.model, &row.command, window, cx);
+                    Picked::Shared
+                }
             };
         }
         self.open = self.open || !choices.own.is_empty();
@@ -163,26 +176,36 @@ impl AgentsForm {
         if empty {
             return Err("Write the command, or choose an agent.".into());
         }
-        Ok(Choices { every, own })
+        for pick in std::iter::once(&every).chain(own.values()) {
+            pick.check()?;
+        }
+        Ok(Choices {
+            every: Some(every),
+            own,
+        })
     }
 }
 
 impl Render for AgentsForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
+        let none_installed = !self.agents.iter().any(|agent| agent.installed);
         let rows = self.agents.iter().map(|agent| {
             let on = self.every == Picked::Known(agent.name.clone());
             let name = agent.name.clone();
+            // With none installed, any can be chosen, so setup can finish and the
+            // learner installs it after.
+            let choosable = agent.installed || none_installed;
             choice_row(
                 SharedString::from(format!("agent-{}", agent.name)),
                 on,
-                agent.installed,
+                choosable,
                 &agent.label,
                 Some(&agent.program),
                 (!agent.installed).then_some("not installed"),
                 p,
             )
-            .when(agent.installed, |el| {
+            .when(choosable, |el| {
                 el.on_click(cx.listener(move |this, _, _, cx| {
                     this.every = Picked::Known(name.clone());
                     cx.notify();
@@ -353,12 +376,21 @@ impl AgentsForm {
             )
             .on_click(set(Picked::Shared)),
         ];
-        for agent in self.agents.iter().filter(|agent| agent.installed) {
+        // An agent not installed here still shows while the role runs it, as a vault
+        // made on another computer may.
+        for agent in &self.agents {
             let picked = Picked::Known(agent.name.clone());
             let on = row.picked == picked;
+            if !agent.installed && !on {
+                continue;
+            }
+            let label = if agent.installed {
+                agent.label.clone()
+            } else {
+                format!("{} · not installed", agent.label)
+            };
             chips.push(
-                chip(format!("{}-{}", row.role, agent.name), &agent.label, on)
-                    .on_click(set(picked)),
+                chip(format!("{}-{}", row.role, agent.name), &label, on).on_click(set(picked)),
             );
         }
         chips.push(
@@ -553,10 +585,24 @@ fn one_folder() -> PathPromptOptions {
     }
 }
 
+/// The learner's home, which `~` stands for; an empty or missing HOME falls back to
+/// the working folder, never to a relative path that would land in another folder.
 fn home() -> PathBuf {
     std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Readies an existing vault for the app: turns the learner channel on unless it is,
+/// so a vault the app cannot write to but that has it on still opens.
+fn ready_to_open(dir: &std::path::Path) -> anyhow::Result<()> {
+    let vault = Opsi::new(dir.to_path_buf());
+    if vault.config()?.channel != Some(true) {
+        vault.channel_on()?;
+    }
+    Ok(())
 }
 
 /// What first open does when it is done.
@@ -580,6 +626,13 @@ pub struct Setup {
     error: Option<String>,
     theme: Choice,
     focus: FocusHandle,
+    /// The folder this setup made a vault in before a later step failed: it goes on to
+    /// the agents again rather than opening half set up.
+    made: Option<PathBuf>,
+    /// What the folder typed holds, looked at away from the window.
+    seen: Option<(PathBuf, Folder)>,
+    /// The vault opened last, which is no longer there.
+    gone: Option<PathBuf>,
 }
 
 impl EventEmitter<SetupEvent> for Setup {}
@@ -589,6 +642,7 @@ impl Setup {
     /// the usual one.
     pub fn new(
         folder: Option<PathBuf>,
+        gone: Option<PathBuf>,
         theme: Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -604,8 +658,9 @@ impl Setup {
             state
         });
         let form = cx.new(|cx| AgentsForm::new(window, cx));
-        cx.observe(&field, |_, _, cx| cx.notify()).detach();
-        let setup = Setup {
+        cx.observe(&field, |this: &mut Setup, _, cx| this.look_at_folder(cx))
+            .detach();
+        let mut setup = Setup {
             step: Step::Folder,
             folder: field,
             config: None,
@@ -614,8 +669,12 @@ impl Setup {
             error: None,
             theme,
             focus: cx.focus_handle(),
+            made: None,
+            seen: None,
+            gone,
         };
         setup.read_config(window, cx);
+        setup.look_at_folder(cx);
         setup
     }
 
@@ -637,7 +696,7 @@ impl Setup {
                         this.form.update(cx, |form, cx| {
                             if let Some(every) = first {
                                 let choices = Choices {
-                                    every,
+                                    every: Some(every),
                                     own: Default::default(),
                                 };
                                 form.load(&config, &choices, window, cx);
@@ -654,8 +713,35 @@ impl Setup {
         .detach();
     }
 
-    fn chosen(&self, cx: &App) -> Option<PathBuf> {
+    fn chosen(&self, cx: &App) -> Result<PathBuf, String> {
         setup::typed_folder(&self.folder.read(cx).value(), &home())
+    }
+
+    /// Looks at the folder typed, on the background executor, and keeps what it holds
+    /// while the field still names it.
+    fn look_at_folder(&mut self, cx: &mut Context<Self>) {
+        let Ok(dir) = self.chosen(cx) else {
+            self.seen = None;
+            cx.notify();
+            return;
+        };
+        if self.seen.as_ref().is_some_and(|(seen, _)| *seen == dir) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let looked = dir.clone();
+            let kind = cx
+                .background_executor()
+                .spawn(async move { setup::folder_kind(&looked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.chosen(cx).ok() == Some(dir.clone()) {
+                    this.seen = Some((dir, kind));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -690,30 +776,43 @@ impl Setup {
     /// From the folder: a vault already there opens, with the channel turned on;
     /// anything else goes on to the agents.
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dir) = self.chosen(cx) else {
-            self.error = Some("Write the folder where your studies should live.".into());
-            cx.notify();
-            return;
-        };
-        self.error = None;
-        if !setup::is_vault(&dir) {
-            self.step = Step::Agents;
-            cx.notify();
+        if self.busy {
             return;
         }
+        let dir = match self.chosen(cx) {
+            Ok(dir) => dir,
+            Err(why) => {
+                self.error = Some(why);
+                cx.notify();
+                return;
+            }
+        };
+        self.error = None;
         self.busy = true;
         cx.notify();
+        let made = self.made.as_ref() == Some(&dir);
         cx.spawn_in(window, async move |this, cx| {
-            let opened = dir.clone();
-            let result = cx
+            let looked = dir.clone();
+            let outcome = cx
                 .background_executor()
-                .spawn(async move { Opsi::new(opened).channel_on() })
+                .spawn(async move {
+                    let kind = setup::folder_kind(&looked);
+                    let opened = (kind == Folder::Vault && !made).then(|| ready_to_open(&looked));
+                    (kind, opened)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match result {
-                    Ok(()) => cx.emit(SetupEvent::Open(dir)),
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                match outcome {
+                    (Folder::File, _) => {
+                        this.error = Some(format!(
+                            "{} is a file, not a folder. Choose a folder.",
+                            setup::shown(&dir, &home())
+                        ))
+                    }
+                    (_, Some(Ok(()))) => cx.emit(SetupEvent::Open(dir)),
+                    (_, Some(Err(error))) => this.error = Some(format!("{error:#}")),
+                    (_, None) => this.step = Step::Agents,
                 }
                 cx.notify();
             });
@@ -723,10 +822,10 @@ impl Setup {
 
     /// Makes the vault with `opsi init` and gives each role its own agent, then opens it.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !matches!(self.config, Some(Ok(_))) {
             return;
         }
-        let Some(dir) = self.chosen(cx) else {
+        let Ok(dir) = self.chosen(cx) else {
             self.step = Step::Folder;
             cx.notify();
             return;
@@ -747,19 +846,29 @@ impl Setup {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    Opsi::outside().init(&setup::init_args(&made, &choices))?;
-                    let vault = Opsi::new(made);
-                    for args in setup::after_init(&choices) {
-                        vault.configure(&args)?;
-                    }
-                    anyhow::Ok(())
+                    let init = Opsi::outside().init(&setup::init_args(&made, &choices));
+                    let vault = Opsi::new(made.clone());
+                    let left = init
+                        .as_ref()
+                        .ok()
+                        .and_then(|init| setup::current(&init.settings));
+                    let result = init
+                        .map(|_| setup::finish_steps(left.as_ref(), &choices))
+                        .and_then(|steps| steps.iter().try_for_each(|args| vault.configure(args)));
+                    (setup::is_vault(&made), result)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                let (made, result) = result;
                 match result {
                     Ok(()) => cx.emit(SetupEvent::Open(dir)),
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                    Err(error) => {
+                        if made {
+                            this.made = Some(dir);
+                        }
+                        this.error = Some(format!("{error:#}"))
+                    }
                 }
                 cx.notify();
             });
@@ -769,30 +878,55 @@ impl Setup {
 
     fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = self.theme.next();
-        let choice = self.theme;
-        cx.background_executor()
-            .spawn(async move {
-                let _ = choice.remember();
-            })
-            .detach();
-        theme::apply(choice, window, cx);
+        theme::choose(self.theme, window, cx);
         cx.notify();
+    }
+
+    /// The theme in use, which the window carries over to the vault.
+    pub fn theme(&self) -> Choice {
+        self.theme
     }
 
     fn folder_step(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let home = home();
         let dir = self.chosen(cx);
-        let note = match &dir {
-            Some(dir) if setup::is_vault(dir) => {
+        let seen = match (&dir, &self.seen) {
+            (Ok(dir), Some((seen, kind))) if seen == dir => Some(*kind),
+            _ => None,
+        };
+        let note = match (&dir, seen) {
+            (Err(why), _) => why.clone(),
+            (Ok(_), Some(Folder::Vault)) if self.made.as_ref() == dir.as_ref().ok() => {
+                "Setting up stopped part way here. Continue to finish it.".to_string()
+            }
+            (Ok(_), Some(Folder::Vault)) => {
                 "A vault is already here. It opens as it is.".to_string()
             }
-            Some(dir) => format!(
+            (Ok(dir), Some(Folder::File)) => format!(
+                "{} is a file, not a folder. Choose a folder.",
+                setup::shown(dir, &home)
+            ),
+            (Ok(dir), Some(Folder::Files)) => format!(
+                "{} already holds other files. opsimath adds its own beside them: opsimath.toml, AGENTS.md, CLAUDE.md and .gitignore, and its subjects in folders of their own.",
+                setup::shown(dir, &home)
+            ),
+            (Ok(dir), _) => format!(
                 "A new vault is made in {} when you finish setting up.",
                 setup::shown(dir, &home)
             ),
-            None => "Write a folder, or choose one.".to_string(),
         };
         v_flex()
+            .children(self.gone.as_ref().map(|gone| {
+                failure(
+                    &format!(
+                        "The vault you opened last, in {}, is not there any more. Choose it where it is now, or make a new one.",
+                        setup::shown(gone, &home)
+                    ),
+                    p,
+                )
+                .mt(px(0.))
+                .mb(px(20.))
+            }))
             .child(heading("Where should your studies live?", p))
             .child(
                 div()
@@ -823,12 +957,15 @@ impl Setup {
                         self.busy,
                         p,
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.next(window, cx))),
+                    .when(!self.busy, |el| {
+                        el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
+                    }),
                 ),
             )
     }
 
     fn agents_step(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let ready = !self.busy && matches!(self.config, Some(Ok(_)));
         let body = match &self.config {
             None => v_flex().child(hint("Asking opsi which agents it knows…", p)),
             Some(Err(error)) => v_flex().child(failure(error, p)),
@@ -871,10 +1008,14 @@ impl Setup {
                         primary(
                             "finish",
                             if self.busy { "Setting up…" } else { "Set up and start" },
-                            self.busy || !matches!(self.config, Some(Ok(_))),
+                            !ready,
                             p,
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
+                        .when(ready, |el| {
+                            el.on_click(
+                                cx.listener(|this, _, window, cx| this.finish(window, cx)),
+                            )
+                        }),
                     ),
             )
     }
@@ -935,8 +1076,9 @@ impl Render for Setup {
 
 /// What the Settings page asks of the window around it.
 pub enum SettingsEvent {
-    /// The learner picked another folder: open the vault there, or set one up.
-    OpenAnother(PathBuf),
+    /// The learner picked another folder: open the vault there, readied, or, with false,
+    /// set one up there.
+    OpenAnother(PathBuf, bool),
 }
 
 /// The open vault's settings: its folder, its agents through `opsi config`, and the
@@ -964,11 +1106,13 @@ impl Settings {
             saved: None,
         };
         cx.observe(&settings.form, |_, _, cx| cx.notify()).detach();
-        settings.read(window, cx);
+        settings.read(true, window, cx);
         settings
     }
 
-    fn read(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads the vault's settings; with `form`, shows them in the form too, which
+    /// otherwise keeps what the learner has chosen.
+    fn read(&self, form: bool, window: &mut Window, cx: &mut Context<Self>) {
         let opsi = self.opsi.clone();
         cx.spawn_in(window, async move |this, cx| {
             let config = cx
@@ -978,7 +1122,7 @@ impl Settings {
             let _ = this.update_in(cx, |this, window, cx| {
                 match config {
                     Ok(config) => {
-                        if let Some(choices) = setup::current(&config) {
+                        if let Some(choices) = setup::current(&config).filter(|_| form) {
                             this.form.update(cx, |form, cx| {
                                 form.load(&config, &choices, window, cx);
                                 cx.notify();
@@ -996,6 +1140,9 @@ impl Settings {
 
     /// Sends what changed to `opsi config`, then reads the vault's settings again.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some(Ok(config)) = &self.config else {
             return;
         };
@@ -1037,9 +1184,14 @@ impl Settings {
                 match result {
                     Ok(()) => {
                         this.saved = wanted;
-                        this.read(window, cx);
+                        this.read(true, window, cx);
                     }
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                    // Some changes may be written before the one that failed: read what
+                    // the vault holds now, and keep the learner's choices.
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}"));
+                        this.read(false, window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1048,6 +1200,10 @@ impl Settings {
     }
 
     fn turn_channel_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
         let opsi = self.opsi.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -1055,10 +1211,35 @@ impl Settings {
                 .spawn(async move { opsi.channel_on() })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
                 if let Err(error) = result {
                     this.error = Some(format!("{error:#}"));
                 }
-                this.read(window, cx);
+                this.read(false, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Readies the vault in `dir`, if it is one, away from the window, then asks for it
+    /// to open; another folder goes to first open.
+    fn open_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let looked = dir.clone();
+            let ready = cx
+                .background_executor()
+                .spawn(async move { setup::is_vault(&looked).then(|| ready_to_open(&looked)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match ready {
+                    Some(Ok(())) => cx.emit(SettingsEvent::OpenAnother(dir, true)),
+                    Some(Err(error)) => this.error = Some(format!("{error:#}")),
+                    None => cx.emit(SettingsEvent::OpenAnother(dir, false)),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1072,7 +1253,7 @@ impl Settings {
                 match picked {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            cx.emit(SettingsEvent::OpenAnother(path));
+                            this.open_folder(path, cx);
                         }
                     }
                     Ok(Ok(None)) | Err(_) => {}
@@ -1121,6 +1302,11 @@ impl Render for Settings {
                 v_flex()
                     .child(self.form.clone())
                     .children(host_line(&config.host, p))
+                    .children(
+                        setup::warnings(config)
+                            .into_iter()
+                            .map(|line| failure(&line, p)),
+                    )
                     .child(channel)
                     .children(self.error.as_deref().map(|error| failure(error, p)))
                     .child(
@@ -1142,7 +1328,11 @@ impl Render for Settings {
                                     self.busy,
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                                .when(!self.busy, |el| {
+                                    el.on_click(
+                                        cx.listener(|this, _, window, cx| this.save(window, cx)),
+                                    )
+                                }),
                             ),
                     )
             }

@@ -37,6 +37,8 @@ pub struct Home<'a> {
     pub on_earlier: OnClick,
     pub on_subjects: OnClick,
     pub on_settings: OnClick,
+    /// Why the views could not be read, or that the learner channel is off.
+    pub banner: Option<String>,
     /// A session is open, so the thread has a conversation to go back to.
     pub back: Option<String>,
     pub on_back: OnClick,
@@ -75,6 +77,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         on_earlier,
         on_subjects,
         on_settings,
+        banner,
         back,
         on_back,
         on_theme,
@@ -206,6 +209,22 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                         .px(px(24.))
                         .pt(px(24.))
                         .pb(px(28.))
+                        .when_some(banner, |el, banner| {
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(if two { 1120. } else { COLUMN }))
+                                    .mb(px(20.))
+                                    .px(px(14.))
+                                    .py(px(10.))
+                                    .rounded(px(9.))
+                                    .border_1()
+                                    .border_color(p.rule2)
+                                    .text_size(px(13.))
+                                    .text_color(p.ink2)
+                                    .child(banner),
+                            )
+                        })
                         .child(body)
                         .child(
                             div()

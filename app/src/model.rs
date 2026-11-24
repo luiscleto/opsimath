@@ -66,6 +66,9 @@ impl Pin {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub role: Role,
+    /// The session chosen, when the learner chose one, such as one of two tutors open;
+    /// otherwise the open session of the role.
+    pub session: Option<String>,
     /// How many messages the log held when the learner chose.
     pub after: usize,
 }
@@ -112,13 +115,69 @@ pub fn recipient(
         .filter(|s| Some(s.id.as_str()) != examining)
         .collect();
     if let Some(pick) = pick.filter(|pick| !lapsed(pick, messages)) {
-        return match speakers.iter().find(|s| s.role == pick.role) {
+        let chosen = |s: &&&Session| match &pick.session {
+            Some(id) => &s.id == id,
+            None => s.role == pick.role,
+        };
+        return match speakers.iter().find(chosen) {
             Some(session) => Recipient::Session((*session).clone()),
             None if pick.role == Role::Dean => Recipient::NewDean,
             None => fallback(&speakers, messages),
         };
     }
     fallback(&speakers, messages)
+}
+
+/// What the line above the reply box says: whom it writes to, naming the subject when
+/// another session of the same role is open, and the one state the box is in.
+pub fn to_line(
+    recipient: &Recipient,
+    question: bool,
+    fresh: bool,
+    subject: Option<&str>,
+) -> (String, Option<&'static str>) {
+    let who = match subject {
+        Some(subject) => format!("the {} ({subject})", recipient.role().name()),
+        None => format!("the {}", recipient.role().name()),
+    };
+    let note = match (recipient, question, fresh) {
+        (Recipient::Closed(_), _, _) => {
+            Some("closed. Your message stays here: clear the box, or ask the dean.")
+        }
+        (Recipient::NewDean, _, _) => Some("the dean starts when you send"),
+        (Recipient::Session(_), true, false) => Some("answering the question above"),
+        (Recipient::Session(_), true, true) => {
+            Some("open now, answering its question, not the conversation above")
+        }
+        (Recipient::Session(_), false, true) => {
+            Some("open now; a new message, not a reply to the conversation above")
+        }
+        (Recipient::Session(_), false, false) => None,
+    };
+    (who, note)
+}
+
+/// The subject to name beside the session the box writes to, when another open session
+/// has its role, as two tutors of different subjects do.
+pub fn twin_subject(
+    recipient: &Recipient,
+    sessions: &[Session],
+    today: Option<&Today>,
+) -> Option<String> {
+    let session = recipient.session()?;
+    let twins = sessions
+        .iter()
+        .filter(|s| s.role == session.role && s.id != session.id)
+        .count();
+    if twins == 0 {
+        return None;
+    }
+    let topic = session.topic.as_deref()?;
+    Some(
+        today
+            .and_then(|t| t.topic_titles.get(topic).cloned())
+            .unwrap_or_else(|| topic.to_string()),
+    )
 }
 
 /// The question a send from the thread's box answers: the open question of the session it
@@ -144,11 +203,15 @@ pub fn start_outcome(started: &Started) -> Result<Option<Role>, String> {
 
 /// Another session has spoken since the learner picked, so the pick no longer holds.
 pub fn lapsed(pick: &Pick, messages: &[Message]) -> bool {
+    let other = |m: &Message| match &pick.session {
+        Some(id) => &m.session != id,
+        None => m.role != pick.role,
+    };
     messages
         .get(pick.after..)
         .unwrap_or_default()
         .iter()
-        .any(|m| m.role != pick.role && !m.struck && matches!(m.kind, Kind::Say | Kind::Ask))
+        .any(|m| other(m) && !m.struck && matches!(m.kind, Kind::Say | Kind::Ask))
 }
 
 fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
@@ -165,25 +228,38 @@ fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
 
 /// The reply or tell of `text` the log holds for a send opsi gave no answer to, with its
 /// outcome. Only what came after `after`, the newest message read before sending, counts.
-pub fn logged(
-    messages: &[Message],
-    after: Option<&str>,
-    session: &str,
-    kind: Kind,
-    text: &str,
-) -> Option<Delivery> {
-    let start = match after {
+pub fn logged(messages: &[Message], sent: &Sent) -> Option<Delivery> {
+    let start = match sent.after {
         Some(id) => messages.iter().position(|m| m.id == id)? + 1,
         None => 0,
     };
-    let found = messages[start..]
-        .iter()
-        .rev()
-        .find(|m| m.kind == kind && m.session == session && m.text.trim() == text.trim())?;
+    let found = messages[start..].iter().rev().find(|m| {
+        m.kind == sent.kind
+            && m.session == sent.session
+            && m.ts >= sent.since
+            && (sent.run.is_none() || m.run.is_none() || m.run == sent.run)
+            && m.answers.as_deref() == sent.question
+            && m.text.trim() == sent.text.trim()
+    })?;
     Some(Delivery {
         delivered: found.delivered?,
         reason: found.reason.clone(),
     })
+}
+
+/// A message on its way, for finding it in the log when opsi did not answer.
+#[derive(Debug, Clone)]
+pub struct Sent<'a> {
+    /// The last message the window had read before sending.
+    pub after: Option<&'a str>,
+    /// When the send began, to the second, as the log records it.
+    pub since: Time,
+    pub session: &'a str,
+    pub run: Option<Time>,
+    /// The question it answers, for a reply.
+    pub question: Option<&'a str>,
+    pub kind: Kind,
+    pub text: &'a str,
 }
 
 /// What the box holds once `sent` has arrived: empty, or what the learner added after it
@@ -194,6 +270,29 @@ pub fn after_send(current: &str, sent: &str) -> Option<String> {
         return None;
     }
     Some(rest.trim().to_string())
+}
+
+/// What the box holds after "Appeal this result": the appeal's first words, after an
+/// appeal already there. None when it holds a draft to someone else, which stays as it
+/// is.
+pub fn appeal_text(typed: &str, draft: &str, appealing: bool) -> Option<String> {
+    let typed = typed.trim();
+    match (typed.is_empty(), appealing) {
+        (true, _) => Some(draft.to_string()),
+        (false, true) => Some(format!("{typed}\n\n{draft}")),
+        (false, false) => None,
+    }
+}
+
+/// The box still holds the appeal it was given: its first words are still in it.
+pub fn still_appealing(text: &str, draft: &str) -> bool {
+    text.contains(draft.trim())
+}
+
+/// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
+/// session the rest was typed for.
+pub fn pin_after_send(rest: &str, pin: Option<Pin>) -> Option<Pin> {
+    if rest.trim().is_empty() { None } else { pin }
 }
 
 /// One row of the thread.
@@ -520,7 +619,9 @@ pub fn thread(views: Views, show: Show) -> Thread {
     for (index, how) in order {
         place.chapter(&mut rows, &all[index], None, how);
     }
-    if current.is_none() {
+    // A session the box held to that has closed has its own chapter, which ended; there
+    // is no one new to write to.
+    if current.is_none() && !matches!(show.recipient, Recipient::Closed(_)) {
         rows.push(Row::Chapter(empty_head(&views, show.recipient)));
     }
     let working = show.recipient.session().is_some_and(Session::working);
@@ -980,12 +1081,11 @@ pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
     Landing::Row(card)
 }
 
-/// The role of the open session whose chapter `key` names, for pointing the box at it.
-pub fn conversation_role(sessions: &[Session], key: &str) -> Option<Role> {
+/// The open session whose chapter `key` names, for pointing the box at it.
+pub fn conversation_session<'a>(sessions: &'a [Session], key: &str) -> Option<&'a Session> {
     sessions
         .iter()
         .find(|s| s.role.speaks() && chapter_key(&s.id, s.run, false) == key)
-        .map(|s| s.role)
 }
 
 /// The thread shows a chapter that has closed, folded or open, above the box's.
@@ -1002,7 +1102,6 @@ pub fn head_key(row: &Row) -> Option<&str> {
     }
 }
 
-/// Whether the examiner still has work in today's plan: an examined step not done.
 /// Whether an examiner's run is still examining: what opsi says, which is true until the
 /// run posts its results. An opsi that does not say leaves it to the plan; with no plan
 /// read yet, none.
@@ -2182,10 +2281,19 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
 mod tests {
     use super::*;
     use crate::views::{AskState, Follows, Held, MapModule, Resume, Status};
+    use chrono::TimeZone as _;
     use std::collections::BTreeMap;
 
+    /// A wall-clock time in the zone the tests run in: the tests write times as the
+    /// learner reads them, and the app shows them in local time, so they agree in any
+    /// zone.
     fn at(text: &str) -> Time {
-        DateTime::parse_from_rfc3339(text).unwrap()
+        let written = DateTime::parse_from_rfc3339(text).unwrap().naive_utc();
+        Local
+            .from_local_datetime(&written)
+            .earliest()
+            .unwrap()
+            .fixed_offset()
     }
 
     fn session(id: &str, role: Role, started: &str) -> Session {
@@ -2457,6 +2565,7 @@ mod tests {
 
         let pick = Pick {
             role: Role::Dean,
+            session: None,
             after: messages.len(),
         };
         let to = recipient(&sessions, &messages, Some(&pick), None, None);
@@ -2925,6 +3034,50 @@ mod tests {
         assert_eq!(states, [StepState::Done, StepState::Now]);
         assert!(day.steps[1].live);
         assert_eq!(day.steps[0].detail, "Go · done");
+    }
+
+    #[test]
+    fn a_placement_check_starts_the_dean_even_while_one_is_open() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Diagnostic,
+            StepStatus::Today,
+            &["go/g3.1"],
+            Some(&["dean"]),
+        )]);
+        let sessions = [dean];
+        let day = day(&plan, &views(&[], &sessions, Some(&plan)), now());
+        assert_eq!(
+            day.steps[0].start.as_deref(),
+            Some(&["dean".to_string()][..]),
+            "opsi hands back the dean that is open, which runs the check"
+        );
+    }
+
+    #[test]
+    fn an_examiner_still_examining_is_listed_as_the_exam_without_its_lessons() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        examiner.examining = Some(true);
+        examiner.question = Some("m2".into());
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let sessions = [examiner];
+        let list = conversations(views(&messages, &sessions, Some(&plan)), now());
+        assert_eq!(list.open.len(), 1);
+        assert!(
+            list.open[0].what.starts_with("Exam"),
+            "{}",
+            list.open[0].what
+        );
+        assert!(!list.open[0].what.contains("Go"), "{}", list.open[0].what);
+        assert!(list.open[0].waiting);
     }
 
     #[test]
@@ -3622,6 +3775,7 @@ mod tests {
         let mut messages = vec![message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z")];
         let pick = Pick {
             role: Role::Dean,
+            session: None,
             after: messages.len(),
         };
         let sessions = [dean.clone(), tutor.clone()];
@@ -3734,6 +3888,7 @@ mod tests {
         );
         let pick = Pick {
             role: Role::Examiner,
+            session: None,
             after: 0,
         };
         assert_eq!(
@@ -3860,19 +4015,158 @@ mod tests {
         let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
         let tutor = session("t1", Role::Tutor, "2026-11-24T09:00:00Z");
         let sessions = [dean.clone(), tutor.clone()];
+        let id = |key: &str| conversation_session(&sessions, key).map(|s| s.id.clone());
+        assert_eq!(id(&chapter_key("t5", dean.run, false)), Some("t5".into()));
+        assert_eq!(id(&chapter_key("t1", tutor.run, false)), Some("t1".into()));
         assert_eq!(
-            conversation_role(&sessions, &chapter_key("t5", dean.run, false)),
-            Some(Role::Dean)
-        );
-        assert_eq!(
-            conversation_role(&sessions, &chapter_key("t1", tutor.run, false)),
-            Some(Role::Tutor)
-        );
-        assert_eq!(
-            conversation_role(&sessions, &chapter_key("t1", dean.run, false)),
+            id(&chapter_key("t1", dean.run, false)),
             None,
             "an earlier run of the same session is closed"
         );
+    }
+
+    #[test]
+    fn an_appeal_never_takes_up_a_draft_to_someone_else() {
+        let draft = "I think the grade on Moves and copies is wrong because";
+        assert_eq!(appeal_text("", draft, false), Some(draft.to_string()));
+        assert_eq!(
+            appeal_text("Yes, the second arm.", draft, false),
+            None,
+            "a reply to the tutor stays the tutor's, untouched"
+        );
+        assert_eq!(
+            appeal_text("I think the grade on Moves is wrong because I", draft, true),
+            Some(format!(
+                "I think the grade on Moves is wrong because I\n\n{draft}"
+            )),
+            "a second appeal joins the first"
+        );
+        assert!(still_appealing(&format!("{draft} I said Copy."), draft));
+        assert!(
+            !still_appealing("Actually, the second arm returns Err.", draft),
+            "the appeal's words were replaced: the box answers again"
+        );
+    }
+
+    #[test]
+    fn a_send_that_leaves_text_keeps_its_pin() {
+        let pin = Some(Pin::Run {
+            id: "t1".into(),
+            run: at("2026-11-24T09:00:00Z"),
+            role: Role::Tutor,
+        });
+        assert_eq!(pin_after_send("", pin.clone()), None);
+        assert_eq!(
+            pin_after_send("Also about lifetimes", pin.clone()),
+            pin,
+            "what was typed during the send stays with the session it was typed for"
+        );
+    }
+
+    #[test]
+    fn a_closed_session_the_box_held_to_gets_no_empty_planning_divider() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let rows = shown(
+            views(&messages, &[], None),
+            &Recipient::Closed(Role::Tutor),
+            &HashSet::new(),
+            0,
+        );
+        assert!(
+            !rows.iter().any(|row| row.starts_with("== Planning")),
+            "{rows:?}"
+        );
+        assert_eq!(rows.last().map(String::as_str), Some("ended"));
+    }
+
+    #[test]
+    fn the_line_above_the_box_says_one_state_at_a_time() {
+        let tutor = tutor("t1", "2026-11-24T09:00:00Z");
+        let open = Recipient::Session(tutor.clone());
+        let words = |r: &Recipient, question, fresh| to_line(r, question, fresh, None).1;
+        assert_eq!(words(&open, false, false), None);
+        assert_eq!(
+            words(&open, true, false),
+            Some("answering the question above")
+        );
+        assert_eq!(
+            words(&open, true, true),
+            Some("open now, answering its question, not the conversation above")
+        );
+        assert_eq!(
+            words(&open, false, true),
+            Some("open now; a new message, not a reply to the conversation above")
+        );
+        assert_eq!(
+            words(&Recipient::NewDean, false, true),
+            Some("the dean starts when you send"),
+            "nothing is open, so nothing reads as open now"
+        );
+        assert_eq!(
+            words(&Recipient::Closed(Role::Tutor), true, true),
+            Some("closed. Your message stays here: clear the box, or ask the dean."),
+            "a closed session is never open now"
+        );
+        assert_eq!(
+            to_line(&open, false, false, Some("Rust")).0,
+            "the tutor (Rust)"
+        );
+        assert_eq!(to_line(&open, false, false, None).0, "the tutor");
+
+        let other = Session {
+            topic: Some("go".into()),
+            ..crate::model::tests::tutor("t2", "2026-11-24T09:10:00Z")
+        };
+        let rust = Session {
+            topic: Some("rust".into()),
+            ..tutor.clone()
+        };
+        let mut plan = today(vec![]);
+        plan.topic_titles.insert("rust".into(), "Rust".into());
+        let to_rust = Recipient::Session(rust.clone());
+        assert_eq!(
+            twin_subject(&to_rust, &[rust.clone(), other], Some(&plan)),
+            Some("Rust".into())
+        );
+        assert_eq!(twin_subject(&to_rust, &[rust], Some(&plan)), None);
+    }
+
+    #[test]
+    fn with_two_tutors_open_the_box_writes_to_the_one_chosen() {
+        let go = Session {
+            topic: Some("go".into()),
+            ..tutor("t1", "2026-11-24T09:00:00Z")
+        };
+        let rust = Session {
+            topic: Some("rust".into()),
+            question: Some("m2".into()),
+            ..tutor("t2", "2026-11-24T09:30:00Z")
+        };
+        let messages = vec![
+            message("m1", &go, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &rust, Kind::Ask, "2026-11-24T09:35:00Z"),
+        ];
+        let sessions = [go.clone(), rust.clone()];
+        let pick = Pick {
+            role: Role::Tutor,
+            session: conversation_session(&sessions, &chapter_key("t2", rust.run, false))
+                .map(|s| s.id.clone()),
+            after: messages.len(),
+        };
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, None),
+            Recipient::Session(rust.clone()),
+            "the Rust tutor, though the Go tutor comes first"
+        );
+        let mut later = messages.clone();
+        later.push(message("m3", &rust, Kind::Say, "2026-11-24T09:40:00Z"));
+        assert!(
+            !lapsed(&pick, &later),
+            "the chosen tutor speaking keeps the choice"
+        );
+        later.push(message("m4", &go, Kind::Say, "2026-11-24T09:41:00Z"));
+        assert!(lapsed(&pick, &later), "the other tutor speaking ends it");
     }
 
     #[test]
@@ -4089,13 +4383,11 @@ mod tests {
             0,
         );
         let head = head_of(&rows, &chapter_key("t1", lesson.run, false));
-        let started = lesson.run.with_timezone(&Local);
-        if started.date_naive() < now().date_naive() {
-            assert!(
-                head.who()
-                    .contains(&started.format("%a %-d %b").to_string())
-            );
-        }
+        assert!(
+            head.who().contains("Mon 23 Nov"),
+            "begun the evening before, in any zone: {}",
+            head.who()
+        );
     }
 
     #[test]
@@ -4154,31 +4446,87 @@ mod tests {
             message("m2", &tutor, Kind::Say, "2026-11-24T17:05:00Z"),
             refused,
         ];
-        let outcome = logged(&log, Some("m2"), "t1", Kind::Tell, "yes\n").unwrap();
+        let sent = Sent {
+            after: Some("m2"),
+            since: at("2026-11-24T17:19:59Z"),
+            session: "t1",
+            run: Some(tutor.run),
+            question: None,
+            kind: Kind::Tell,
+            text: "yes\n",
+        };
+        let outcome = logged(&log, &sent).unwrap();
         assert!(!outcome.delivered);
         assert_eq!(
             outcome.reason.as_deref(),
             Some("the tutor is still working")
         );
         assert_eq!(
-            logged(&log[..2], Some("m2"), "t1", Kind::Tell, "yes"),
+            logged(&log[..2], &sent),
             None,
             "the same words sent before do not count"
         );
+        let reply = Sent {
+            kind: Kind::Reply,
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &reply), None, "an answer is not a tell");
+        let other = Sent {
+            session: "t9",
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &other), None);
+        let gone = Sent {
+            after: Some("gone"),
+            ..sent.clone()
+        };
         assert_eq!(
-            logged(&log, Some("m2"), "t1", Kind::Reply, "yes"),
-            None,
-            "an answer is not a tell"
-        );
-        assert_eq!(logged(&log, Some("m2"), "t9", Kind::Tell, "yes"), None);
-        assert!(
-            logged(&log, None, "t1", Kind::Tell, "yes").is_some(),
-            "with nothing read before, the whole log"
-        );
-        assert_eq!(
-            logged(&log, Some("gone"), "t1", Kind::Tell, "yes"),
+            logged(&log, &gone),
             None,
             "a log that no longer holds the mark says nothing"
+        );
+        let unread = Sent {
+            after: None,
+            ..sent.clone()
+        };
+        assert!(
+            logged(&log, &unread).is_some(),
+            "with nothing read before, the whole log, from when it was sent"
+        );
+        let older = Sent {
+            after: None,
+            since: at("2026-11-24T17:30:00Z"),
+            ..sent.clone()
+        };
+        assert_eq!(
+            logged(&log, &older),
+            None,
+            "the same words logged before the send began are another message"
+        );
+        let other_run = Sent {
+            run: Some(at("2026-11-24T18:00:00Z")),
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &other_run), None, "a later run of the session");
+
+        let mut answer = message("m4", &tutor, Kind::Reply, "2026-11-24T17:21:00Z");
+        answer.text = "B".into();
+        answer.answers = Some("q7".into());
+        let log = vec![answer];
+        let to = |question| Sent {
+            after: None,
+            since: at("2026-11-24T17:20:00Z"),
+            session: "t1",
+            run: Some(tutor.run),
+            question,
+            kind: Kind::Reply,
+            text: "B",
+        };
+        assert!(logged(&log, &to(Some("q7"))).is_some());
+        assert_eq!(
+            logged(&log, &to(Some("q8"))),
+            None,
+            "the same answer to another question"
         );
     }
 

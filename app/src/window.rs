@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -84,8 +85,13 @@ impl<T> Loaded<T> {
 
 /// What happened to the last message the learner sent, when it did not simply arrive.
 enum Notice {
-    Refused { role: Role, reason: String },
+    Refused {
+        role: Role,
+        reason: String,
+    },
     Unconfirmed(Role),
+    /// The box holds a message to this session, which an appeal would mix with.
+    Occupied(Role),
 }
 
 /// A subject whose putting-off choices are open in the day column.
@@ -102,9 +108,9 @@ struct SubjectsSheet {
     log: Loaded<Vec<LogEntry>>,
 }
 
-/// Asks the window around the workspace to open the vault in another folder, or to set
-/// one up there.
-pub struct OpenVault(pub PathBuf);
+/// Asks the window around the workspace to open the vault in another folder, readied
+/// for the app, or, with false, to set one up there.
+pub struct OpenVault(pub PathBuf, pub bool);
 
 impl EventEmitter<OpenVault> for Workspace {}
 
@@ -143,9 +149,15 @@ pub struct Workspace {
     pick: Option<Pick>,
     pin: Option<Pin>,
     /// The box holds an appeal's words, which are told, never sent as an answer.
-    appealing: bool,
+    /// The appeal's first words while the box holds an appeal, which is told, never sent
+    /// as an answer.
+    appealing: Option<String>,
     sending: Option<Role>,
+    /// The box whose message is on its way.
+    sending_box: Option<Which>,
     notice: Option<Notice>,
+    /// The box the notice is about; only that box shows it.
+    notice_box: Which,
     starting: bool,
     start_error: Option<String>,
     loading: bool,
@@ -178,12 +190,19 @@ pub struct Workspace {
     hold_error: Option<(String, String)>,
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
-    watcher: Option<RecommendedWatcher>,
+    /// Shared with the background, where new folders are added to it.
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub fn new(opsi: Opsi, theme: Choice, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        opsi: Opsi,
+        theme: Choice,
+        day_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -274,9 +293,11 @@ impl Workspace {
             ask,
             pick: None,
             pin: None,
-            appealing: false,
+            appealing: None,
             sending: None,
+            sending_box: None,
             notice: None,
+            notice_box: Which::Thread,
             starting: false,
             start_error: None,
             loading: false,
@@ -286,7 +307,7 @@ impl Workspace {
             polling: false,
             last_read: Instant::now(),
             theme,
-            day_width: settings::remembered_day_width(),
+            day_width,
             resizing: false,
             day_open: false,
             composer_focused: false,
@@ -386,7 +407,7 @@ impl Workspace {
             match made {
                 Ok((watcher, events)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.watcher = Some(watcher);
+                        this.watcher = Some(Arc::new(Mutex::new(watcher)));
                         this.follow_changes(events, cx);
                     });
                 }
@@ -411,22 +432,25 @@ impl Workspace {
                     relevant(&vault, event)
                         && event.paths.iter().any(|p| p.ends_with("resources.md"))
                 });
-                let folders: Vec<std::path::PathBuf> = events
-                    .iter()
-                    .filter(|event| matches!(event.kind, EventKind::Create(CreateKind::Folder)))
-                    .flat_map(|event| event.paths.iter())
-                    .filter(|path| path.parent() == Some(vault.as_path()))
-                    .cloned()
-                    .collect();
+                let folders = new_folders(&vault, &events);
+                if !folders.is_empty() {
+                    let watcher = this.update(cx, |this, _| this.watcher.clone());
+                    if let Ok(Some(watcher)) = watcher {
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Ok(mut watcher) = watcher.lock() {
+                                    for folder in &folders {
+                                        let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+                                    }
+                                }
+                            })
+                            .await;
+                    }
+                }
                 if !changed {
                     continue;
                 }
                 let alive = this.update(cx, |this, cx| {
-                    if let Some(watcher) = this.watcher.as_mut() {
-                        for folder in &folders {
-                            let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
-                        }
-                    }
                     if sources {
                         this.reading_asked.clear();
                     }
@@ -619,9 +643,14 @@ impl Workspace {
             InputEvent::Blur => self.composer_focused = false,
             InputEvent::Change => {
                 self.notice = None;
-                let empty = self.composer.read(cx).value().trim().is_empty();
-                if empty {
-                    self.appealing = false;
+                let text = self.composer.read(cx).value().to_string();
+                let empty = text.trim().is_empty();
+                if self
+                    .appealing
+                    .as_ref()
+                    .is_some_and(|draft| !model::still_appealing(&text, draft))
+                {
+                    self.appealing = None;
                 }
                 if empty || self.pin.is_none() {
                     if !empty && self.reading_back(cx) {
@@ -640,6 +669,7 @@ impl Workspace {
     fn ask_the_dean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick = Some(Pick {
             role: Role::Dean,
+            session: None,
             after: self.messages().len(),
         });
         self.pin = None;
@@ -653,11 +683,13 @@ impl Workspace {
     /// Puts an appeal's first words in the box, after anything typed, addressed to the
     /// examiner if one is open, else to the dean, who files it once the learner sends it.
     fn appeal(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value().trim().to_string();
-        let text = if typed.is_empty() {
-            draft.to_string()
-        } else {
-            format!("{typed}\n\n{draft}")
+        let typed = self.composer.read(cx).value().to_string();
+        let Some(text) = model::appeal_text(&typed, draft, self.appealing.is_some()) else {
+            self.notice = Some(Notice::Occupied(self.recipient(cx).role()));
+            self.notice_box = Which::Thread;
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
         };
         let end = text.len();
         self.composer.update(cx, |state, cx| {
@@ -672,9 +704,10 @@ impl Workspace {
             } else {
                 Role::Dean
             },
+            session: None,
             after: self.messages().len(),
         });
-        self.appealing = true;
+        self.appealing = Some(draft.to_string());
         self.pin = None;
         self.pin_box(cx);
         self.notice = None;
@@ -686,24 +719,34 @@ impl Workspace {
     /// Answers the open question the box names, or tells its session. With no dean open,
     /// asking the dean starts one first.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter in a box behind the Subjects sheet sends nothing the learner cannot see.
+        if self.subjects.is_some() {
+            return;
+        }
         let recipient = self.recipient(cx);
         if let Recipient::Closed(role) = recipient {
             self.notice = Some(Notice::Refused {
                 role,
                 reason: "it has closed".into(),
             });
+            self.notice_box = Which::Thread;
             cx.notify();
             return;
         }
         let examining = model::room(self.views()).map(|room| room.examiner.id);
-        let question = model::answers(&recipient, examining.as_deref(), self.appealing);
+        let question = model::answers(&recipient, examining.as_deref(), self.appealing.is_some());
         self.deliver(self.composer.clone(), recipient, question, window, cx);
     }
 
     /// Sends the home page's box to the dean, starting one if none is open. The thread
     /// opens on the dean's chapter once it arrives; until then the text stays on the page.
     fn send_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending.is_some() || self.dean_draft.read(cx).value().trim().is_empty() {
+        if self.subjects.is_some() || self.settings.is_some() {
+            return;
+        }
+        if self.sending.is_some()
+            || (self.dean_draft.read(cx).value().trim().is_empty() && !self.has_files(Which::Dean))
+        {
             return;
         }
         let recipient = match self.sessions().iter().find(|s| s.role == Role::Dean) {
@@ -761,10 +804,10 @@ impl Workspace {
             return;
         }
         let role = recipient.role();
-        let before = self.messages().len();
         let mark = self.messages().last().map(|m| m.id.clone());
         let from_home = field == self.dean_draft;
         self.sending = Some(role);
+        self.sending_box = Some(which);
         self.notice = None;
         self.rebuild(cx);
         self.scroller
@@ -783,15 +826,15 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = None;
+                this.sending_box = None;
                 this.messages.set_read(began, messages);
                 this.sessions.set_read(began, sessions);
                 match outcome {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
-                        for file in this.drafts.entry(which).or_default().sent(true) {
-                            discard(&file);
-                        }
+                        let sent = this.drafts.entry(which).or_default().sent(true);
+                        discard_later(sent, cx);
                         let current = field.read(cx).value().to_string();
                         if let Some(rest) = model::after_send(&current, &text) {
                             field.update(cx, |state, cx| state.set_value(rest, window, cx));
@@ -799,15 +842,19 @@ impl Workspace {
                         if from_home {
                             this.pick = Some(Pick {
                                 role: Role::Dean,
-                                after: before,
+                                session: None,
+                                after: this.messages().len(),
                             });
                             this.leave_home();
                             this.rebuild(cx);
                             this.land(None, cx);
                             this.focus_composer(window, cx);
-                        } else {
-                            this.appealing = false;
-                            this.pin_box(cx);
+                        } else if which == Which::Thread {
+                            let rest = field.read(cx).value().to_string();
+                            if rest.trim().is_empty() {
+                                this.appealing = None;
+                            }
+                            this.pin = model::pin_after_send(&rest, this.pin.take());
                         }
                     }
                     Some(Delivery { reason, .. }) => {
@@ -818,6 +865,7 @@ impl Workspace {
                     }
                     None => this.notice = Some(Notice::Unconfirmed(role)),
                 }
+                this.notice_box = which;
                 this.refresh(cx);
                 this.rebuild(cx);
             });
@@ -843,15 +891,17 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.starting = false;
-                this.start_error = match result.map(|started| model::start_outcome(&started)) {
-                    Ok(Ok(role)) => {
+                let started = result.map(|started| (model::start_outcome(&started), started.id));
+                this.start_error = match started {
+                    Ok((Ok(role), id)) => {
                         this.pick = role.map(|role| Pick {
                             role,
+                            session: id,
                             after: this.messages().len(),
                         });
                         None
                     }
-                    Ok(Err(reason)) => Some(reason),
+                    Ok((Err(reason), _)) => Some(reason),
                     Err(error) => Some(format!("{error:#}")),
                 };
                 this.rebuild(cx);
@@ -905,9 +955,10 @@ impl Workspace {
             self.day_width = settings::DAY_WIDTH;
         }
         let width = self.day_width;
+        let ticket = settings::ticket("day-width");
         cx.background_executor()
             .spawn(async move {
-                if let Err(error) = settings::write("day-width", &width.to_string()) {
+                if let Err(error) = settings::write("day-width", &width.to_string(), ticket) {
                     eprintln!("the day column's width will not be remembered: {error:#}");
                 }
             })
@@ -944,17 +995,24 @@ impl Workspace {
     }
 
     fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = self.theme.next();
-        let choice = self.theme;
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = choice.remember() {
-                    eprintln!("the theme will not be remembered: {error:#}");
-                }
-            })
-            .detach();
-        theme::apply(self.theme, window, cx);
+        self.set_theme(self.theme.next(), window, cx);
+    }
+
+    /// Applies one theme and keeps it, written once.
+    fn set_theme(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = choice;
+        theme::choose(choice, window, cx);
         cx.notify();
+    }
+
+    /// The theme in use, which the window carries over to the next screen.
+    pub fn theme(&self) -> Choice {
+        self.theme
+    }
+
+    /// The day column's width, carried over to the next vault.
+    pub fn day_width(&self) -> f32 {
+        self.day_width
     }
 
     /// Opens or folds a chapter, or shows the next earlier day.
@@ -1070,30 +1128,71 @@ impl Workspace {
     }
 
     fn add_files(&mut self, which: Which, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let limits = self.limits;
-        let draft = self.drafts.entry(which).or_default();
-        for path in paths {
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_file() => {
-                    draft.add(Attached::new(path, meta.len(), false), limits);
+        self.attach(which, paths, Vec::new(), cx);
+    }
+
+    /// Looks at the files and writes the pasted pictures away from the window, then puts
+    /// each in the box, or says why it cannot go.
+    fn attach(
+        &mut self,
+        which: Which,
+        paths: Vec<PathBuf>,
+        pictures: Vec<Image>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let found =
+                cx.background_executor()
+                    .spawn(async move {
+                        let mut found: Vec<Result<Attached, String>> = pictures
+                            .iter()
+                            .map(|picture| {
+                                save_picture(picture).map_err(|error| {
+                                    format!("the pasted picture could not be kept: {error:#}")
+                                })
+                            })
+                            .collect();
+                        found.extend(paths.into_iter().map(|path| {
+                            match std::fs::metadata(&path) {
+                                Ok(meta) if meta.is_file() => {
+                                    Ok(Attached::new(path, meta.len(), false))
+                                }
+                                Ok(_) => Err(format!(
+                                    "{} is a folder, not a file; attach the files in it",
+                                    path.display()
+                                )),
+                                Err(error) => {
+                                    Err(format!("{} cannot be read: {error}", path.display()))
+                                }
+                            }
+                        }));
+                        found
+                    })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                let limits = this.limits;
+                let draft = this.drafts.entry(which).or_default();
+                let mut unused = Vec::new();
+                for file in found {
+                    match file {
+                        Ok(file) => {
+                            if !draft.add(file.clone(), limits) {
+                                unused.push(file);
+                            }
+                        }
+                        Err(why) => draft.refused = Some(why),
+                    }
                 }
-                Ok(_) => {
-                    draft.refused = Some(format!(
-                        "{} is a folder, not a file; attach the files in it",
-                        path.display()
-                    ))
-                }
-                Err(error) => {
-                    draft.refused = Some(format!("{} cannot be read: {error}", path.display()))
-                }
-            }
-        }
-        cx.notify();
+                discard_later(unused, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
         if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
-            discard(&file);
+            discard_later(vec![file], cx);
         }
         cx.notify();
     }
@@ -1167,26 +1266,13 @@ impl Workspace {
         if words || (pictures.is_empty() && paths.is_empty()) {
             return false;
         }
-        let limits = self.limits;
-        for picture in pictures {
-            let draft = self.drafts.entry(which).or_default();
-            match save_picture(&picture) {
-                Ok(file) => {
-                    if !draft.add(file.clone(), limits) {
-                        discard(&file);
-                    }
-                }
-                Err(error) => {
-                    draft.refused = Some(format!("the pasted picture could not be kept: {error:#}"))
-                }
-            }
-        }
-        self.add_files(which, paths, cx);
+        self.attach(which, paths, pictures, cx);
         true
     }
 
     fn leave_home(&mut self) {
         self.home = Some(false);
+        self.settings = None;
         self.subjects = None;
         self.day_open = false;
     }
@@ -1195,9 +1281,19 @@ impl Workspace {
     /// its newest message.
     fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_home();
-        if let Some(role) = model::conversation_role(self.sessions(), key) {
+        let chosen = model::conversation_session(self.sessions(), key)
+            .map(|session| (session.role, session.id.clone()));
+        // The examiner's conversation is the exam: it opens in the room again.
+        if chosen
+            .as_ref()
+            .is_some_and(|(role, _)| *role == Role::Examiner)
+        {
+            self.left_room = None;
+        }
+        if let Some((role, id)) = chosen {
             self.pick = Some(Pick {
                 role,
+                session: Some(id),
                 after: self.messages().len(),
             });
             self.pin = None;
@@ -1282,7 +1378,7 @@ impl Workspace {
         let opsi = self.opsi.clone();
         let settings = cx.new(|cx| Settings::new(opsi, window, cx));
         cx.subscribe(&settings, |_, _, event: &SettingsEvent, cx| match event {
-            SettingsEvent::OpenAnother(dir) => cx.emit(OpenVault(dir.clone())),
+            SettingsEvent::OpenAnother(dir, vault) => cx.emit(OpenVault(dir.clone(), *vault)),
         })
         .detach();
         self.settings = Some(settings);
@@ -1297,11 +1393,7 @@ impl Workspace {
         let themes = setup_view::theme_choices(
             self.theme,
             Rc::new(move |choice, window, cx| {
-                theme_entity.update(cx, |this, cx| {
-                    while this.theme != choice {
-                        this.switch_theme(window, cx);
-                    }
-                })
+                theme_entity.update(cx, |this, cx| this.set_theme(choice, window, cx))
             }),
             p,
         );
@@ -1360,6 +1452,7 @@ impl Workspace {
 
     fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
+        self.settings = None;
         self.subjects = None;
         self.day_open = false;
         cx.notify();
@@ -1659,11 +1752,14 @@ impl Workspace {
 
     /// The notice in words. In the thread, a refusal the thread already shows under the
     /// message leaves its reason out; elsewhere the notice is all the learner sees.
-    fn notice_text(&self, in_thread: bool) -> Option<String> {
+    fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Option<String> {
+        if !boxes.contains(&self.notice_box) {
+            return None;
+        }
         self.notice.as_ref().map(|notice| {
             let shown = match notice {
                 Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
-                Notice::Unconfirmed(_) => false,
+                Notice::Unconfirmed(_) | Notice::Occupied(_) => false,
             };
             notice_words(notice, shown)
         })
@@ -1678,7 +1774,8 @@ impl Workspace {
     ) -> Div {
         let p = Palette::get(cx);
         let examining = model::room(self.views()).map(|room| room.examiner.id);
-        let question = model::answers(recipient, examining.as_deref(), self.appealing).is_some();
+        let question =
+            model::answers(recipient, examining.as_deref(), self.appealing.is_some()).is_some();
         let working = recipient.session().is_some_and(Session::working);
         let closed = matches!(recipient, Recipient::Closed(_));
         let empty = (self.composer.read(cx).value().trim().is_empty()
@@ -1692,6 +1789,8 @@ impl Workspace {
         }
         let scrolled_up = self.scroller.read(cx).is_scrolled_up();
         let fresh = self.reading_back(cx);
+        let subject = model::twin_subject(recipient, self.sessions(), self.today.value.as_ref());
+        let (who, state) = model::to_line(recipient, question, fresh, subject.as_deref());
         let to = h_flex()
             .mb(px(8.))
             .gap(px(8.))
@@ -1707,23 +1806,9 @@ impl Workspace {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.ink)
-                    .child(format!("the {}", recipient.role().name())),
+                    .child(who),
             )
-            .when(question && !fresh, |el| {
-                el.child("· answering the question above")
-            })
-            .when(question && fresh, |el| {
-                el.child("· open now, answering its question, not the conversation above")
-            })
-            .when(!question && fresh, |el| {
-                el.child("· open now; a new message, not a reply to the conversation above")
-            })
-            .when(*recipient == Recipient::NewDean, |el| {
-                el.child("· the dean starts when you send")
-            })
-            .when(matches!(recipient, Recipient::Closed(_)), |el| {
-                el.child("· closed. Your message stays here: clear the box, or ask the dean.")
-            })
+            .when_some(state, |el, state| el.child(format!("· {state}")))
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
                     div()
@@ -1737,7 +1822,7 @@ impl Workspace {
                         .child("Jump to latest ↓"),
                 )
             });
-        let sending = self.sending.is_some();
+        let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
         let send = div()
             .id("send")
@@ -1800,7 +1885,7 @@ impl Workspace {
             Some(tray) => files::takes_drops(field, tray, p),
             None => field,
         };
-        let notice = self.notice_text(true);
+        let notice = self.notice_text(&[Which::Thread], true);
         h_flex()
             .flex_none()
             .w_full()
@@ -1941,8 +2026,8 @@ impl Workspace {
                 ask_tray: self.tray(Which::Ask, "ask-files", cx),
                 answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
                 ask_hint: self.ask_focused.then_some(ENTER_SENDS),
-                sending: self.sending.is_some(),
-                notice: self.notice_text(false),
+                sending: matches!(self.sending_box, Some(Which::Answer | Which::Ask)),
+                notice: self.notice_text(&[Which::Answer, Which::Ask], false),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.left_room = model::room(this.views()).map(|r| r.examiner.run);
                     this.notice = None;
@@ -1971,6 +2056,7 @@ impl Workspace {
             .and_then(|today| model::left_off(today, &views, now));
         let conversations = model::conversations(views, now);
         let open = self.recipient(cx).session().map(|s| s.role);
+        let stepped_out = self.left_room.is_some() && model::room(self.views()).is_some();
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
         let frame = Frame {
             palette: p,
@@ -2009,14 +2095,17 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.open_earlier(window, cx)),
                 ),
                 on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
+                banner: self.banner(),
                 on_settings: Box::new(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 ),
-                back: Some(match open {
-                    Some(role) => format!("Back to the {}", role.name()),
-                    None => "Conversation".to_string(),
+                back: Some(match (open, stepped_out) {
+                    (_, true) => "Back to the exam".to_string(),
+                    (Some(role), false) => format!("Back to the {}", role.name()),
+                    (None, false) => "Conversation".to_string(),
                 }),
                 on_back: Box::new(cx.listener(|this, _, window, cx| {
+                    this.left_room = None;
                     this.leave_home();
                     this.rebuild(cx);
                     this.land(None, cx);
@@ -2032,8 +2121,8 @@ impl Workspace {
                         && !self.has_files(Which::Dean),
                     tray: self.tray(Which::Dean, "dean-files", cx),
                     focused: self.dean_focused,
-                    sending: self.sending.is_some(),
-                    notice: self.notice_text(false),
+                    sending: self.sending_box == Some(Which::Dean),
+                    notice: self.notice_text(&[Which::Dean], false),
                     starts: !dean_open,
                     hint: ENTER_SENDS,
                     on_send: Box::new(
@@ -2183,6 +2272,9 @@ impl Render for Workspace {
             )
         });
         if let Some(room) = self.room() {
+            // The exam ends on the thread, at its results, whatever page it began over.
+            self.home = Some(false);
+            self.settings = None;
             let open = room
                 .question
                 .as_ref()
@@ -2382,6 +2474,16 @@ fn save_picture(picture: &Image) -> anyhow::Result<Attached> {
     Ok(Attached::new(path, picture.bytes.len() as u64, true))
 }
 
+/// Removes the app's own copies of pasted pictures, away from the window.
+fn discard_later(files: Vec<Attached>, cx: &App) {
+    if files.iter().all(|file| !file.temporary) {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async move { files.iter().for_each(discard) })
+        .detach();
+}
+
 /// Removes the app's own copy of a pasted picture, and its folder.
 fn discard(file: &Attached) {
     if !file.temporary {
@@ -2453,6 +2555,10 @@ fn notice_words(notice: &Notice, shown: bool) -> String {
             "Could not confirm that the {} got this. Check before you send it again.",
             role.name()
         ),
+        Notice::Occupied(role) => format!(
+            "Your message to the {} is still in the box. Send it or clear it, then appeal.",
+            role.name()
+        ),
     }
 }
 
@@ -2481,6 +2587,9 @@ fn hand_over(
     files: &[String],
     mark: Option<&str>,
 ) -> Option<Delivery> {
+    // The log records seconds; a second early leaves no doubt the send's line counts.
+    let since = (Local::now() - chrono::Duration::seconds(1)).fixed_offset();
+    let run = recipient.session().map(|session| session.run);
     let session = match recipient {
         Recipient::Session(session) => session.id.clone(),
         Recipient::Closed(role) => {
@@ -2520,7 +2629,18 @@ fn hand_over(
         Ok(Some(delivery)) => Some(delivery),
         Ok(None) => {
             let messages = opsi.messages().ok()?;
-            model::logged(&messages, mark, &session, kind, text)
+            model::logged(
+                &messages,
+                &model::Sent {
+                    after: mark,
+                    since,
+                    session: &session,
+                    run,
+                    question: question.as_deref(),
+                    kind,
+                    text,
+                },
+            )
         }
         Err(error) => Some(Delivery {
             delivered: false,
@@ -2554,6 +2674,23 @@ fn watch(
     Ok((watcher, receiver))
 }
 
+/// The folders made at the top of the vault that need watching: a subject's, and the
+/// record folder opsi makes when a new vault's first session starts.
+fn new_folders(vault: &Path, events: &[notify::Event]) -> Vec<PathBuf> {
+    events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::Create(CreateKind::Folder)))
+        .flat_map(|event| event.paths.iter())
+        .filter(|path| path.parent() == Some(vault))
+        .filter(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy())
+                .is_some_and(|name| !name.starts_with('.') || name == ".opsimath")
+        })
+        .cloned()
+        .collect()
+}
+
 /// A write that changes what the window shows. opsi writes its own bookkeeping under
 /// .opsimath on every read; only the message log, the sessions, the runs and the day
 /// there say something changed. In a subject's folder, its graph, log and notes do.
@@ -2580,7 +2717,7 @@ fn relevant(vault: &Path, event: &notify::Event) -> bool {
                     ["messages.jsonl", "sessions.json", "runs.json", "day.json"].contains(&file)
                 }
                 ["opsimath.toml"] => true,
-                [name] => folder && !name.starts_with('.'),
+                [name] => folder && (!name.starts_with('.') || name == ".opsimath"),
                 [topic, file] => {
                     !topic.starts_with('.')
                         && ["log.jsonl", "graph.toml", "resume.md", "resources.md"].contains(&file)
@@ -2592,7 +2729,7 @@ fn relevant(vault: &Path, event: &notify::Event) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Loaded, Notice, hand_over, notice_words, relevant};
+    use super::{Loaded, Notice, hand_over, new_folders, notice_words, relevant};
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -2630,11 +2767,16 @@ mod tests {
 
     #[test]
     fn a_send_opsi_did_not_answer_is_read_from_the_log() {
-        let log = r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"},
-                      {"id":"m2","ts":"2026-11-24T16:01:00Z","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}]"#;
+        // Logged after the send began, however long the test waits for its turn: a line
+        // older than the send is another message.
+        let now = (chrono::Utc::now() + chrono::Duration::minutes(1)).format("%Y-%m-%dT%H:%M:%SZ");
+        let log = format!(
+            r#"[{{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"}},
+                {{"id":"m2","ts":"{now}","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}}]"#
+        );
         let (dir, opsi, _turn) = scripted(
             "unanswered",
-            &format!("case \"$3\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
+            &format!("case \"$2\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
         );
         let tutor = Session {
             id: "t1".into(),
@@ -2730,5 +2872,18 @@ mod tests {
             vault,
             &event(EventKind::Access(AccessKind::Any), "rust/log.jsonl")
         ));
+    }
+
+    #[test]
+    fn a_new_vaults_record_folder_is_watched_once_opsi_makes_it() {
+        let vault = Path::new("/v");
+        let made = |path: &str| event(EventKind::Create(CreateKind::Folder), path);
+        assert!(relevant(vault, &made(".opsimath")));
+        assert!(!relevant(vault, &made(".git")));
+        let events = [made(".opsimath"), made(".git"), made("go"), made("go/labs")];
+        assert_eq!(
+            new_folders(vault, &events),
+            [Path::new("/v/.opsimath"), Path::new("/v/go")]
+        );
     }
 }

@@ -48,8 +48,11 @@ fn given() -> Result<Option<PathBuf>> {
 
 /// The window's content: first open, or the open vault.
 struct Root {
-    screen: Screen,
+    /// None only while the first screen is being made.
+    screen: Option<Screen>,
     theme: theme::Choice,
+    /// The day column's width, carried from one vault to the next.
+    day_width: f32,
     _watch: Option<Subscription>,
 }
 
@@ -62,94 +65,102 @@ impl Root {
     fn new(
         launch: Launch,
         theme: theme::Choice,
+        day_width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Root {
         let mut root = Root {
-            screen: Screen::Setup(cx.new(|cx| Setup::new(None, theme, window, cx))),
+            screen: None,
             theme,
+            day_width,
             _watch: None,
         };
         match launch {
             Launch::Open(dir) => root.open(dir, window, cx),
-            Launch::FirstOpen => root.set_up(None, window, cx),
+            Launch::FirstOpen(gone) => root.set_up(None, gone, window, cx),
         }
         root
     }
 
     /// Opens the vault in `dir` and remembers it for the next start.
     fn open(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = dir.canonicalize().unwrap_or(dir);
-        let kept = dir.display().to_string();
+        let kept = dir.clone();
+        let ticket = settings::ticket("vault");
         cx.background_executor()
             .spawn(async move {
-                if let Err(error) = settings::write("vault", &kept) {
+                let kept = kept.canonicalize().unwrap_or(kept);
+                // A path that is not UTF-8 is not written at all, rather than written
+                // wrong.
+                let written = match kept.to_str() {
+                    Some(path) => settings::write("vault", path, ticket).map(|_| ()),
+                    None => Err(anyhow::anyhow!("{} is not UTF-8", kept.display())),
+                };
+                if let Err(error) = written {
                     eprintln!("the vault will not be remembered: {error:#}");
                 }
             })
             .detach();
-        let theme = self.theme;
-        let workspace = cx.new(|cx| Workspace::new(Opsi::new(dir), theme, window, cx));
+        let (theme, width) = (self.theme, self.day_width);
+        let workspace = cx.new(|cx| Workspace::new(Opsi::new(dir), theme, width, window, cx));
         self._watch = Some(cx.subscribe_in(
             &workspace,
             window,
-            |root, _, event: &OpenVault, window, cx| root.switch(event.0.clone(), window, cx),
+            |root, _, event: &OpenVault, window, cx| {
+                root.switch(event.0.clone(), event.1, window, cx)
+            },
         ));
         let composer = workspace.read(cx).composer();
         composer.update(cx, |state, cx| state.focus(window, cx));
-        self.screen = Screen::Vault(workspace);
+        self.screen = Some(Screen::Vault(workspace));
         cx.notify();
     }
 
     /// First open, with `folder` in its field.
-    fn set_up(&mut self, folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = theme::Choice::remembered();
-        let setup = cx.new(|cx| Setup::new(folder, theme, window, cx));
+    fn set_up(
+        &mut self,
+        folder: Option<PathBuf>,
+        gone: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let setup = cx.new(|cx| Setup::new(folder, gone, theme, window, cx));
         self._watch = Some(cx.subscribe_in(
             &setup,
             window,
-            |root, _, event: &SetupEvent, window, cx| match event {
+            |root, setup, event: &SetupEvent, window, cx| match event {
                 SetupEvent::Open(dir) => {
-                    root.theme = theme::Choice::remembered();
+                    root.theme = setup.read(cx).theme();
                     root.open(dir.clone(), window, cx)
                 }
             },
         ));
         setup.update(cx, |setup, cx| setup.focus(window, cx));
-        self.screen = Screen::Setup(setup);
+        self.screen = Some(Screen::Setup(setup));
         cx.notify();
     }
 
-    /// Another folder from Settings: its vault opens with the learner channel on, or
-    /// first open offers to make one there.
-    fn switch(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !setup::is_vault(&dir) {
-            self.set_up(Some(dir), window, cx);
-            return;
+    /// Another folder from Settings: its vault, readied there, opens; any other folder
+    /// goes to first open, filled in.
+    fn switch(&mut self, dir: PathBuf, vault: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Screen::Vault(workspace)) = &self.screen {
+            self.theme = workspace.read(cx).theme();
+            self.day_width = workspace.read(cx).day_width();
         }
-        let opened = dir.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let turned = cx
-                .background_executor()
-                .spawn(async move { Opsi::new(opened).channel_on() })
-                .await;
-            if let Err(error) = turned {
-                eprintln!("the learner channel could not be turned on: {error:#}");
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.theme = theme::Choice::remembered();
-                this.open(dir, window, cx)
-            });
-        })
-        .detach();
+        if vault {
+            self.open(dir, window, cx);
+        } else {
+            self.set_up(Some(dir), None, window, cx);
+        }
     }
 }
 
 impl Render for Root {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.screen {
-            Screen::Setup(setup) => setup.clone().into_any_element(),
-            Screen::Vault(workspace) => workspace.clone().into_any_element(),
+            Some(Screen::Setup(setup)) => setup.clone().into_any_element(),
+            Some(Screen::Vault(workspace)) => workspace.clone().into_any_element(),
+            None => div().into_any_element(),
         };
         div().size_full().child(content)
     }
@@ -186,9 +197,10 @@ fn main() -> ExitCode {
                 ..Default::default()
             };
             let choice = theme::Choice::remembered();
+            let day_width = settings::remembered_day_width();
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 theme::apply(choice, window, cx);
-                cx.new(|cx| Root::new(launch, choice, window, cx))
+                cx.new(|cx| Root::new(launch, choice, day_width, window, cx))
             });
             if let Err(error) = opened {
                 eprintln!("could not open the window: {error:#}");

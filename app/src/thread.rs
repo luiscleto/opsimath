@@ -1021,22 +1021,30 @@ pub enum Block {
 pub fn blocks(body: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut prose = String::new();
-    let mut code: Option<Part> = None;
+    // The part being read, and its fence: the character and how many of it.
+    let mut code: Option<(Part, char, usize)> = None;
     for line in body.lines() {
-        let fence = line.trim_start().strip_prefix("```");
-        match (&mut code, fence) {
-            (None, Some(label)) => {
-                if !prose.trim().is_empty() {
-                    out.push(Block::Prose(prose.trim_matches('\n').to_string()));
+        let trimmed = line.trim_start();
+        match &mut code {
+            None => match opening(trimmed) {
+                Some((mark, count, label)) => {
+                    if !prose.trim().is_empty() {
+                        out.push(Block::Prose(prose.trim_matches('\n').to_string()));
+                    }
+                    prose.clear();
+                    let part = Part {
+                        label: label.trim().to_string(),
+                        code: String::new(),
+                    };
+                    code = Some((part, mark, count));
                 }
-                prose.clear();
-                code = Some(Part {
-                    label: label.trim().to_string(),
-                    code: String::new(),
-                });
-            }
-            (Some(_), Some(_)) => {
-                if let Some(mut part) = code.take() {
+                None => {
+                    prose.push_str(line);
+                    prose.push('\n');
+                }
+            },
+            Some((_, mark, count)) if closes(trimmed, *mark, *count) => {
+                if let Some((mut part, _, _)) = code.take() {
                     part.code.pop();
                     match out.last_mut() {
                         Some(Block::Code(parts)) => parts.push(part),
@@ -1044,17 +1052,13 @@ pub fn blocks(body: &str) -> Vec<Block> {
                     }
                 }
             }
-            (Some(part), None) => {
+            Some((part, _, _)) => {
                 part.code.push_str(line);
                 part.code.push('\n');
             }
-            (None, None) => {
-                prose.push_str(line);
-                prose.push('\n');
-            }
         }
     }
-    if let Some(mut part) = code {
+    if let Some((mut part, _, _)) = code {
         part.code.pop();
         out.push(Block::Code(vec![part]));
     }
@@ -1062,6 +1066,22 @@ pub fn blocks(body: &str) -> Vec<Block> {
         out.push(Block::Prose(prose.trim_matches('\n').to_string()));
     }
     out
+}
+
+/// A line that opens a code block: three or more backticks or tildes, then the label.
+/// A backtick fence's label holds no backtick, as in CommonMark.
+fn opening(line: &str) -> Option<(char, usize, &str)> {
+    let mark = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let count = line.chars().take_while(|c| *c == mark).count();
+    let label = &line[count..];
+    (count >= 3 && !(mark == '`' && label.contains('`'))).then_some((mark, count, label))
+}
+
+/// A line that closes a block opened with `count` of `mark`: at least as many, and
+/// nothing after them; a line such as "```rust" inside the block is code.
+fn closes(line: &str, mark: char, count: usize) -> bool {
+    let run = line.chars().take_while(|c| *c == mark).count();
+    run >= count && line[run..].trim().is_empty()
 }
 
 /// A figure's code sizes and colours. The question card in the exam room has its own.
@@ -1304,11 +1324,11 @@ fn corner_width(part: &Part) -> f32 {
 /// How wide a part must be for its first line to end before the corner's label and button.
 fn head_width(part: &Part, output: bool) -> f32 {
     let size = if output { OUTPUT_SIZE } else { CODE_SIZE };
-    let first = part
-        .code
-        .lines()
-        .next()
-        .map_or(0, |line| line.chars().count());
+    let first = part.code.lines().next().map_or(0, |line| {
+        line.chars()
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<usize>()
+    });
     first as f32 * size * 0.6 + FIGURE_INSET + corner_width(part)
 }
 
@@ -1423,7 +1443,17 @@ pub fn plain_as_markdown(text: &str) -> String {
         if index > 0 {
             out.push_str("\\\n");
         }
-        for c in line.chars() {
+        // Markdown drops the spaces that open a line and the line that holds nothing;
+        // no-break spaces keep the learner's indentation and blank lines.
+        let words = line.trim_start_matches([' ', '\t']);
+        for c in line[..line.len() - words.len()].chars() {
+            let width = if c == '\t' { 4 } else { 1 };
+            out.extend(std::iter::repeat_n('\u{a0}', width));
+        }
+        if line.is_empty() {
+            out.push('\u{a0}');
+        }
+        for c in words.chars() {
             if c.is_ascii_punctuation() {
                 out.push('\\');
             }
@@ -1435,7 +1465,9 @@ pub fn plain_as_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Part, blocks, copied_text, highlighter, plain_as_markdown};
+    use super::{
+        Block, Part, blocks, copied_text, head_width, highlighter, part_width, plain_as_markdown,
+    };
     use crate::theme::Syntax;
     use gpui_kit::hsla;
 
@@ -1526,5 +1558,59 @@ mod tests {
             plain_as_markdown("*a* `b`\n# c"),
             "\\*a\\* \\`b\\`\\\n\\# c"
         );
+    }
+
+    #[test]
+    fn the_learners_indentation_and_blank_lines_stay() {
+        assert_eq!(
+            plain_as_markdown("fn f() {\n    1\n}"),
+            "fn f\\(\\) \\{\\\n\u{a0}\u{a0}\u{a0}\u{a0}1\\\n\\}"
+        );
+        assert_eq!(plain_as_markdown("a\n\nb"), "a\\\n\u{a0}\\\nb");
+    }
+
+    #[test]
+    fn a_longer_fence_holds_a_shorter_one_and_tildes_fence_too() {
+        let body = "````markdown\n```rust\nfn main() {}\n```\n````\n\nAfter.";
+        assert_eq!(
+            blocks(body),
+            [
+                Block::Code(vec![Part {
+                    label: "markdown".into(),
+                    code: "```rust\nfn main() {}\n```".into()
+                }]),
+                Block::Prose("After.".into()),
+            ]
+        );
+        let heredoc = "```sh\ncat <<EOF\n```rust is text here\nEOF\n```";
+        assert_eq!(
+            blocks(heredoc),
+            [Block::Code(vec![Part {
+                label: "sh".into(),
+                code: "cat <<EOF\n```rust is text here\nEOF".into()
+            }])],
+            "a fence line with words after it does not close the block"
+        );
+        assert_eq!(
+            blocks("~~~\n```\n~~~"),
+            [Block::Code(vec![Part {
+                label: String::new(),
+                code: "```".into()
+            }])]
+        );
+    }
+
+    #[test]
+    fn a_tab_in_the_first_line_counts_its_width_beside_the_copy_button() {
+        let tabbed = Part {
+            label: "make".into(),
+            code: "\tcc -o x x.c".into(),
+        };
+        let spaced = Part {
+            label: "make".into(),
+            code: "    cc -o x x.c".into(),
+        };
+        assert_eq!(head_width(&tabbed, false), head_width(&spaced, false));
+        assert_eq!(part_width(&tabbed, false), part_width(&spaced, false));
     }
 }

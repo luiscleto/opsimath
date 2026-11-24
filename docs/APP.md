@@ -43,7 +43,9 @@ it shows first open, in two steps.
 The first asks "Where should your studies live?" with a folder such as
 `~/opsimath` written out, which the learner can change, and "Choose a
 folder…", the system's folder picker. A folder that is a vault already opens
-as it is. Any other folder becomes a vault when the second step is done.
+as it is. Any other folder becomes a vault when the second step is done; one
+that holds other files says opsimath adds its own beside them, and a file is
+refused. When the vault opened last has gone, first open says so.
 
 The second asks which agent runs the sessions. The agents are the ones
 `opsi config show --json` knows: those installed can be picked, the rest say
@@ -65,8 +67,9 @@ the dean.
 
 Settings opens from the home page's top bar. It shows the vault's folder with
 "Open another vault…", the same agents part, which saves to the open vault
-through `opsi config`, and the theme. Wherever opsi refuses a change, the app
-shows opsi's own words.
+through `opsi config`, and the theme. It names a role's command that runs a
+program not installed here, and anything opsi finds wrong with one. Wherever
+opsi refuses a change, the app shows opsi's own words.
 
 The app does not yet install a session host or an agent itself; see [when a
 terminal appears](#when-a-terminal-appears).
@@ -119,7 +122,9 @@ session's run is a chapter under a head that says what it was, who with and
 when, such as "Lesson: Lifetime annotations · the tutor · 13:05". What the
 learner reads at the bottom is always the chapter of whoever the reply box
 writes to. With no session open, that is the dean's, under a divider naming
-the dean even before the dean has said anything. A chapter that has just
+the dean even before the dean has said anything. With two sessions of one role
+open, such as tutors of two subjects, the line above the box names the
+subject, and opening either conversation points the box at that one. A chapter that has just
 ended stays open above it, closed by its results card or an end line, until
 the learner writes to someone else or starts the next step. Every other
 chapter folds to one row with its message count and opens in place on a
