@@ -1482,6 +1482,7 @@ fn agents_write_notes_through_opsi_note() {
     assert_eq!(author(vault), by_tutor);
     // A line from before opsi kept the role still names it, through the run.
     let written = vault.join(".opsimath").join("written.jsonl");
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
     std::fs::write(&written, read(&written).replace(r#""role":"tutor","#, "")).unwrap();
     assert!(!read(&written).contains("\"role\""));
     assert_eq!(author(vault), by_tutor);
@@ -7395,4 +7396,488 @@ fn a_minute_with_lines_of_two_runs_is_refused_with_both() {
     );
     assert!(refused.contains("2026-11-14T19:39:00Z"), "{refused}");
     assert!(refused.contains("2026-11-14T19:40:30Z"), "{refused}");
+}
+
+/// A lab vault whose r1.1 checks with `check_cmd`, as a TOML string's text, and with r1.4,
+/// a lesson questions check.
+fn lab_vault_checking(vault: &Path, check_cmd: &str) {
+    lab_vault(vault);
+    let graph = LAB_GRAPH.replace(r#"check_cmd = "true""#, &format!("check_cmd = {check_cmd}"))
+        + "\n[[node]]\nid = \"r1.4\"\ntitle = \"Slices\"\nmodule = \"r1\"\n";
+    std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+}
+
+fn lab_json(vault: &Path, now: &str, node: &str) -> serde_json::Value {
+    serde_json::from_str(&ok(vault, now, "lab", &["lab", "rust", node, "--json"])).unwrap()
+}
+
+#[test]
+fn a_check_whose_output_cannot_be_kept_still_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(vault.join(".opsimath").join("checks"), "in the way").unwrap();
+    let now = "2026-11-02T10:00:00+00:00";
+    for args in [
+        &["check", "rust", "r1.1"][..],
+        &["check", "rust", "r1.1", "--no-record"],
+    ] {
+        let output = as_role(vault, now, "tutor-1", Some("tutor"), args);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("warning: could not keep the last check"),
+            "{stderr}"
+        );
+        if args.len() == 3 {
+            assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+        }
+    }
+    assert_eq!(log_lines(vault), 1);
+}
+
+#[test]
+fn a_checker_that_leaves_a_process_running_does_not_hold_up_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault_checking(vault, r#""sleep 5 & echo fast""#);
+    let now = "2026-11-02T10:00:00+00:00";
+    let began = std::time::Instant::now();
+    let output = as_role(
+        vault,
+        now,
+        "tutor-1",
+        Some("tutor"),
+        &["check", "rust", "r1.1"],
+    );
+    let took = began.elapsed();
+    assert!(output.status.success(), "{output:?}");
+    assert!(took < std::time::Duration::from_secs(4), "took {took:?}");
+    let check = &lab_json(vault, now, "r1.1")["last_check"];
+    assert_eq!(check["output"], "fast\n");
+    assert_eq!(check["passed"], true);
+}
+
+#[test]
+fn output_that_is_not_utf8_is_kept_within_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault_checking(vault, r#""head -c 70000 /dev/zero | tr '\\000' '\\377'""#);
+    let now = "2026-11-02T10:00:00+00:00";
+    let output = as_role(
+        vault,
+        now,
+        "tutor-1",
+        Some("tutor"),
+        &["check", "rust", "r1.1"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let check = &lab_json(vault, now, "r1.1")["last_check"];
+    let kept = check["output"].as_str().unwrap();
+    assert!(
+        kept.len() > 60 * 1024 && kept.len() <= 64 * 1024,
+        "{} bytes",
+        kept.len()
+    );
+    assert!(kept.chars().all(|c| c == '\u{FFFD}'));
+}
+
+#[test]
+fn the_lab_view_of_a_lesson_without_a_lab_and_of_a_file_where_the_lab_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault_checking(vault, r#""true""#);
+    let now = "2026-11-02T10:00:00+00:00";
+
+    let view = lab_json(vault, now, "r1.4");
+    assert_eq!(
+        (view["check"].clone(), view["exists"].clone()),
+        ("question".into(), false.into())
+    );
+    assert_eq!(view["check_cmd"], serde_json::Value::Null);
+    let text = ok(vault, now, "lab", &["lab", "rust", "r1.4"]);
+    assert!(
+        text.ends_with("\nThis lesson has no lab: questions check it.\n"),
+        "{text}"
+    );
+    assert_eq!(lab_json(vault, now, "r1.1")["check"], "code");
+
+    let folder = vault.join("rust").join("labs").join("r1.2");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, "not a folder").unwrap();
+    let view = lab_json(vault, now, "r1.2");
+    assert_eq!(
+        (view["exists"].clone(), view["task"].clone()),
+        (false.into(), serde_json::Value::Null)
+    );
+    let text = ok(vault, now, "lab", &["lab", "rust", "r1.2"]);
+    assert!(
+        text.contains("No lab yet: the builder creates its folder."),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_last_check_says_it_was_assisted_and_outlasts_a_check_that_could_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    role_ok(
+        vault,
+        now,
+        "tutor-1",
+        "tutor",
+        &["check", "rust", "r1.1", "--assisted"],
+    );
+    let text = ok(vault, now, "lab", &["lab", "rust", "r1.1"]);
+    assert!(
+        text.contains("  last    passed Mon 2026-11-02 10:00, assisted\n"),
+        "{text}"
+    );
+
+    for broken in ["no-such-checker-anywhere", "kill -9 $$"] {
+        let graph = LAB_GRAPH.replace(r#"check_cmd = "true""#, &format!("check_cmd = {broken:?}"));
+        std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+        let later = "2026-11-02T11:00:00+00:00";
+        let stderr = role_refused(vault, later, "tutor-1", "tutor", &["check", "rust", "r1.1"]);
+        assert!(stderr.contains("nothing was recorded"), "{stderr}");
+        let check = &lab_json(vault, later, "r1.1")["last_check"];
+        assert_eq!(
+            (check["at"].clone(), check["passed"].clone()),
+            ("2026-11-02T10:00:00Z".into(), true.into()),
+            "{broken}"
+        );
+    }
+    assert_eq!(log_lines(vault), 1);
+
+    // A strike of the run that checked leaves the last check, which is not evidence.
+    let at = "2026-11-02T12:00:00+00:00";
+    dean_ok(
+        vault,
+        at,
+        &[
+            "strike",
+            "tutor-1",
+            "--since",
+            "2026-11-02T10:00:00Z",
+            "--reason",
+            "x",
+        ],
+    );
+    let check = &lab_json(vault, at, "r1.1")["last_check"];
+    assert_eq!(check["passed"], true);
+    assert_eq!(map_line(vault, at, "r1.1"), "[░░░░░░░░░░]  0/5  <- next");
+}
+
+/// Records who wrote a topic's resume note, as `opsi note resume` does.
+fn written_line(ts: &str, session: &str, role: Option<&str>, topic: &str, text: &str) -> String {
+    let mut line = serde_json::json!({
+        "ts": ts, "session": session, "topic": topic, "file": "resume.md",
+        "hash": fnv(text),
+    });
+    if let Some(role) = role {
+        line["role"] = role.into();
+    }
+    line.to_string()
+}
+
+/// The fingerprint opsi keeps of a note's text.
+fn fnv(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn resumes(vault: &Path, now: &str) -> Vec<(String, serde_json::Value, String)> {
+    let plan = hostless(vault, now, &["today", "--json"]);
+    plan["resumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resume| {
+            (
+                resume["topic"].as_str().unwrap().to_string(),
+                resume["role"].clone(),
+                resume["written"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn resume_notes_come_most_recently_written_first_whatever_the_files_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-05T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    ok(vault, now, "setup", &["topic", "new", "go"]);
+    let go = "# Resume\n\nGo on.\n";
+    let rust = "# Resume\n\nRust on.\n";
+    let written = vault.join(".opsimath").join("written.jsonl");
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(
+        &written,
+        [
+            written_line("2026-11-01T10:00:00Z", "t1", Some("tutor"), "rust", rust),
+            written_line("2026-11-02T10:00:00Z", "e1", None, "go", go),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    // rust's file changes last, as a strike that put its note back would leave it.
+    std::fs::write(vault.join("go").join("resume.md"), go).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(vault.join("rust").join("resume.md"), rust).unwrap();
+    write_runs(
+        vault,
+        &[("e1", "examiner", "r1.1", "2026-11-02T09:00:00Z", None)],
+    );
+    assert_eq!(
+        resumes(vault, now),
+        vec![
+            (
+                "go".to_string(),
+                "examiner".into(),
+                "2026-11-02T10:00:00Z".to_string()
+            ),
+            (
+                "rust".to_string(),
+                "tutor".into(),
+                "2026-11-01T10:00:00Z".to_string()
+            ),
+        ]
+    );
+
+    // Who wrote the notes is not evidence: a record of it that cannot be read leaves the
+    // notes without their writers, and the day as it was.
+    std::fs::write(vault.join(".opsimath").join("runs.json"), "[ broken").unwrap();
+    let plan = hostless(vault, now, &["today", "--json"]);
+    assert_eq!(plan["resumes"][0]["topic"], "go");
+    assert_eq!(plan["resumes"][0]["role"], serde_json::Value::Null);
+    assert_eq!(plan["resumes"][1]["role"], "tutor");
+    std::fs::write(&written, "not a line opsi wrote\n").unwrap();
+    for args in [&["today"][..], &["today", "--json"]] {
+        let output = opsi(vault, now, "dean", args);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("the resume notes show without who wrote them"),
+            "{stderr}"
+        );
+    }
+    let roles: Vec<serde_json::Value> = resumes(vault, now).into_iter().map(|r| r.1).collect();
+    assert_eq!(roles, [serde_json::Value::Null, serde_json::Value::Null]);
+}
+
+#[test]
+fn a_resume_note_edited_back_to_an_earlier_text_by_hand_has_no_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    write_resume(vault, "t5", "A\n");
+    write_resume(vault, "t2", "B\n");
+    let today = || -> serde_json::Value {
+        serde_json::from_str(&with_fake_hc(vault, "", &["today", "--json"])).unwrap()
+    };
+    assert_eq!(today()["resumes"][0]["role"], "examiner");
+    std::fs::write(vault.join("rust").join("resume.md"), "# Resume\n\nA\n").unwrap();
+    assert_eq!(today()["resumes"][0]["role"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_note_holding_a_struck_writers_text_is_the_earlier_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    two_writers(vault);
+    write_resume(vault, "t5", "Same.\n");
+    write_resume(vault, "t2", "Same.\n");
+    let role = || -> serde_json::Value {
+        let today: serde_json::Value =
+            serde_json::from_str(&with_fake_hc(vault, "", &["today", "--json"])).unwrap();
+        today["resumes"][0]["role"].clone()
+    };
+    assert_eq!(role(), "examiner");
+    let struck = strike_at(vault, "t2", 1);
+    assert!(struck.contains("already holds the text"), "{struck}");
+    assert_eq!(role(), "dean");
+}
+
+/// A gate graded by session `session` in run `run`, which a line from before lines named
+/// their run leaves out.
+fn gate_line(ts: &str, node: &str, session: &str, run: Option<&str>) -> String {
+    let mut line = serde_json::json!({
+        "ts": ts, "node": node, "kind": "gate", "grade": "good", "grader": "examiner",
+        "session": session, "role": "examiner",
+    });
+    if let Some(run) = run {
+        line["run"] = run.into();
+    }
+    line.to_string()
+}
+
+fn past_results(vault: &Path, now: &str) -> Vec<(String, String, Vec<String>)> {
+    let past = hostless(vault, now, &["sessions", "--past", "--json"]);
+    past.as_array()
+        .unwrap()
+        .iter()
+        .map(|run| {
+            let results = run["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|result| result["node"].as_str().unwrap().to_string())
+                .collect();
+            (
+                run["id"].as_str().unwrap().to_string(),
+                run["run"].as_str().unwrap().to_string(),
+                results,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn past_sessions_give_each_run_its_own_results_and_none_struck_or_void() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-06T09:00:00+00:00";
+    let mut lines = Vec::new();
+    for node in ["r1.1", "r1.4"] {
+        for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+            lines.push(practice_line(
+                &format!("2026-11-02T09:0{minute}:00Z"),
+                node,
+                "t1",
+                &format!("{node} {question}"),
+            ));
+        }
+    }
+    for (minute, question) in [(1, "a"), (2, "b"), (3, "c")] {
+        lines.push(practice_line(
+            &format!("2026-11-02T10:0{minute}:00Z"),
+            "r1.2",
+            "t7",
+            question,
+        ));
+    }
+    // e1 ran twice; its first run's line names it, its second's goes by time.
+    lines.push(gate_line(
+        "2026-11-04T09:10:00Z",
+        "r1.1",
+        "e1",
+        Some("2026-11-04T09:00:00Z"),
+    ));
+    lines.push(gate_line("2026-11-04T10:10:00Z", "r1.4", "e1", None));
+    // e2's exam is struck with its run; e3's is void, its lesson's teaching struck.
+    lines.push(gate_line("2026-11-04T11:10:00Z", "r1.1", "e2", None));
+    lines.push(gate_line("2026-11-04T12:10:00Z", "r1.2", "e3", None));
+    lines.push(strike_line("2026-11-05T09:00:00Z", "e2"));
+    lines.push(strike_line("2026-11-05T09:01:00Z", "t7"));
+    logged_vault(vault, now, &lines);
+    write_runs(
+        vault,
+        &[
+            (
+                "e1",
+                "examiner",
+                "r1.1",
+                "2026-11-04T09:00:00Z",
+                Some("2026-11-04T09:30:00Z"),
+            ),
+            (
+                "e1",
+                "examiner",
+                "r1.4",
+                "2026-11-04T10:00:00Z",
+                Some("2026-11-04T10:30:00Z"),
+            ),
+            (
+                "e2",
+                "examiner",
+                "r1.1",
+                "2026-11-04T11:00:00Z",
+                Some("2026-11-04T11:30:00Z"),
+            ),
+            (
+                "e3",
+                "examiner",
+                "r1.2",
+                "2026-11-04T12:00:00Z",
+                Some("2026-11-04T12:30:00Z"),
+            ),
+        ],
+    );
+    let mut found = past_results(vault, now);
+    found.sort();
+    let result = |id: &str, run: &str, nodes: &[&str]| {
+        (
+            id.to_string(),
+            run.to_string(),
+            nodes
+                .iter()
+                .map(|node| format!("rust/{node}"))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        found,
+        vec![
+            result("e1", "2026-11-04T09:00:00Z", &["r1.1"]),
+            result("e1", "2026-11-04T10:00:00Z", &["r1.4"]),
+            result("e2", "2026-11-04T11:00:00Z", &[]),
+            result("e3", "2026-11-04T12:00:00Z", &[]),
+        ]
+    );
+}
+
+#[test]
+fn a_resume_note_by_one_of_two_runs_of_an_id_takes_that_runs_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-05T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    let text = "# Resume\n\nOn to r1.2.\n";
+    std::fs::write(vault.join("rust").join("resume.md"), text).unwrap();
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(
+        vault.join(".opsimath").join("written.jsonl"),
+        written_line("2026-11-04T10:10:00Z", "t4", None, "rust", text) + "\n",
+    )
+    .unwrap();
+    write_runs(
+        vault,
+        &[
+            (
+                "t4",
+                "tutor",
+                "r1.1",
+                "2026-11-04T09:00:00Z",
+                Some("2026-11-04T09:30:00Z"),
+            ),
+            (
+                "t4",
+                "examiner",
+                "r1.1",
+                "2026-11-04T10:00:00Z",
+                Some("2026-11-04T10:30:00Z"),
+            ),
+        ],
+    );
+    assert_eq!(
+        resumes(vault, now),
+        vec![(
+            "rust".to_string(),
+            "examiner".into(),
+            "2026-11-04T10:10:00Z".to_string()
+        )]
+    );
 }

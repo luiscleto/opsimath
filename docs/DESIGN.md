@@ -129,13 +129,21 @@ question-only teaching loses, and sets a problem first for one who has a model.
 ## Who decides whether an answer is right
 
 1. **A machine, where the node allows it.** `opsi check` runs the node's
-   `check_cmd` in `labs/<node>/`. Exit 0 is a pass, and no agent can argue.
-   Exit 126 or 127 means the checker itself could not run, so nothing is
-   recorded. Only `opsi check` writes the `machine` grader. opsi keeps each
-   lesson's last check, with the end of the checker's output, in
-   `.opsimath/checks/`, which is not evidence. `opsi lab <topic> <node>`
-   shows it with the lab's folder, its task in `README.md` and a worked
-   example in `example.md`, if the lab has one.
+   `check_cmd` with `sh -c` in `labs/<node>/`. The checker's output is piped
+   to opsi, which prints it as it comes, so the checker does not write to a
+   terminal. Exit 0 is a pass, and no agent can argue. Exit 126 or 127, or a
+   signal, means the checker itself could not run, so nothing is recorded.
+   Once the checker exits, opsi waits one second for the rest of its output,
+   which a process the checker left running can hold open, and goes on. Only
+   `opsi check` writes the `machine` grader. opsi keeps each lesson's last
+   check in the vault, in `.opsimath/checks/`, with the last 64 KiB of the
+   checker's output; bytes that are not UTF-8 are kept as replacement
+   characters. That file is not evidence: a check that could not run leaves
+   the one before it, a strike leaves it, and a check whose file cannot be
+   written still counts, with a warning. `opsi lab <topic> <node>` shows it
+   with the lab's folder, its task in `README.md` and a worked example in
+   `example.md`, if the lab has one. A lesson whose `check` is `question` and
+   that has no `check_cmd` or folder has no lab, and `opsi lab` says so.
 2. **A fresh examiner session otherwise.** It writes the rubric before it asks
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.
@@ -225,14 +233,19 @@ lesson's latest result that did not pass and can still be appealed; the text
 lists the rulings under "Rulings today" and marks a result that can still be
 appealed.
 
-Each result in the JSON carries the grader's note (`note`), the node's level
-just before and after it as it counts now (`level_before`, `level_after`), and
-what examines the node next (`next`), when the result is the node's latest. A
-result that did not pass brings back its own kind: a review when the card opens,
-unless the gate opens first and stands in for it; a gate once its wait is over at
-level 3, or, below 3, once teaching brings the node back to level 3; a teach
-check at once at level 4. After a pass, `next` is the node's next review, or its
-gate where the gate stands in for it. `next` is a date (`"after": "date"`, with
+Each result in the JSON carries the grader's note (`note`); the node's level
+just before and just after the result, with the result counted as it stands
+now, a regraded one as a pass and one set aside as nothing (`level_before`,
+`level_after`); and what examines the node next (`next`), when the result is
+the node's latest. A gate or teach check that did not pass, as graded or as
+upheld or set aside, brings back its own kind where that kind still applies: a
+gate once its wait is over at level 3, or, below 3, once teaching brings the
+node back to level 3; a teach check, while the target is 5 and the node is not
+taught, at once at level 4, or below 4 once teaching brings it back to 4.
+Otherwise `next` is the node's next review, or its gate where the gate stands
+in for that review by opening first or being open already. That covers a pass,
+a failed review, a gate failed at level 5, and a gate or teach check failed
+before an override or placement. `next` is a date (`"after": "date"`, with
 `kind` and `opens`), a level to reach again (`"after": "level"`, with `kind` and
 `level`), or the ruling on the node's open appeal (`"after": "ruling"`).
 
@@ -404,13 +417,20 @@ which refuses until that note is written. A session opsi started names its note
 `date-HHMMSS-role-node-session.md`, by the run's start, so each run keeps a note
 of its own; any other session writes `date-role-node-session.md`.
 `opsi today --json` gives each resume note with the role of the session that
-wrote it and when (`role`, `written`); a note opsi has no record of, such as a
-hand edit, has no role and the file's time.
+wrote it and when (`role`, `written`), the most recently written first. Whose a
+note is, opsi reads as a strike does: the session's whose write made the text
+the file holds, for a put-back the session's whose state it put back, and for a
+struck session's text that the note would go back to anyway, the earlier
+writer's. A note that is nobody's, such as the template or a hand edit, or
+whose writer opsi cannot be sure of, has no role and the file's time. When
+`written.jsonl` or `runs.json` cannot be read, `opsi today` warns and shows the
+notes without their writers.
 `opsi sessions --past` lists recent runs, closed ones too, with what each
 recorded. A run opsi did not see end shows as ended once the host no longer
 lists it, and `open` in its JSON says which. Its JSON gives each run's
-`results`: the reviews, gates and teach checks it graded that still count, in
-the form `opsi today` gives the day's. The run's start is `run` in
+`results`: the reviews, gates and teach checks it graded that are neither
+struck nor void, set-aside ones included with their ruling, in the form
+`opsi today` gives the day's. The run's start is `run` in
 `sessions` and `messages` JSON too, and `opsi log --json` gives each record's
 `session`.
 

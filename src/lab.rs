@@ -4,14 +4,16 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
-use crate::graph::Node;
+use crate::graph::{self, Check, Node};
 use crate::vault::{self, Topic};
 
 /// The task the builder writes in the lab folder.
@@ -23,6 +25,10 @@ pub const EXAMPLE: &str = "example.md";
 /// How much of a checker's output opsi keeps: its end, where test runners sum up.
 const OUTPUT_KEPT: usize = 64 * 1024;
 
+/// How long opsi waits for the rest of a checker's output once the checker has exited. A
+/// process the checker left running can hold its output open for as long as it runs.
+const OUTPUT_WAIT: Duration = Duration::from_secs(1);
+
 /// The last `opsi check` of a lesson.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LastCheck {
@@ -31,7 +37,7 @@ pub struct LastCheck {
     /// The checker's exit code.
     pub exit: i32,
     /// What the checker printed, its standard output and error as they came, up to its
-    /// last 64 KiB.
+    /// last 64 KiB. Bytes that are not UTF-8 are replacement characters.
     pub output: String,
     /// It was logged as a lab record; false for `--no-record`, or when the record was
     /// refused.
@@ -49,6 +55,8 @@ pub struct LabView {
     pub folder: PathBuf,
     /// The builder has created the folder.
     pub exists: bool,
+    /// How the lesson is checked, from `graph.toml`: `question` for a lesson without a lab.
+    pub check: Check,
     pub check_cmd: Option<String>,
     /// The task, from the folder's `README.md`.
     pub task: Option<String>,
@@ -57,22 +65,29 @@ pub struct LabView {
     pub last_check: Option<LastCheck>,
 }
 
-fn check_path(root: &Path, topic: &str, node: &str) -> PathBuf {
-    root.join(".opsimath")
+fn check_path(root: &Path, topic: &str, node: &str) -> Result<PathBuf> {
+    for (what, name) in [("subject", topic), ("lesson", node)] {
+        if !graph::is_slug(name) {
+            bail!("{what} {name:?} cannot name a file: {}", graph::SLUG_RULE);
+        }
+    }
+    Ok(root
+        .join(".opsimath")
         .join("checks")
         .join(topic)
-        .join(format!("{node}.json"))
+        .join(format!("{node}.json")))
 }
 
 /// Keeps `check` as the lesson's last, in place of the one before.
 pub fn keep(root: &Path, topic: &str, node: &str, check: &LastCheck) -> Result<()> {
+    let path = check_path(root, topic, node)?;
     let text = serde_json::to_string_pretty(check)?;
-    vault::write_atomic(&check_path(root, topic, node), &(text + "\n"))
+    vault::write_atomic(&path, &(text + "\n"))
 }
 
 /// The lesson's last check, if opsi has kept one.
 pub fn last(root: &Path, topic: &str, node: &str) -> Result<Option<LastCheck>> {
-    let path = check_path(root, topic, node);
+    let path = check_path(root, topic, node)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -83,8 +98,9 @@ pub fn last(root: &Path, topic: &str, node: &str) -> Result<Option<LastCheck>> {
     Ok(Some(check))
 }
 
-/// Runs `command` with `sh -c` in `dir`. What it prints goes to opsi's own output as it
-/// comes, and is returned too, cut to its last 64 KiB.
+/// Runs `command` with `sh -c` in `dir`, its output piped. What it prints goes to opsi's
+/// own output as it comes, and its last 64 KiB is returned too. Once the checker exits,
+/// output still coming is waited for only `OUTPUT_WAIT`.
 pub fn run(command: &str, dir: &Path) -> Result<(ExitStatus, String)> {
     let mut child = Command::new("sh")
         .arg("-c")
@@ -95,29 +111,34 @@ pub fn run(command: &str, dir: &Path) -> Result<(ExitStatus, String)> {
         .spawn()
         .with_context(|| format!("running `{command}` in {}", dir.display()))?;
     let kept = Arc::new(Mutex::new(Vec::new()));
-    let mut copies = Vec::new();
+    let (ended, ends) = mpsc::channel();
+    let mut copies = 0;
     if let Some(stdout) = child.stdout.take() {
-        copies.push(copy(stdout, std::io::stdout(), Arc::clone(&kept)));
+        copy(stdout, std::io::stdout(), Arc::clone(&kept), ended.clone());
+        copies += 1;
     }
     if let Some(stderr) = child.stderr.take() {
-        copies.push(copy(stderr, std::io::stderr(), Arc::clone(&kept)));
+        copy(stderr, std::io::stderr(), Arc::clone(&kept), ended.clone());
+        copies += 1;
     }
     let status = child
         .wait()
         .with_context(|| format!("running `{command}` in {}", dir.display()))?;
-    for handle in copies {
-        let _ = handle.join();
+    let deadline = Instant::now() + OUTPUT_WAIT;
+    for _ in 0..copies {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if ends.recv_timeout(left).is_err() {
+            break;
+        }
     }
-    let bytes = match kept.lock() {
-        Ok(bytes) => bytes.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    };
+    let bytes = std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner));
     Ok((status, tail(&bytes)))
 }
 
-/// Copies what `from` gives to `to` and onto `kept`, until `from` ends. A terminal that
-/// stops taking output does not stop the copy, so the checker never blocks on it.
-fn copy<R, W>(mut from: R, mut to: W, kept: Arc<Mutex<Vec<u8>>>) -> JoinHandle<()>
+/// Copies what `from` gives to `to` and onto the end of `kept`, until `from` ends, then
+/// says so on `ended`. A terminal that stops taking output does not stop the copy, so the
+/// checker never blocks on it. `kept` holds at most `2 * OUTPUT_KEPT` and one read more.
+fn copy<R, W>(mut from: R, mut to: W, kept: Arc<Mutex<Vec<u8>>>, ended: Sender<()>)
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
@@ -133,19 +154,31 @@ where
             let _ = to.flush();
             if let Ok(mut kept) = kept.lock() {
                 kept.extend_from_slice(&buffer[..read]);
+                if kept.len() > 2 * OUTPUT_KEPT {
+                    kept.drain(..OUTPUT_KEPT);
+                }
             }
         }
-    })
+        let _ = ended.send(());
+    });
 }
 
-/// The last `OUTPUT_KEPT` bytes of `bytes` as text, starting on a whole character.
+/// The last `OUTPUT_KEPT` bytes of `bytes` as text of at most `OUTPUT_KEPT` bytes, starting
+/// on a whole character. Bytes that are not UTF-8 become replacement characters, which are
+/// longer, so the text may start later than the bytes do.
 fn tail(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(OUTPUT_KEPT);
-    let text = String::from_utf8_lossy(&bytes[start..]).into_owned();
-    match start {
-        0 => text,
-        _ => text.trim_start_matches('\u{FFFD}').to_string(),
+    let mut start = bytes.len().saturating_sub(OUTPUT_KEPT);
+    if start > 0 {
+        // The rest of a character the cut splits: at most three bytes that continue one.
+        start += bytes[start..]
+            .iter()
+            .take(3)
+            .take_while(|byte| *byte & 0xC0 == 0x80)
+            .count();
     }
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let cut = text.ceil_char_boundary(text.len().saturating_sub(OUTPUT_KEPT));
+    text[cut..].to_string()
 }
 
 /// The lab of `node` in `topic`, as it stands, with times in the offset of `now`.
@@ -153,7 +186,11 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
     let folder = topic.dir.join("labs").join(&node.id);
     let folder =
         std::path::absolute(&folder).with_context(|| format!("resolving {}", folder.display()))?;
+    let exists = folder.is_dir();
     let read = |name: &str| -> Result<Option<String>> {
+        if !exists {
+            return Ok(None);
+        }
         let path = folder.join(name);
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok(Some(text)),
@@ -168,7 +205,8 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
     Ok(LabView {
         node: crate::graph::node_key(&topic.name, &node.id),
         title: node.title.clone(),
-        exists: folder.is_dir(),
+        exists,
+        check: node.check,
         check_cmd: node.check_cmd.clone(),
         task: read(TASK)?,
         example: read(EXAMPLE)?,
@@ -194,15 +232,24 @@ pub fn text(view: &LabView) -> String {
                 true => "",
                 false => ", not recorded",
             };
+            let assisted = match check.assisted {
+                true => ", assisted",
+                false => "",
+            };
             out.push_str(&format!(
-                "  last    {verdict} {}{recorded}\n",
+                "  last    {verdict} {}{assisted}{recorded}\n",
                 check.at.format("%a %Y-%m-%d %H:%M")
             ));
         }
         None => out.push_str("  last    no check yet\n"),
     }
     if !view.exists {
-        out.push_str("\nNo lab yet: the builder creates its folder.\n");
+        match (view.check, &view.check_cmd) {
+            (Check::Question, None) => {
+                out.push_str("\nThis lesson has no lab: questions check it.\n")
+            }
+            _ => out.push_str("\nNo lab yet: the builder creates its folder.\n"),
+        }
     }
     let mut section = |heading: &str, body: &Option<String>| {
         if let Some(body) = body {
@@ -232,5 +279,62 @@ mod tests {
         assert!(kept.starts_with('é'), "{:?}", &kept[..8]);
         assert!(kept.ends_with("test result: ok\n"));
         assert_eq!(tail(b"short"), "short");
+    }
+
+    #[test]
+    fn output_that_is_not_utf8_is_kept_as_replacement_characters_within_the_cap() {
+        let mut bytes = b"a".to_vec();
+        bytes.extend(std::iter::repeat_n(0xff, OUTPUT_KEPT - 1));
+        let kept = tail(&bytes);
+        assert!(kept.len() <= OUTPUT_KEPT, "{} bytes", kept.len());
+        assert!(kept.ends_with('\u{FFFD}'));
+        assert!(
+            kept.chars().all(|c| c == '\u{FFFD}'),
+            "the start went first"
+        );
+
+        let kept = tail(&vec![0xff; 70_000]);
+        assert!(kept.len() <= OUTPUT_KEPT, "{} bytes", kept.len());
+        assert!(kept.len() > OUTPUT_KEPT - 3, "{} bytes", kept.len());
+        assert!(kept.chars().all(|c| c == '\u{FFFD}'));
+
+        let mut bytes = b"x".repeat(10);
+        bytes.extend_from_slice("\u{FFFD}".as_bytes());
+        bytes.extend(b"y".repeat(OUTPUT_KEPT - 3));
+        assert!(
+            tail(&bytes).starts_with("\u{FFFD}y"),
+            "a replacement character the checker printed stays"
+        );
+    }
+
+    #[test]
+    fn a_long_output_is_cut_while_it_comes() {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let (ended, ends) = mpsc::channel();
+        let output = std::io::repeat(b'x').take(10 * 1024 * 1024);
+        copy(output, std::io::sink(), Arc::clone(&kept), ended);
+        ends.recv().unwrap();
+        let len = kept.lock().unwrap().len();
+        assert!(
+            len > OUTPUT_KEPT && len <= 2 * OUTPUT_KEPT + 8192,
+            "{len} bytes"
+        );
+    }
+
+    #[test]
+    fn a_check_is_kept_only_under_names_that_stay_in_the_vault() {
+        let root = Path::new("/vault");
+        for (topic, node) in [
+            ("..", "r1.1"),
+            ("rust", "../x"),
+            ("rust", ""),
+            ("a/b", "r1"),
+        ] {
+            assert!(check_path(root, topic, node).is_err(), "{topic} {node}");
+        }
+        assert_eq!(
+            check_path(root, "rust", "r1.1").unwrap(),
+            Path::new("/vault/.opsimath/checks/rust/r1.1.json")
+        );
     }
 }

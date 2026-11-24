@@ -14,6 +14,7 @@ use crate::graph::{Node, node_key};
 use crate::note;
 use crate::runs;
 use crate::state::{NodeState, State, levels_around};
+use crate::strike;
 use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -477,7 +478,7 @@ pub fn today(
     }
     let unheld = vault::unheld(all, now);
     let topics = unheld.as_slice();
-    let resumes = resumes(topics, now)?;
+    let resumes = resumes(all, topics, now)?;
     let nodes = || in_topics(topics, state);
 
     let mut due: Vec<String> = Vec::new();
@@ -798,8 +799,10 @@ pub fn graded_result(
 
 /// What examines the node of `record`, its latest result, next. `passed` is whether the
 /// result counts as a pass now. The rules are those that put work in the day: an exam at
-/// level 3 once its wait is over, a review when its card opens unless the exam opens first,
-/// a teach-back at level 4 when the target is 5.
+/// level 3 once its wait is over, a review when its card opens unless the exam opens first
+/// or is open already, a teach-back at level 4 when the target is 5. A result that did not
+/// pass brings back its own kind; where that kind no longer applies, as after an exam
+/// failed at level 5 or an override since, the node's review is next.
 fn next_exam(
     record: &Record,
     passed: bool,
@@ -816,8 +819,8 @@ fn next_exam(
         _ => None,
     };
     let review = node.card.as_ref().map(|card| card.opens(offset));
-    let kind = if passed { Kind::Review } else { record.kind };
-    match kind {
+    let again = match record.kind {
+        _ if passed => None,
         Kind::Gate => match gate {
             Some(opens) => Some(Next::Date {
                 kind: Kind::Gate,
@@ -838,22 +841,23 @@ fn next_exam(
             kind: Kind::Teach,
             opens: record.ts.with_timezone(&offset),
         }),
-        _ => match (gate, review) {
-            (Some(gate), Some(review)) if review < gate => Some(Next::Date {
-                kind: Kind::Review,
-                opens: review,
-            }),
-            (Some(opens), _) => Some(Next::Date {
-                kind: Kind::Gate,
-                opens,
-            }),
-            (None, Some(opens)) => Some(Next::Date {
-                kind: Kind::Review,
-                opens,
-            }),
-            (None, None) => None,
-        },
-    }
+        _ => None,
+    };
+    again.or(match (gate, review) {
+        (Some(gate), Some(review)) if review < gate && !node.gate_ready => Some(Next::Date {
+            kind: Kind::Review,
+            opens: review,
+        }),
+        (Some(opens), _) => Some(Next::Date {
+            kind: Kind::Gate,
+            opens,
+        }),
+        (None, Some(opens)) => Some(Next::Date {
+            kind: Kind::Review,
+            opens,
+        }),
+        (None, None) => None,
+    })
 }
 
 /// Whether a step of `step` kind takes records of `kind`.
@@ -1096,9 +1100,25 @@ fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
     keys.sort_by_key(|key| order.iter().position(|k| k == key));
 }
 
-/// The resume note of each topic that has one, the most recently written first, with who
-/// wrote it. An untouched template or a note with no lines is none.
-fn resumes(topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
+/// The resume note of each of `topics` that has one, the most recently written first, with
+/// who wrote it. An untouched template or a note with no lines is none. `all` holds every
+/// topic, for the strikes in their logs.
+fn resumes(all: &[Topic], topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
+    let Some(first) = topics.first() else {
+        return Ok(Vec::new());
+    };
+    // A topic's folder sits in the vault's root, which keeps who wrote each note. That
+    // record is not evidence: one that cannot be read leaves each note without its writer.
+    let root = first.dir.parent().unwrap_or(&first.dir);
+    let unread = |err: anyhow::Error| {
+        eprintln!("warning: {err:#}; the resume notes show without who wrote them");
+    };
+    let written = note::written(root).unwrap_or_else(|err| {
+        unread(err);
+        Vec::new()
+    });
+    let strikes = strike::struck_runs(all);
+    let mut runs: Option<Vec<runs::Run>> = None;
     let mut found = Vec::new();
     for topic in topics {
         let path = topic.dir.join("resume.md");
@@ -1118,14 +1138,19 @@ fn resumes(topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
             .take(note::RESUME_LINES)
             .map(str::to_string)
             .collect();
-        // A topic's folder sits in the vault's root, which keeps who wrote each note.
-        let root = topic.dir.parent().unwrap_or(&topic.dir);
-        let writes = note::written(root)?;
-        let author = note::resume_author(&writes, &topic.name, &text);
+        let author = strike::resume_author(&written, &strikes, topic, &text);
         let role = match author {
             Some(write) if write.role.is_some() => write.role.clone(),
-            Some(write) => runs::of_line(&runs::all(root)?, &write.session, write.run, write.ts)
-                .map(|run| run.entry.role.clone()),
+            Some(write) => {
+                let runs = runs.get_or_insert_with(|| {
+                    runs::all(root).unwrap_or_else(|err| {
+                        unread(err);
+                        Vec::new()
+                    })
+                });
+                runs::of_line(runs, &write.session, write.run, write.ts)
+                    .map(|run| run.entry.role.clone())
+            }
             None => None,
         };
         let when = match author {
@@ -1135,17 +1160,16 @@ fn resumes(topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
                 .with_nanosecond(0)
                 .unwrap_or(now),
         };
-        let resume = Resume {
+        found.push(Resume {
             topic: topic.name.clone(),
             title: topic.title().to_string(),
             lines,
             role,
             written: when.with_timezone(now.offset()),
-        };
-        found.push((modified, resume));
+        });
     }
-    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    Ok(found.into_iter().map(|(_, resume)| resume).collect())
+    found.sort_by_key(|resume| std::cmp::Reverse(resume.written));
+    Ok(found)
 }
 
 #[derive(Debug, Serialize)]
@@ -2581,5 +2605,167 @@ requires = ["a"]
         );
         assert_eq!(week.slots[2].reviews_due, Some(0), "c is under appeal");
         assert_eq!(week.streak, Some(0));
+    }
+
+    /// The latest result of `t/a` as `opsi today` gives it, and when its card opens.
+    fn latest_result(
+        records: Vec<Record>,
+        config: &Config,
+        now: &str,
+    ) -> (GradedResult, Option<Time>) {
+        let topic = topic(&graph(&[("m", &["a"])]), records);
+        let now = at(now);
+        let state = derive(std::slice::from_ref(&topic), config, now);
+        let latest = appeal::latest_exam(&topic.records, "a").unwrap();
+        let result = graded_result(&topic, latest, &state, config, now);
+        let card = state.node("t/a").unwrap().card.as_ref();
+        (result, card.map(|card| card.opens(*now.offset())))
+    }
+
+    fn set_level(ts: &str, kind: Kind, level: u8) -> Record {
+        let mut record = rec(ts, "a", kind, None);
+        record.level = Some(level);
+        record
+    }
+
+    #[test]
+    fn an_open_exam_stands_in_for_a_review_that_opened_before_it() {
+        let failed = rec(
+            "2026-11-04T09:00:00+00:00",
+            "a",
+            Kind::Review,
+            Some(Grade::Again),
+        );
+        let records = vec![placed_at_4("a", "01"), failed];
+        let config = Config::default();
+        let gate = Next::Date {
+            kind: Kind::Gate,
+            opens: at("2026-11-05T05:00:00+00:00"),
+        };
+        let (result, card) = latest_result(records.clone(), &config, "2026-11-04T10:00:00+00:00");
+        assert_eq!(
+            result.next,
+            Some(Next::Date {
+                kind: Kind::Review,
+                opens: at("2026-11-05T00:00:00+00:00"),
+            }),
+            "the review opens first"
+        );
+        assert_eq!(card, Some(at("2026-11-05T00:00:00+00:00")));
+        let (result, _) = latest_result(records, &config, "2026-11-06T10:00:00+00:00");
+        assert_eq!(result.next, Some(gate), "the open exam is its review");
+    }
+
+    #[test]
+    fn a_result_whose_kind_does_not_come_back_gives_the_scheduled_review() {
+        let target_5 = Config {
+            target_level: 5,
+            ..Config::default()
+        };
+        let review = |card: Option<Time>| {
+            card.map(|opens| Next::Date {
+                kind: Kind::Review,
+                opens,
+            })
+        };
+        let failed = |ts: &str, kind: Kind| rec(ts, "a", kind, Some(Grade::Again));
+
+        // An exam failed at level 5 takes it to 4, where reviews go on.
+        let records = vec![
+            set_level("2026-11-01T09:00:00+00:00", Kind::Override, 5),
+            failed("2026-11-04T09:00:00+00:00", Kind::Gate),
+        ];
+        let (result, card) = latest_result(records, &target_5, "2026-11-04T10:00:00+00:00");
+        assert_eq!((result.level_before, result.level_after), (5, 4));
+        assert!(card.is_some());
+        assert_eq!(result.next, review(card));
+
+        // An exam failed at 3, then an override or a placement to 4.
+        for kind in [Kind::Override, Kind::Diagnostic] {
+            let mut records = level_3("a", "01");
+            records.push(failed("2026-11-02T12:00:00+00:00", Kind::Gate));
+            records.push(set_level("2026-11-02T13:00:00+00:00", kind, 4));
+            let config = Config::default();
+            let (result, card) = latest_result(records, &config, "2026-11-02T14:00:00+00:00");
+            assert_eq!(
+                (result.level_before, result.level_after),
+                (3, 2),
+                "{kind:?}"
+            );
+            assert!(card.is_some(), "{kind:?}");
+            assert_eq!(result.next, review(card), "{kind:?}");
+        }
+
+        // A teach-back failed at 4 comes back at once, unless an override takes the
+        // lesson to 5 or the target is 4.
+        let teach = vec![
+            placed_at_4("a", "01"),
+            failed("2026-11-02T09:00:00+00:00", Kind::Teach),
+        ];
+        let now = "2026-11-02T10:00:00+00:00";
+        let (result, _) = latest_result(teach.clone(), &target_5, now);
+        assert_eq!(
+            result.next,
+            Some(Next::Date {
+                kind: Kind::Teach,
+                opens: at("2026-11-02T09:00:00+00:00"),
+            })
+        );
+        let mut overridden = teach.clone();
+        overridden.push(set_level("2026-11-02T09:30:00+00:00", Kind::Override, 5));
+        let (result, card) = latest_result(overridden, &target_5, now);
+        assert!(card.is_some());
+        assert_eq!(result.next, review(card));
+        let (result, card) = latest_result(teach, &Config::default(), now);
+        assert!(card.is_some());
+        assert_eq!(result.next, review(card));
+    }
+
+    #[test]
+    fn an_upheld_exam_comes_back_and_one_set_aside_leaves_the_exam_ahead() {
+        let gate = "2026-11-02T12:00:00+00:00";
+        let mut records = level_3("a", "01");
+        records.push(graded(gate, "a", Grade::Again, "e1"));
+        records.push(about(
+            "2026-11-02T13:00:00+00:00",
+            "a",
+            Kind::Appeal,
+            gate,
+            "e1",
+            "unclear",
+        ));
+        let ruled = |ruling: Ruling| {
+            let mut records = records.clone();
+            let mut record = about(
+                "2026-11-03T09:00:00+00:00",
+                "a",
+                Kind::Ruling,
+                gate,
+                "d1",
+                "because",
+            );
+            record.ruling = Some(ruling);
+            records.push(record);
+            latest_result(records, &Config::default(), "2026-11-03T10:00:00+00:00").0
+        };
+        let upheld = ruled(Ruling::Upheld);
+        assert_eq!((upheld.level_before, upheld.level_after), (3, 2));
+        assert_eq!(
+            upheld.next,
+            Some(Next::Level {
+                kind: Kind::Gate,
+                level: 3
+            })
+        );
+        let set_aside = ruled(Ruling::SetAside);
+        assert_eq!((set_aside.level_before, set_aside.level_after), (3, 3));
+        assert_eq!(
+            set_aside.next,
+            Some(Next::Date {
+                kind: Kind::Gate,
+                opens: at("2026-11-02T07:00:00+00:00"),
+            }),
+            "the wait from reaching 3 still holds"
+        );
     }
 }

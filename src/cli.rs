@@ -1316,7 +1316,10 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         recorded: matches!(appended, Some(Ok(_))),
         assisted,
     };
-    lab::keep(&vault.root, topic_name, node_id, &last)?;
+    // The kept check is not evidence: a failure to keep it changes nothing recorded.
+    if let Err(err) = lab::keep(&vault.root, topic_name, node_id, &last) {
+        eprintln!("warning: could not keep the last check: {err:#}");
+    }
     if let Some(appended) = appended {
         print_outcome(&appended?);
     }

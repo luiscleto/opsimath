@@ -418,18 +418,12 @@ pub fn take_back(
             .collect();
         // Notes from before opsi recorded who wrote them: this run wrote some if it recorded
         // anything by then, and a struck session could have written them if any did.
-        let tracked_since = written.first().map(|entry| entry.ts);
-        let before_records = |record: &Record| tracked_since.is_none_or(|since| record.ts < since);
-        let predates = records.iter().any(|record| before_records(record));
-        let struck_could = predates
-            || topic.log.iter().any(|record| {
-                record.kind != Kind::Strike
-                    && before_records(record)
-                    && evidence::is_struck(&topic.log, record)
-            });
+        let predates = records
+            .iter()
+            .any(|record| before_tracking(&written, record));
         let before = Before {
             template: Some(vault::RESUME_TEMPLATE),
-            struck_could,
+            struck_could: predates || struck_before_tracking(topic, &written),
         };
         take_back_misconceptions(topic, &written, &mine, &struck_before, &records, &mut said)?;
         move_session_notes(vault, topic, &in_topic, &here, &struck, &mut said)?;
@@ -457,6 +451,81 @@ pub fn take_back(
         }
     }
     Ok(said)
+}
+
+/// Whether `record` is from before opsi recorded who wrote notes.
+fn before_tracking(written: &[Written], record: &Record) -> bool {
+    written.first().is_none_or(|first| record.ts < first.ts)
+}
+
+/// Whether a session struck so far recorded something in `topic` before opsi recorded who
+/// wrote notes, and so could have written a text opsi has no record of.
+fn struck_before_tracking(topic: &Topic, written: &[Written]) -> bool {
+    topic.log.iter().any(|record| {
+        record.kind != Kind::Strike
+            && before_tracking(written, record)
+            && evidence::is_struck(&topic.log, record)
+    })
+}
+
+/// The write whose state a topic's resume note holding `text` is in, as a strike reads the
+/// note: the session's write that made the state, or for a put-back, the write whose state
+/// it put back. A struck session's write that holds the text the note would go back to
+/// stands for that earlier state. None when the state is nobody's, as the template or a
+/// hand edit is, and when opsi cannot be sure whose it is. `written` is the vault's note
+/// writes and `strikes` its struck runs.
+pub fn resume_author<'a>(
+    written: &'a [Written],
+    strikes: &[Struck],
+    topic: &Topic,
+    text: &str,
+) -> Option<&'a Written> {
+    let writes: Vec<&Written> = written
+        .iter()
+        .filter(|entry| entry.topic == topic.name && entry.file == "resume.md")
+        .collect();
+    let struck = |entry: &Written, as_of: Option<Time>| {
+        strikes.iter().any(|run| {
+            as_of.is_none_or(|as_of| run.at <= as_of)
+                && run.takes_write(&entry.session, entry.run, entry.ts)
+        })
+    };
+    let before = Before {
+        template: Some(vault::RESUME_TEMPLATE),
+        struck_could: struck_before_tracking(topic, written),
+    };
+    author(&writes, text, &struck, before).map(|place| writes[place])
+}
+
+/// The place among `writes` of the write whose state a note holding `current` is in; see
+/// `resume_author`.
+fn author(writes: &[&Written], current: &str, struck: &StruckBy, before: Before) -> Option<usize> {
+    let states = history(writes, current, before.template);
+    let owners = owners(&states, writes, struck, before);
+    whose(&states, &owners, writes, struck, states.len() - 1)
+}
+
+fn whose(
+    states: &[State],
+    owners: &[Owner],
+    writes: &[&Written],
+    struck: &StruckBy,
+    at: usize,
+) -> Option<usize> {
+    match owners[at] {
+        Owner::Write(place) => {
+            if struck(writes[place], None)
+                && states[at].hash.is_some()
+                && let Some(back) = restored(owners, writes, struck, None, at)
+                && states[back].hash == states[at].hash
+            {
+                return whose(states, owners, writes, struck, back);
+            }
+            Some(place)
+        }
+        Owner::Same(back) => whose(states, owners, writes, struck, back),
+        _ => None,
+    }
 }
 
 fn take_back_misconceptions(
@@ -1223,6 +1292,74 @@ mod tests {
                 written.session == *run && as_of.is_none_or(|as_of| *when <= as_of)
             })
         }
+    }
+
+    #[test]
+    fn the_resume_notes_author_is_the_write_whose_state_it_holds() {
+        let t = |second: i64| at("2026-11-14T20:00:00Z") + Duration::seconds(second);
+        let before = Before {
+            template: Some("template"),
+            struck_could: false,
+        };
+        let session = |writes: &[Written], current: &str, strikes: &[(&'static str, Time)]| {
+            let all: Vec<&Written> = writes.iter().collect();
+            author(&all, current, &struck_by(strikes), before)
+                .map(|place| all[place].session.clone())
+        };
+        let put_back = |text: &str, replaced: &str, ts: Time, restores: Restores| {
+            let mut back = old_put_back(text, replaced, ts);
+            back.restores = Some(restores);
+            back
+        };
+
+        let writes = [
+            write("t1", "A", "template", t(0)),
+            write("t2", "B", "A", t(1)),
+            put_back("A", "B", t(2), Restores::Write(0)),
+        ];
+        let struck = [("t2", t(2))];
+        assert_eq!(
+            session(&writes, "A", &struck).as_deref(),
+            Some("t1"),
+            "put back to t1's"
+        );
+        assert_eq!(session(&writes[..2], "B", &[]).as_deref(), Some("t2"));
+        assert_eq!(session(&writes[..2], "C", &[]), None, "a hand edit");
+        assert_eq!(session(&[], "template", &[]), None, "the template");
+
+        // Two sessions wrote the same text and the later one is struck: the note already
+        // holds what it would go back to, which is the earlier one's.
+        let same = [
+            write("t1", "S", "template", t(0)),
+            write("e1", "S", "S", t(1)),
+        ];
+        assert_eq!(session(&same, "S", &[]).as_deref(), Some("e1"));
+        assert_eq!(session(&same, "S", &[("e1", t(2))]).as_deref(), Some("t1"));
+
+        // A hand edit back to an earlier session's text is nobody's.
+        assert_eq!(session(&writes[..2], "A", &[]), None);
+
+        // A put-back of a hand edit or an old write without a fingerprint, which opsi
+        // cannot tell apart.
+        let mut old = write("t1", "T", "template", t(0));
+        old.hash = None;
+        let maybe = [
+            old,
+            write("e1", "E", "H", t(1)),
+            put_back("H", "E", t(2), Restores::Maybe(0)),
+        ];
+        assert_eq!(session(&maybe, "H", &[("e1", t(2))]), None);
+
+        // A put-back recorded before put-backs said whose state they restored.
+        let old_back = [
+            write("t1", "A", "template", t(0)),
+            write("t2", "B", "A", t(1)),
+            old_put_back("A", "B", t(10)),
+        ];
+        assert_eq!(
+            session(&old_back, "A", &[("t2", t(10))]).as_deref(),
+            Some("t1")
+        );
     }
 
     #[test]
