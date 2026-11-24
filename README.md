@@ -212,3 +212,13 @@ Street's [socratic-tutor skill](https://github.com/janestreet/agent_skills)
 [`third_party/socratic-tutor/`](third_party/socratic-tutor/).
 The herdr-app panel bundles [Prism](https://prismjs.com) (MIT) to highlight
 code. Its licence is in [`third_party/prism/`](third_party/prism/).
+The desktop app in [`app/`](app/) bundles three fonts under the SIL Open Font
+License 1.1: [Source Serif 4](https://github.com/adobe-fonts/source-serif),
+[Geist](https://github.com/vercel/geist-font) and
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono). Each font and its
+licence is in [`third_party/source-serif-4/`](third_party/source-serif-4/),
+[`third_party/geist/`](third_party/geist/) and
+[`third_party/jetbrains-mono/`](third_party/jetbrains-mono/). The app also
+carries a copy of GPUI's Linux platform crate, `gpui-pre-linux` 0.3.14
+(Apache-2.0), with a three-line fix, in
+[`app/patches/`](app/patches/).

@@ -1,0 +1,65 @@
+# The opsimath app
+
+A desktop window over the `opsi` binary, written with GPUI and gpui-kit. It is a
+surface like the herdr-app panel: it reads `opsi ... --json` views and sends
+the learner's words with `opsi reply`, `tell` and `start`. It links no engine
+code and holds no rules. Design: `../docs/APP.md`.
+
+    opsimath <vault>
+
+## Layout
+
+    src/main.rs          arguments, fonts, theme and the window
+    src/views.rs         the JSON views of opsi, as types
+    src/opsi.rs          runs opsi, without the caller's session variables
+    src/model.rs         who the box writes to, the thread's rows, the day
+    src/window.rs        the window: loading, watching, sending, layout
+    src/thread.rs        draws the thread's rows and code figures
+    src/day.rs           draws the day column
+    src/theme.rs         the palette and the bundled fonts
+    src/theme.json       the same colours for gpui-kit's components
+    patches/             a patched crate, carried through [patch.crates-io]
+    tools/               a demo vault and a private headless session
+
+The fonts are embedded from `../third_party/`.
+
+## Checks
+
+Run these in `app/`:
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+
+Run all three before reporting work as done, and quote their last lines. Run
+the root checks too when the change touches anything outside `app/`.
+
+## Code
+
+Plain Rust, written to be read by people new to Rust.
+
+- No macros of our own. Derives are fine, including GPUI's `Action`.
+- Async only where GPUI needs it: `cx.spawn` for work that waits, with
+  blocking calls such as running `opsi` inside `background_executor().spawn`.
+- No trait objects or generics unless a function needs them. Boxed click
+  handlers are the exception GPUI asks for.
+- Logic that needs no window lives in `model.rs` and `views.rs` and is tested
+  there. Drawing code stays out of them.
+- Comments are rare: only a reason the code cannot show.
+- Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
+- `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the
+  standard one. Test modules import what they need by name instead of
+  `use super::*`.
+- Ask before adding a dependency. GPUI is pinned through `gpui-kit = "=0.11.0"`,
+  whose `gpui-base` requires `gpui-pre =0.3.14`. Upgrade both on purpose.
+
+## Trying it
+
+`tools/session.sh` starts a private headless sway. Run it in the background,
+then photograph a scene:
+
+    tools/session.sh &
+    tools/shot.sh lesson dark /tmp/lesson-dark.png
+
+`tools/demo-vault.sh` builds the vault each scene runs on, with a stand-in
+`hc`, so no real agent session starts and no display is needed.

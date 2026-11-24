@@ -1,0 +1,73 @@
+{
+  "name": "Opsimath",
+  "themes": [
+    {
+      "name": "Opsimath Light",
+      "mode": "light",
+      "font.family": "Geist",
+      "font.size": 15.5,
+      "mono_font.family": "JetBrains Mono",
+      "mono_font.size": 13,
+      "colors": {
+        "background": "#F7F4EE",
+        "foreground": "#23201C",
+        "muted.background": "#EDE8DF",
+        "muted.foreground": "#6F685D",
+        "border": "#E0D9CD",
+        "input.border": "#CFC6B8",
+        "ring": "#B4561C",
+        "link.foreground": "#B4561C",
+        "link.hover.foreground": "#B4561C",
+        "link.active.foreground": "#B4561C",
+        "selection.background": "#E8C9A8",
+        "primary.background": "#B4561C",
+        "primary.foreground": "#FFFFFF",
+        "primary.hover.background": "#B4561C",
+        "primary.active.background": "#B4561C",
+        "secondary.background": "#EFEBE3",
+        "secondary.foreground": "#23201C",
+        "secondary.hover.background": "#E4E0D8",
+        "accent.background": "#F6E6D8",
+        "accent.foreground": "#23201C",
+        "popover.background": "#FFFFFF",
+        "popover.foreground": "#23201C",
+        "scrollbar.background": "#F7F4EE00",
+        "scrollbar.thumb.background": "#CFC6B8"
+      }
+    },
+    {
+      "name": "Opsimath Dark",
+      "mode": "dark",
+      "font.family": "Geist",
+      "font.size": 15.5,
+      "mono_font.family": "JetBrains Mono",
+      "mono_font.size": 13,
+      "colors": {
+        "background": "#1B1A18",
+        "foreground": "#ECE6DB",
+        "muted.background": "#302E29",
+        "muted.foreground": "#A0988B",
+        "border": "#2F2D29",
+        "input.border": "#403D37",
+        "ring": "#E8995B",
+        "link.foreground": "#E8995B",
+        "link.hover.foreground": "#E8995B",
+        "link.active.foreground": "#E8995B",
+        "selection.background": "#6A4A30",
+        "primary.background": "#E8995B",
+        "primary.foreground": "#1B1A18",
+        "primary.hover.background": "#E8995B",
+        "primary.active.background": "#E8995B",
+        "secondary.background": "#161513",
+        "secondary.foreground": "#ECE6DB",
+        "secondary.hover.background": "#242320",
+        "accent.background": "#3A2A1E",
+        "accent.foreground": "#ECE6DB",
+        "popover.background": "#242320",
+        "popover.foreground": "#ECE6DB",
+        "scrollbar.background": "#1B1A1800",
+        "scrollbar.thumb.background": "#403D37"
+      }
+    }
+  ]
+}
