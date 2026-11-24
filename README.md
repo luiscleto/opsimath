@@ -98,7 +98,8 @@ Agent. OpenCode's interactive session takes no model flag, so opsi refuses
 `opsi config show --json` gives each role's command, the agent and model it
 names, and whether the role has a command of its own. It also lists the known
 agents, which are on PATH, and which take a model, and says whether the
-learner channel is on and whether `hc` is present. Outside a vault it gives
+learner channel is on, how many files of what size a message may carry, and
+whether `hc` is present. Outside a vault it gives
 the agents and `hc` alone, for a surface setting a vault up.
 
 Builder and scout work without you. With Claude Code they start with

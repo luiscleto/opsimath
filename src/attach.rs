@@ -22,7 +22,7 @@ pub const MOST_FILES: usize = 100;
 pub const MOST_MB: u64 = 10_000;
 
 /// What one message may carry.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct Limits {
     pub max_files: usize,
     /// In megabytes of 1,000,000 bytes.

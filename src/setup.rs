@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::agent;
+use crate::attach;
 use crate::config::{Change, Config, ROLE_NAMES, UNATTENDED_ROLES};
 use crate::host::herdr;
 use crate::session::shell_line;
@@ -46,6 +47,8 @@ pub struct View {
     pub agents: Vec<AgentLine>,
     /// `[learner] channel`, or None without a vault.
     pub channel: Option<bool>,
+    /// What a message of the learner's may carry, or None without a vault.
+    pub attachments: Option<attach::Limits>,
     pub host: HostLine,
 }
 
@@ -87,6 +90,7 @@ pub fn view(vault: Option<&Vault>, on_path: fn(&str) -> bool) -> View {
         roles: vault.map(|vault| role_lines(&vault.config, on_path)),
         agents,
         channel: vault.map(|vault| vault.config.learner.channel),
+        attachments: vault.map(|vault| vault.config.learner.attachment_limits()),
         host: HostLine {
             present,
             missing: (!present).then(|| herdr::PROGRAM.to_string()),
@@ -546,6 +550,8 @@ mod tests {
             ]
         );
         assert_eq!(shown.channel, Some(true));
+        let limits = shown.attachments.unwrap();
+        assert_eq!((limits.max_files, limits.max_mb), (8, 20));
         assert_eq!(shown.agents.len(), agent::KNOWN.len());
         assert!(shown.agents[0].installed && shown.agents[0].names_model);
         let opencode = shown.agents.iter().find(|a| a.name == "opencode").unwrap();
@@ -566,6 +572,7 @@ mod tests {
 
         let outside = view(None, only_claude);
         assert!(outside.roles.is_none() && outside.channel.is_none());
+        assert!(outside.attachments.is_none());
         assert!(view_text(&outside).starts_with(
             "No vault here. `opsi init <dir> --agent <name>` makes one, with one of:\n  claude        Claude Code  installed\n  codex         Codex\n"
         ));
