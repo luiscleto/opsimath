@@ -147,6 +147,21 @@ message is new, such as "To the dean · open now; a new message, not a reply to
 the conversation above", and the first key typed scrolls the box's chapter
 into view.
 
+Every box that sends to a session takes files: the thread's reply box, the
+home page's box to the dean, and the exam room's answer and its question
+about the question. A picture or a file on the clipboard pastes in with
+Ctrl+V, which is how a screenshot arrives; files can be dropped on the box;
+and Attach opens the system's file picker. Each file waits above the box as a
+chip with its name and size, a picture shown small, and a button that takes
+it off. A file over opsi's limits, or one too many, is refused at once in
+opsi's words, from the limits `opsi config show --json` gives; whatever opsi
+refuses on sending, it says why, and the files stay with the text. A message
+may be files alone. A pasted picture is saved to a temporary file, which the
+app removes once it is sent or taken off. In the thread, a message's files
+show under its words: pictures small, which open larger on a click, and other
+files as a row with name, type and size, which open with the system's opener.
+With an opsi that gives no limits, no box offers to attach files.
+
 Messages sit in a column of about 70 characters. Code and compiler output
 share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
@@ -317,6 +332,10 @@ signing and updates come last.
   folder and last check with the checker's output. `opsi check` runs the checker.
 - `opsi sessions --past --json` gives each run's results, for the results
   card of a past chapter.
+- `opsi messages --json` gives each file sent with a message: its name, its
+  path from the vault's root, size, type and SHA-256. `opsi config show
+  --json` gives the limits on them, `attachments`, and only an opsi that can
+  attach files gives it.
 - `opsi sessions --json` gives each examiner run `examining`, true until it
   posts its feedback with `opsi say --results`, so the exam room closes on it
   rather than on the plan.

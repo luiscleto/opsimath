@@ -28,6 +28,8 @@
 #   from the dean. empty-held: the same, with Chemistry on hold.
 # placements: as home, with two more subjects, AI models and training and Electronics and
 #   circuit design, each waiting for its placement check, and a two-hour day.
+# files: as lesson, and before the tutor's question the learner sent it a screenshot and a
+#   text file.
 # shell: the dean is open and has given commands to run: a bash figure, and a console
 #   figure wider than its box.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
@@ -345,6 +347,50 @@ struck)
   ;;
 writing)
   live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust working)"
+  ;;
+files)
+  keep "$dean"
+  keep "$tutor"
+  mkdir -p "$dir/../$scene-sent"
+  sent=$(cd "$dir/../$scene-sent" && pwd)
+  base64 -d >"$sent/build-error.png" <<'EOF'
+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
+EOF
+  printf '%s\n' 'error[E0308]: mismatched types' ' --> src/lib.rs:4:5' '  |' '4 |     n' \
+    '  |     ^ expected `Result<u16, ParseIntError>`, found `u16`' >"$sent/cargo-build.txt"
+  as "" 6 tell t1 "This is what I get when I build it." \
+    --attach "$sent/build-error.png" --attach "$sent/cargo-build.txt"
+  as t1 4 say "Thanks, that is the error from before: \`n\` is a \`u16\`, and the function returns a \`Result\`."
+  as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
   ;;
 shell)
   register "$dean"

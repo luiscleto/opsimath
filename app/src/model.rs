@@ -2227,6 +2227,7 @@ mod tests {
             run: Some(session.run),
             struck: false,
             answers: None,
+            attachments: vec![],
         }
     }
 

@@ -99,6 +99,23 @@ pub struct Message {
     /// For a reply, the id of the question it answers.
     #[serde(default)]
     pub answers: Option<String>,
+    /// The files the learner sent with it.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file sent with a message, as opsi kept it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Attachment {
+    /// The name the learner's file had.
+    pub name: String,
+    /// The copy's path from the vault's root; none when the send failed and the copy was
+    /// removed.
+    #[serde(default)]
+    pub path: Option<String>,
+    pub size: u64,
+    #[serde(rename = "type")]
+    pub media: String,
 }
 
 impl Message {
@@ -584,6 +601,18 @@ pub struct Config {
     #[serde(default)]
     pub channel: Option<bool>,
     pub host: Host,
+    /// How many files a message may carry and how large each; none outside a vault, or
+    /// from an opsi that cannot attach files.
+    #[serde(default)]
+    pub attachments: Option<Limits>,
+}
+
+/// opsi's limits on what one reply or tell carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Limits {
+    pub max_files: usize,
+    /// In megabytes of 1,000,000 bytes.
+    pub max_mb: u64,
 }
 
 /// The command one role starts with.
@@ -634,6 +663,35 @@ pub fn parse<T: serde::de::DeserializeOwned>(what: &str, json: &str) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_reads_with_its_files_and_config_with_its_limits() {
+        let json = r#"[{"id":"m8","ts":"2026-11-24T16:59:23Z","session":"t1","role":"tutor","kind":"tell","text":"see these","delivered":true,
+          "attachments":[{"name":"shot.png","path":".opsimath/attachments/m8/shot.png","size":303,"type":"image/png","sha256":"f9"},
+                         {"name":"gone.txt","size":6,"type":"text/plain","sha256":"58"}]}]"#;
+        let messages: Vec<Message> = parse("messages", json).unwrap();
+        let files = &messages[0].attachments;
+        assert_eq!(
+            files[0].path.as_deref(),
+            Some(".opsimath/attachments/m8/shot.png")
+        );
+        assert_eq!((files[0].size, files[0].media.as_str()), (303, "image/png"));
+        assert_eq!(files[1].path, None);
+
+        let config = r#"{"vault":".","roles":[],"agents":[],"channel":true,"host":{"present":true},
+          "attachments":{"max_files":8,"max_mb":20}}"#;
+        let config: Config = parse("config", config).unwrap();
+        assert_eq!(
+            config.attachments,
+            Some(Limits {
+                max_files: 8,
+                max_mb: 20
+            })
+        );
+        let older =
+            r#"{"vault":".","roles":[],"agents":[],"channel":true,"host":{"present":true}}"#;
+        assert_eq!(parse::<Config>("config", older).unwrap().attachments, None);
+    }
 
     #[test]
     fn messages_read_with_their_state_and_outcome() {

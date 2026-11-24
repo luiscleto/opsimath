@@ -16,6 +16,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::files::{self, Shelf};
 use crate::model::{Appeal, DayStep, Head, Next, Outcome, Results, Row};
 use crate::subjects::OnKey;
 use crate::syntax::{self, Token};
@@ -36,6 +37,8 @@ pub struct Frame {
     pub now: DateTime<Local>,
     /// The row before this one starts no new speaker block.
     pub continues: bool,
+    /// Where a message's files are, and how to open them; none where none show.
+    pub files: Option<Shelf>,
 }
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -175,12 +178,21 @@ fn learner(message: &Message, frame: &Frame) -> AnyElement {
                 .rounded(px(12.))
                 .bg(p.sunk)
                 .when(message.delivered == Some(false), |el| el.opacity(0.7))
-                .child(prose(
-                    &message.id,
-                    plain_as_markdown(&message.text),
-                    Voice::learner(frame),
-                    frame,
-                )),
+                .when(!message.text.trim().is_empty(), |el| {
+                    el.child(prose(
+                        &message.id,
+                        plain_as_markdown(&message.text),
+                        Voice::learner(frame),
+                        frame,
+                    ))
+                })
+                .when(
+                    message.text.trim().is_empty() && message.attachments.is_empty(),
+                    |el| el.child(div().h(px(4.))),
+                )
+                .children(frame.files.as_ref().and_then(|shelf| {
+                    files::attachments(&message.id, &message.attachments, shelf, p)
+                })),
         )
         .when_some(note, |el, note| {
             el.child(

@@ -257,12 +257,15 @@ impl Opsi {
         question: Option<&str>,
         session: &str,
         text: &str,
+        files: &[String],
     ) -> Result<Option<Delivery>> {
         let how = match question {
             Some(question) => ["reply", question],
             None => ["tell", session],
         };
-        let args = [how[0], how[1], "--wait", SEND_WAIT_SECONDS, "--json"];
+        let mut args = vec![how[0], how[1], "--wait", SEND_WAIT_SECONDS];
+        args.extend(files.iter().map(String::as_str));
+        args.push("--json");
         let ran = self.run_with(&args, Some(text), SEND_LIMIT)?;
         if let Ok(delivery) = parse::<Delivery>(how[0], &ran.stdout) {
             return Ok(Some(delivery));
@@ -326,13 +329,32 @@ pub mod tests {
     fn a_message_goes_to_opsi_on_its_input_whatever_its_length() {
         let (dir, opsi, _turn) = stand_in("send", r#"{"delivered": true}"#);
         let text = format!("--not-a-flag {}", "x".repeat(200 * 1024));
-        let outcome = opsi.send(Some("q1"), "t1", &text).unwrap().unwrap();
+        let outcome = opsi.send(Some("q1"), "t1", &text, &[]).unwrap().unwrap();
         assert!(outcome.delivered);
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), text);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(args.starts_with("--vault\n"));
         assert!(args.contains("reply\nq1\n--wait\n30\n--json\n"));
         assert!(!args.contains("not-a-flag"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_go_to_opsi_as_attach_arguments_and_may_come_alone() {
+        let (dir, opsi, _turn) = stand_in("attach", r#"{"delivered": true}"#);
+        let files = ["--attach".to_string(), "/tmp/a b.png".to_string()];
+        assert!(
+            opsi.send(None, "t1", "", &files)
+                .unwrap()
+                .unwrap()
+                .delivered
+        );
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(
+            args.contains("tell\nt1\n--wait\n30\n--attach\n/tmp/a b.png\n--json\n"),
+            "{args}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), "");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -353,12 +375,12 @@ pub mod tests {
     #[test]
     fn an_opsi_that_cannot_run_says_so_instead_of_an_unconfirmed_send() {
         let missing = Opsi::with_program(PathBuf::from("."), PathBuf::from("/nonexistent/opsi"));
-        let error = missing.send(None, "t1", "hello").unwrap_err();
+        let error = missing.send(None, "t1", "hello", &[]).unwrap_err();
         assert!(format!("{error:#}").contains("not installed"), "{error:#}");
 
         let (dir, silent, _turn) = stand_in("silent", "");
         assert_eq!(
-            silent.send(None, "t1", "hello").unwrap(),
+            silent.send(None, "t1", "hello", &[]).unwrap(),
             None,
             "it ran and said nothing: the log decides"
         );
@@ -387,7 +409,7 @@ pub mod tests {
             "refused",
             r#"cat >/dev/null; echo '{"delivered": false, "reason": "the tutor is still working"}'; exit 3"#,
         );
-        let refused = opsi.send(None, "t1", "hello").unwrap().unwrap();
+        let refused = opsi.send(None, "t1", "hello", &[]).unwrap().unwrap();
         assert!(!refused.delivered);
         assert_eq!(
             refused.reason.as_deref(),
@@ -400,7 +422,7 @@ pub mod tests {
             "failed",
             "cat >/dev/null; echo 'error: no question m9\n  hint: opsi messages' >&2; exit 2",
         );
-        let failed = opsi.send(Some("m9"), "t1", "hello").unwrap().unwrap();
+        let failed = opsi.send(Some("m9"), "t1", "hello", &[]).unwrap().unwrap();
         assert!(!failed.delivered);
         assert_eq!(failed.reason.as_deref(), Some("no question m9"));
         std::fs::remove_dir_all(dir).unwrap();

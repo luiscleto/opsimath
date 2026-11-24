@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::day::{self, Actions};
+use crate::files::{self, Tray};
 use crate::model::{Conversations, Day, LeftOff, Note};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
@@ -48,6 +49,8 @@ pub struct Home<'a> {
 pub struct Dean<'a> {
     pub field: &'a Entity<TextareaState>,
     pub empty: bool,
+    /// The files waiting to go; none from an opsi that cannot attach them.
+    pub tray: Option<Tray>,
     pub focused: bool,
     pub sending: bool,
     pub notice: Option<String>,
@@ -464,6 +467,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
     let Dean {
         field,
         empty,
+        tray,
         focused,
         sending,
         notice,
@@ -520,8 +524,9 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         )
                         .when(starts, |el| el.child("· the dean starts when you send")),
                 )
-                .child(
-                    h_flex()
+                .children(tray.as_ref().and_then(|tray| files::chips(tray, p)))
+                .child({
+                    let row = h_flex()
                         .items_end()
                         .gap(px(10.))
                         .min_h(px(48.))
@@ -541,8 +546,13 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                                 .text_color(p.ink)
                                 .child(Textarea::new(field).appearance(false)),
                         )
-                        .child(send),
-                )
+                        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
+                        .child(send);
+                    match &tray {
+                        Some(tray) => files::takes_drops(row, tray, p),
+                        None => row,
+                    }
+                })
                 .when(focused, |el| {
                     el.child(
                         div()

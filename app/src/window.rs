@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use chrono::Local;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +17,8 @@ use gpui_kit::*;
 use notify::event::{CreateKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
+use crate::drafts::{self, Attached, Draft, Which};
+use crate::files::{self, Shelf, Tray};
 use crate::model::{self, Landing, Pick, Pin, Recipient, Room, Row, Show, Views};
 use crate::opsi::Opsi;
 use crate::settings;
@@ -23,7 +26,8 @@ use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::{self, Card, Frame, MEASURE, OnAppeal, WIDE};
 use crate::views::{
-    Delivery, Kind, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time, Today,
+    Delivery, Kind, Limits, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time,
+    Today,
 };
 use crate::{SwitchTheme, day, home, room, subjects};
 
@@ -108,6 +112,13 @@ pub struct Workspace {
     opsi: Opsi,
     /// The Settings page, in place of the home page while it is open.
     settings: Option<Entity<Settings>>,
+    /// How many files a message may carry and how large; none while unread, or from an
+    /// opsi that cannot attach files, which shows no way to attach them.
+    limits: Option<Limits>,
+    /// The files waiting in each box.
+    drafts: HashMap<Which, Draft>,
+    /// A picture of a message opened larger.
+    viewing: Option<PathBuf>,
     today: Loaded<Today>,
     sessions: Loaded<Vec<Session>>,
     messages: Loaded<Vec<Message>>,
@@ -242,6 +253,9 @@ impl Workspace {
         let mut this = Workspace {
             opsi,
             settings: None,
+            limits: None,
+            drafts: HashMap::new(),
+            viewing: None,
             today: Loaded::default(),
             sessions: Loaded::default(),
             messages: Loaded::default(),
@@ -293,6 +307,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
+        this.read_limits(cx);
         this.keep_up(cx);
         this.start_watching(cx);
         this
@@ -732,7 +747,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let text = field.read(cx).value().trim().to_string();
-        if self.sending.is_some() || text.is_empty() {
+        let which = if field == self.dean_draft {
+            Which::Dean
+        } else if field == self.answer {
+            Which::Answer
+        } else if field == self.ask {
+            Which::Ask
+        } else {
+            Which::Thread
+        };
+        let files = self.drafts.get(&which).map(Draft::args).unwrap_or_default();
+        if self.sending.is_some() || (text.is_empty() && files.is_empty()) {
             return;
         }
         let role = recipient.role();
@@ -750,7 +775,8 @@ impl Workspace {
             let (outcome, began, messages, sessions) = cx
                 .background_executor()
                 .spawn(async move {
-                    let outcome = hand_over(&opsi, &recipient, question, &sent, mark.as_deref());
+                    let outcome =
+                        hand_over(&opsi, &recipient, question, &sent, &files, mark.as_deref());
                     let began = Instant::now();
                     (outcome, began, opsi.messages(), opsi.sessions())
                 })
@@ -763,6 +789,9 @@ impl Workspace {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
+                        for file in this.drafts.entry(which).or_default().sent(true) {
+                            discard(&file);
+                        }
                         let current = field.read(cx).value().to_string();
                         if let Some(rest) = model::after_send(&current, &text) {
                             field.update(cx, |state, cx| state.set_value(rest, window, cx));
@@ -977,6 +1006,183 @@ impl Workspace {
             }
         });
         cx.notify();
+    }
+
+    /// Reads opsi's limits on attached files. An opsi that gives none cannot attach
+    /// them, and no box offers to.
+    fn read_limits(&self, cx: &mut Context<Self>) {
+        let opsi = self.opsi.clone();
+        cx.spawn(async move |this, cx| {
+            let config = cx
+                .background_executor()
+                .spawn(async move { opsi.config() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.limits = config.ok().and_then(|config| config.attachments);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Where the thread finds a message's files, and how it opens them.
+    fn shelf(&self, cx: &mut Context<Self>) -> Option<Shelf> {
+        let root = self.opsi.vault()?.to_path_buf();
+        let viewer = cx.entity();
+        Some(Shelf {
+            root,
+            on_view: Rc::new(move |path, _, cx| {
+                viewer.update(cx, |this, cx| {
+                    this.viewing = Some(PathBuf::from(path));
+                    cx.notify();
+                })
+            }),
+            on_open: Rc::new(|path, _, cx| cx.open_with_system(Path::new(path))),
+        })
+    }
+
+    /// A box's files and what can be done with them; none from an opsi that cannot
+    /// attach files.
+    fn tray(&self, which: Which, id: &'static str, cx: &mut Context<Self>) -> Option<Tray> {
+        self.limits?;
+        let remove = cx.entity();
+        let pick = cx.entity();
+        let drop = cx.entity();
+        Some(Tray {
+            id,
+            draft: self.drafts.get(&which).cloned().unwrap_or_default(),
+            on_remove: Rc::new(move |index, _, cx| {
+                remove.update(cx, |this, cx| this.remove_file(which, index, cx))
+            }),
+            on_pick: Rc::new(move |window, cx| {
+                pick.update(cx, |this, cx| this.pick_files(which, window, cx))
+            }),
+            on_drop: Rc::new(move |paths, _, cx| {
+                drop.update(cx, |this, cx| this.add_files(which, paths, cx))
+            }),
+        })
+    }
+
+    fn has_files(&self, which: Which) -> bool {
+        self.drafts
+            .get(&which)
+            .is_some_and(|draft| !draft.is_empty())
+    }
+
+    fn add_files(&mut self, which: Which, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let limits = self.limits;
+        let draft = self.drafts.entry(which).or_default();
+        for path in paths {
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    draft.add(Attached::new(path, meta.len(), false), limits);
+                }
+                Ok(_) => {
+                    draft.refused = Some(format!(
+                        "{} is a folder, not a file; attach the files in it",
+                        path.display()
+                    ))
+                }
+                Err(error) => {
+                    draft.refused = Some(format!("{} cannot be read: {error}", path.display()))
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
+        if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
+            discard(&file);
+        }
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = picked.await;
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(Ok(Some(paths))) => this.add_files(which, paths, cx),
+                Ok(Err(error)) => {
+                    this.drafts.entry(which).or_default().refused = Some(format!(
+                        "the file picker could not open: {}; drop the files on the box or paste them instead",
+                        format!("{error:#}").trim_end_matches('.')
+                    ));
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// The box that has the keyboard, if one that sends to a session does.
+    fn focused_box(&self, window: &Window, cx: &App) -> Option<Which> {
+        if self.composer.read(cx).focus_handle(cx).is_focused(window) {
+            Some(Which::Thread)
+        } else if self.dean_draft.read(cx).focus_handle(cx).is_focused(window) {
+            Some(Which::Dean)
+        } else if self.answer.read(cx).focus_handle(cx).is_focused(window) {
+            Some(Which::Answer)
+        } else if self.ask.read(cx).focus_handle(cx).is_focused(window) {
+            Some(Which::Ask)
+        } else {
+            None
+        }
+    }
+
+    /// Ctrl+V with a picture or copied files on the clipboard attaches them to the
+    /// focused box; with text, the box pastes the text as ever. True when it took them.
+    fn paste_files(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.limits.is_none() {
+            return false;
+        }
+        let Some(which) = self.focused_box(window, cx) else {
+            return false;
+        };
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let mut paths = Vec::new();
+        let mut pictures = Vec::new();
+        let mut words = false;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => pictures.push(image.clone()),
+                ClipboardEntry::ExternalPaths(found) => paths.extend(found.paths().iter().cloned()),
+                ClipboardEntry::String(text) => {
+                    match drafts::pasted_paths(text.text(), |path| path.is_file()) {
+                        Some(found) => paths.extend(found),
+                        None => words = true,
+                    }
+                }
+            }
+        }
+        if words || (pictures.is_empty() && paths.is_empty()) {
+            return false;
+        }
+        let limits = self.limits;
+        for picture in pictures {
+            let draft = self.drafts.entry(which).or_default();
+            match save_picture(&picture) {
+                Ok(file) => {
+                    if !draft.add(file.clone(), limits) {
+                        discard(&file);
+                    }
+                }
+                Err(error) => {
+                    draft.refused = Some(format!("the pasted picture could not be kept: {error:#}"))
+                }
+            }
+        }
+        self.add_files(which, paths, cx);
+        true
     }
 
     fn leave_home(&mut self) {
@@ -1475,7 +1681,9 @@ impl Workspace {
         let question = model::answers(recipient, examining.as_deref(), self.appealing).is_some();
         let working = recipient.session().is_some_and(Session::working);
         let closed = matches!(recipient, Recipient::Closed(_));
-        let empty = self.composer.read(cx).value().trim().is_empty() || closed;
+        let empty = (self.composer.read(cx).value().trim().is_empty()
+            && !self.has_files(Which::Thread))
+            || closed;
         let wanted = placeholder(recipient, working, question);
         if self.placeholder != wanted {
             self.placeholder = wanted;
@@ -1530,6 +1738,7 @@ impl Workspace {
                 )
             });
         let sending = self.sending.is_some();
+        let tray = self.tray(Which::Thread, "thread-files", cx);
         let send = div()
             .id("send")
             .flex_none()
@@ -1584,7 +1793,13 @@ impl Workspace {
                     .text_color(p.ink)
                     .child(Textarea::new(&self.composer).appearance(false)),
             )
+            .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
             .child(send);
+        let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
+        let field = match &tray {
+            Some(tray) => files::takes_drops(field, tray, p),
+            None => field,
+        };
         let notice = self.notice_text(true);
         h_flex()
             .flex_none()
@@ -1598,6 +1813,7 @@ impl Workspace {
                     .w(measure)
                     .font_family(SANS)
                     .child(to)
+                    .children(chips)
                     .child(field)
                     .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
                     .when_some(notice, |el, notice| {
@@ -1652,6 +1868,7 @@ impl Workspace {
         let toggle_entity = cx.entity();
         let on_toggle: subjects::OnKey =
             Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
+        let shelf = self.shelf(cx);
         MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
@@ -1671,6 +1888,7 @@ impl Workspace {
                 wide,
                 now,
                 continues,
+                files: shelf.clone(),
             };
             let next = match row {
                 Row::Next(next) => Some(Some(next)),
@@ -1708,14 +1926,19 @@ impl Workspace {
             wide: px(WIDE),
             now: Local::now(),
             continues: false,
+            files: self.shelf(cx),
         };
         room::draw(
             room::Parts {
                 room,
                 answer: &self.answer,
                 ask: &self.ask,
-                answer_empty: self.answer.read(cx).value().trim().is_empty(),
-                ask_empty: self.ask.read(cx).value().trim().is_empty(),
+                answer_empty: self.answer.read(cx).value().trim().is_empty()
+                    && !self.has_files(Which::Answer),
+                ask_empty: self.ask.read(cx).value().trim().is_empty()
+                    && !self.has_files(Which::Ask),
+                answer_tray: self.tray(Which::Answer, "answer-files", cx),
+                ask_tray: self.tray(Which::Ask, "ask-files", cx),
                 answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
                 ask_hint: self.ask_focused.then_some(ENTER_SENDS),
                 sending: self.sending.is_some(),
@@ -1756,6 +1979,7 @@ impl Workspace {
             wide: px(WIDE),
             now,
             continues: false,
+            files: None,
         };
         let conversation = cx.entity();
         let theme_entity = cx.entity();
@@ -1804,7 +2028,9 @@ impl Workspace {
                 theme_label: self.theme.label(),
                 dean: home::Dean {
                     field: &self.dean_draft,
-                    empty: self.dean_draft.read(cx).value().trim().is_empty(),
+                    empty: self.dean_draft.read(cx).value().trim().is_empty()
+                        && !self.has_files(Which::Dean),
+                    tray: self.tray(Which::Dean, "dean-files", cx),
                     focused: self.dean_focused,
                     sending: self.sending.is_some(),
                     notice: self.notice_text(false),
@@ -1886,6 +2112,7 @@ impl Workspace {
             wide: px(WIDE),
             now,
             continues: false,
+            files: None,
         };
         let name = sheet.topic.clone();
         Some(subjects::draw(
@@ -1942,6 +2169,19 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
         let switch = cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx));
+        let viewer = self.viewing.as_ref().map(|path| {
+            let entity = cx.entity();
+            files::viewer(
+                path,
+                Rc::new(move |_, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.viewing = None;
+                        cx.notify();
+                    })
+                }),
+                p,
+            )
+        });
         if let Some(room) = self.room() {
             let open = room
                 .question
@@ -1961,16 +2201,27 @@ impl Render for Workspace {
             }
             return div()
                 .id("workspace")
+                .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                    if this.paste_files(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .track_focus(&self.focus)
                 .size_full()
                 .font_family(SANS)
                 .on_action(switch)
                 .child(self.room_view(&room, window, cx))
+                .children(viewer)
                 .into_any_element();
         }
         if let Some(settings) = self.settings.clone().filter(|_| self.home == Some(true)) {
             return div()
                 .id("workspace")
+                .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                    if this.paste_files(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .size_full()
                 .font_family(SANS)
                 .on_action(switch)
@@ -1984,6 +2235,11 @@ impl Render for Workspace {
             }
             return div()
                 .id("workspace")
+                .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                    if this.paste_files(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .size_full()
                 .font_family(SANS)
                 .on_action(switch)
@@ -2070,6 +2326,11 @@ impl Render for Workspace {
         let edge = (!narrow).then(|| self.day_edge(cx));
         h_flex()
             .id("workspace")
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.paste_files(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .size_full()
             .bg(p.paper)
@@ -2094,7 +2355,41 @@ impl Render for Workspace {
             .child(pane_view)
             .children(overlay)
             .children(edge)
+            .children(viewer)
             .into_any_element()
+    }
+}
+
+/// Writes a pasted picture to a folder of its own under the system's temporary one, for
+/// opsi to copy when it is sent.
+fn save_picture(picture: &Image) -> anyhow::Result<Attached> {
+    let extension = match picture.format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    };
+    let folder =
+        std::env::temp_dir().join(format!("opsimath-{}-{}", std::process::id(), picture.id));
+    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    let path = folder.join(format!("pasted-image.{extension}"));
+    std::fs::write(&path, &picture.bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(Attached::new(path, picture.bytes.len() as u64, true))
+}
+
+/// Removes the app's own copy of a pasted picture, and its folder.
+fn discard(file: &Attached) {
+    if !file.temporary {
+        return;
+    }
+    let _ = std::fs::remove_file(&file.path);
+    if let Some(folder) = file.path.parent() {
+        let _ = std::fs::remove_dir(folder);
     }
 }
 
@@ -2183,6 +2478,7 @@ fn hand_over(
     recipient: &Recipient,
     question: Option<String>,
     text: &str,
+    files: &[String],
     mark: Option<&str>,
 ) -> Option<Delivery> {
     let session = match recipient {
@@ -2220,7 +2516,7 @@ fn hand_over(
     } else {
         Kind::Tell
     };
-    match opsi.send(question.as_deref(), &session, text) {
+    match opsi.send(question.as_deref(), &session, text, files) {
         Ok(Some(delivery)) => Some(delivery),
         Ok(None) => {
             let messages = opsi.messages().ok()?;
@@ -2313,14 +2609,21 @@ mod tests {
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
         let (dir, opsi, _turn) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
-        let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", None).unwrap();
+        let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", &[], None).unwrap();
         assert!(!refused.delivered);
         assert_eq!(
             refused.reason.as_deref(),
             Some("the dean could not be started: no agent is set")
         );
-        let closed =
-            hand_over(&opsi, &Recipient::Closed(Role::Tutor), None, "hello", None).unwrap();
+        let closed = hand_over(
+            &opsi,
+            &Recipient::Closed(Role::Tutor),
+            None,
+            "hello",
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(closed.reason.as_deref(), Some("the tutor has closed"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2345,8 +2648,15 @@ mod tests {
             follows: None,
             examining: None,
         };
-        let outcome =
-            hand_over(&opsi, &Recipient::Session(tutor), None, "hello", Some("m1")).unwrap();
+        let outcome = hand_over(
+            &opsi,
+            &Recipient::Session(tutor),
+            None,
+            "hello",
+            &[],
+            Some("m1"),
+        )
+        .unwrap();
         assert!(!outcome.delivered);
         assert_eq!(
             outcome.reason.as_deref(),

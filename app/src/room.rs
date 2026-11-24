@@ -6,6 +6,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::files::{self, Tray};
 use crate::model::Room;
 use crate::theme::{SANS, SERIF};
 use crate::thread::{self, Block, Figure, Frame, OnClick, Voice};
@@ -20,6 +21,9 @@ pub struct Parts<'a> {
     pub ask: &'a Entity<TextareaState>,
     pub answer_empty: bool,
     pub ask_empty: bool,
+    /// Each field's files; none from an opsi that cannot attach them.
+    pub answer_tray: Option<Tray>,
+    pub ask_tray: Option<Tray>,
     /// The keys each field takes, while it has focus.
     pub answer_hint: Option<&'static str>,
     pub ask_hint: Option<&'static str>,
@@ -40,6 +44,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         ask,
         answer_empty,
         ask_empty,
+        answer_tray,
+        ask_tray,
         answer_hint,
         ask_hint,
         sending,
@@ -95,6 +101,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         sending,
         hint: answer_hint,
         on_send: on_answer,
+        tray: answer_tray,
     };
     let ask = Field {
         state: ask,
@@ -102,6 +109,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         sending,
         hint: ask_hint,
         on_send: on_ask,
+        tray: ask_tray,
     };
     let card = card(room, answer, notice, frame, column);
     let aside = aside(room, ask, frame);
@@ -136,6 +144,7 @@ struct Field<'a> {
     sending: bool,
     hint: Option<&'static str>,
     on_send: OnClick,
+    tray: Option<Tray>,
 }
 
 fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column: Pixels) -> Div {
@@ -146,6 +155,7 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
         sending,
         hint,
         on_send: on_answer,
+        tray,
     } = field;
     let inner = column - px(60.);
     let heading = div()
@@ -224,41 +234,54 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                 }
             })
             .child(if sending { "Sending…" } else { "Send answer" });
-        body = body
-            .child(
-                div()
-                    .mt(px(16.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .min_h(px(132.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(x.rule)
-                    .bg(x.card)
-                    .text_size(px(16.))
-                    .line_height(relative(1.6))
-                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
-            )
-            .child(
-                h_flex()
-                    .mt(px(14.))
-                    .gap(px(14.))
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(13.5))
-                    .text_color(x.muted)
-                    .child("You can edit this until you send it. Once sent, it is graded.")
-                    .child(send),
-            )
-            .when_some(hint, |el, hint| {
-                el.child(
-                    div()
-                        .mt(px(6.))
-                        .text_size(px(12.))
-                        .text_color(x.muted)
-                        .child(hint),
+        let p = frame.palette;
+        let field = div()
+            .mt(px(16.))
+            .px(px(16.))
+            .py(px(14.))
+            .min_h(px(132.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(x.rule)
+            .bg(x.card)
+            .text_size(px(16.))
+            .line_height(relative(1.6))
+            .child(Textarea::new(answer).appearance(false).text_color(x.ink));
+        let field = match &tray {
+            Some(tray) => files::takes_drops(field, tray, p),
+            None => field,
+        };
+        body =
+            body.child(field)
+                .children(
+                    tray.as_ref()
+                        .and_then(|tray| files::chips(tray, p))
+                        .map(|chips| chips.mt(px(10.))),
                 )
-            });
+                .child(
+                    h_flex()
+                        .mt(px(14.))
+                        .gap(px(14.))
+                        .items_center()
+                        .text_size(px(13.5))
+                        .text_color(x.muted)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                "You can edit this until you send it. Once sent, it is graded.",
+                            ),
+                        )
+                        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
+                        .child(send),
+                )
+                .when_some(hint, |el, hint| {
+                    el.child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(12.))
+                            .text_color(x.muted)
+                            .child(hint),
+                    )
+                });
     } else if let Some(answer) = &room.answer {
         body = body.child(
             v_flex()
@@ -289,7 +312,10 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                         code: x.card,
                     },
                     frame,
-                )),
+                ))
+                .children(frame.files.as_ref().and_then(|shelf| {
+                    files::attachments(&answer.id, &answer.attachments, shelf, frame.palette)
+                })),
         );
     }
     if room.examiner.working() {
@@ -366,6 +392,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
         sending,
         hint,
         on_send: on_ask,
+        tray,
     } = field;
     let exchange = room.aside.iter().map(|message| {
         let (who, voice) = if message.kind == Kind::Tell {
@@ -417,6 +444,9 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                     .min_w_0()
                     .when(refused, |el| el.opacity(0.7))
                     .child(thread::prose(&message.id, text, voice, frame))
+                    .children(frame.files.as_ref().and_then(|shelf| {
+                        files::attachments(&message.id, &message.attachments, shelf, frame.palette)
+                    }))
                     .when(refused, |el| {
                         el.child(
                             div()
@@ -438,6 +468,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
     if !open {
         return v_flex().mt(px(20.)).children(exchange);
     }
+    let p = frame.palette;
     let button = div()
         .id("ask-examiner")
         .flex_none()
@@ -459,6 +490,35 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
             }
         })
         .child("Ask");
+    let asking = h_flex()
+        .mt(px(2.))
+        .gap(px(10.))
+        .items_end()
+        .pl(px(14.))
+        .pr(px(8.))
+        .py(px(8.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(x.ground_rule)
+        .bg(x.ground_field)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb(px(2.))
+                .text_size(px(14.5))
+                .child(
+                    Textarea::new(ask)
+                        .appearance(false)
+                        .text_color(x.ground_ink),
+                ),
+        )
+        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
+        .child(button);
+    let asking = match &tray {
+        Some(tray) => files::takes_drops(asking, tray, p),
+        None => asking,
+    };
     v_flex()
         .mt(px(20.))
         .child(
@@ -481,32 +541,11 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                 ),
         )
         .children(exchange)
-        .child(
-            h_flex()
-                .mt(px(2.))
-                .gap(px(10.))
-                .items_end()
-                .pl(px(14.))
-                .pr(px(8.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(x.ground_rule)
-                .bg(x.ground_field)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pb(px(2.))
-                        .text_size(px(14.5))
-                        .child(
-                            Textarea::new(ask)
-                                .appearance(false)
-                                .text_color(x.ground_ink),
-                        ),
-                )
-                .child(button),
+        .children(
+            tray.as_ref()
+                .and_then(|tray| files::chips(tray, frame.palette)),
         )
+        .child(asking)
         .when_some(hint, |el, hint| {
             el.child(
                 div()

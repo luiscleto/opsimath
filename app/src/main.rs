@@ -5,6 +5,8 @@
 //! Without a vault it opens the one it opened last, or first open.
 
 mod day;
+mod drafts;
+mod files;
 mod home;
 mod model;
 mod opsi;
