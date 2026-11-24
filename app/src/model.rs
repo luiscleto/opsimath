@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use chrono::{DateTime, Local, NaiveDate};
 
 use crate::views::{
-    Delivery, Evidence, Focus, Graded, GradedResult, Kind, Lab, LogEntry, MapNode, MapTopic,
-    Message, NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind, StepStatus, Takes,
-    Time, Today, Upcoming, UpcomingKind, find_node,
+    Delivery, Evidence, Focus, Graded, GradedResult, Kind, Lab, LastCheck, LogEntry, MapNode,
+    MapTopic, Message, NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind,
+    StepStatus, Takes, Time, Today, Unrecorded, Upcoming, UpcomingKind, find_node,
 };
 
 /// Who the reply box writes to.
@@ -2315,7 +2315,7 @@ pub struct LabCard {
     /// The task under its heading, in Markdown.
     pub task: Option<String>,
     /// Why there is no task, or no check, to work on yet.
-    pub missing: Option<&'static str>,
+    pub missing: Option<String>,
     pub folder: bool,
     pub can_check: bool,
     pub last: Option<CheckWords>,
@@ -2330,7 +2330,55 @@ pub struct CheckWords {
     pub verdict: &'static str,
     pub when: String,
     pub how: &'static str,
+    pub recorded: bool,
     pub output: String,
+}
+
+/// What opsi said of the check the learner ran last: why it did not finish, or its notes
+/// and warnings. The words stay while the drawer shows that check, and go once a newer
+/// one, such as the tutor's, takes its place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub lines: Vec<String>,
+    /// The check the words are about, as the first read of the lab after it shows it:
+    /// none until then, and a check that never ran shows the one before it.
+    about: Option<Option<Time>>,
+}
+
+impl Said {
+    pub fn new(lines: Vec<String>) -> Said {
+        Said { lines, about: None }
+    }
+
+    /// A read of the lab, begun after the check ended, shows the kept check of `at`.
+    /// Says whether the words stay.
+    pub fn read(&mut self, at: Option<Time>) -> bool {
+        match self.about {
+            None => {
+                self.about = Some(at);
+                true
+            }
+            Some(about) => about == at,
+        }
+    }
+}
+
+/// How the check stands in the record, in opsi's terms: recorded, recorded as assisted
+/// work, or why not.
+pub fn recorded_words(check: &LastCheck) -> &'static str {
+    match (check.recorded, check.assisted, check.unrecorded) {
+        (true, false, _) => "Recorded",
+        (true, true, _) => "Recorded as assisted work",
+        (false, _, Some(Unrecorded::Tutor)) => {
+            "Not recorded: your tutor records your practice and labs, since only it knows \
+             whether it helped. Tell it what you did."
+        }
+        (false, _, Some(Unrecorded::NoRecord)) => "Not recorded: run with --no-record.",
+        (false, _, Some(Unrecorded::Refused)) => "Not recorded: the record was refused.",
+        (false, _, Some(Unrecorded::Failed)) => "Not recorded: the record could not be written.",
+        (false, _, Some(Unrecorded::CouldNotRun)) => "Not recorded: the checker did not run.",
+        (false, _, Some(Unrecorded::Other) | None) => "Not recorded",
+    }
 }
 
 pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
@@ -2342,15 +2390,10 @@ pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
     let task = task
         .map(|(_, body)| body)
         .filter(|body| !body.trim().is_empty());
-    let missing = if !lab.exists {
-        Some("No lab yet: the builder creates its folder.")
-    } else if lab.check_cmd.is_none() {
-        Some("This lab has no check yet: the builder sets one.")
-    } else if task.is_none() {
-        Some("No task yet: the builder writes it in the lab folder.")
-    } else {
-        None
-    };
+    let missing = lab.waiting().or_else(|| {
+        task.is_none()
+            .then(|| "No task yet: the builder writes it in the lab folder.".to_string())
+    });
     let last = lab.last_check.as_ref().map(|check| CheckWords {
         passed: check.passed,
         verdict: if check.passed {
@@ -2359,11 +2402,8 @@ pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
             "Not passed yet"
         },
         when: format!("checked {}", clock_words(check.at, now)),
-        how: match (check.recorded, check.assisted) {
-            (true, false) => "Recorded",
-            (true, true) => "Recorded as assisted work",
-            (false, _) => "Not recorded",
-        },
+        how: recorded_words(check),
+        recorded: check.recorded,
         output: check.output.trim_end().to_string(),
     });
     LabCard {
@@ -2371,7 +2411,7 @@ pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
         task,
         missing,
         folder: lab.exists,
-        can_check: lab.exists && lab.check_cmd.is_some(),
+        can_check: lab.can_check(),
         last,
         example: lab
             .example
@@ -2415,7 +2455,7 @@ pub fn site(url: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::{AskState, Follows, Held, LastCheck, MapModule, Resume, Status};
+    use crate::views::{AskState, Follows, Held, MapModule, Resume, Status};
     use chrono::TimeZone as _;
     use std::collections::BTreeMap;
 
@@ -5218,6 +5258,9 @@ mod tests {
             task: task.map(String::from),
             example: example.map(String::from),
             last_check: last,
+            opsi_has_lab: None,
+            opsi_can_check: None,
+            opsi_waiting: None,
         }
     }
 
@@ -5244,6 +5287,7 @@ mod tests {
             output: "--- FAIL: TestMissingFile\n\n".into(),
             recorded: true,
             assisted: false,
+            unrecorded: None,
         };
         let card = lab_card(
             &lab(
@@ -5290,6 +5334,73 @@ mod tests {
             .last
             .unwrap();
         assert_eq!(last.how, "Not recorded");
+    }
+
+    #[test]
+    fn opsis_words_on_a_check_go_once_a_newer_check_shows() {
+        let stopped = at("2026-11-24T19:00:00Z");
+        let mut said = Said::new(vec!["The check was stopped".into()]);
+        assert!(said.read(Some(stopped)), "the first read names the check");
+        assert!(
+            said.read(Some(stopped)),
+            "and the words stay while it shows"
+        );
+        assert!(
+            !said.read(Some(at("2026-11-24T19:05:00Z"))),
+            "the tutor checked since"
+        );
+
+        let mut refused = Said::new(vec!["The record was refused".into()]);
+        assert!(refused.read(None), "no check kept yet");
+        assert!(!refused.read(Some(stopped)));
+    }
+
+    #[test]
+    fn a_check_not_recorded_says_why_in_opsis_terms() {
+        let check = LastCheck {
+            at: at("2026-11-24T19:22:00Z"),
+            passed: true,
+            exit: 0,
+            output: String::new(),
+            recorded: false,
+            assisted: false,
+            unrecorded: Some(Unrecorded::Tutor),
+        };
+        assert_eq!(
+            recorded_words(&check),
+            "Not recorded: your tutor records your practice and labs, since only it knows \
+             whether it helped. Tell it what you did."
+        );
+        let why = |unrecorded| {
+            recorded_words(&LastCheck {
+                unrecorded,
+                ..check.clone()
+            })
+        };
+        assert_eq!(
+            why(Some(Unrecorded::Refused)),
+            "Not recorded: the record was refused."
+        );
+        assert_eq!(
+            why(Some(Unrecorded::Failed)),
+            "Not recorded: the record could not be written."
+        );
+        assert_eq!(
+            why(Some(Unrecorded::NoRecord)),
+            "Not recorded: run with --no-record."
+        );
+        assert_eq!(why(Some(Unrecorded::Other)), "Not recorded");
+        assert_eq!(
+            why(None),
+            "Not recorded",
+            "a check kept before opsi said why"
+        );
+        let recorded = LastCheck {
+            recorded: true,
+            unrecorded: None,
+            ..check
+        };
+        assert_eq!(recorded_words(&recorded), "Recorded");
     }
 
     #[test]

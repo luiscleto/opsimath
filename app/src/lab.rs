@@ -23,16 +23,64 @@ const INSET: f32 = 20.;
 /// The tallest the checker's output stands before it scrolls.
 const OUTPUT_HEIGHT: f32 = 260.;
 
+/// The drawer's contents, worked out once for each read of the lab rather than on every
+/// frame: the checker's output alone may be 64 KiB.
+pub struct Prepared {
+    pub card: LabCard,
+    output: Option<Output>,
+    /// The worked example's label and blocks.
+    example: Option<(String, Vec<Block>)>,
+}
+
+/// What the checker printed, ready to draw: fenced for the code view, which keeps the
+/// text it is handed again without reading it again; as Copy puts it on the clipboard;
+/// and how wide its longest line sets.
+struct Output {
+    fenced: SharedString,
+    copied: SharedString,
+    width: f32,
+}
+
+pub fn prepare(mut card: LabCard) -> Prepared {
+    let output = card.last.as_mut().and_then(|last| {
+        let part = Part {
+            label: String::new(),
+            code: std::mem::take(&mut last.output),
+        };
+        (!part.code.is_empty()).then(|| Output {
+            fenced: thread::fenced(&part),
+            copied: thread::copied_text(&part).to_string().into(),
+            width: thread::part_width(&part, true),
+        })
+    });
+    let example = card.example.take().map(|(title, body)| {
+        let label = match title {
+            Some(title) => format!("Worked example · {title}"),
+            None => "Worked example".to_string(),
+        };
+        (label, thread::blocks(&body))
+    });
+    Prepared {
+        card,
+        output,
+        example,
+    }
+}
+
 pub struct Drawer<'a> {
     /// None until `opsi lab` has answered.
-    pub card: Option<LabCard>,
-    /// Why `opsi lab` could not be read.
+    pub prepared: Option<&'a Prepared>,
+    /// Why the latest read of `opsi lab` failed; what shows is from the read before.
     pub error: Option<&'a str>,
     pub readings: &'a [Source],
     pub checking: bool,
     pub stopping: bool,
-    /// Why the last check the learner ran did not finish, in opsi's words.
-    pub check_error: Option<String>,
+    /// The lesson whose check runs now, when it is another lesson's: one check runs at a
+    /// time.
+    pub elsewhere: Option<&'a str>,
+    /// What opsi said of the check the learner ran last: why it did not finish, or its
+    /// notes and warnings.
+    pub check_said: &'a [String],
     pub width: f32,
     /// Over the thread, with a Close button, rather than beside it.
     pub sheet: bool,
@@ -74,13 +122,19 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         .text_color(p.ink)
         .child(head);
 
-    let Some(card) = d.card else {
+    let Some(prepared) = d.prepared else {
         let words = match d.error {
             Some(error) => format!("The lab could not be read: {error}"),
             None => "Reading the lab…".to_string(),
         };
         return col.child(div().text_size(px(13.)).text_color(p.muted).child(words));
     };
+    if let Some(error) = d.error {
+        col = col.child(div().text_size(px(13.)).text_color(p.ink2).child(format!(
+            "The lab could not be read again: {error}. This is from before."
+        )));
+    }
+    let card = &prepared.card;
 
     let buttons = h_flex()
         .flex_wrap()
@@ -90,8 +144,14 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
                 thread::quiet_button("lab-folder", "Open the lab folder", p).on_click(d.on_folder),
             )
         })
-        .when(card.can_check && !d.checking, |el| {
-            el.child(thread::quiet_button("lab-check", "Run the check", p).on_click(d.on_check))
+        .when(
+            card.can_check && !d.checking && d.elsewhere.is_none(),
+            |el| {
+                el.child(thread::quiet_button("lab-check", "Run the check", p).on_click(d.on_check))
+            },
+        )
+        .when_some(d.elsewhere.filter(|_| card.can_check), |el, title| {
+            el.child(busy(format!("Checking “{title}”…"), p))
         })
         .when(d.checking, |el| {
             let label = if d.stopping {
@@ -99,9 +159,10 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
             } else {
                 "Running the check…"
             };
-            el.child(busy(label, p)).when(!d.stopping, |el| {
-                el.child(thread::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
-            })
+            el.child(busy(label.to_string(), p))
+                .when(!d.stopping, |el| {
+                    el.child(thread::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
+                })
         });
     let task_voice = Voice {
         family: SANS,
@@ -127,15 +188,19 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         .when_some(card.task.clone(), |el, task| {
             el.child(thread::prose("lab-task", task, task_voice, frame))
         })
-        .when_some(card.missing, |el, missing| {
+        .when_some(card.missing.clone(), |el, missing| {
             el.child(div().text_size(px(13.)).text_color(p.muted).child(missing))
         })
         .child(buttons)
-        .when_some(d.check_error, |el, error| {
-            el.child(div().text_size(px(13.)).text_color(p.ink2).child(error))
-        })
+        .children(d.check_said.iter().map(|line| {
+            div()
+                .text_size(px(13.))
+                .text_color(p.ink2)
+                .child(line.clone())
+        }))
         .child(last_check(
             card.last.as_ref(),
+            prepared.output.as_ref(),
             px(d.width - 2. * INSET - 34.),
             d.output_scroll,
             frame,
@@ -149,19 +214,15 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         }
     }
 
-    if let Some((title, body)) = card.example {
-        let label = match title {
-            Some(title) => format!("Worked example · {title}"),
-            None => "Worked example".to_string(),
-        };
-        col = col.child(day::label(&label, p).mt(px(14.)).mb_0());
-        col = col.child(example(&body, inner, frame));
+    if let Some((label, blocks)) = &prepared.example {
+        col = col.child(day::label(label, p).mt(px(14.)).mb_0());
+        col = col.child(example(blocks, inner, frame));
     }
     col
 }
 
 /// A button's place while what it started runs: its words, and no click.
-fn busy(label: &'static str, p: Palette) -> Div {
+fn busy(label: String, p: Palette) -> Div {
     div()
         .flex_none()
         .px(px(12.))
@@ -180,6 +241,7 @@ fn busy(label: &'static str, p: Palette) -> Div {
 /// printed.
 fn last_check(
     last: Option<&CheckWords>,
+    output: Option<&Output>,
     inner: Pixels,
     scroll: ScrollHandle,
     frame: &Frame,
@@ -221,26 +283,22 @@ fn last_check(
         .child(
             div()
                 .text_size(px(12.5))
-                .text_color(p.muted)
+                .text_color(if last.recorded { p.muted } else { p.ink2 })
                 .child(last.how),
         )
-        .when(!last.output.is_empty(), |el| {
+        .when_some(output, |el, output| {
             el.child(
                 div()
                     .mt(px(6.))
-                    .child(output(&last.output, inner, scroll, frame)),
+                    .child(output_figure(output, inner, scroll, frame)),
             )
         })
 }
 
 /// What the checker printed, in a figure that scrolls both ways and keeps its Copy
 /// button in the corner.
-fn output(text: &str, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div {
+fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div {
     let p = frame.palette;
-    let part = Part {
-        label: String::new(),
-        code: text.to_string(),
-    };
     div()
         .group(FIGURE)
         .relative()
@@ -259,7 +317,7 @@ fn output(text: &str, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div
                 .child(
                     div()
                         .flex_none()
-                        .w(px(thread::part_width(&part, true) - 2.))
+                        .w(px(output.width - 2.))
                         .min_w(relative(1.))
                         .px(px(14.))
                         .py(px(10.))
@@ -269,9 +327,10 @@ fn output(text: &str, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div
                         .text_size(px(OUTPUT_SIZE))
                         .line_height(relative(1.5))
                         .text_color(p.ink2)
-                        .child(thread::code_view(
+                        .child(thread::fenced_view(
                             "lab-output-code",
-                            &part,
+                            output.fenced.clone(),
+                            "",
                             p.ink2,
                             OUTPUT_SIZE,
                             frame,
@@ -290,7 +349,7 @@ fn output(text: &str, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div
                 .text_color(p.muted)
                 .child(CopyButton {
                     id: "lab-output-copy".into(),
-                    text: thread::copied_text(&part).to_string(),
+                    text: output.copied.clone(),
                     ground: p.output,
                     ink: p.ink,
                     hover: p.rule,
@@ -340,7 +399,7 @@ fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Sta
 }
 
 /// The worked example: its prose and its code, set to the drawer's width.
-fn example(body: &str, inner: Pixels, frame: &Frame) -> Div {
+fn example(blocks: &[Block], inner: Pixels, frame: &Frame) -> Div {
     let p = frame.palette;
     let voice = Voice {
         family: SANS,
@@ -360,11 +419,11 @@ fn example(body: &str, inner: Pixels, frame: &Frame) -> Div {
         widest: inner,
     };
     let mut col = v_flex().gap(px(10.));
-    for (index, block) in thread::blocks(body).into_iter().enumerate() {
+    for (index, block) in blocks.iter().enumerate() {
         let id = format!("lab-example-{index}");
         col = col.child(match block {
-            Block::Prose(text) => thread::prose(&id, text, voice, frame),
-            Block::Code(parts) => thread::code_figure(&id, &parts, look, frame),
+            Block::Prose(text) => thread::prose(&id, text.clone(), voice, frame),
+            Block::Code(parts) => thread::code_figure(&id, parts, look, frame),
         });
     }
     col

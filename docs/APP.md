@@ -253,15 +253,27 @@ drawer on the right of the thread. A lesson starts with it closed.
 - The lesson's reading, each link with its site.
 - The worked example, when the lab has one.
 
-"Run the check" runs `opsi check` away from the window, with a deadline of ten
-minutes. While it runs the button says so, and Stop ends the check and
-everything the checker started; nothing is recorded then. Afterwards the
+"Run the check" runs `opsi check --json` away from the window, with a deadline
+of ten minutes. While it runs the button says so, and Stop ends the check and
+everything the checker started; nothing is recorded then. Closing the window
+or opening another vault ends it the same way. One check runs at a time: the
+drawer of another lesson says which lesson is being checked. Afterwards the
 drawer reads `opsi lab` again and shows what it says. The app decides nothing
 about passing. When opsi refuses or the checker cannot run, the drawer gives
-opsi's reason. The drawer follows the lab's task, its worked example and the
-check opsi keeps, so a check the tutor runs shows too; the lab's build folders
-are not watched. The session is not told: the learner says in the thread how
-the check went, as for any other work.
+opsi's reason, and any notes or warnings opsi has about a check that ran.
+
+While a tutor is open for the lesson, a check the learner runs records
+nothing: opsi leaves the record to the tutor, since only it knows whether it
+helped. Under the result the drawer says so, as "Not recorded: your tutor
+records your practice and labs, since only it knows whether it helped. Tell
+it what you did." Every check not recorded says why, from what `opsi lab`
+keeps of it. The app tells no session of a check: the learner says in the
+thread how it went, as for any other work.
+
+The drawer follows the lab's task, its worked example and the check opsi
+keeps, so a check the tutor runs shows too; the lab's build folders are not
+watched. When `opsi lab` cannot be read again, the drawer says why and keeps
+what it showed.
 
 While the drawer is open, the day column folds into its button, so the thread
 keeps its width. The drawer's edge drags like the day column's, and the app
@@ -360,7 +372,9 @@ signing and updates come last.
 - `opsi map --json` gives the target level, and for each lesson the lessons
   it requires and those it still waits for.
 - `opsi lab <topic> <node> --json` gives a lesson's task, worked example,
-  folder and last check with the checker's output. `opsi check` runs the checker.
+  folder and last check with the checker's output, and why a check was not
+  recorded. `opsi check --json` runs the checker and says what became of the
+  check, with the checker's output left to `opsi lab`.
 - `opsi sessions --past --json` gives each run's results, for the results
   card of a past chapter.
 - `opsi messages --json` gives each file sent with a message: its name, its

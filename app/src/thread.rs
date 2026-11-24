@@ -1209,7 +1209,7 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                     })
                     .child(CopyButton {
                         id: SharedString::from(format!("{id}-copy-{index}")),
-                        text: copied_text(part).to_string(),
+                        text: copied_text(part).to_string().into(),
                         ground: background,
                         ink: look.ink,
                         hover: look.rule,
@@ -1245,7 +1245,7 @@ pub fn copied_text(part: &Part) -> &str {
 #[derive(IntoElement)]
 pub struct CopyButton {
     pub id: SharedString,
-    pub text: String,
+    pub text: SharedString,
     pub ground: Hsla,
     pub ink: Hsla,
     pub hover: Hsla,
@@ -1269,7 +1269,7 @@ impl RenderOnce for CopyButton {
             .copied
             .is_some_and(|at| at.elapsed() < COPIED_FOR);
         let copy = Rc::new(move |cx: &mut App| {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(self.text.to_string()));
             state.update(cx, |state, cx| {
                 state.copied = Some(Instant::now());
                 cx.notify();
@@ -1350,6 +1350,25 @@ pub fn part_width(part: &Part, output: bool) -> f32 {
 }
 
 pub fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
+    fenced_view(id, fenced(part), &part.label, ink, size, frame)
+}
+
+/// A part's code as one Markdown code block, fenced longer than any run of backticks in it.
+pub fn fenced(part: &Part) -> SharedString {
+    let fence = "`".repeat(longest_backtick_run(&part.code).max(2) + 1);
+    format!("{fence}\n{}\n{fence}", part.code).into()
+}
+
+/// A code block already fenced, which a caller can keep and hand over each frame: a view
+/// given the same text again does not read it again.
+pub fn fenced_view(
+    id: &str,
+    fenced: SharedString,
+    label: &str,
+    ink: Hsla,
+    size: f32,
+    frame: &Frame,
+) -> TextView {
     // The figure draws the label; a language in the fence would make the view draw a second.
     let mut block = StyleRefinement::default();
     block.text.white_space = Some(WhiteSpace::Nowrap);
@@ -1371,14 +1390,10 @@ pub fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> 
         .with_selection(frame.palette.selection)
         .with_code_block(block)
         .with_dark(frame.dark);
-    let fence = "`".repeat(longest_backtick_run(&part.code).max(2) + 1);
-    TextView::markdown(
-        SharedString::from(id.to_string()),
-        format!("{fence}\n{}\n{fence}", part.code),
-    )
-    .selectable(true)
-    .style(style)
-    .shared_code_block_highlighter(highlighter(&part.label, frame.dark, frame.palette.syntax))
+    TextView::markdown(SharedString::from(id.to_string()), fenced)
+        .selectable(true)
+        .style(style)
+        .shared_code_block_highlighter(highlighter(label, frame.dark, frame.palette.syntax))
 }
 
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;

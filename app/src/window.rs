@@ -4,13 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use chrono::Local;
+use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::component::input::{InputEvent, Paste, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -22,7 +21,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{self, Shelf, Tray};
 use crate::model::{self, Landing, Pick, Pin, Placement, Recipient, Room, Row, Show, Views};
-use crate::opsi::Opsi;
+use crate::opsi::{Opsi, Stop};
 use crate::settings::{self, Widths};
 use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
@@ -116,17 +115,98 @@ struct SubjectsSheet {
 struct LabState {
     /// The lesson, as `topic/node`.
     key: String,
+    /// Tells this lesson's state apart from an earlier one of the same lesson, whose reads
+    /// may still be on their way.
+    generation: u64,
     lab: Loaded<Lab>,
     reading: bool,
     read_again: bool,
-    /// When the check shown was run, so a new one opens its output at the end.
+    /// When the check shown was run, so a newer one opens its output at the end.
     shown_check: Option<Time>,
+    /// The drawer's contents from the last good read, and the day they were worked out
+    /// on, since a check's time reads differently from the next day.
+    prepared: Option<(Rc<lab::Prepared>, NaiveDate)>,
 }
 
-/// A check on its way: its lesson, and the switch that stops it.
+/// What a finished read of the lab asks for next.
+#[derive(Debug, PartialEq)]
+struct LabRead {
+    /// A change came while it read: read again.
+    again: bool,
+    /// It shows a newer check than the one shown before.
+    newer: bool,
+}
+
+impl LabState {
+    fn new(key: String, generation: u64) -> LabState {
+        LabState {
+            key,
+            generation,
+            lab: Loaded::default(),
+            reading: false,
+            read_again: false,
+            shown_check: None,
+            prepared: None,
+        }
+    }
+
+    /// Starts a read, unless one is on its way: that one then reads again when it is done.
+    fn begin_read(&mut self) -> bool {
+        if self.reading {
+            self.read_again = true;
+            return false;
+        }
+        self.reading = true;
+        true
+    }
+
+    fn finish_read(&mut self, began: Instant, result: anyhow::Result<Lab>) -> LabRead {
+        self.reading = false;
+        self.lab.set_read(began, result);
+        self.prepared = None;
+        let at = self.last_check_at();
+        let newer = at != self.shown_check;
+        self.shown_check = at;
+        LabRead {
+            again: std::mem::take(&mut self.read_again),
+            newer,
+        }
+    }
+
+    fn last_check_at(&self) -> Option<Time> {
+        self.lab
+            .value
+            .as_ref()
+            .and_then(|lab| lab.last_check.as_ref())
+            .map(|check| check.at)
+    }
+
+    /// Works the drawer's contents out again if the lab was read since, or the day turned.
+    fn prepare(&mut self, now: DateTime<Local>) {
+        let today = now.date_naive();
+        if self.prepared.as_ref().is_some_and(|(_, on)| *on == today) {
+            return;
+        }
+        self.prepared = self
+            .lab
+            .value
+            .as_ref()
+            .map(|lab| (Rc::new(lab::prepare(model::lab_card(lab, now))), today));
+    }
+}
+
+/// A check on its way: its lesson, the lesson's title, and what stops it. A window or a
+/// vault that goes away stops its check.
 struct Checking {
     key: String,
-    stop: Arc<AtomicBool>,
+    title: String,
+    stop: Arc<Stop>,
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.stop.ask();
+    }
 }
 
 /// Asks the window around the workspace to open the vault in another folder, readied
@@ -212,15 +292,28 @@ pub struct Workspace {
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
     lab: Option<LabState>,
-    /// The tutor's session whose lab drawer is open: a new lesson starts with it closed.
-    drawer: Option<String>,
+    /// How many lab states there have been, to tell them apart.
+    lab_generations: u64,
+    /// How many reads of the lab have begun, so opsi's words on a check are matched with
+    /// a read that began after it.
+    lab_reads: u64,
+    /// The tutor's run whose lab drawer is open, by session and start: a new lesson starts
+    /// with it closed, even in a session whose id the host gave again.
+    drawer: Option<(String, Time)>,
     /// The drawer's width, and whether the learner is dragging its edge.
     lab_width: f32,
     lab_resizing: bool,
     checking: Option<Checking>,
-    /// The lesson whose check the learner ran last did not finish, and opsi's reason.
-    check_error: Option<(String, String)>,
+    /// The lesson whose check the learner ran last, what opsi said of it, and the count
+    /// of reads begun when it said it.
+    check_said: Option<(String, model::Said, u64)>,
     output_scroll: ScrollHandle,
+    /// A newer check arrived: its output opens at the end the next time it is drawn.
+    scroll_output: bool,
+    /// The vault's folder as the watcher names it, which may differ from the one given.
+    watch_root: Option<PathBuf>,
+    /// The folders watched for the lab now, shared with the background that changes them.
+    lab_watched: Arc<Mutex<Vec<PathBuf>>>,
     /// Shared with the background, where new folders are added to it.
     watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
     _subscriptions: Vec<Subscription>,
@@ -299,6 +392,13 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::apply(this.theme, window, cx);
             }),
+            // The app ends before the background can stop a check gently.
+            cx.on_app_quit(|this, _| {
+                if let Some(checking) = &this.checking {
+                    checking.stop.end_now();
+                }
+                async {}
+            }),
         ];
         let mut this = Workspace {
             opsi,
@@ -356,12 +456,17 @@ impl Workspace {
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
             lab: None,
+            lab_generations: 0,
+            lab_reads: 0,
             drawer: None,
             lab_width: widths.lab,
             lab_resizing: false,
             checking: None,
-            check_error: None,
+            check_said: None,
             output_scroll: ScrollHandle::new(),
+            scroll_output: false,
+            watch_root: None,
+            lab_watched: Arc::new(Mutex::new(Vec::new())),
             watcher: None,
             _subscriptions: subscriptions,
         };
@@ -390,6 +495,7 @@ impl Workspace {
                 let alive = this.update(cx, |this, cx| {
                     if this.last_read.elapsed() >= REFRESH {
                         this.refresh(cx);
+                        this.watch_lab(cx);
                     } else if model::busy(this.sessions()) || this.sending.is_some() {
                         this.poll_sessions(cx);
                     }
@@ -440,14 +546,20 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_executor()
-                .spawn(async move { watch(&vault) })
+                .spawn(async move {
+                    // Events name the folder as the system does, which a relative path
+                    // or a link in the one given would not match.
+                    let root = vault.canonicalize().unwrap_or(vault);
+                    watch(&root).map(|(watcher, events)| (watcher, events, root))
+                })
                 .await;
             match made {
-                Ok((watcher, events)) => {
+                Ok((watcher, events, root)) => {
                     let _ = this.update(cx, |this, cx| {
                         this.watcher = Some(Arc::new(Mutex::new(watcher)));
+                        this.watch_root = Some(root.clone());
                         this.watch_lab(cx);
-                        this.follow_changes(events, cx);
+                        this.follow_changes(events, root, cx);
                     });
                 }
                 Err(error) => eprintln!("the vault is not watched: {error}"),
@@ -459,9 +571,9 @@ impl Workspace {
     fn follow_changes(
         &self,
         events: Receiver<notify::Result<notify::Event>>,
+        vault: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let vault = self.opsi.vault().map(Path::to_path_buf).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SETTLE).await;
@@ -472,6 +584,7 @@ impl Workspace {
                         && event.paths.iter().any(|p| p.ends_with("resources.md"))
                 });
                 let folders = new_folders(&vault, &events);
+                let made = !folders.is_empty();
                 if !folders.is_empty() {
                     let watcher = this.update(cx, |this, _| this.watcher.clone());
                     if let Ok(Some(watcher)) = watcher {
@@ -487,9 +600,18 @@ impl Workspace {
                     }
                 }
                 let alive = this.update(cx, |this, cx| {
-                    let lab = this.lab.as_ref().map(|state| state.key.clone());
-                    if lab.is_some_and(|key| events.iter().any(|e| touches_lab(&vault, &key, e))) {
+                    let Some(key) = this.lab.as_ref().map(|state| state.key.clone()) else {
+                        return;
+                    };
+                    let change = events
+                        .iter()
+                        .map(|event| touches_lab(&vault, &key, event))
+                        .max()
+                        .unwrap_or(LabChange::None);
+                    // A subject's folder made just now may already hold the lab's.
+                    if change == LabChange::Folders || made {
                         this.watch_lab(cx);
+                    } else if change == LabChange::Files {
                         this.read_lab(cx);
                     }
                 });
@@ -556,7 +678,6 @@ impl Workspace {
                 this.loading = false;
                 this.last_read = Instant::now();
                 this.rebuild(cx);
-                this.read_lab(cx);
                 if this.subjects.is_some() {
                     this.load_subject_log(cx);
                 }
@@ -655,21 +776,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Follows the lab of the lesson the box writes to: read when the lesson changes,
-    /// with its folders watched.
+    /// Follows the lab of the lesson the box writes to: watched and read when the lesson
+    /// changes.
     fn want_lab(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if self.lab.as_ref().map(|lab| &lab.key) == key.as_ref() {
             return;
         }
-        self.lab = key.map(|key| LabState {
-            key,
-            lab: Loaded::default(),
-            reading: false,
-            read_again: false,
-            shown_check: None,
-        });
+        self.lab_generations += 1;
+        let generation = self.lab_generations;
+        self.lab = key.map(|key| LabState::new(key, generation));
         self.watch_lab(cx);
-        self.read_lab(cx);
     }
 
     /// Reads the lab with `opsi lab`. One read at a time; a change during a read asks for
@@ -678,37 +794,37 @@ impl Workspace {
         let Some(state) = &mut self.lab else {
             return;
         };
-        if state.reading {
-            state.read_again = true;
+        if !state.begin_read() {
             return;
         }
-        state.reading = true;
-        let key = state.key.clone();
+        self.lab_reads += 1;
+        let read = self.lab_reads;
+        let (key, generation) = (state.key.clone(), state.generation);
         let opsi = self.opsi.clone();
         let began = Instant::now();
         cx.spawn(async move |this, cx| {
-            let asked = key.clone();
             let lab = cx
                 .background_executor()
-                .spawn(async move { opsi.lab(&asked) })
+                .spawn(async move { opsi.lab(&key) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(state) = this.lab.as_mut().filter(|state| state.key == key) else {
+                let Some(state) = this.lab.as_mut().filter(|s| s.generation == generation) else {
                     return;
                 };
-                state.reading = false;
-                state.lab.set_read(began, lab);
-                let at = state
-                    .lab
-                    .value
-                    .as_ref()
-                    .and_then(|lab| lab.last_check.as_ref())
-                    .map(|check| check.at);
-                if at != state.shown_check {
-                    state.shown_check = at;
-                    this.output_scroll.scroll_to_bottom();
+                let done = state.finish_read(began, lab);
+                if done.newer {
+                    this.scroll_output = true;
                 }
-                if std::mem::take(&mut state.read_again) {
+                let at = state.last_check_at();
+                let key = state.key.clone();
+                if let Some((said_key, said, from)) = &mut this.check_said
+                    && *said_key == key
+                    && read > *from
+                    && !said.read(at)
+                {
+                    this.check_said = None;
+                }
+                if done.again {
                     this.read_lab(cx);
                 }
                 cx.notify();
@@ -718,41 +834,64 @@ impl Workspace {
     }
 
     /// Watches the folders on the way to the lab's files and the check opsi keeps, each
-    /// alone, so the lab's build folders stay unwatched. Those not made yet are watched
-    /// once a write in the folder above them says they are.
-    fn watch_lab(&self, cx: &mut Context<Self>) {
-        let (Some(watcher), Some(state), Some(vault)) =
-            (&self.watcher, &self.lab, self.opsi.vault())
-        else {
+    /// alone, so the lab's build folders stay unwatched, and no longer those of the lesson
+    /// before. Then reads the lab, so nothing written before a watch began is missed.
+    fn watch_lab(&mut self, cx: &mut Context<Self>) {
+        let (Some(watcher), Some(root)) = (self.watcher.clone(), self.watch_root.clone()) else {
+            self.read_lab(cx);
             return;
         };
-        let watcher = watcher.clone();
-        let folders = lab_folders(vault, &state.key);
-        cx.background_executor()
-            .spawn(async move {
-                if let Ok(mut watcher) = watcher.lock() {
-                    for folder in folders.iter().filter(|folder| folder.is_dir()) {
-                        let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+        let wanted = match &self.lab {
+            Some(state) => lab_folders(&root, &state.key),
+            None => Vec::new(),
+        };
+        let watched = self.lab_watched.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let Ok(mut watcher) = watcher.lock() else {
+                        return;
+                    };
+                    let Ok(mut watched) = watched.lock() else {
+                        return;
+                    };
+                    for folder in watched.iter().filter(|f| !wanted.contains(f)) {
+                        let _ = watcher.unwatch(folder);
                     }
-                }
-            })
-            .detach();
+                    *watched = wanted
+                        .into_iter()
+                        .filter(|folder| folder.is_dir())
+                        .filter(|folder| watcher.watch(folder, RecursiveMode::NonRecursive).is_ok())
+                        .collect();
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.read_lab(cx));
+        })
+        .detach();
     }
 
     /// Runs the lab's check with `opsi check`, then reads the lab again for its result.
+    /// One check runs at a time.
     fn run_check(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.lab.as_ref().map(|state| state.key.clone()) else {
+        let Some(state) = &self.lab else {
             return;
         };
         if self.checking.is_some() {
             return;
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let key = state.key.clone();
+        let title = state
+            .lab
+            .value
+            .as_ref()
+            .map_or_else(|| key.clone(), |lab| lab.title.clone());
+        let stop = Arc::new(Stop::default());
         self.checking = Some(Checking {
             key: key.clone(),
+            title,
             stop: stop.clone(),
         });
-        self.check_error = None;
+        self.check_said = None;
         cx.notify();
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
@@ -763,7 +902,15 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.checking = None;
-                this.check_error = result.err().map(|error| (key, format!("{error:#}")));
+                let lines = match result {
+                    Ok(notes) => notes,
+                    Err(error) => vec![format!("{error:#}")],
+                };
+                if !lines.is_empty() {
+                    let lines = lines.iter().map(|l| model::capitalise_keep_article(l));
+                    let said = model::Said::new(lines.collect());
+                    this.check_said = Some((key, said, this.lab_reads));
+                }
                 this.read_lab(cx);
                 cx.notify();
             });
@@ -773,7 +920,7 @@ impl Workspace {
 
     fn stop_check(&mut self, cx: &mut Context<Self>) {
         if let Some(checking) = &self.checking {
-            checking.stop.store(true, Ordering::Relaxed);
+            checking.stop.ask();
         }
         cx.notify();
     }
@@ -1236,15 +1383,30 @@ impl Workspace {
 
     /// The drawer is open on the lesson the box writes to.
     fn drawer_open(&self, recipient: &Recipient) -> bool {
-        self.current_lab().is_some()
-            && self.drawer.is_some()
-            && self.drawer.as_deref() == recipient.session().map(|s| s.id.as_str())
+        self.current_lab().is_some() && self.drawer.is_some() && self.drawer == run_of(recipient)
     }
 
-    fn lab_drawer(&self, width: f32, sheet: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn lab_drawer(
+        &mut self,
+        width: f32,
+        sheet: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let state = self.lab.as_mut()?;
+        state.prepare(Local::now());
+        // Asked as the frame is drawn, so the scroll lands at the end of the output this
+        // frame lays out.
+        if std::mem::take(&mut self.scroll_output) {
+            self.output_scroll.scroll_to_bottom();
+        }
         let state = self.lab.as_ref()?;
         let lab = state.lab.value.as_ref();
         let checking = self.checking.as_ref().filter(|c| c.key == state.key);
+        let elsewhere = self
+            .checking
+            .as_ref()
+            .filter(|c| c.key != state.key)
+            .map(|c| c.title.as_str());
         let folder = lab.map(|lab| lab.folder.clone());
         let frame = Frame {
             palette: Palette::get(cx),
@@ -1257,7 +1419,10 @@ impl Workspace {
         };
         Some(lab::drawer(
             lab::Drawer {
-                card: lab.map(|lab| model::lab_card(lab, Local::now())),
+                prepared: state
+                    .prepared
+                    .as_ref()
+                    .map(|(prepared, _)| prepared.as_ref()),
                 error: state.lab.error.as_deref(),
                 readings: self
                     .readings
@@ -1265,12 +1430,14 @@ impl Workspace {
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 checking: checking.is_some(),
-                stopping: checking.is_some_and(|c| c.stop.load(Ordering::Relaxed)),
-                check_error: self
-                    .check_error
+                stopping: checking.is_some_and(|c| c.stop.asked()),
+                elsewhere,
+                check_said: self
+                    .check_said
                     .as_ref()
-                    .filter(|(key, _)| *key == state.key)
-                    .map(|(_, error)| model::capitalise_keep_article(error)),
+                    .filter(|(key, _, _)| *key == state.key)
+                    .map(|(_, said, _)| said.lines.as_slice())
+                    .unwrap_or_default(),
                 width,
                 sheet,
                 output_scroll: self.output_scroll.clone(),
@@ -1964,7 +2131,7 @@ impl Workspace {
         let minutes = plan.map(|t| t.budget_minutes).unwrap_or(0);
         let lab = self.current_lab().is_some();
         let drawer_open = self.drawer_open(recipient);
-        let session = recipient.session().map(|s| s.id.clone());
+        let run = run_of(recipient);
         let left_room = self.left_room.is_some() && model::room(self.views()).is_some();
         h_flex()
             .h(px(46.))
@@ -2019,7 +2186,7 @@ impl Workspace {
                 el.child(
                     button("lab", "Lab and reading".into(), drawer_open).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            this.drawer = if drawer_open { None } else { session.clone() };
+                            this.drawer = if drawer_open { None } else { run.clone() };
                             cx.notify();
                         },
                     )),
@@ -2917,6 +3084,11 @@ fn enter_hint(text: &'static str, p: Palette) -> Div {
         .child(text)
 }
 
+/// The run the box writes to, by session id and start: a host gives ids again.
+fn run_of(recipient: &Recipient) -> Option<(String, Time)> {
+    recipient.session().map(|s| (s.id.clone(), s.run))
+}
+
 /// The `topic/node` of a tutor's lesson.
 fn lesson_key(session: Option<&Session>) -> Option<String> {
     match session? {
@@ -3125,55 +3297,95 @@ fn lab_folders(vault: &Path, key: &str) -> Vec<PathBuf> {
     };
     let checks = vault.join(".opsimath").join("checks");
     let labs = vault.join(topic).join("labs");
-    vec![checks.join(topic), labs.join(node), checks, labs]
+    vec![
+        checks.clone(),
+        checks.join(topic),
+        labs.clone(),
+        labs.join(node),
+    ]
 }
 
-/// A write that changes the lab drawer of `key`: its task, its worked example, the check
-/// opsi keeps, or a folder on the way to them. The learner's files and the build folders
-/// in the lab say nothing.
-fn touches_lab(vault: &Path, key: &str, event: &notify::Event) -> bool {
+/// What a write means for the lab drawer, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LabChange {
+    None,
+    /// The task, the worked example or the kept check: read the lab again.
+    Files,
+    /// A folder on the way to them was made or removed: watch again, then read.
+    Folders,
+}
+
+/// What a write means for the lab drawer of `key`. The learner's files, the build folders
+/// in the lab, and a folder's times changing say nothing.
+fn touches_lab(vault: &Path, key: &str, event: &notify::Event) -> LabChange {
     let Some((topic, node)) = key.split_once('/') else {
-        return false;
+        return LabChange::None;
     };
     let kept = format!("{node}.json");
     let writes = matches!(
         event.kind,
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
     );
-    writes
-        && event.paths.iter().any(|path| {
-            let Ok(inside) = path.strip_prefix(vault) else {
-                return false;
-            };
-            let parts: Vec<String> = inside
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
-            match parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                [".opsimath", "checks"] => true,
-                [".opsimath", "checks", t] => t == topic,
-                [".opsimath", "checks", t, file] => t == topic && file == kept,
-                [t, "labs"] => t == topic,
-                [t, "labs", n] => t == topic && n == node,
-                [t, "labs", n, file] => {
-                    t == topic && n == node && ["README.md", "example.md"].contains(&file)
-                }
-                _ => false,
+    let folder = matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
+    );
+    if !writes {
+        return LabChange::None;
+    }
+    let change = |path: &PathBuf| {
+        let Ok(inside) = path.strip_prefix(vault) else {
+            return LabChange::None;
+        };
+        let parts: Vec<String> = inside
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let on_the_way = match parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [".opsimath", "checks"] => true,
+            [".opsimath", "checks", t] => t == topic,
+            [t, "labs"] => t == topic,
+            [t, "labs", n] => t == topic && n == node,
+            [".opsimath", "checks", t, file] => {
+                return match t == topic && file == kept {
+                    true => LabChange::Files,
+                    false => LabChange::None,
+                };
             }
-        })
+            [t, "labs", n, file] => {
+                let shown = t == topic && n == node && ["README.md", "example.md"].contains(&file);
+                return match shown {
+                    true => LabChange::Files,
+                    false => LabChange::None,
+                };
+            }
+            _ => false,
+        };
+        match on_the_way && folder {
+            true => LabChange::Folders,
+            false => LabChange::None,
+        }
+    };
+    event
+        .paths
+        .iter()
+        .map(change)
+        .max()
+        .unwrap_or(LabChange::None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Loaded, Notice, hand_over, lab_folders, new_folders, notice_words, relevant, touches_lab,
+        Checking, LabChange, LabRead, LabState, Loaded, Notice, hand_over, lab_folders,
+        new_folders, notice_words, relevant, touches_lab,
     };
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
     use crate::views::Session;
     use notify::EventKind;
-    use notify::event::{AccessKind, CreateKind, ModifyKind};
+    use notify::event::{AccessKind, CreateKind, MetadataKind, ModifyKind, RemoveKind, RenameMode};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -3312,48 +3524,142 @@ mod tests {
         ));
     }
 
+    fn lab(at: Option<&str>) -> crate::views::Lab {
+        let check = at.map(|at| {
+            format!(
+                r#"{{"at":"{at}","passed":false,"exit":1,"output":"","recorded":true,"assisted":false}}"#
+            )
+        });
+        crate::views::parse(
+            "lab",
+            &format!(
+                r#"{{"node":"go/g3.1","title":"Errors","folder":"/v/go/labs/g3.1","exists":true,
+                    "check":"code","last_check":{}}}"#,
+                check.unwrap_or("null".into())
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_check_stops_when_its_window_or_vault_goes_away() {
+        let stop = std::sync::Arc::new(crate::opsi::Stop::default());
+        let checking = Checking {
+            key: "go/g3.1".into(),
+            title: "Errors".into(),
+            stop: stop.clone(),
+        };
+        assert!(!stop.asked());
+        drop(checking);
+        assert!(
+            stop.asked(),
+            "the background then ends the check and its checker"
+        );
+    }
+
+    #[test]
+    fn one_read_of_the_lab_at_a_time_and_a_change_meanwhile_reads_again() {
+        let mut state = LabState::new("go/g3.1".into(), 1);
+        assert!(state.begin_read());
+        assert!(!state.begin_read(), "one is on its way");
+        let began = Instant::now();
+        let done = state.finish_read(began, Ok(lab(Some("2026-11-24T19:00:00Z"))));
+        assert_eq!(
+            done,
+            LabRead {
+                again: true,
+                newer: true
+            }
+        );
+        assert!(state.begin_read());
+        let done = state.finish_read(Instant::now(), Ok(lab(Some("2026-11-24T19:00:00Z"))));
+        assert_eq!(
+            done,
+            LabRead {
+                again: false,
+                newer: false
+            },
+            "the same check"
+        );
+        assert!(state.begin_read());
+        let done = state.finish_read(Instant::now(), Err(anyhow::anyhow!("graph.toml is broken")));
+        assert!(!done.newer, "a failed read keeps what showed");
+        assert_eq!(state.lab.error.as_deref(), Some("graph.toml is broken"));
+        assert!(state.lab.value.is_some());
+    }
+
     #[test]
     fn the_drawer_follows_its_labs_task_and_kept_check_but_not_the_build() {
         let vault = Path::new("/v");
         let write = EventKind::Modify(ModifyKind::Any);
-        let touches = |kind, path: &str| touches_lab(vault, "go/g3.1", &event(kind, path));
-        assert!(touches(write, "go/labs/g3.1/README.md"));
-        assert!(touches(write, "go/labs/g3.1/example.md"));
-        assert!(touches(write, ".opsimath/checks/go/g3.1.json"));
         let made = EventKind::Create(CreateKind::Folder);
-        assert!(touches(made, ".opsimath/checks"));
-        assert!(touches(made, ".opsimath/checks/go"));
-        assert!(touches(made, "go/labs"));
-        assert!(touches(made, "go/labs/g3.1"));
-        assert!(
-            !touches(write, "go/labs/g3.1/config.go"),
-            "the learner's work"
+        let gone = EventKind::Remove(RemoveKind::Folder);
+        let touches = |kind, path: &str| touches_lab(vault, "go/g3.1", &event(kind, path));
+        assert_eq!(touches(write, "go/labs/g3.1/README.md"), LabChange::Files);
+        assert_eq!(touches(write, "go/labs/g3.1/example.md"), LabChange::Files);
+        assert_eq!(
+            touches(
+                EventKind::Create(CreateKind::File),
+                ".opsimath/checks/go/g3.1.json"
+            ),
+            LabChange::Files
         );
-        assert!(!touches(write, "go/labs/g3.1/target/debug/app"));
-        assert!(
-            !touches(write, "go/labs/g3.2/README.md"),
-            "another lesson's lab"
+        assert_eq!(
+            touches(
+                EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                ".opsimath/checks/go/g3.1.json"
+            ),
+            LabChange::Files,
+            "opsi writes the kept check beside it and moves it into place"
         );
-        assert!(!touches(write, ".opsimath/checks/go/g3.2.json"));
-        assert!(!touches(write, ".opsimath/checks/rust/g3.1.json"));
-        assert!(!touches(write, "rust/labs/g3.1/README.md"));
-        assert!(!touches(
-            EventKind::Access(AccessKind::Any),
-            "go/labs/g3.1/README.md"
-        ));
-        assert!(!touches_lab(
-            vault,
-            "nothing",
-            &event(write, "go/labs/g3.1/README.md")
-        ));
+        for folder in [
+            ".opsimath/checks",
+            ".opsimath/checks/go",
+            "go/labs",
+            "go/labs/g3.1",
+        ] {
+            assert_eq!(touches(made, folder), LabChange::Folders, "{folder}");
+            assert_eq!(touches(gone, folder), LabChange::Folders, "{folder}");
+            assert_eq!(
+                touches(
+                    EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+                    folder
+                ),
+                LabChange::None,
+                "a folder's times change with every build: {folder}"
+            );
+            assert_eq!(touches(write, folder), LabChange::None, "{folder}");
+        }
+        assert_eq!(touches(write, "go/labs/g3.1/config.go"), LabChange::None);
+        assert_eq!(
+            touches(write, "go/labs/g3.1/target/debug/app"),
+            LabChange::None
+        );
+        assert_eq!(touches(write, "go/labs/g3.2/README.md"), LabChange::None);
+        assert_eq!(touches(made, "go/labs/g3.2"), LabChange::None);
+        assert_eq!(
+            touches(write, ".opsimath/checks/go/g3.2.json"),
+            LabChange::None
+        );
+        assert_eq!(touches(write, "rust/labs/g3.1/README.md"), LabChange::None);
+        assert_eq!(
+            touches(EventKind::Access(AccessKind::Any), "go/labs/g3.1/README.md"),
+            LabChange::None
+        );
+        assert_eq!(
+            touches_lab(vault, "nothing", &event(write, "go/labs/g3.1/README.md")),
+            LabChange::None
+        );
+        assert!(LabChange::Folders > LabChange::Files && LabChange::Files > LabChange::None);
         assert_eq!(
             lab_folders(vault, "go/g3.1"),
             [
-                Path::new("/v/.opsimath/checks/go"),
-                Path::new("/v/go/labs/g3.1"),
                 Path::new("/v/.opsimath/checks"),
+                Path::new("/v/.opsimath/checks/go"),
                 Path::new("/v/go/labs"),
-            ]
+                Path::new("/v/go/labs/g3.1"),
+            ],
+            "outermost first"
         );
     }
 

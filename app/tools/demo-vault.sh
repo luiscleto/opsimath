@@ -34,7 +34,8 @@
 #   figure wider than its box.
 # lab: as lesson, and the lesson has a lab, not yet checked. lab-failed: its check failed
 #   a few minutes ago, with the test runner's output. lab-passed: its check passed.
-#   lab-example: as lab-failed, and the lab has a worked example.
+#   lab-example: as lab-failed, and the lab has a worked example. lab-held: the learner
+#   ran the check while the tutor is open, so opsi left its record to the tutor.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
@@ -512,8 +513,12 @@ results | subjects | beyond)
 *)
   keep "$dean"
   keep "$tutor"
-  case $scene in lab-failed | lab-passed | lab-example)
+  case $scene in
+  lab-failed | lab-passed | lab-example)
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago 4) "$opsi" --vault "$dir" check rust r9.2 >/dev/null 2>&1 || true
+    ;;
+  lab-held)
+    OPSI_NOW=$(ago 3) "$opsi" --vault "$dir" check rust r9.2 >/dev/null 2>&1 || true
     ;;
   esac
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"

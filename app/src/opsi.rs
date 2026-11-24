@@ -5,15 +5,15 @@ use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
 use crate::views::{
-    Config, Delivery, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading, Session, Source,
-    Started, Today, parse,
+    CheckRun, Config, Delivery, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading, Session,
+    Source, Started, Today, parse,
 };
 
 /// How long `opsi reply` and `opsi tell` wait for a working session to stop.
@@ -28,6 +28,34 @@ const START_LIMIT: Duration = Duration::from_secs(60);
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 const INSTALL: &str = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
+
+/// Ends a running check. The window asks, and the check ends in the background, its
+/// checker asked to stop first; a window or an app going away ends it at once.
+#[derive(Debug, Default)]
+pub struct Stop {
+    asked: AtomicBool,
+    /// The check's process group while it runs; 0 before and after.
+    group: AtomicU32,
+}
+
+impl Stop {
+    pub fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    /// Ends the check and everything it started now, without waiting for them.
+    pub fn end_now(&self) {
+        self.ask();
+        let group = self.group.load(Ordering::Relaxed);
+        if group != 0 {
+            signal_group(group, "-KILL");
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Opsi {
@@ -123,7 +151,7 @@ impl Opsi {
         mut command: Command,
         input: Option<&str>,
         limit: Duration,
-        stop: Option<&AtomicBool>,
+        stop: Option<&Stop>,
     ) -> Result<Ran> {
         if stop.is_some() {
             own_group(&mut command);
@@ -141,6 +169,9 @@ impl Opsi {
                 ErrorKind::NotFound => anyhow!(INSTALL),
                 _ => anyhow!("opsi could not be run: {error}"),
             })?;
+        if let Some(stop) = stop {
+            stop.group.store(child.id(), Ordering::Relaxed);
+        }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -157,22 +188,37 @@ impl Opsi {
         let out = std::thread::spawn(move || drain(stdout));
         let err = std::thread::spawn(move || drain(stderr));
         let deadline = Instant::now() + limit;
+        // Once the child is reaped its id may name another process, so the Stop forgets
+        // it first.
+        let forget = || {
+            if let Some(stop) = stop {
+                stop.group.store(0, Ordering::Relaxed);
+            }
+        };
         let status = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) => {
+                Ok(Some(status)) => {
+                    forget();
+                    break status;
+                }
+                Ok(None) if stop.is_some_and(Stop::asked) => {
                     end(&mut child, true);
+                    forget();
                     bail!(STOPPED);
                 }
                 Ok(None) if Instant::now() >= deadline => {
                     end(&mut child, stop.is_some());
+                    forget();
                     bail!(
                         "opsi did not answer within {} and was stopped",
                         how_long(limit)
                     );
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(error) => bail!("opsi could not be run: {error}"),
+                Err(error) => {
+                    forget();
+                    bail!("opsi could not be run: {error}");
+                }
             }
         };
         Ok(Ran {
@@ -288,16 +334,35 @@ impl Opsi {
         self.view(&["lab", topic, node])
     }
 
-    /// Runs the lesson's check with `opsi check`, which records it and keeps it for
-    /// `opsi lab`. A failed check is no error; what opsi refused or could not do is, in
-    /// its words.
-    pub fn check(&self, key: &str, stop: Arc<AtomicBool>) -> Result<()> {
+    /// Runs the lesson's check with `opsi check --json`, which records it, or leaves it
+    /// to the tutor, and keeps it for `opsi lab`. A failed check is no error; what opsi
+    /// refused or could not do is, in its words. What comes back is opsi's notes and
+    /// warnings about a check that ran. An opsi from before `check --json` is read from its
+    /// text, and one that printed no JSON for a refusal from its error line.
+    pub fn check(&self, key: &str, stop: Arc<Stop>) -> Result<Vec<String>> {
         let Some((topic, node)) = key.split_once('/') else {
             bail!("{key} names no lesson");
         };
-        let command = self.command(&["check", topic, node]);
+        let command = self.command(&["check", topic, node, "--json"]);
         let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
-        checked(&ran.stdout, &ran.stderr)
+        if let Ok(run) = parse::<CheckRun>("check", &ran.stdout) {
+            if let Some(error) = run.error {
+                bail!("{error}");
+            }
+            return Ok(run.notes.into_iter().chain(run.warnings).collect());
+        }
+        if ran.stdout.trim().is_empty() && ran.stderr.contains("unexpected argument '--json'") {
+            // An opsi from before `check --json`: the checker has not run yet.
+            let command = self.command(&["check", topic, node]);
+            let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
+            return checked(&ran.stdout, &ran.stderr).map(|()| Vec::new());
+        }
+        // A refusal before the checker ran prints no JSON, only opsi's error, last.
+        let reason = last_error(&ran.stderr);
+        bail!(
+            "{}",
+            reason.unwrap_or("opsi stopped before the check finished and gave no reason")
+        )
     }
 
     pub fn start(&self, args: &[String]) -> Result<Started> {
@@ -344,12 +409,21 @@ impl Opsi {
 /// What `Opsi::check` says when the learner stopped the check.
 pub const STOPPED: &str = "The check was stopped before it finished. Nothing was recorded.";
 
-/// Whether `opsi check` did all it set out to. The checker's output comes on both of
-/// opsi's streams, so its own `error:` lines, such as a compiler's, say nothing. opsi
-/// prints its verdict, "check passed" or "check failed (exit N)", once the checker has
-/// ended, then the record's outcome. Without a verdict the checker did not run to its
-/// end; without an outcome the record was refused. Either way opsi's reason is the last
-/// `error:` line it printed.
+/// opsi's last `error:` line, after whatever the checker printed on the same stream.
+fn last_error(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("error: "))
+        .next_back()
+        .map(str::trim)
+}
+
+/// Whether an `opsi check` without `--json` did all it set out to. The checker's output
+/// comes on both of opsi's streams, so its own `error:` lines, such as a compiler's, say
+/// nothing. opsi prints its verdict, "check passed" or "check failed (exit N)", once the
+/// checker has ended, then the record's outcome. Without a verdict the checker did not
+/// run to its end; without an outcome the record was refused. Either way opsi's reason is
+/// the last `error:` line it printed.
 fn checked(stdout: &str, stderr: &str) -> Result<()> {
     let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
     let verdict = lines
@@ -359,12 +433,7 @@ fn checked(stdout: &str, stderr: &str) -> Result<()> {
     if recorded {
         return Ok(());
     }
-    let reason = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix("error: "))
-        .next_back()
-        .map(str::trim);
-    match (reason, verdict) {
+    match (last_error(stderr), verdict) {
         (Some(reason), _) => bail!("{reason}"),
         (None, Some(_)) => bail!("opsi ran the check but did not say how it was recorded"),
         (None, None) => bail!("opsi stopped before the check finished and gave no reason"),
@@ -400,17 +469,8 @@ fn own_group(_: &mut Command) {}
 /// Ends a child and, with `group`, every process in its group: asked to stop first, and
 /// made to a moment later.
 fn end(child: &mut Child, group: bool) {
-    #[cfg(unix)]
     if group {
-        let target = format!("-{}", child.id());
-        let signal = |name: &str| {
-            let _ = Command::new("kill")
-                .args([name, "--", &target])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        };
-        signal("-TERM");
+        signal_group(child.id(), "-TERM");
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
@@ -418,13 +478,25 @@ fn end(child: &mut Child, group: bool) {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        signal("-KILL");
+        signal_group(child.id(), "-KILL");
     }
-    #[cfg(not(unix))]
-    let _ = group;
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// Sends `signal`, such as `-TERM`, to every process in the group `group`.
+#[cfg(unix)]
+fn signal_group(group: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args([signal, "--", &format!("-{group}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Without process groups, only the child itself can be ended.
+#[cfg(not(unix))]
+fn signal_group(_: u32, _: &str) {}
 
 /// All a pipe gives until it closes.
 fn drain(pipe: Option<impl std::io::Read>) -> String {
@@ -606,20 +678,104 @@ pub mod tests {
         assert_eq!(first_line(""), "");
     }
 
+    /// What `opsi check --json` printed for a check a tutor holds: the checker failed with
+    /// 101, and its output, compiler errors and all, went to opsi's error stream.
+    const HELD: &str = r#"{"node":"go/g3.1","ran":true,"exit":101,"passed":false,"recorded":false,
+        "unrecorded":"tutor","tutor":"opsi-tutor-go","assisted":false,"outcome":null,"notes":[],
+        "warnings":["could not keep the last check: disk full"],"error":null}"#;
+
     #[test]
-    fn a_failed_check_is_no_error_but_opsis_refusal_is() {
-        let (dir, opsi, _turn) = scripted(
+    fn a_check_reads_opsis_json_and_a_failed_check_is_no_error() {
+        let (dir, opsi, turn) = scripted(
             "check",
-            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+            &format!(
+                "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+                 echo '--- FAIL: TestMissingFile' >&2; echo 'error: could not compile' >&2; \
+                 echo '{}'; exit 1",
+                HELD.replace('\n', " ")
+            ),
+        );
+        let stop = Arc::new(Stop::default());
+        assert_eq!(
+            opsi.check("go/g3.1", stop.clone()).unwrap(),
+            ["could not keep the last check: disk full"]
+        );
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.ends_with("check\ngo\ng3.1\n--json\n"), "{args}");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        drop(turn);
+        let (dir, opsi, turn) = scripted(
+            "check-not-run",
+            "echo '{\"node\":\"go/g3.1\",\"ran\":false,\"passed\":false,\"recorded\":false,\
+             \"unrecorded\":\"could_not_run\",\"error\":\"the checker could not run\"}'; \
+             exit 2",
+        );
+        let error = opsi.check("go/g3.1", stop.clone()).unwrap_err();
+        assert_eq!(format!("{error:#}"), "the checker could not run");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        drop(turn);
+        // An opsi whose `check --json` printed no JSON for a refusal.
+        let (dir, opsi, _turn) = scripted(
+            "check-refused",
+            "echo 'error: subject go has no lesson \"g9\"' >&2; exit 1",
+        );
+        let error = opsi.check("go/g9", stop).unwrap_err();
+        assert_eq!(format!("{error:#}"), "subject go has no lesson \"g9\"");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_opsis_json_says_how_a_check_went() {
+        let stop = || Arc::new(Stop::default());
+        let (dir, opsi, turn) = scripted(
+            "check-mimic",
+            "echo 'check passed' >&2; echo 'go/g3.1: level 2' >&2; \
+             echo '{\"node\":\"go/g3.1\",\"ran\":true,\"exit\":1,\"passed\":false,\
+             \"recorded\":true,\"notes\":[],\"warnings\":[],\"error\":null}'; exit 1",
+        );
+        assert_eq!(
+            opsi.check("go/g3.1", stop()).unwrap(),
+            Vec::<String>::new(),
+            "a checker printing opsi's words changes nothing"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        drop(turn);
+
+        for (name, json, reason) in [
+            (
+                "check-signal",
+                r#"{"node":"go/g3.1","ran":false,"exit":null,"passed":false,"recorded":false,"unrecorded":"could_not_run","error":"the checker was stopped by a signal"}"#,
+                "the checker was stopped by a signal",
+            ),
+            (
+                "check-refused-after",
+                r#"{"node":"go/g3.1","ran":true,"exit":0,"passed":true,"recorded":false,"unrecorded":"refused","error":"the learner has not answered"}"#,
+                "the learner has not answered",
+            ),
+        ] {
+            let (dir, opsi, _turn) = scripted(name, &format!("echo '{json}'; exit 2"));
+            let error = opsi.check("go/g3.1", stop()).unwrap_err();
+            assert_eq!(format!("{error:#}"), reason, "{name}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_opsi_without_check_json_is_read_from_its_text() {
+        let (dir, opsi, _turn) = scripted(
+            "check-text",
+            "for arg in \"$@\"; do [ \"$arg\" = --json ] && { \
+               echo \"error: unexpected argument '--json' found\" >&2; exit 2; }; done; \
+             echo run >> \"$(dirname \"$0\")/runs\"; \
              echo '--- FAIL: TestMissingFile'; echo 'error: could not compile' >&2; \
              echo 'check failed (exit 1)'; echo 'go/g3.1: level 0'; exit 1",
         );
-        assert!(
-            opsi.check("go/g3.1", Arc::new(AtomicBool::new(false)))
-                .is_ok()
-        );
-        let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        assert!(args.ends_with("check\ngo\ng3.1\n"), "{args}");
+        let checked = opsi.check("go/g3.1", Arc::new(Stop::default()));
+        assert_eq!(checked.unwrap(), Vec::<String>::new());
+        let runs = std::fs::read_to_string(dir.join("runs")).unwrap();
+        assert_eq!(runs, "run\n", "the checker ran once");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -655,32 +811,85 @@ pub mod tests {
         assert!(ok("", "").is_err());
     }
 
+    /// Whether `pid` still runs. A process that has ended but whose parent has not reaped
+    /// it, a zombie, has ended: where nothing reaps orphans it stays one, and `kill -0`
+    /// still finds it.
+    #[cfg(unix)]
+    fn runs(pid: &str) -> bool {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&out.stdout);
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    }
+
+    /// Runs a check whose stand-in starts `checker` and writes its pid, and has `stop`
+    /// called on its Stop once the checker runs. Gives how long the check took to end,
+    /// what it gave, and the checker's pid.
+    #[cfg(unix)]
+    fn stopped(name: &str, checker: &str, stop: fn(&Stop)) -> (Duration, String, String) {
+        let (dir, opsi, _turn) = scripted(
+            name,
+            &format!(
+                "{checker} & echo $! > \"$(dirname \"$0\")/checker.tmp\"; mv \"$(dirname \"$0\")/checker.tmp\" \"$(dirname \"$0\")/checker\"; wait"
+            ),
+        );
+        let handle = Arc::new(Stop::default());
+        let stopper = handle.clone();
+        let pid_file = dir.join("checker");
+        let waiter = pid_file.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !waiter.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop(&stopper);
+        });
+        let started = Instant::now();
+        let result = opsi.check("go/g3.1", handle);
+        let took = started.elapsed();
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let said = match result {
+            Ok(_) => "finished".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        std::fs::remove_dir_all(dir).unwrap();
+        (took, said, pid)
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_stopped_check_ends_the_checker_opsi_started_too() {
-        let (dir, opsi, _turn) = scripted(
-            "stopped-check",
-            "sleep 30 & echo $! > \"$(dirname \"$0\")/checker\"; wait",
-        );
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopper = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            stopper.store(true, Ordering::Relaxed);
-        });
-        let started = Instant::now();
-        let error = opsi.check("go/g3.1", stop).unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(format!("{error:#}"), STOPPED);
-        let checker = std::fs::read_to_string(dir.join("checker")).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", checker.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive, "the checker {checker} still runs");
-        std::fs::remove_dir_all(dir).unwrap();
+        let (took, said, checker) = stopped("stopped-check", "sleep 30", Stop::ask);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(said, STOPPED);
+        assert!(!runs(&checker), "the checker {checker} still runs");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_checker_that_ignores_the_request_to_stop_is_made_to() {
+        let (took, said, checker) = stopped("stubborn-check", "trap '' TERM; sleep 30", Stop::ask);
+        assert!(took >= Duration::from_secs(2), "asked first: {took:?}");
+        assert!(took < Duration::from_secs(6), "{took:?}");
+        assert_eq!(said, STOPPED);
+        assert!(!runs(&checker), "the checker {checker} still runs");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_check_ended_at_once_leaves_no_checker_behind() {
+        let (took, _, checker) = stopped("ended-check", "trap '' TERM; sleep 30", Stop::end_now);
+        assert!(took < Duration::from_secs(2), "not asked first: {took:?}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while runs(&checker) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs(&checker), "the checker {checker} still runs");
     }
 
     #[test]
