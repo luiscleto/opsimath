@@ -5,11 +5,12 @@ surface like the herdr-app panel: it reads `opsi ... --json` views and sends
 the learner's words with `opsi reply`, `tell` and `start`. It links no engine
 code and holds no rules. Design: `../docs/APP.md`.
 
-    opsimath <vault>
+    opsimath [vault]
 
 ## Layout
 
-    src/main.rs          arguments, fonts, theme and the window
+    src/main.rs          arguments, fonts, theme, and the window, which holds first
+                         open or the open vault
     src/views.rs         the JSON views of opsi, as types
     src/opsi.rs          runs opsi, without the caller's session variables
     src/model.rs         who the box writes to, the thread's chapters, the exam
@@ -22,6 +23,9 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/day.rs           draws the day column and the day's parts of the home page
     src/home.rs          draws the home page
     src/settings.rs      what the app remembers between runs, in the config folder
+    src/setup.rs         what opens at launch, and what first open and Settings send
+                         to opsi for the learner's choice of agents
+    src/setup_view.rs    draws first open, the agents part and Settings
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
     tools/               a demo vault and a private headless session
@@ -48,8 +52,9 @@ Plain Rust, written to be read by people new to Rust.
   blocking calls such as running `opsi` inside `background_executor().spawn`.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
-- Logic that needs no window lives in `model.rs`, `views.rs` and `syntax.rs`
-  and is tested there. Drawing code stays out of them.
+- Logic that needs no window lives in `model.rs`, `views.rs`, `syntax.rs`,
+  `setup.rs` and `settings.rs`, and is tested there. Drawing code stays out of
+  them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

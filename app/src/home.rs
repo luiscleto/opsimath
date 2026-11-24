@@ -35,6 +35,7 @@ pub struct Home<'a> {
     /// Opens the thread at its closed chapters.
     pub on_earlier: OnClick,
     pub on_subjects: OnClick,
+    pub on_settings: OnClick,
     /// A session is open, so the thread has a conversation to go back to.
     pub back: Option<String>,
     pub on_back: OnClick,
@@ -70,6 +71,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         on_conversation,
         on_earlier,
         on_subjects,
+        on_settings,
         back,
         on_back,
         on_theme,
@@ -176,6 +178,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                 .child("Home"),
         )
         .child(thread::quiet_button("subjects", "Subjects", p).on_click(on_subjects))
+        .child(thread::quiet_button("settings", "Settings", p).on_click(on_settings))
         .child(div().flex_1())
         .when_some(back, |el, back| {
             el.child(thread::quiet_button("back-to-thread", &back, p).on_click(on_back))
@@ -315,7 +318,7 @@ fn left_off_section(
         })
 }
 
-fn note_lines(note: &Note, frame: &thread::Frame) -> Div {
+pub fn note_lines(note: &Note, frame: &thread::Frame) -> Div {
     let p = frame.palette;
     let lines = note.lines.iter().enumerate().map(|(index, line)| {
         h_flex()

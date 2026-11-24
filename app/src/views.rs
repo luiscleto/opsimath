@@ -572,6 +572,61 @@ pub struct Started {
     pub reason: Option<String>,
 }
 
+/// `opsi config show --json`: inside a vault, each role's command; anywhere, the agents
+/// opsi knows and whether the session host is there.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub vault: Option<String>,
+    #[serde(default)]
+    pub roles: Option<Vec<RoleCommand>>,
+    pub agents: Vec<KnownAgent>,
+    #[serde(default)]
+    pub channel: Option<bool>,
+    pub host: Host,
+}
+
+/// The command one role starts with.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RoleCommand {
+    pub role: String,
+    pub command: String,
+    /// The known agent the command runs, if it is one.
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The role has a command of its own rather than the shared one.
+    #[serde(default)]
+    pub own: bool,
+}
+
+/// An agent CLI opsi knows how to start.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct KnownAgent {
+    pub name: String,
+    pub label: String,
+    pub program: String,
+    pub installed: bool,
+    /// opsi can pass it a model.
+    pub names_model: bool,
+}
+
+/// Whether the session host is there, and if not, the program that is missing.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Host {
+    pub present: bool,
+    #[serde(default)]
+    pub missing: Option<String>,
+}
+
+/// `opsi init --json`: what it made, and the vault's settings after.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Init {
+    pub existed: bool,
+    pub settings: Config,
+}
+
 pub fn parse<T: serde::de::DeserializeOwned>(what: &str, json: &str) -> Result<T> {
     serde_json::from_str(json).with_context(|| format!("reading what `opsi {what}` printed"))
 }

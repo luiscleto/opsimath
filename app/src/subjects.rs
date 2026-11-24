@@ -7,9 +7,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::model::{self, Lesson, LessonDetail, Part};
+use crate::home;
+use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
 use crate::theme::{Palette, SANS};
-use crate::thread::{OnClick, quiet_button};
+use crate::thread::{Frame, OnClick, quiet_button};
 use crate::views::{MapTopic, Source};
 
 /// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
@@ -19,6 +20,13 @@ pub struct Sheet<'a> {
     pub topics: &'a [MapTopic],
     pub topic: &'a str,
     pub parts: Vec<Part>,
+    /// The subject has no lessons: one pane in place of the list and the lesson.
+    pub no_lessons: Option<NoLessons>,
+    pub on_ask_dean: OnClick,
+    pub on_resume: OnClick,
+    pub resuming: bool,
+    /// Why resuming it failed, in opsi's words.
+    pub resume_error: Option<String>,
     pub open: Option<&'a str>,
     pub detail: Option<LessonDetail>,
     pub reading: &'a [Source],
@@ -31,11 +39,17 @@ pub struct Sheet<'a> {
     pub on_close: OnClick,
 }
 
-pub fn draw(sheet: Sheet, p: Palette) -> Div {
+pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
+    let p = frame.palette;
     let Sheet {
         topics,
         topic,
         parts,
+        no_lessons,
+        on_ask_dean,
+        on_resume,
+        resuming,
+        resume_error,
         open,
         detail,
         reading,
@@ -101,6 +115,30 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
                 .on_click(on_close)
                 .child("×"),
         );
+    let sheet = v_flex()
+        .size_full()
+        .rounded_t(px(14.))
+        .bg(p.paper)
+        .font_family(SANS)
+        .text_color(p.ink)
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.28),
+            offset: point(px(0.), px(20.)),
+            blur_radius: px(60.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(head);
+    if let Some(empty) = no_lessons {
+        let pane = Empty {
+            empty,
+            on_ask_dean,
+            on_resume,
+            resuming,
+            resume_error,
+        };
+        return sheet.child(empty_pane(pane, frame));
+    }
     let list =
         v_flex()
             .id("lessons")
@@ -149,27 +187,123 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
                 .child("Open a lesson to see its level and what it rests on.")
                 .into_any_element(),
         });
+    sheet.child(
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_start()
+            .child(list)
+            .child(right),
+    )
+}
+
+/// What the pane of a subject with no lessons shows and does.
+struct Empty {
+    empty: NoLessons,
+    on_ask_dean: OnClick,
+    on_resume: OnClick,
+    resuming: bool,
+    resume_error: Option<String>,
+}
+
+/// The one pane of a subject with no lessons: that it has none, the note from its last
+/// session, asking the dean to plan it, and its hold with Resume when it is put off.
+fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
+    let p = frame.palette;
+    let Empty {
+        empty,
+        on_ask_dean,
+        on_resume,
+        resuming,
+        resume_error,
+    } = pane;
+    let note = empty.note.map(|note| {
+        let from = note.from.clone().map(|from| {
+            let mut chars = from.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        });
+        v_flex()
+            .mt(px(20.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.muted)
+                    .child("Where you left off"),
+            )
+            .when_some(from, |el, from| {
+                el.child(
+                    div()
+                        .mt(px(2.))
+                        .text_size(px(13.))
+                        .text_color(p.muted)
+                        .child(from),
+                )
+            })
+            .child(div().mt(px(8.)).child(home::note_lines(&note, frame)))
+    });
+    let action = |text: &str, button: Stateful<Div>| {
+        h_flex()
+            .mt(px(14.))
+            .gap(px(14.))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(relative(1.45))
+                    .text_color(p.ink2)
+                    .child(text.to_string()),
+            )
+            .child(button)
+    };
     v_flex()
-        .size_full()
-        .rounded_t(px(14.))
-        .bg(p.paper)
-        .font_family(SANS)
-        .text_color(p.ink)
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.28),
-            offset: point(px(0.), px(20.)),
-            blur_radius: px(60.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .child(head)
+        .id("no-lessons")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(28.))
+        .py(px(22.))
         .child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_start()
-                .child(list)
-                .child(right),
+            v_flex()
+                .max_w(px(640.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(relative(1.25))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No lessons yet."),
+                )
+                .children(note)
+                .child(div().mt(px(20.)).h(px(1.)).bg(p.rule))
+                .child(action(
+                    "The dean plans a subject's lessons. Ask the dean to plan this one.",
+                    quiet_button("ask-dean-to-plan", "Ask the dean", p).on_click(on_ask_dean),
+                ))
+                .when_some(empty.held, |el, held| {
+                    el.child(action(
+                        &held,
+                        quiet_button(
+                            "resume-subject",
+                            if resuming { "Resuming…" } else { "Resume" },
+                            p,
+                        )
+                        .on_click(on_resume),
+                    ))
+                })
+                .when_some(resume_error, |el, error| {
+                    el.child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(13.))
+                            .text_color(p.ink2)
+                            .child(format!("Could not resume it: {error}")),
+                    )
+                }),
         )
 }
 

@@ -2,7 +2,7 @@
 //! and the Subjects sheet, kept up to date from `opsi`'s views.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use crate::model::{self, Landing, Pick, Pin, Recipient, Room, Row, Show, Views};
 use crate::opsi::Opsi;
 use crate::settings;
+use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::{self, Card, Frame, MEASURE, OnAppeal, WIDE};
 use crate::views::{
@@ -97,8 +98,16 @@ struct SubjectsSheet {
     log: Loaded<Vec<LogEntry>>,
 }
 
+/// Asks the window around the workspace to open the vault in another folder, or to set
+/// one up there.
+pub struct OpenVault(pub PathBuf);
+
+impl EventEmitter<OpenVault> for Workspace {}
+
 pub struct Workspace {
     opsi: Opsi,
+    /// The Settings page, in place of the home page while it is open.
+    settings: Option<Entity<Settings>>,
     today: Loaded<Today>,
     sessions: Loaded<Vec<Session>>,
     messages: Loaded<Vec<Message>>,
@@ -232,6 +241,7 @@ impl Workspace {
         ];
         let mut this = Workspace {
             opsi,
+            settings: None,
             today: Loaded::default(),
             sessions: Loaded::default(),
             messages: Loaded::default(),
@@ -350,7 +360,9 @@ impl Workspace {
     /// Watches the vault from the background, since setting up the watches reads its
     /// folders. Without a watcher the views are still read every minute.
     fn start_watching(&self, cx: &mut Context<Self>) {
-        let vault = self.opsi.vault().to_path_buf();
+        let Some(vault) = self.opsi.vault().map(Path::to_path_buf) else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_executor()
@@ -374,7 +386,7 @@ impl Workspace {
         events: Receiver<notify::Result<notify::Event>>,
         cx: &mut Context<Self>,
     ) {
-        let vault = self.opsi.vault().to_path_buf();
+        let vault = self.opsi.vault().map(Path::to_path_buf).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SETTLE).await;
@@ -1060,6 +1072,86 @@ impl Workspace {
         }
     }
 
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opsi = self.opsi.clone();
+        let settings = cx.new(|cx| Settings::new(opsi, window, cx));
+        cx.subscribe(&settings, |_, _, event: &SettingsEvent, cx| match event {
+            SettingsEvent::OpenAnother(dir) => cx.emit(OpenVault(dir.clone())),
+        })
+        .detach();
+        self.settings = Some(settings);
+        self.subjects = None;
+        cx.notify();
+    }
+
+    /// The Settings page: the vault, its agents, and the theme.
+    fn settings_view(&self, settings: &Entity<Settings>, cx: &mut Context<Self>) -> Div {
+        let p = Palette::get(cx);
+        let theme_entity = cx.entity();
+        let themes = setup_view::theme_choices(
+            self.theme,
+            Rc::new(move |choice, window, cx| {
+                theme_entity.update(cx, |this, cx| {
+                    while this.theme != choice {
+                        this.switch_theme(window, cx);
+                    }
+                })
+            }),
+            p,
+        );
+        v_flex()
+            .size_full()
+            .bg(p.paper)
+            .text_color(p.ink)
+            .font_family(SANS)
+            .child(
+                h_flex()
+                    .h(px(46.))
+                    .flex_none()
+                    .px(px(16.))
+                    .gap(px(10.))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(p.rule)
+                    .child(
+                        thread::quiet_button("settings-home", "Home", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.settings = None;
+                                this.go_home(cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Settings"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .items_center()
+                            .px(px(24.))
+                            .pt(px(28.))
+                            .pb(px(40.))
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_w(px(620.))
+                                    .child(settings.clone())
+                                    .child(themes),
+                            ),
+                    ),
+            )
+    }
+
     fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
         self.subjects = None;
@@ -1693,6 +1785,9 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.open_earlier(window, cx)),
                 ),
                 on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
+                on_settings: Box::new(
+                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                ),
                 back: Some(match open {
                     Some(role) => format!("Back to the {}", role.name()),
                     None => "Conversation".to_string(),
@@ -1784,11 +1879,40 @@ impl Workspace {
             .unwrap_or_default();
         let topic_entity = cx.entity();
         let lesson_entity = cx.entity();
+        let frame = Frame {
+            palette: p,
+            dark: Palette::is_dark(cx),
+            measure: px(MEASURE),
+            wide: px(WIDE),
+            now,
+            continues: false,
+        };
+        let name = sheet.topic.clone();
         Some(subjects::draw(
             subjects::Sheet {
                 topics,
                 topic: &sheet.topic,
                 parts: model::parts(topic, topics, now),
+                no_lessons: model::no_lessons(topic, self.today.value.as_ref(), now),
+                on_ask_dean: Box::new(cx.listener(|this, _, window, cx| {
+                    this.subjects = None;
+                    if this.home == Some(true) {
+                        this.dean_draft
+                            .update(cx, |state, cx| state.focus(window, cx));
+                        cx.notify();
+                    } else {
+                        this.ask_the_dean(window, cx);
+                    }
+                })),
+                on_resume: Box::new(
+                    cx.listener(move |this, _, _, cx| this.hold(name.clone(), None, cx)),
+                ),
+                resuming: self.hold_busy.as_deref() == Some(sheet.topic.as_str()),
+                resume_error: self
+                    .hold_error
+                    .as_ref()
+                    .filter(|(topic, _)| *topic == sheet.topic)
+                    .map(|(_, error)| error.clone()),
                 open: sheet.open.as_deref(),
                 detail,
                 reading,
@@ -1809,7 +1933,7 @@ impl Workspace {
                     cx.notify();
                 })),
             },
-            p,
+            &frame,
         ))
     }
 }
@@ -1842,6 +1966,15 @@ impl Render for Workspace {
                 .font_family(SANS)
                 .on_action(switch)
                 .child(self.room_view(&room, window, cx))
+                .into_any_element();
+        }
+        if let Some(settings) = self.settings.clone().filter(|_| self.home == Some(true)) {
+            return div()
+                .id("workspace")
+                .size_full()
+                .font_family(SANS)
+                .on_action(switch)
+                .child(self.settings_view(&settings, cx))
                 .into_any_element();
         }
         if self.home == Some(true) {

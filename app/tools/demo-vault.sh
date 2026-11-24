@@ -24,6 +24,8 @@
 # subjects: as results; the shot opens Rust on the Subjects sheet.
 # beyond: as results, but the examiner has closed and the day is 20 minutes, so nothing
 #   is left within it.
+# empty: as home, with a third subject, Chemistry, that has no lessons yet and a note
+#   from the dean. empty-held: the same, with Chemistry on hold.
 # placements: as home, with two more subjects, AI models and training and Electronics and
 #   circuit design, each waiting for its placement check, and a two-hour day.
 # shell: the dean is open and has given commands to run: a bash figure, and a console
@@ -167,7 +169,7 @@ EOF
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | earlier | hold | placements | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
+case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
 mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
@@ -285,7 +287,7 @@ chapters)
   keep "$noon" 195
   keep "$dean"
   ;;
-home | earlier | hold | placements)
+home | earlier | hold | placements | empty | empty-held)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
@@ -300,6 +302,15 @@ home | earlier | hold | placements)
   if [ "$scene" = placements ]; then
     "$opsi" --vault "$dir" today --minutes 120 >/dev/null
   fi
+  case $scene in empty | empty-held)
+    "$opsi" --vault "$dir" topic new chem >/dev/null
+    printf 'title = "Chemistry"\n' >"$dir/chem/graph.toml"
+    printf '%s\n' "You asked for chemistry from the start, for the lab course in spring." \
+      "Planning waits until Rust's exam is done." |
+      HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 29) "$opsi" --vault "$dir" note resume chem >/dev/null
+    [ "$scene" = empty-held ] && "$opsi" --vault "$dir" topic hold chem >/dev/null
+    ;;
+  esac
   if [ "$scene" = hold ]; then
     "$opsi" --vault "$dir" topic hold go --until "$(date -d '7 days' +%F)" >/dev/null
   fi

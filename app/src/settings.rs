@@ -50,6 +50,13 @@ pub fn write(name: &str, value: &str) -> Result<()> {
     fs::write(&path, format!("{value}\n")).with_context(|| format!("writing {}", path.display()))
 }
 
+/// The vault the app last opened.
+pub fn remembered_vault() -> Option<PathBuf> {
+    read("vault")
+        .filter(|text| !text.is_empty())
+        .map(PathBuf::from)
+}
+
 /// A day column width the learner dragged to, kept within its limits.
 pub fn day_width(width: f32) -> f32 {
     width.clamp(DAY_NARROWEST, DAY_WIDEST)

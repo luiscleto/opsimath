@@ -10,7 +10,8 @@ use anyhow::{Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
 use crate::views::{
-    Delivery, LogEntry, MapTopic, Message, PastRun, Reading, Session, Source, Started, Today, parse,
+    Config, Delivery, Init, LogEntry, MapTopic, Message, PastRun, Reading, Session, Source,
+    Started, Today, parse,
 };
 
 /// How long `opsi reply` and `opsi tell` wait for a working session to stop.
@@ -26,7 +27,8 @@ const INSTALL: &str = "opsi is not installed. Install it with: cargo install --g
 
 #[derive(Debug, Clone)]
 pub struct Opsi {
-    vault: PathBuf,
+    /// None runs opsi outside any vault, as first open does before there is one.
+    vault: Option<PathBuf>,
     program: PathBuf,
 }
 
@@ -40,18 +42,29 @@ struct Ran {
 impl Opsi {
     pub fn new(vault: PathBuf) -> Opsi {
         Opsi {
-            vault,
+            vault: Some(vault),
+            program: PathBuf::from("opsi"),
+        }
+    }
+
+    /// opsi outside any vault.
+    pub fn outside() -> Opsi {
+        Opsi {
+            vault: None,
             program: PathBuf::from("opsi"),
         }
     }
 
     #[cfg(test)]
     pub fn with_program(vault: PathBuf, program: PathBuf) -> Opsi {
-        Opsi { vault, program }
+        Opsi {
+            vault: Some(vault),
+            program,
+        }
     }
 
-    pub fn vault(&self) -> &Path {
-        &self.vault
+    pub fn vault(&self) -> Option<&Path> {
+        self.vault.as_deref()
     }
 
     // The app is not an agent session. A variable inherited from a terminal it was
@@ -64,9 +77,13 @@ impl Opsi {
     /// Runs opsi, writing `input` to it when given, and stops it after `limit`. A message
     /// goes on its input rather than as an argument, which the system caps in length.
     fn run_with(&self, args: &[&str], input: Option<&str>, limit: Duration) -> Result<Ran> {
-        let mut child = Command::new(&self.program)
-            .arg("--vault")
-            .arg(&self.vault)
+        let mut command = Command::new(&self.program);
+        match &self.vault {
+            Some(vault) => command.arg("--vault").arg(vault),
+            // Outside a vault, a working directory inside one must not choose it.
+            None => command.current_dir(std::env::temp_dir()),
+        };
+        let mut child = command
             .args(args)
             .env_remove("HC_TERMINAL_ID")
             .env_remove("OPSI_SESSION")
@@ -167,6 +184,32 @@ impl Opsi {
             bail!("{}", first_line(&ran.stderr));
         }
         Ok(())
+    }
+
+    /// Each role's command, the known agents and the session host; outside a vault, the
+    /// agents and the host alone.
+    pub fn config(&self) -> Result<Config> {
+        self.view(&["config", "show"])
+    }
+
+    /// Makes a vault with `opsi init`, given all its arguments.
+    pub fn init(&self, args: &[String]) -> Result<Init> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ran = self.run(&args)?;
+        if !ran.ok {
+            bail!("{}", first_line(&ran.stderr));
+        }
+        parse("init", &ran.stdout)
+    }
+
+    /// Runs one `opsi config` change, such as `config role examiner --agent codex`.
+    pub fn configure(&self, args: &[String]) -> Result<()> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.change(&args)
+    }
+
+    pub fn channel_on(&self) -> Result<()> {
+        self.change(&["config", "channel", "on", "--json"])
     }
 
     pub fn messages(&self) -> Result<Vec<Message>> {

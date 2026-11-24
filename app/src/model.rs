@@ -1892,6 +1892,35 @@ pub fn hold_days(now: DateTime<Local>) -> Vec<NaiveDate> {
     now.date_naive().iter_days().skip(1).take(28).collect()
 }
 
+/// The Subjects sheet for a subject with no lessons: the note from its last session, and
+/// how long it is put off, when it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoLessons {
+    pub note: Option<Note>,
+    /// "On hold until you resume it".
+    pub held: Option<String>,
+}
+
+/// What the sheet shows in place of the lesson list for a subject that has no lessons;
+/// none for a subject with lessons.
+pub fn no_lessons(
+    topic: &MapTopic,
+    today: Option<&Today>,
+    now: DateTime<Local>,
+) -> Option<NoLessons> {
+    if topic.modules.iter().any(|m| !m.nodes.is_empty()) {
+        return None;
+    }
+    let note = today
+        .and_then(|t| t.resumes.iter().find(|r| r.topic == topic.name))
+        .map(|resume| note(resume, now))
+        .filter(|note| !note.lines.is_empty());
+    let held = today
+        .and_then(|t| t.held.iter().find(|h| h.topic == topic.name))
+        .map(|held| hold_words(held.until, now));
+    Some(NoLessons { note, held })
+}
+
 /// One part of a subject on the Subjects sheet, with its lessons.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
@@ -3097,6 +3126,59 @@ mod tests {
             requires: vec![],
             waits_for: vec![],
         }
+    }
+
+    #[test]
+    fn a_subject_with_no_lessons_shows_its_note_and_hold_instead_of_a_list() {
+        let empty = MapTopic {
+            name: "chem".into(),
+            title: "Chemistry".into(),
+            modules: vec![],
+            target_level: Some(4),
+        };
+        let mut plan = today(vec![]);
+        assert_eq!(
+            no_lessons(&empty, Some(&plan), now()),
+            Some(NoLessons {
+                note: None,
+                held: None
+            })
+        );
+        plan.resumes = vec![resume(
+            "chem",
+            "Chemistry",
+            "2026-11-24T09:00:00Z",
+            Role::Dean,
+        )];
+        plan.held = vec![Held {
+            topic: "chem".into(),
+            until: None,
+        }];
+        let shown = no_lessons(&empty, Some(&plan), now()).unwrap();
+        let note = shown.note.unwrap();
+        assert_eq!(note.lines, ["Where Chemistry stands."]);
+        assert!(
+            note.from.as_deref().unwrap().starts_with("from the dean, "),
+            "{:?}",
+            note.from
+        );
+        assert_eq!(shown.held.as_deref(), Some("On hold until you resume it"));
+        assert_eq!(
+            no_lessons(&empty, None, now()),
+            Some(NoLessons {
+                note: None,
+                held: None
+            }),
+            "before the plan is read"
+        );
+
+        let with_lessons = &rust_map(vec![])[0];
+        assert!(
+            no_lessons(with_lessons, Some(&plan), now()).is_some(),
+            "a part without lessons is still no lessons"
+        );
+        let map = rust_map(vec![map_node("r9.1", "Recoverable errors", 2)]);
+        assert_eq!(no_lessons(&map[0], Some(&plan), now()), None);
     }
 
     fn rust_map(nodes: Vec<MapNode>) -> Vec<MapTopic> {

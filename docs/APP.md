@@ -5,9 +5,10 @@ installs it, says what they want to learn, and studies. They never open a
 terminal of their own, type an `opsi` command or manage a session.
 
 *The app is being built in [`app/`](../app/). The home page, the thread, the
-day column, the exam room for open questions, results and Subjects exist. The
-lab drawer, the terminal view, first setup, closed questions and installers do
-not. This document is the design of the whole.*
+day column, the exam room for open questions, results, Subjects, first open
+and Settings exist. The lab drawer, the terminal view, installing a session
+host or an agent from inside the app, closed questions and installers do not.
+This document is the design of the whole.*
 
 It is for someone who wants to learn a subject properly without running agent
 CLIs by hand. `opsi` still owns the record and decides what it adds up to.
@@ -32,6 +33,43 @@ Sessions outlive the app: closing the window ends no session. Whether a
 session survives a restart of the host or the machine is up to the host. The
 app runs on any system that has a session host. It can run beside the
 herdr-app panel, over the same host and the same vault.
+
+## First open and Settings
+
+`opsimath <vault>` opens that vault. `opsimath` alone opens the vault it
+opened last, which it keeps in its config folder beside the theme; with none,
+it shows first open, in two steps.
+
+The first asks "Where should your studies live?" with a folder such as
+`~/opsimath` written out, which the learner can change, and "Choose a
+folder…", the system's folder picker. A folder that is a vault already opens
+as it is. Any other folder becomes a vault when the second step is done.
+
+The second asks which agent runs the sessions. The agents are the ones
+`opsi config show --json` knows: those installed can be picked, the rest say
+they are not installed, and "A command of your own" comes last. One choice
+serves every role. A model field follows for an agent that takes one. Folded
+under "Give a role its own agent or model", each of dean, tutor, examiner,
+builder and scout can have an agent, a model or a command of its own; one
+sentence says that a different model for the examiner than for the tutor
+keeps grading independent. The app holds no list of agents or model flags:
+everything shown comes from opsi.
+
+The app turns the learner channel on for the vault without asking, since it
+needs it, and says so in one line. When opsi finds no session host, the step
+names the missing program and says that sessions cannot start until it is
+installed; setup can still finish. Finishing runs `opsi init` with the agent,
+the model and `--channel`, then `opsi config role` for each role with its own
+choice, and opens the new vault's home page, where the box to the dean starts
+the dean.
+
+Settings opens from the home page's top bar. It shows the vault's folder with
+"Open another vault…", the same agents part, which saves to the open vault
+through `opsi config`, and the theme. Wherever opsi refuses a change, the app
+shows opsi's own words.
+
+The app does not yet install a session host or an agent itself; see [when a
+terminal appears](#when-a-terminal-appears).
 
 ## The window
 
@@ -191,7 +229,10 @@ level, what is due and when its next review or exam opens. Opening a lesson
 shows its level and the evidence that earned it, such as "Exam passed Thu 5
 Nov, graded by the examiner", and its recall. A lesson with low recall is
 marked "fading" in the list. A lesson at the target level says "At your
-target. Reviews keep it there."
+target. Reviews keep it there." A subject with no lessons yet shows one pane
+instead of the list: "No lessons yet.", the note from its last session when
+there is one, "Ask the dean" to plan it, and, while it is on hold, its hold
+with Resume.
 
 **Rules that hold everywhere.**
 
@@ -231,10 +272,11 @@ question or a login. The app attaches to that session's terminal through the
 host.
 
 The other is first setup, when the app looks for a session host and an agent
-and finds one missing. The app does not install them itself. It opens a
-terminal of its own on the install and login steps. After setup, the first
-run hands over to the dean, and the day column becomes a "Getting started"
-list that ends with the first day.
+and finds one missing. The app does not install them itself. First open
+already names what is missing; it is to open a terminal of its own on the
+install and login steps. After setup, the first run hands over to the dean,
+and the day column becomes a "Getting started" list that ends with the first
+day.
 
 ## Technology
 
