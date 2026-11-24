@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,20 +21,23 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{self, Shelf, Tray};
-use crate::model::{self, Landing, Pick, Pin, Recipient, Room, Row, Show, Views};
+use crate::model::{self, Landing, Pick, Pin, Placement, Recipient, Room, Row, Show, Views};
 use crate::opsi::Opsi;
-use crate::settings;
+use crate::settings::{self, Widths};
 use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::{self, Card, Frame, MEASURE, OnAppeal, WIDE};
 use crate::views::{
-    Delivery, Kind, Limits, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time,
+    Delivery, Kind, Lab, Limits, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time,
     Today,
 };
-use crate::{SwitchTheme, day, home, room, subjects};
+use crate::{SwitchTheme, day, home, lab, room, subjects};
 
-/// Below this width the day column folds into a button in the top bar.
+/// Below this width the day column folds into a button in the top bar, and the lab drawer
+/// opens over the thread.
 const NARROW: f32 = 1000.;
+/// The narrowest the thread gets beside the lab drawer.
+const LEAST_THREAD: f32 = 560.;
 /// The longest the window goes without reading every view, as the herdr-app panel does.
 const REFRESH: Duration = Duration::from_secs(60);
 /// How often the window asks whether a working session has stopped.
@@ -106,6 +110,23 @@ struct SubjectsSheet {
     topic: String,
     open: Option<String>,
     log: Loaded<Vec<LogEntry>>,
+}
+
+/// The lab of the lesson the box writes to.
+struct LabState {
+    /// The lesson, as `topic/node`.
+    key: String,
+    lab: Loaded<Lab>,
+    reading: bool,
+    read_again: bool,
+    /// When the check shown was run, so a new one opens its output at the end.
+    shown_check: Option<Time>,
+}
+
+/// A check on its way: its lesson, and the switch that stops it.
+struct Checking {
+    key: String,
+    stop: Arc<AtomicBool>,
 }
 
 /// Asks the window around the workspace to open the vault in another folder, readied
@@ -190,6 +211,16 @@ pub struct Workspace {
     hold_error: Option<(String, String)>,
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
+    lab: Option<LabState>,
+    /// The tutor's session whose lab drawer is open: a new lesson starts with it closed.
+    drawer: Option<String>,
+    /// The drawer's width, and whether the learner is dragging its edge.
+    lab_width: f32,
+    lab_resizing: bool,
+    checking: Option<Checking>,
+    /// The lesson whose check the learner ran last did not finish, and opsi's reason.
+    check_error: Option<(String, String)>,
+    output_scroll: ScrollHandle,
     /// Shared with the background, where new folders are added to it.
     watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
     _subscriptions: Vec<Subscription>,
@@ -199,7 +230,7 @@ impl Workspace {
     pub fn new(
         opsi: Opsi,
         theme: Choice,
-        day_width: f32,
+        widths: Widths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -307,7 +338,7 @@ impl Workspace {
             polling: false,
             last_read: Instant::now(),
             theme,
-            day_width,
+            day_width: widths.day,
             resizing: false,
             day_open: false,
             composer_focused: false,
@@ -324,6 +355,13 @@ impl Workspace {
             hold_error: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
+            lab: None,
+            drawer: None,
+            lab_width: widths.lab,
+            lab_resizing: false,
+            checking: None,
+            check_error: None,
+            output_scroll: ScrollHandle::new(),
             watcher: None,
             _subscriptions: subscriptions,
         };
@@ -408,6 +446,7 @@ impl Workspace {
                 Ok((watcher, events)) => {
                     let _ = this.update(cx, |this, cx| {
                         this.watcher = Some(Arc::new(Mutex::new(watcher)));
+                        this.watch_lab(cx);
                         this.follow_changes(events, cx);
                     });
                 }
@@ -446,6 +485,16 @@ impl Workspace {
                             })
                             .await;
                     }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    let lab = this.lab.as_ref().map(|state| state.key.clone());
+                    if lab.is_some_and(|key| events.iter().any(|e| touches_lab(&vault, &key, e))) {
+                        this.watch_lab(cx);
+                        this.read_lab(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
                 }
                 if !changed {
                     continue;
@@ -507,6 +556,7 @@ impl Workspace {
                 this.loading = false;
                 this.last_read = Instant::now();
                 this.rebuild(cx);
+                this.read_lab(cx);
                 if this.subjects.is_some() {
                     this.load_subject_log(cx);
                 }
@@ -597,8 +647,133 @@ impl Workspace {
         );
         self.earlier = thread.earlier;
         splice(&self.scroller, &mut self.rows, thread.rows, cx);
-        if let Some(key) = lesson_key(recipient.session()) {
-            self.want_reading(key, cx);
+        let lesson = lesson_key(recipient.session());
+        if let Some(key) = &lesson {
+            self.want_reading(key.clone(), cx);
+        }
+        self.want_lab(lesson, cx);
+        cx.notify();
+    }
+
+    /// Follows the lab of the lesson the box writes to: read when the lesson changes,
+    /// with its folders watched.
+    fn want_lab(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if self.lab.as_ref().map(|lab| &lab.key) == key.as_ref() {
+            return;
+        }
+        self.lab = key.map(|key| LabState {
+            key,
+            lab: Loaded::default(),
+            reading: false,
+            read_again: false,
+            shown_check: None,
+        });
+        self.watch_lab(cx);
+        self.read_lab(cx);
+    }
+
+    /// Reads the lab with `opsi lab`. One read at a time; a change during a read asks for
+    /// one more.
+    fn read_lab(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = &mut self.lab else {
+            return;
+        };
+        if state.reading {
+            state.read_again = true;
+            return;
+        }
+        state.reading = true;
+        let key = state.key.clone();
+        let opsi = self.opsi.clone();
+        let began = Instant::now();
+        cx.spawn(async move |this, cx| {
+            let asked = key.clone();
+            let lab = cx
+                .background_executor()
+                .spawn(async move { opsi.lab(&asked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(state) = this.lab.as_mut().filter(|state| state.key == key) else {
+                    return;
+                };
+                state.reading = false;
+                state.lab.set_read(began, lab);
+                let at = state
+                    .lab
+                    .value
+                    .as_ref()
+                    .and_then(|lab| lab.last_check.as_ref())
+                    .map(|check| check.at);
+                if at != state.shown_check {
+                    state.shown_check = at;
+                    this.output_scroll.scroll_to_bottom();
+                }
+                if std::mem::take(&mut state.read_again) {
+                    this.read_lab(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Watches the folders on the way to the lab's files and the check opsi keeps, each
+    /// alone, so the lab's build folders stay unwatched. Those not made yet are watched
+    /// once a write in the folder above them says they are.
+    fn watch_lab(&self, cx: &mut Context<Self>) {
+        let (Some(watcher), Some(state), Some(vault)) =
+            (&self.watcher, &self.lab, self.opsi.vault())
+        else {
+            return;
+        };
+        let watcher = watcher.clone();
+        let folders = lab_folders(vault, &state.key);
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(mut watcher) = watcher.lock() {
+                    for folder in folders.iter().filter(|folder| folder.is_dir()) {
+                        let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// Runs the lab's check with `opsi check`, then reads the lab again for its result.
+    fn run_check(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.lab.as_ref().map(|state| state.key.clone()) else {
+            return;
+        };
+        if self.checking.is_some() {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.checking = Some(Checking {
+            key: key.clone(),
+            stop: stop.clone(),
+        });
+        self.check_error = None;
+        cx.notify();
+        let opsi = self.opsi.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = key.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { opsi.check(&asked, stop) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking = None;
+                this.check_error = result.err().map(|error| (key, format!("{error:#}")));
+                this.read_lab(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn stop_check(&mut self, cx: &mut Context<Self>) {
+        if let Some(checking) = &self.checking {
+            checking.stop.store(true, Ordering::Relaxed);
         }
         cx.notify();
     }
@@ -994,6 +1169,128 @@ impl Workspace {
             )
     }
 
+    /// Sets the lab drawer's width while its edge is dragged.
+    fn drag_lab_edge(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = settings::lab_width(width);
+        if width != self.lab_width {
+            self.lab_width = width;
+            cx.notify();
+        }
+    }
+
+    /// Keeps the lab drawer's width for the next run; with `reset`, goes back to the
+    /// usual width first.
+    fn keep_lab_width(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.lab_resizing = false;
+        if reset {
+            self.lab_width = settings::LAB_WIDTH;
+        }
+        let width = self.lab_width;
+        let ticket = settings::ticket("lab-width");
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = settings::write("lab-width", &width.to_string(), ticket) {
+                    eprintln!("the lab drawer's width will not be remembered: {error:#}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// The lab drawer's edge, `left` from the window's, which drags like the day column's.
+    fn lab_edge(&self, left: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = Palette::get(cx);
+        div()
+            .id("lab-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(left - 3.))
+            .w(px(6.))
+            .cursor_col_resize()
+            .hover(|el| el.bg(p.rule2.opacity(0.5)))
+            .when(self.lab_resizing, |el| el.bg(p.rule2.opacity(0.5)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        this.keep_lab_width(true, cx);
+                    } else {
+                        this.lab_resizing = true;
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    /// The lab of the lesson the box writes to, when the lesson has one.
+    fn current_lab(&self) -> Option<&Lab> {
+        self.lab
+            .as_ref()?
+            .lab
+            .value
+            .as_ref()
+            .filter(|lab| lab.has_lab())
+    }
+
+    /// The drawer is open on the lesson the box writes to.
+    fn drawer_open(&self, recipient: &Recipient) -> bool {
+        self.current_lab().is_some()
+            && self.drawer.is_some()
+            && self.drawer.as_deref() == recipient.session().map(|s| s.id.as_str())
+    }
+
+    fn lab_drawer(&self, width: f32, sheet: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let state = self.lab.as_ref()?;
+        let lab = state.lab.value.as_ref();
+        let checking = self.checking.as_ref().filter(|c| c.key == state.key);
+        let folder = lab.map(|lab| lab.folder.clone());
+        let frame = Frame {
+            palette: Palette::get(cx),
+            dark: Palette::is_dark(cx),
+            measure: px(MEASURE),
+            wide: px(WIDE),
+            now: Local::now(),
+            continues: false,
+            files: None,
+        };
+        Some(lab::drawer(
+            lab::Drawer {
+                card: lab.map(|lab| model::lab_card(lab, Local::now())),
+                error: state.lab.error.as_deref(),
+                readings: self
+                    .readings
+                    .get(&state.key)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                checking: checking.is_some(),
+                stopping: checking.is_some_and(|c| c.stop.load(Ordering::Relaxed)),
+                check_error: self
+                    .check_error
+                    .as_ref()
+                    .filter(|(key, _)| *key == state.key)
+                    .map(|(_, error)| model::capitalise_keep_article(error)),
+                width,
+                sheet,
+                output_scroll: self.output_scroll.clone(),
+                on_folder: Box::new(move |_, _, cx| {
+                    if let Some(folder) = &folder {
+                        cx.open_with_system(folder);
+                    }
+                }),
+                on_check: Box::new(cx.listener(|this, _, _, cx| this.run_check(cx))),
+                on_stop: Box::new(cx.listener(|this, _, _, cx| this.stop_check(cx))),
+                on_link: Rc::new(|url, _, cx| cx.open_url(url)),
+                on_close: Box::new(cx.listener(|this, _, _, cx| {
+                    this.drawer = None;
+                    cx.notify();
+                })),
+            },
+            &frame,
+        ))
+    }
+
     fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_theme(self.theme.next(), window, cx);
     }
@@ -1010,9 +1307,12 @@ impl Workspace {
         self.theme
     }
 
-    /// The day column's width, carried over to the next vault.
-    pub fn day_width(&self) -> f32 {
-        self.day_width
+    /// The widths of the day column and the lab drawer, carried over to the next vault.
+    pub fn widths(&self) -> Widths {
+        Widths {
+            day: self.day_width,
+            lab: self.lab_width,
+        }
     }
 
     /// Opens or folds a chapter, or shows the next earlier day.
@@ -1621,9 +1921,16 @@ impl Workspace {
         )
     }
 
-    fn top_bar(&self, recipient: &Recipient, narrow: bool, cx: &mut Context<Self>) -> Div {
+    /// `today`: the day column is folded, so its button stands in the bar.
+    fn top_bar(
+        &self,
+        recipient: &Recipient,
+        narrow: bool,
+        today: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = Palette::get(cx);
-        let today = self.today.value.as_ref();
+        let plan = self.today.value.as_ref();
         let top = self.scroller.read(cx).logical_scroll_top().item_ix;
         let (place, detail) = match model::heading(&self.rows, top) {
             Some(head) => (head.what.clone(), (!narrow).then(|| head.who())),
@@ -1654,7 +1961,10 @@ impl Workspace {
                 .and_then(|sources| sources.iter().find(|s| s.url.is_some()))
                 .cloned()
         });
-        let minutes = today.map(|t| t.budget_minutes).unwrap_or(0);
+        let minutes = plan.map(|t| t.budget_minutes).unwrap_or(0);
+        let lab = self.current_lab().is_some();
+        let drawer_open = self.drawer_open(recipient);
+        let session = recipient.session().map(|s| s.id.clone());
         let left_room = self.left_room.is_some() && model::room(self.views()).is_some();
         h_flex()
             .h(px(46.))
@@ -1705,7 +2015,17 @@ impl Workspace {
                         )
                     }),
             )
-            .when_some(reading, |el, source| {
+            .when(lab, |el| {
+                el.child(
+                    button("lab", "Lab and reading".into(), drawer_open).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.drawer = if drawer_open { None } else { session.clone() };
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .when_some(reading.filter(|_| !lab), |el, source| {
                 let url = source.url.clone().unwrap_or_default();
                 el.child(
                     quiet("reading", format!("{} ↗", source.text))
@@ -1725,7 +2045,7 @@ impl Workspace {
                     )),
                 )
             })
-            .when(narrow, |el| {
+            .when(today, |el| {
                 el.child(
                     button(
                         "today",
@@ -2343,14 +2663,24 @@ impl Render for Workspace {
         }
         let width = window.viewport_size().width;
         let narrow = width < px(NARROW);
-        let pane = if narrow {
-            width
-        } else {
-            width - px(self.day_width)
+        let recipient = self.recipient(cx);
+        let layout = model::layout(narrow, self.drawer_open(&recipient));
+        let window_width = f32::from(width);
+        // Beside the thread the drawer leaves the thread room for its column; over it, a
+        // strip of the thread shows.
+        let lab_width = match layout.drawer {
+            Placement::Sheet => self.lab_width.min(window_width - 48.),
+            _ => self.lab_width.min(window_width - LEAST_THREAD).max(0.),
         };
+        let mut pane = width;
+        if layout.day_column {
+            pane -= px(self.day_width);
+        }
+        if layout.drawer == Placement::Beside {
+            pane -= px(lab_width);
+        }
         let measure = px(MEASURE).min(pane - px(48.));
         let wide = px(WIDE).min(pane - px(48.)).max(measure);
-        let recipient = self.recipient(cx);
 
         let list = self.list(measure, wide, cx);
 
@@ -2379,13 +2709,13 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .bg(p.paper)
-            .child(self.top_bar(&recipient, narrow, cx))
+            .child(self.top_bar(&recipient, narrow, !layout.day_column, cx))
             .children(banner)
             .child(div().flex_1().min_h_0().child(list))
             .child(foot)
             .children(sheet);
 
-        let overlay = (narrow && self.day_open).then(|| {
+        let overlay = (!layout.day_column && self.day_open).then(|| {
             div()
                 .absolute()
                 .top_0()
@@ -2415,7 +2745,46 @@ impl Render for Workspace {
                 )
         });
 
-        let edge = (!narrow).then(|| self.day_edge(cx));
+        let edge = layout.day_column.then(|| self.day_edge(cx));
+        let beside = match layout.drawer {
+            Placement::Beside => self.lab_drawer(lab_width, false, cx),
+            _ => None,
+        };
+        let lab_edge = beside
+            .is_some()
+            .then(|| self.lab_edge(window_width - lab_width, cx));
+        let lab_sheet = match layout.drawer {
+            Placement::Sheet => self.lab_drawer(lab_width, true, cx).map(|drawer| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("lab-scrim")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .bg(p.scrim)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.drawer = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .occlude()
+                            .child(drawer),
+                    )
+            }),
+            _ => None,
+        };
         h_flex()
             .id("workspace")
             .capture_action(cx.listener(|this, _: &Paste, window, cx| {
@@ -2443,10 +2812,28 @@ impl Render for Workspace {
                         cx.listener(|this, _, _, cx| this.keep_day_width(false, cx)),
                     )
             })
-            .when(!narrow, |el| el.child(self.day_column(cx)))
+            .when(self.lab_resizing, |el| {
+                el.cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            let right = window.viewport_size().width - event.position.x;
+                            this.drag_lab_edge(f32::from(right), cx);
+                        } else {
+                            this.keep_lab_width(false, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.keep_lab_width(false, cx)),
+                    )
+            })
+            .when(layout.day_column, |el| el.child(self.day_column(cx)))
             .child(pane_view)
+            .children(beside)
             .children(overlay)
+            .children(lab_sheet)
             .children(edge)
+            .children(lab_edge)
             .children(viewer)
             .into_any_element()
     }
@@ -2727,9 +3114,57 @@ fn relevant(vault: &Path, event: &notify::Event) -> bool {
         })
 }
 
+/// The folders on the way to the lab of `key` and to the check opsi keeps of it,
+/// outermost first: the parts of the vault that say the drawer changed.
+fn lab_folders(vault: &Path, key: &str) -> Vec<PathBuf> {
+    let Some((topic, node)) = key.split_once('/') else {
+        return Vec::new();
+    };
+    let checks = vault.join(".opsimath").join("checks");
+    let labs = vault.join(topic).join("labs");
+    vec![checks.join(topic), labs.join(node), checks, labs]
+}
+
+/// A write that changes the lab drawer of `key`: its task, its worked example, the check
+/// opsi keeps, or a folder on the way to them. The learner's files and the build folders
+/// in the lab say nothing.
+fn touches_lab(vault: &Path, key: &str, event: &notify::Event) -> bool {
+    let Some((topic, node)) = key.split_once('/') else {
+        return false;
+    };
+    let kept = format!("{node}.json");
+    let writes = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+    );
+    writes
+        && event.paths.iter().any(|path| {
+            let Ok(inside) = path.strip_prefix(vault) else {
+                return false;
+            };
+            let parts: Vec<String> = inside
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            match parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                [".opsimath", "checks"] => true,
+                [".opsimath", "checks", t] => t == topic,
+                [".opsimath", "checks", t, file] => t == topic && file == kept,
+                [t, "labs"] => t == topic,
+                [t, "labs", n] => t == topic && n == node,
+                [t, "labs", n, file] => {
+                    t == topic && n == node && ["README.md", "example.md"].contains(&file)
+                }
+                _ => false,
+            }
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Loaded, Notice, hand_over, new_folders, notice_words, relevant};
+    use super::{
+        Loaded, Notice, hand_over, lab_folders, new_folders, notice_words, relevant, touches_lab,
+    };
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -2872,6 +3307,51 @@ mod tests {
             vault,
             &event(EventKind::Access(AccessKind::Any), "rust/log.jsonl")
         ));
+    }
+
+    #[test]
+    fn the_drawer_follows_its_labs_task_and_kept_check_but_not_the_build() {
+        let vault = Path::new("/v");
+        let write = EventKind::Modify(ModifyKind::Any);
+        let touches = |kind, path: &str| touches_lab(vault, "go/g3.1", &event(kind, path));
+        assert!(touches(write, "go/labs/g3.1/README.md"));
+        assert!(touches(write, "go/labs/g3.1/example.md"));
+        assert!(touches(write, ".opsimath/checks/go/g3.1.json"));
+        let made = EventKind::Create(CreateKind::Folder);
+        assert!(touches(made, ".opsimath/checks"));
+        assert!(touches(made, ".opsimath/checks/go"));
+        assert!(touches(made, "go/labs"));
+        assert!(touches(made, "go/labs/g3.1"));
+        assert!(
+            !touches(write, "go/labs/g3.1/config.go"),
+            "the learner's work"
+        );
+        assert!(!touches(write, "go/labs/g3.1/target/debug/app"));
+        assert!(
+            !touches(write, "go/labs/g3.2/README.md"),
+            "another lesson's lab"
+        );
+        assert!(!touches(write, ".opsimath/checks/go/g3.2.json"));
+        assert!(!touches(write, ".opsimath/checks/rust/g3.1.json"));
+        assert!(!touches(write, "rust/labs/g3.1/README.md"));
+        assert!(!touches(
+            EventKind::Access(AccessKind::Any),
+            "go/labs/g3.1/README.md"
+        ));
+        assert!(!touches_lab(
+            vault,
+            "nothing",
+            &event(write, "go/labs/g3.1/README.md")
+        ));
+        assert_eq!(
+            lab_folders(vault, "go/g3.1"),
+            [
+                Path::new("/v/.opsimath/checks/go"),
+                Path::new("/v/go/labs/g3.1"),
+                Path::new("/v/.opsimath/checks"),
+                Path::new("/v/go/labs"),
+            ]
+        );
     }
 
     #[test]

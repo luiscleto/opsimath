@@ -3,14 +3,16 @@
 
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
 use crate::views::{
-    Config, Delivery, Init, LogEntry, MapTopic, Message, PastRun, Reading, Session, Source,
+    Config, Delivery, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading, Session, Source,
     Started, Today, parse,
 };
 
@@ -22,6 +24,8 @@ const SEND_WAIT_SECONDS: &str = "30";
 const READ_LIMIT: Duration = Duration::from_secs(20);
 const SEND_LIMIT: Duration = Duration::from_secs(50);
 const START_LIMIT: Duration = Duration::from_secs(60);
+/// A lab's check builds and runs its tests, which can take minutes.
+const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 const INSTALL: &str = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
 
@@ -109,8 +113,22 @@ impl Opsi {
     }
 
     fn run_with(&self, args: &[&str], input: Option<&str>, limit: Duration) -> Result<Ran> {
-        let mut child = self
-            .command(args)
+        self.run_until(self.command(args), input, limit, None)
+    }
+
+    /// Runs `command` as `run_with` does. With `stop`, opsi and all it started end as
+    /// soon as `stop` is set, and at the deadline: a checker leaves processes of its own.
+    fn run_until(
+        &self,
+        mut command: Command,
+        input: Option<&str>,
+        limit: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Ran> {
+        if stop.is_some() {
+            own_group(&mut command);
+        }
+        let mut child = command
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -142,12 +160,15 @@ impl Opsi {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
+                Ok(None) if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) => {
+                    end(&mut child, true);
+                    bail!(STOPPED);
+                }
                 Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    end(&mut child, stop.is_some());
                     bail!(
-                        "opsi did not answer within {} seconds and was stopped",
-                        limit.as_secs()
+                        "opsi did not answer within {} and was stopped",
+                        how_long(limit)
                     );
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
@@ -259,6 +280,26 @@ impl Opsi {
         Ok(sections.into_iter().flat_map(|s| s.items).collect())
     }
 
+    /// The lab of the lesson `topic/node`.
+    pub fn lab(&self, key: &str) -> Result<Lab> {
+        let Some((topic, node)) = key.split_once('/') else {
+            bail!("{key} names no lesson");
+        };
+        self.view(&["lab", topic, node])
+    }
+
+    /// Runs the lesson's check with `opsi check`, which records it and keeps it for
+    /// `opsi lab`. A failed check is no error; what opsi refused or could not do is, in
+    /// its words.
+    pub fn check(&self, key: &str, stop: Arc<AtomicBool>) -> Result<()> {
+        let Some((topic, node)) = key.split_once('/') else {
+            bail!("{key} names no lesson");
+        };
+        let command = self.command(&["check", topic, node]);
+        let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
+        checked(&ran.stdout, &ran.stderr)
+    }
+
     pub fn start(&self, args: &[String]) -> Result<Started> {
         let mut full: Vec<&str> = vec!["start"];
         full.extend(args.iter().map(String::as_str));
@@ -298,6 +339,91 @@ impl Opsi {
             reason: Some(reason),
         }))
     }
+}
+
+/// What `Opsi::check` says when the learner stopped the check.
+pub const STOPPED: &str = "The check was stopped before it finished. Nothing was recorded.";
+
+/// Whether `opsi check` did all it set out to. The checker's output comes on both of
+/// opsi's streams, so its own `error:` lines, such as a compiler's, say nothing. opsi
+/// prints its verdict, "check passed" or "check failed (exit N)", once the checker has
+/// ended, then the record's outcome. Without a verdict the checker did not run to its
+/// end; without an outcome the record was refused. Either way opsi's reason is the last
+/// `error:` line it printed.
+fn checked(stdout: &str, stderr: &str) -> Result<()> {
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    let verdict = lines
+        .iter()
+        .rposition(|line| *line == "check passed" || is_failed(line));
+    let recorded = verdict.is_some_and(|at| lines[at + 1..].iter().any(|line| !line.is_empty()));
+    if recorded {
+        return Ok(());
+    }
+    let reason = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("error: "))
+        .next_back()
+        .map(str::trim);
+    match (reason, verdict) {
+        (Some(reason), _) => bail!("{reason}"),
+        (None, Some(_)) => bail!("opsi ran the check but did not say how it was recorded"),
+        (None, None) => bail!("opsi stopped before the check finished and gave no reason"),
+    }
+}
+
+/// opsi's line for a checker that failed: "check failed (exit 1)".
+fn is_failed(line: &str) -> bool {
+    line.strip_prefix("check failed (exit ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|code| code.parse::<i32>().is_ok())
+}
+
+/// A limit in words, such as "20 seconds" or "10 minutes".
+fn how_long(limit: Duration) -> String {
+    match limit.as_secs() {
+        seconds if seconds >= 60 && seconds % 60 == 0 => format!("{} minutes", seconds / 60),
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
+/// Starts the command as the head of a process group of its own, so everything it starts
+/// can be ended with it.
+#[cfg(unix)]
+fn own_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn own_group(_: &mut Command) {}
+
+/// Ends a child and, with `group`, every process in its group: asked to stop first, and
+/// made to a moment later.
+fn end(child: &mut Child, group: bool) {
+    #[cfg(unix)]
+    if group {
+        let target = format!("-{}", child.id());
+        let signal = |name: &str| {
+            let _ = Command::new("kill")
+                .args([name, "--", &target])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        };
+        signal("-TERM");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        signal("-KILL");
+    }
+    #[cfg(not(unix))]
+    let _ = group;
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// All a pipe gives until it closes.
@@ -478,6 +604,89 @@ pub mod tests {
             "no vault here"
         );
         assert_eq!(first_line(""), "");
+    }
+
+    #[test]
+    fn a_failed_check_is_no_error_but_opsis_refusal_is() {
+        let (dir, opsi, _turn) = scripted(
+            "check",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+             echo '--- FAIL: TestMissingFile'; echo 'error: could not compile' >&2; \
+             echo 'check failed (exit 1)'; echo 'go/g3.1: level 0'; exit 1",
+        );
+        assert!(
+            opsi.check("go/g3.1", Arc::new(AtomicBool::new(false)))
+                .is_ok()
+        );
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.ends_with("check\ngo\ng3.1\n"), "{args}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opsis_reason_is_its_last_error_after_the_checkers_own() {
+        let ok = |out: &str, err: &str| checked(out, err).map_err(|e| format!("{e:#}"));
+        assert_eq!(
+            ok("ok\ncheck passed\ngo/g3.1: level 2\n", "warning: x\n"),
+            Ok(())
+        );
+        assert_eq!(
+            ok("", "error: subject go has no lesson \"g9\"\n"),
+            Err("subject go has no lesson \"g9\"".into()),
+            "refused before the checker ran"
+        );
+        assert_eq!(
+            ok(
+                "",
+                "error[E0308]: mismatched\nerror: the checker could not run: exited 127\n"
+            ),
+            Err("the checker could not run: exited 127".into())
+        );
+        assert_eq!(
+            ok(
+                "check failed (exit 101)\n",
+                "error: could not compile `lab`\nerror: the learner's question is open\n"
+            ),
+            Err("the learner's question is open".into()),
+            "ran, and the record was refused"
+        );
+        assert!(ok("check failed (exit 1)\n", "").is_err());
+        assert!(ok("check failed (exit x)\ngo/g3.1: level 0\n", "").is_err());
+        assert!(ok("", "").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stopped_check_ends_the_checker_opsi_started_too() {
+        let (dir, opsi, _turn) = scripted(
+            "stopped-check",
+            "sleep 30 & echo $! > \"$(dirname \"$0\")/checker\"; wait",
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopper = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stopper.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let error = opsi.check("go/g3.1", stop).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(format!("{error:#}"), STOPPED);
+        let checker = std::fs::read_to_string(dir.join("checker")).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", checker.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the checker {checker} still runs");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_limit_reads_in_minutes_when_it_is_whole_minutes() {
+        assert_eq!(how_long(Duration::from_secs(20)), "20 seconds");
+        assert_eq!(how_long(CHECK_LIMIT), "10 minutes");
     }
 
     /// A stand-in opsi that runs `body` as its script.

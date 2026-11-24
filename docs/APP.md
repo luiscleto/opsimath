@@ -5,8 +5,8 @@ installs it, says what they want to learn, and studies. They never open a
 terminal of their own, type an `opsi` command or manage a session.
 
 *The app is being built in [`app/`](../app/). The home page, the thread, the
-day column, the exam room for open questions, results, Subjects, first open
-and Settings exist. The lab drawer, the terminal view, installing a session
+day column, the exam room for open questions, results, Subjects, the lab
+drawer, first open and Settings exist. The terminal view, installing a session
 host or an agent from inside the app, closed questions and installers do not.
 This document is the design of the whole.*
 
@@ -17,8 +17,9 @@ CLIs by hand. `opsi` still owns the record and decides what it adds up to.
 
 The app is one more surface in the [layers](DESIGN.md#layers). It talks only
 to `opsi`, with `[learner] channel` on: it reads the `--json` views, shows
-what sessions say and ask, and sends the learner's words with `opsi reply`,
-`opsi tell` and `opsi poke`. It holds no rules. The one other thing it does
+what sessions say and ask, sends the learner's words with `opsi reply`,
+`opsi tell` and `opsi poke`, and runs a lab's check with `opsi check`. It
+holds no rules. The one other thing it does
 is draw a terminal [when one is needed](#when-a-terminal-appears).
 
 It starts no agents. `opsi` starts sessions through the session host
@@ -235,12 +236,33 @@ card still in view.
 folded into the "Today · 45 min" button.*
 
 **The lab drawer.** A lesson with a lab has a "Lab and reading" button in the
-top bar. It opens a drawer on the right with the lab task, "Open the lab
-folder", "Run the check", the checker's verdict for each test, the reading
-and a worked example. The drawer is closed when a lesson starts. While it is
-open, the day column folds into its button, so the thread keeps its width. In
-a narrow window the drawer opens as a sheet over the thread. A lesson without
-a lab shows only its reading link.
+top bar; a lesson without one shows only its reading link. The button opens a
+drawer on the right of the thread. A lesson starts with it closed.
+
+- The task, from the lab's `README.md`, under its own heading, with "Open the
+  lab folder", which opens the system's file manager, and "Run the check".
+  A lab the builder has not made yet, or one with no check, says so.
+- The last check: passed or "Not passed yet", when it ran, and whether it was
+  recorded, recorded as assisted work, or not recorded. Under it, what the
+  checker printed, in a code figure with Copy that scrolls both ways and opens
+  at its end, where test runners sum up.
+- The lesson's reading, each link with its site.
+- The worked example, when the lab has one.
+
+"Run the check" runs `opsi check` away from the window, with a deadline of ten
+minutes. While it runs the button says so, and Stop ends the check and
+everything the checker started; nothing is recorded then. Afterwards the
+drawer reads `opsi lab` again and shows what it says. The app decides nothing
+about passing. When opsi refuses or the checker cannot run, the drawer gives
+opsi's reason. The drawer follows the lab's task, its worked example and the
+check opsi keeps, so a check the tutor runs shows too; the lab's build folders
+are not watched. The session is not told: the learner says in the thread how
+the check went, as for any other work.
+
+While the drawer is open, the day column folds into its button, so the thread
+keeps its width. The drawer's edge drags like the day column's, and the app
+remembers the width. In a window narrower than about 1000 pixels the drawer
+opens as a sheet over the thread, with Close.
 
 **Subjects.** Subjects opens as a sheet over the thread or the home page, from
 the top bar's Subjects button or a subject's row, with the day column still

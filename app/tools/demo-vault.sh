@@ -32,6 +32,9 @@
 #   text file.
 # shell: the dean is open and has given commands to run: a bash figure, and a console
 #   figure wider than its box.
+# lab: as lesson, and the lesson has a lab, not yet checked. lab-failed: its check failed
+#   a few minutes ago, with the test runner's output. lab-passed: its check passed.
+#   lab-example: as lab-failed, and the lab has a worked example.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
@@ -152,6 +155,68 @@ id = "g3.1"
 title = "Errors as values"
 module = "g3"
 EOF
+case $scene in lab*)
+  printf 'check = "code"\ncheck_cmd = "sh check.sh"\n' >>"$dir/rust/graph.toml"
+  lab=$dir/rust/labs/r9.2
+  mkdir -p "$lab/src"
+  cat >"$lab/README.md" <<'EOF'
+# Read the port
+
+Finish `parse_port` in `src/lib.rs`. It reads the number after `port=` and hands any
+parse error back to its caller with `?`, rather than a default. The checker runs the
+tests and decides when it is done.
+EOF
+  cat >"$lab/check.sh" <<'EOF'
+echo "   Compiling port v0.1.0 (labs/r9.2)"
+echo "    Finished \`test\` profile [unoptimized + debuginfo] target(s) in 0.61s"
+echo "     Running unittests src/lib.rs (target/debug/deps/port-5c1e)"
+echo
+echo "running 3 tests"
+echo "test tests::reads_a_port ... ok"
+echo "test tests::rejects_a_big_number ... ok"
+if [ -f passes ]; then
+  echo "test tests::hands_back_the_parse_error ... ok"
+  echo
+  echo "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  exit 0
+fi
+echo "test tests::hands_back_the_parse_error ... FAILED"
+echo
+echo "failures:"
+echo
+echo "---- tests::hands_back_the_parse_error stdout ----"
+echo
+echo "thread 'tests::hands_back_the_parse_error' panicked at src/lib.rs:24:9:"
+echo "assertion \`left == right\` failed: port=x should give the error from parse, not a port"
+echo "  left: Ok(0)"
+echo " right: Err(ParseIntError { kind: InvalidDigit })"
+echo
+echo "failures:"
+echo "    tests::hands_back_the_parse_error"
+echo
+echo "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+echo
+echo "error: test failed, to rerun pass \`--lib\`" >&2
+exit 101
+EOF
+  if [ "$scene" = lab-example ]; then
+    cat >"$lab/example.md" <<'EOF'
+# The caller's side
+
+What `?` hands back reaches the caller as it was, so the caller can tell a bad port from
+a missing line:
+
+```rust
+match parse_port("port=x") {
+    Ok(port) => serve(port),
+    Err(error) => eprintln!("bad port: {error}"),
+}
+```
+EOF
+  fi
+  [ "$scene" = lab-passed ] && touch "$lab/passes"
+  ;;
+esac
 if [ "$scene" = placements ]; then
   for subject in "ai:AI models and training:Neural networks" "electronics:Electronics and circuit design:Ohm's law"; do
     IFS=: read -r topic title first <<<"$subject"
@@ -168,6 +233,11 @@ cat >>"$dir/rust/resources.md" <<'EOF'
 
 - Book 9.2 · Recoverable errors with Result https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html
 EOF
+case $scene in lab*)
+  echo "- Rust by Example · The ? operator https://doc.rust-lang.org/rust-by-example/std/result/question_mark.html" \
+    >>"$dir/rust/resources.md"
+  ;;
+esac
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
@@ -442,6 +512,10 @@ results | subjects | beyond)
 *)
   keep "$dean"
   keep "$tutor"
+  case $scene in lab-failed | lab-passed | lab-example)
+    HC_TERMINAL_ID=t1 OPSI_NOW=$(ago 4) "$opsi" --vault "$dir" check rust r9.2 >/dev/null 2>&1 || true
+    ;;
+  esac
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
   ;;
 esac

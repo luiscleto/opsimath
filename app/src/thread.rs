@@ -1114,8 +1114,8 @@ impl Figure {
     }
 }
 
-const CODE_SIZE: f32 = 13.;
-const OUTPUT_SIZE: f32 = 12.5;
+pub const CODE_SIZE: f32 = 13.;
+pub const OUTPUT_SIZE: f32 = 12.5;
 /// The figure's padding and border on each side.
 const FIGURE_INSET: f32 = 17.;
 
@@ -1229,7 +1229,7 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
 }
 
 /// The group a figure's parts hover as, so each part's Copy shows while any is hovered.
-const FIGURE: &str = "code-figure";
+pub const FIGURE: &str = "code-figure";
 
 /// How long "Copied" stays after a copy.
 const COPIED_FOR: Duration = Duration::from_millis(1500);
@@ -1243,12 +1243,12 @@ pub fn copied_text(part: &Part) -> &str {
 /// A figure part's Copy button. It shows while the figure is hovered or the button has
 /// the keyboard's focus, and says "Copied" for a moment after it copies.
 #[derive(IntoElement)]
-struct CopyButton {
-    id: SharedString,
-    text: String,
-    ground: Hsla,
-    ink: Hsla,
-    hover: Hsla,
+pub struct CopyButton {
+    pub id: SharedString,
+    pub text: String,
+    pub ground: Hsla,
+    pub ink: Hsla,
+    pub hover: Hsla,
 }
 
 /// What a Copy button keeps between frames.
@@ -1349,7 +1349,7 @@ pub fn part_width(part: &Part, output: bool) -> f32 {
     longest as f32 * size * 0.6 + 2. * FIGURE_INSET
 }
 
-fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
+pub fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
     // The figure draws the label; a language in the fence would make the view draw a second.
     let mut block = StyleRefinement::default();
     block.text.white_space = Some(WhiteSpace::Nowrap);

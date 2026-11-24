@@ -2,6 +2,7 @@
 //! left out; serde skips them.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -568,6 +569,50 @@ pub struct Source {
     pub url: Option<String>,
 }
 
+/// A lesson's lab, from `opsi lab --json`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Lab {
+    /// The lesson, as `topic/node`.
+    pub node: String,
+    pub title: String,
+    pub folder: PathBuf,
+    /// The builder has made the folder.
+    pub exists: bool,
+    /// How the lesson is checked: `question` for one with no lab.
+    pub check: String,
+    #[serde(default)]
+    pub check_cmd: Option<String>,
+    /// The task, the folder's `README.md`, in Markdown.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// The worked example, the folder's `example.md`, in Markdown.
+    #[serde(default)]
+    pub example: Option<String>,
+    #[serde(default)]
+    pub last_check: Option<LastCheck>,
+}
+
+impl Lab {
+    /// opsi's rule: a lesson checked by questions, with no check command and no folder,
+    /// has no lab.
+    pub fn has_lab(&self) -> bool {
+        self.check != "question" || self.check_cmd.is_some() || self.exists
+    }
+}
+
+/// The last `opsi check` of a lesson, which opsi keeps outside the evidence.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LastCheck {
+    pub at: Time,
+    pub passed: bool,
+    pub exit: i32,
+    /// The end of what the checker printed.
+    pub output: String,
+    /// It was logged as a lab record.
+    pub recorded: bool,
+    pub assisted: bool,
+}
+
 /// What `opsi reply --json` and `opsi tell --json` answer.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Delivery {
@@ -996,5 +1041,39 @@ mod tests {
         assert_eq!(log[0].appeal.as_deref(), Some("regraded"));
         assert!(log[0].struck && log[0].void);
         assert_eq!(log[1].ruling.as_deref(), Some("regraded"));
+    }
+
+    #[test]
+    fn a_lab_reads_with_its_last_check_and_a_lesson_of_questions_has_none() {
+        let lab: Lab = parse(
+            "lab",
+            r##"{"node":"go/g3.1","title":"Errors as values","folder":"/v/go/labs/g3.1","exists":true,
+                "check":"code","check_cmd":"go test ./...","task":"# Load the config\n","example":null,
+                "last_check":{"at":"2026-11-24T19:22:00+01:00","passed":false,"exit":1,
+                "output":"--- FAIL: TestMissingFile\n","recorded":true,"assisted":false}}"##,
+        )
+        .unwrap();
+        assert!(lab.has_lab());
+        let check = lab.last_check.unwrap();
+        assert!(!check.passed && check.recorded);
+        assert_eq!(check.exit, 1);
+
+        let none: Lab = parse(
+            "lab",
+            r#"{"node":"go/g3.2","title":"Wrapping","folder":"/v/go/labs/g3.2","exists":false,
+                "check":"question","check_cmd":null,"task":null,"example":null,"last_check":null}"#,
+        )
+        .unwrap();
+        assert!(!none.has_lab());
+        let unbuilt = Lab {
+            check: "code".into(),
+            ..none.clone()
+        };
+        assert!(unbuilt.has_lab(), "the builder has not made it yet");
+        let folder = Lab {
+            exists: true,
+            ..none
+        };
+        assert!(folder.has_lab());
     }
 }

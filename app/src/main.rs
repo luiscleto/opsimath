@@ -8,6 +8,7 @@ mod day;
 mod drafts;
 mod files;
 mod home;
+mod lab;
 mod model;
 mod opsi;
 mod room;
@@ -51,8 +52,7 @@ struct Root {
     /// None only while the first screen is being made.
     screen: Option<Screen>,
     theme: theme::Choice,
-    /// The day column's width, carried from one vault to the next.
-    day_width: f32,
+    widths: settings::Widths,
     _watch: Option<Subscription>,
 }
 
@@ -65,14 +65,14 @@ impl Root {
     fn new(
         launch: Launch,
         theme: theme::Choice,
-        day_width: f32,
+        widths: settings::Widths,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Root {
         let mut root = Root {
             screen: None,
             theme,
-            day_width,
+            widths,
             _watch: None,
         };
         match launch {
@@ -100,8 +100,8 @@ impl Root {
                 }
             })
             .detach();
-        let (theme, width) = (self.theme, self.day_width);
-        let workspace = cx.new(|cx| Workspace::new(Opsi::new(dir), theme, width, window, cx));
+        let (theme, widths) = (self.theme, self.widths);
+        let workspace = cx.new(|cx| Workspace::new(Opsi::new(dir), theme, widths, window, cx));
         self._watch = Some(cx.subscribe_in(
             &workspace,
             window,
@@ -145,7 +145,7 @@ impl Root {
     fn switch(&mut self, dir: PathBuf, vault: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Screen::Vault(workspace)) = &self.screen {
             self.theme = workspace.read(cx).theme();
-            self.day_width = workspace.read(cx).day_width();
+            self.widths = workspace.read(cx).widths();
         }
         if vault {
             self.open(dir, window, cx);
@@ -197,10 +197,10 @@ fn main() -> ExitCode {
                 ..Default::default()
             };
             let choice = theme::Choice::remembered();
-            let day_width = settings::remembered_day_width();
+            let widths = settings::remembered_widths();
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 theme::apply(choice, window, cx);
-                cx.new(|cx| Root::new(launch, choice, day_width, window, cx))
+                cx.new(|cx| Root::new(launch, choice, widths, window, cx))
             });
             if let Err(error) = opened {
                 eprintln!("could not open the window: {error:#}");

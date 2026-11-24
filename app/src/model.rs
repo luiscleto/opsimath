@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use chrono::{DateTime, Local, NaiveDate};
 
 use crate::views::{
-    Delivery, Evidence, Focus, Graded, GradedResult, Kind, LogEntry, MapNode, MapTopic, Message,
-    NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind, StepStatus, Takes, Time,
-    Today, Upcoming, UpcomingKind, find_node,
+    Delivery, Evidence, Focus, Graded, GradedResult, Kind, Lab, LogEntry, MapNode, MapTopic,
+    Message, NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind, StepStatus, Takes,
+    Time, Today, Upcoming, UpcomingKind, find_node,
 };
 
 /// Who the reply box writes to.
@@ -1911,7 +1911,7 @@ fn coming(today: &Today, upcoming: &[Upcoming]) -> Vec<Coming> {
         .collect()
 }
 
-fn capitalise_keep_article(text: &str) -> String {
+pub fn capitalise_keep_article(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -2277,10 +2277,145 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
     })
 }
 
+/// Where the lab drawer stands, and what becomes of the day column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    /// The day column stands beside the thread; otherwise it folds into the top bar's
+    /// button.
+    pub day_column: bool,
+    pub drawer: Placement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Closed,
+    /// On the right of the thread, which keeps its width.
+    Beside,
+    /// Over the thread, in a window too narrow for both.
+    Sheet,
+}
+
+pub fn layout(narrow: bool, drawer_open: bool) -> Layout {
+    let drawer = match (drawer_open, narrow) {
+        (false, _) => Placement::Closed,
+        (true, false) => Placement::Beside,
+        (true, true) => Placement::Sheet,
+    };
+    Layout {
+        day_column: !narrow && drawer == Placement::Closed,
+        drawer,
+    }
+}
+
+/// What the lab drawer shows of `opsi lab`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabCard {
+    /// The task's own heading, else the lesson's title.
+    pub title: String,
+    /// The task under its heading, in Markdown.
+    pub task: Option<String>,
+    /// Why there is no task, or no check, to work on yet.
+    pub missing: Option<&'static str>,
+    pub folder: bool,
+    pub can_check: bool,
+    pub last: Option<CheckWords>,
+    /// The worked example's heading and the rest of it.
+    pub example: Option<(Option<String>, String)>,
+}
+
+/// The last check in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckWords {
+    pub passed: bool,
+    pub verdict: &'static str,
+    pub when: String,
+    pub how: &'static str,
+    pub output: String,
+}
+
+pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
+    let task = lab.task.as_deref().map(split_title);
+    let title = task
+        .as_ref()
+        .and_then(|(title, _)| title.clone())
+        .unwrap_or_else(|| lab.title.clone());
+    let task = task
+        .map(|(_, body)| body)
+        .filter(|body| !body.trim().is_empty());
+    let missing = if !lab.exists {
+        Some("No lab yet: the builder creates its folder.")
+    } else if lab.check_cmd.is_none() {
+        Some("This lab has no check yet: the builder sets one.")
+    } else if task.is_none() {
+        Some("No task yet: the builder writes it in the lab folder.")
+    } else {
+        None
+    };
+    let last = lab.last_check.as_ref().map(|check| CheckWords {
+        passed: check.passed,
+        verdict: if check.passed {
+            "Passed"
+        } else {
+            "Not passed yet"
+        },
+        when: format!("checked {}", clock_words(check.at, now)),
+        how: match (check.recorded, check.assisted) {
+            (true, false) => "Recorded",
+            (true, true) => "Recorded as assisted work",
+            (false, _) => "Not recorded",
+        },
+        output: check.output.trim_end().to_string(),
+    });
+    LabCard {
+        title,
+        task,
+        missing,
+        folder: lab.exists,
+        can_check: lab.exists && lab.check_cmd.is_some(),
+        last,
+        example: lab
+            .example
+            .as_deref()
+            .map(split_title)
+            .filter(|(_, body)| !body.trim().is_empty()),
+    }
+}
+
+/// "19:22" today, "Mon 23 Nov, 19:22" on another day.
+fn clock_words(at: Time, now: DateTime<Local>) -> String {
+    let local = at.with_timezone(&Local);
+    if local.date_naive() == now.date_naive() {
+        local.format("%H:%M").to_string()
+    } else {
+        local.format("%a %-d %b, %H:%M").to_string()
+    }
+}
+
+/// A Markdown text's opening `# ` heading, and the rest.
+pub fn split_title(text: &str) -> (Option<String>, String) {
+    let body = text.trim_start_matches(['\n', '\r']);
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    match first.trim_end().strip_prefix("# ") {
+        Some(title) if !title.trim().is_empty() => (
+            Some(title.trim().to_string()),
+            rest.trim_matches(['\n', '\r']).to_string(),
+        ),
+        _ => (None, body.trim_end().to_string()),
+    }
+}
+
+/// A link's site, as a reading's second line: "go.dev" for "https://go.dev/blog/x".
+pub fn site(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty()).then_some(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::{AskState, Follows, Held, MapModule, Resume, Status};
+    use crate::views::{AskState, Follows, Held, LastCheck, MapModule, Resume, Status};
     use chrono::TimeZone as _;
     use std::collections::BTreeMap;
 
@@ -5070,5 +5205,145 @@ mod tests {
         assert_eq!((go.reached, go.lessons), (None, 0));
         assert_eq!(go.progress, "");
         assert_eq!(go.next, "no lessons yet", "not 'nothing open'");
+    }
+
+    fn lab(task: Option<&str>, example: Option<&str>, last: Option<LastCheck>) -> Lab {
+        Lab {
+            node: "go/g3.1".into(),
+            title: "Errors as values".into(),
+            folder: "/v/go/labs/g3.1".into(),
+            exists: true,
+            check: "code".into(),
+            check_cmd: Some("go test ./...".into()),
+            task: task.map(String::from),
+            example: example.map(String::from),
+            last_check: last,
+        }
+    }
+
+    #[test]
+    fn the_drawer_folds_the_day_column_and_covers_the_thread_when_narrow() {
+        let wide = layout(false, false);
+        assert_eq!((wide.day_column, wide.drawer), (true, Placement::Closed));
+        let open = layout(false, true);
+        assert_eq!((open.day_column, open.drawer), (false, Placement::Beside));
+        let narrow = layout(true, true);
+        assert_eq!(
+            (narrow.day_column, narrow.drawer),
+            (false, Placement::Sheet)
+        );
+        assert!(!layout(true, false).day_column);
+    }
+
+    #[test]
+    fn a_lab_card_takes_its_title_from_the_task_and_words_its_last_check() {
+        let check = LastCheck {
+            at: at("2026-11-24T19:22:00Z"),
+            passed: false,
+            exit: 1,
+            output: "--- FAIL: TestMissingFile\n\n".into(),
+            recorded: true,
+            assisted: false,
+        };
+        let card = lab_card(
+            &lab(
+                Some("\n# Load the config\n\nMake `loadConfig` name the file.\n"),
+                Some("# The caller's side\n\n```go\nif err != nil {}\n```\n"),
+                Some(check.clone()),
+            ),
+            now(),
+        );
+        assert_eq!(card.title, "Load the config");
+        assert_eq!(
+            card.task.as_deref(),
+            Some("Make `loadConfig` name the file.")
+        );
+        assert_eq!(card.missing, None);
+        assert!(card.folder && card.can_check);
+        let last = card.last.unwrap();
+        assert_eq!(
+            (last.verdict, last.how, last.output.as_str()),
+            ("Not passed yet", "Recorded", "--- FAIL: TestMissingFile")
+        );
+        assert_eq!(last.when, "checked 19:22");
+        let (title, body) = card.example.unwrap();
+        assert_eq!(title.as_deref(), Some("The caller's side"));
+        assert!(body.starts_with("```go"));
+
+        let helped = LastCheck {
+            passed: true,
+            assisted: true,
+            ..check.clone()
+        };
+        let last = lab_card(&lab(None, None, Some(helped)), now())
+            .last
+            .unwrap();
+        assert_eq!(
+            (last.verdict, last.how),
+            ("Passed", "Recorded as assisted work")
+        );
+        let unrecorded = LastCheck {
+            recorded: false,
+            ..check
+        };
+        let last = lab_card(&lab(None, None, Some(unrecorded)), now())
+            .last
+            .unwrap();
+        assert_eq!(last.how, "Not recorded");
+    }
+
+    #[test]
+    fn a_lab_says_what_it_still_waits_for() {
+        let card = lab_card(&lab(Some("Write `loadConfig`."), None, None), now());
+        assert_eq!(
+            card.title, "Errors as values",
+            "no heading: the lesson's title"
+        );
+        assert_eq!(card.task.as_deref(), Some("Write `loadConfig`."));
+        assert_eq!(card.last, None);
+        assert_eq!(card.example, None);
+
+        let untasked = lab_card(&lab(Some("# Only a title\n"), None, None), now());
+        assert_eq!(untasked.task, None);
+        assert!(untasked.missing.unwrap().starts_with("No task yet"));
+
+        let unbuilt = Lab {
+            exists: false,
+            ..lab(None, None, None)
+        };
+        let card = lab_card(&unbuilt, now());
+        assert!(!card.folder && !card.can_check);
+        assert!(card.missing.unwrap().starts_with("No lab yet"));
+
+        let unchecked = Lab {
+            check_cmd: None,
+            ..lab(Some("Do it."), None, None)
+        };
+        let card = lab_card(&unchecked, now());
+        assert!(!card.can_check && card.folder);
+        assert!(card.missing.unwrap().contains("no check yet"));
+    }
+
+    #[test]
+    fn a_heading_splits_off_only_when_it_opens_the_text() {
+        assert_eq!(
+            split_title("# Title\nbody"),
+            (Some("Title".into()), "body".into())
+        );
+        assert_eq!(split_title("## Part\nbody"), (None, "## Part\nbody".into()));
+        assert_eq!(split_title("text\n# Late"), (None, "text\n# Late".into()));
+        assert_eq!(split_title("# \nbody"), (None, "# \nbody".into()));
+        assert_eq!(
+            split_title("# Alone"),
+            (Some("Alone".into()), String::new())
+        );
+    }
+
+    #[test]
+    fn a_reading_names_its_site() {
+        assert_eq!(site("https://go.dev/blog/go1.13-errors"), Some("go.dev"));
+        assert_eq!(site("https://www.example.org?x=1"), Some("example.org"));
+        assert_eq!(site("doc.rust-lang.org/book"), Some("doc.rust-lang.org"));
+        assert_eq!(site("https://"), None);
     }
 }
