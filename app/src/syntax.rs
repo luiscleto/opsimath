@@ -205,13 +205,25 @@ const TOML: Language = Language {
     capital_types: false,
 };
 
+/// The word of a figure's label that names its language: a name, or a file's extension.
+fn label_word(label: &str) -> String {
+    let word = label.split_whitespace().next().unwrap_or("");
+    word.rsplit_once('.')
+        .map_or(word, |(_, extension)| extension)
+        .to_ascii_lowercase()
+}
+
+/// A label for a terminal, whose output may hold a compiler's.
+fn terminal(label: &str) -> bool {
+    matches!(
+        label_word(label).as_str(),
+        "sh" | "bash" | "zsh" | "shell" | "console"
+    )
+}
+
 /// The language a figure's label names, by name or by a file's extension.
 fn language(label: &str) -> Option<&'static Language> {
-    let word = label.split_whitespace().next().unwrap_or("");
-    let name = word
-        .rsplit_once('.')
-        .map_or(word, |(_, extension)| extension);
-    match name.to_ascii_lowercase().as_str() {
+    match label_word(label).as_str() {
         "rust" | "rs" => Some(&RUST),
         "go" | "golang" => Some(&GO),
         "python" | "py" => Some(&PYTHON),
@@ -225,14 +237,19 @@ fn language(label: &str) -> Option<&'static Language> {
     }
 }
 
-/// The coloured spans of one code block, as byte ranges. A compiler's message is read as
-/// one whatever its label; code is read by the language its label names, and code in a
-/// language the lexer does not know stays plain.
+/// The coloured spans of one code block, as byte ranges. Code in a programming language
+/// its label names is read in that language. Anything else, a terminal's output too, is
+/// read as a compiler's message when it holds one; code in a language the lexer does not
+/// know stays plain.
 pub fn tokens(label: &str, code: &str) -> Vec<(Range<usize>, Token)> {
+    let language = language(label);
+    if let Some(language) = language.filter(|_| !terminal(label)) {
+        return lex(language, code);
+    }
     if compiler_output(code) {
         return compiler(code);
     }
-    match language(label) {
+    match language {
         Some(language) => lex(language, code),
         None => Vec::new(),
     }
@@ -490,6 +507,25 @@ mod tests {
                 ("=", Token::Gutter),
                 ("help", Token::Help),
             ]
+        );
+    }
+
+    #[test]
+    fn code_in_a_named_language_is_code_even_with_a_line_like_a_compilers() {
+        let code = "struct Report {\n    error: String,\n}";
+        let found = named(code, &tokens("rust", code));
+        assert_eq!(
+            found,
+            [
+                ("struct", Token::Keyword),
+                ("Report", Token::Type),
+                ("String", Token::Type)
+            ]
+        );
+        let shell = "$ cargo build\nerror[E0308]: mismatched types";
+        assert!(
+            named(shell, &tokens("console", shell)).contains(&("error[E0308]", Token::Error)),
+            "a terminal's output is still read as a compiler's"
         );
     }
 

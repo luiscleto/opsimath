@@ -1,5 +1,5 @@
-//! The window: the day column, the thread and the reply box, the exam room, History and
-//! the Subjects sheet, kept up to date from `opsi`'s views.
+//! The window: the home page, the day column, the thread and the reply box, the exam room
+//! and the Subjects sheet, kept up to date from `opsi`'s views.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -7,20 +7,23 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, NaiveDate};
+use chrono::Local;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use notify::event::{CreateKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::model::{self, Pick, Recipient, Room, Row, Views};
+use crate::model::{self, Pick, Pin, Recipient, Room, Row, Show, Views};
 use crate::opsi::Opsi;
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread::{self, Card, Frame, MEASURE, OnAppeal, WIDE};
-use crate::views::{Delivery, LogEntry, MapTopic, Message, Role, Session, Source, Time, Today};
-use crate::{SwitchTheme, day, room, subjects};
+use crate::views::{
+    Delivery, Kind, LogEntry, MapTopic, Message, PastRun, Role, Session, Source, Time, Today,
+};
+use crate::{SwitchTheme, day, home, room, subjects};
 
 /// Below this width the day column folds into a button in the top bar.
 const NARROW: f32 = 1000.;
@@ -30,8 +33,10 @@ const REFRESH: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(1500);
 /// How often the file watcher's events are collected.
 const SETTLE: Duration = Duration::from_millis(250);
-/// How many of the newest records the results card looks for the examiner's notes in.
-const RECENT: usize = 200;
+/// How many runs `opsi sessions --past` is asked for, and how many more per earlier day
+/// the thread reaches back, for the results cards of past chapters.
+const PAST_RUNS: usize = 20;
+const PAST_RUNS_PER_DAY: usize = 10;
 /// How many of a subject's records the Subjects sheet reads.
 const SUBJECT_RECORDS: usize = 2000;
 
@@ -39,6 +44,8 @@ const SUBJECT_RECORDS: usize = 2000;
 struct Loaded<T> {
     value: Option<T>,
     error: Option<String>,
+    /// When the read that gave them began.
+    read: Option<Instant>,
 }
 
 impl<T> Default for Loaded<T> {
@@ -46,12 +53,19 @@ impl<T> Default for Loaded<T> {
         Loaded {
             value: None,
             error: None,
+            read: None,
         }
     }
 }
 
 impl<T> Loaded<T> {
-    fn set(&mut self, result: anyhow::Result<T>) {
+    /// Keeps what a read that began at `began` gave, unless a read that began later has
+    /// already been kept: reads finish in any order.
+    fn set_read(&mut self, began: Instant, result: anyhow::Result<T>) {
+        if self.read.is_some_and(|read| read > began) {
+            return;
+        }
+        self.read = Some(began);
         match result {
             Ok(value) => {
                 self.value = Some(value);
@@ -68,6 +82,13 @@ enum Notice {
     Unconfirmed(Role),
 }
 
+/// A subject whose putting-off choices are open in the day column.
+pub struct Holding {
+    pub topic: String,
+    /// The days to pick from are showing.
+    pub picking: bool,
+}
+
 /// The Subjects sheet: the subject shown, its open lesson and its records.
 struct SubjectsSheet {
     topic: String,
@@ -81,24 +102,44 @@ pub struct Workspace {
     sessions: Loaded<Vec<Session>>,
     messages: Loaded<Vec<Message>>,
     map: Loaded<Vec<MapTopic>>,
-    log: Loaded<Vec<LogEntry>>,
+    past: Loaded<Vec<PastRun>>,
     rows: Rc<Vec<Row>>,
+    /// Chapters the learner opened or folded, against how each starts.
+    toggled: HashSet<String>,
+    /// The subjects whose folded resume notes the home page shows.
+    notes_open: HashSet<String>,
+    /// How many earlier days the thread reaches back, and how many it could.
+    days: usize,
+    earlier: usize,
+    /// The home page shows instead of the thread; none until the first read decides.
+    home: Option<bool>,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
+    /// The home page's box to the dean, a draft of its own.
+    dean_draft: Entity<TextareaState>,
     answer: Entity<TextareaState>,
     ask: Entity<TextareaState>,
     pick: Option<Pick>,
+    pin: Option<Pin>,
+    /// The box holds an appeal's words, which are told, never sent as an answer.
+    appealing: bool,
     sending: Option<Role>,
     notice: Option<Notice>,
     starting: bool,
     start_error: Option<String>,
     loading: bool,
     load_again: bool,
+    /// A change of the day's minutes is on its way, and the one chosen since.
+    minutes_busy: bool,
+    minutes_next: Option<u32>,
     polling: bool,
     last_read: Instant,
     theme: Choice,
     day_open: bool,
     composer_focused: bool,
+    dean_focused: bool,
+    answer_focused: bool,
+    ask_focused: bool,
     placeholder: &'static str,
     /// The examiner's run whose room the learner stepped out of.
     left_room: Option<Time>,
@@ -106,26 +147,31 @@ pub struct Workspace {
     focused_question: Option<String>,
     /// Holds focus in the room when no field does, so its shortcuts still work.
     focus: FocusHandle,
-    /// The earlier day History shows.
-    history: Option<NaiveDate>,
-    history_rows: Rc<Vec<Row>>,
-    history_scroller: Entity<MessageScrollerState>,
     subjects: Option<SubjectsSheet>,
+    holding: Option<Holding>,
+    /// The subject being put off or resumed, and why the last change failed.
+    hold_busy: Option<String>,
+    hold_error: Option<(String, String)>,
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
-    _watcher: Option<RecommendedWatcher>,
+    watcher: Option<RecommendedWatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(opsi: Opsi, theme: Choice, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let history_scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder(placeholder(&Recipient::NewDean, false))
+                .placeholder(placeholder(&Recipient::NewDean, false, false))
+        });
+        let dean_draft = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder(placeholder(&Recipient::NewDean, false, false))
         });
         let answer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -139,11 +185,30 @@ impl Workspace {
                 .placeholder("Ask what part of the question means")
         });
         let subscriptions = vec![
-            cx.observe(&scroller, |_, _, cx| cx.notify()),
+            cx.observe(&scroller, |this, _, cx| {
+                this.reach_back(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&composer, window, Self::on_input),
-            cx.subscribe_in(&answer, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.notice = None;
+            cx.subscribe_in(&dean_draft, window, |this, _, event, window, cx| {
+                match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.send_home(window, cx),
+                    InputEvent::Focus => this.dean_focused = true,
+                    InputEvent::Blur => this.dean_focused = false,
+                    InputEvent::Change => this.notice = None,
+                    _ => {}
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&answer, window, |this, _, event, window, cx| {
+                match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.answer_question(window, cx),
+                    InputEvent::Change => this.notice = None,
+                    InputEvent::Focus => this.answer_focused = true,
+                    InputEvent::Blur => this.answer_focused = false,
+                    _ => {}
                 }
                 cx.notify();
             }),
@@ -151,6 +216,8 @@ impl Workspace {
                 match event {
                     InputEvent::PressEnter { shift: false, .. } => this.ask_examiner(window, cx),
                     InputEvent::Change => this.notice = None,
+                    InputEvent::Focus => this.ask_focused = true,
+                    InputEvent::Blur => this.ask_focused = false,
                     _ => {}
                 }
                 cx.notify();
@@ -159,52 +226,59 @@ impl Workspace {
                 theme::apply(this.theme, window, cx);
             }),
         ];
-        let (watcher, events) = match watch(opsi.vault()) {
-            Ok((watcher, events)) => (Some(watcher), Some(events)),
-            Err(_) => (None, None),
-        };
         let mut this = Workspace {
             opsi,
             today: Loaded::default(),
             sessions: Loaded::default(),
             messages: Loaded::default(),
             map: Loaded::default(),
-            log: Loaded::default(),
+            past: Loaded::default(),
             rows: Rc::new(Vec::new()),
+            toggled: HashSet::new(),
+            notes_open: HashSet::new(),
+            days: 0,
+            earlier: 0,
+            home: None,
             scroller,
             composer,
+            dean_draft,
             answer,
             ask,
             pick: None,
+            pin: None,
+            appealing: false,
             sending: None,
             notice: None,
             starting: false,
             start_error: None,
             loading: false,
             load_again: false,
+            minutes_busy: false,
+            minutes_next: None,
             polling: false,
             last_read: Instant::now(),
             theme,
             day_open: false,
             composer_focused: false,
-            placeholder: placeholder(&Recipient::NewDean, false),
+            dean_focused: false,
+            answer_focused: false,
+            ask_focused: false,
+            placeholder: placeholder(&Recipient::NewDean, false, false),
             left_room: None,
             focused_question: None,
             focus: cx.focus_handle(),
-            history: None,
-            history_rows: Rc::new(Vec::new()),
-            history_scroller,
             subjects: None,
+            holding: None,
+            hold_busy: None,
+            hold_error: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
-            _watcher: watcher,
+            watcher: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
         this.keep_up(cx);
-        if let Some(events) = events {
-            this.follow_changes(events, cx);
-        }
+        this.start_watching(cx);
         this
     }
 
@@ -224,10 +298,10 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let alive = this.update(cx, |this, cx| {
-                    if model::busy(this.sessions()) || this.sending.is_some() {
-                        this.poll_sessions(cx);
-                    } else if this.last_read.elapsed() >= REFRESH {
+                    if this.last_read.elapsed() >= REFRESH {
                         this.refresh(cx);
+                    } else if model::busy(this.sessions()) || this.sending.is_some() {
+                        this.poll_sessions(cx);
                     }
                 });
                 if alive.is_err() {
@@ -245,6 +319,7 @@ impl Workspace {
         }
         self.polling = true;
         let opsi = self.opsi.clone();
+        let began = Instant::now();
         cx.spawn(async move |this, cx| {
             let sessions = cx
                 .background_executor()
@@ -257,11 +332,33 @@ impl Workspace {
                     _ => true,
                 };
                 if changed {
-                    this.sessions.set(sessions);
+                    this.sessions.set_read(began, sessions);
                     this.rebuild(cx);
                     this.refresh(cx);
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Watches the vault from the background, since setting up the watches reads its
+    /// folders. Without a watcher the views are still read every minute.
+    fn start_watching(&self, cx: &mut Context<Self>) {
+        let vault = self.opsi.vault().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move { watch(&vault) })
+                .await;
+            match made {
+                Ok((watcher, events)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.watcher = Some(watcher);
+                        this.follow_changes(events, cx);
+                    });
+                }
+                Err(error) => eprintln!("the vault is not watched: {error}"),
+            }
         })
         .detach();
     }
@@ -275,11 +372,34 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SETTLE).await;
-                let changed = events
-                    .try_iter()
-                    .filter_map(Result::ok)
-                    .any(|event| relevant(&vault, &event));
-                if changed && this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                let events: Vec<notify::Event> = events.try_iter().filter_map(Result::ok).collect();
+                let changed = events.iter().any(|event| relevant(&vault, event));
+                let sources = events.iter().any(|event| {
+                    relevant(&vault, event)
+                        && event.paths.iter().any(|p| p.ends_with("resources.md"))
+                });
+                let folders: Vec<std::path::PathBuf> = events
+                    .iter()
+                    .filter(|event| matches!(event.kind, EventKind::Create(CreateKind::Folder)))
+                    .flat_map(|event| event.paths.iter())
+                    .filter(|path| path.parent() == Some(vault.as_path()))
+                    .cloned()
+                    .collect();
+                if !changed {
+                    continue;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(watcher) = this.watcher.as_mut() {
+                        for folder in &folders {
+                            let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+                        }
+                    }
+                    if sources {
+                        this.reading_asked.clear();
+                    }
+                    this.refresh(cx);
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -295,32 +415,38 @@ impl Workspace {
         }
         self.loading = true;
         let opsi = self.opsi.clone();
+        let runs = PAST_RUNS + self.days * PAST_RUNS_PER_DAY;
+        let began = Instant::now();
         cx.spawn(async move |this, cx| {
-            let (today, sessions, messages, map, log) = cx
+            let (today, sessions, messages, map, past) = cx
                 .background_executor()
                 .spawn(async move {
                     std::thread::scope(|scope| {
                         let today = scope.spawn(|| opsi.today());
                         let sessions = scope.spawn(|| opsi.sessions());
                         let map = scope.spawn(|| opsi.map());
-                        let log = scope.spawn(|| opsi.log(None, RECENT));
+                        let past = scope.spawn(|| opsi.past(runs));
                         let messages = opsi.messages();
                         (
                             joined(today),
                             joined(sessions),
                             messages,
                             joined(map),
-                            joined(log),
+                            joined(past),
                         )
                     })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.today.set(today);
-                this.sessions.set(sessions);
-                this.messages.set(messages);
-                this.map.set(map);
-                this.log.set(log);
+                this.today.set_read(began, today);
+                this.sessions.set_read(began, sessions);
+                this.messages.set_read(began, messages);
+                this.map.set_read(began, map);
+                this.past.set_read(began, past);
+                if this.home.is_none() && this.sessions.value.is_some() {
+                    let open = this.sessions().iter().any(|s| s.role.speaks());
+                    this.home = Some(!open);
+                }
                 this.loading = false;
                 this.last_read = Instant::now();
                 this.rebuild(cx);
@@ -353,13 +479,37 @@ impl Workspace {
             sessions: self.sessions(),
             today: self.today.value.as_ref(),
             map: self.map(),
-            log: self.log.value.as_deref().unwrap_or_default(),
+            past: self.past.value.as_deref().unwrap_or_default(),
         }
     }
 
-    fn recipient(&self, cx: &App) -> Recipient {
-        let typing = !self.composer.read(cx).value().trim().is_empty();
-        model::recipient(self.sessions(), self.messages(), self.pick.as_ref(), typing)
+    fn recipient(&self, _cx: &App) -> Recipient {
+        let examining = model::room(self.views()).map(|room| room.examiner.id);
+        model::recipient(
+            self.sessions(),
+            self.messages(),
+            self.pick.as_ref(),
+            self.pin.as_ref(),
+            examining.as_deref(),
+        )
+    }
+
+    /// An older chapter is in view, so the box's text is not a reply to what shows.
+    fn reading_back(&self, cx: &App) -> bool {
+        let state = self.scroller.read(cx);
+        model::new_message(
+            &self.rows,
+            state.logical_scroll_top().item_ix,
+            state.is_scrolled_up(),
+        )
+    }
+
+    /// Holds the box to whom it names now if it has text, else lets it follow again.
+    fn pin_box(&mut self, cx: &App) {
+        self.pin = None;
+        if !self.composer.read(cx).value().trim().is_empty() {
+            self.pin = Pin::from(&self.recipient(cx));
+        }
     }
 
     /// The room, unless the learner stepped out of this run's.
@@ -370,18 +520,26 @@ impl Workspace {
     /// Works the thread out again and changes only the rows that differ, so the list
     /// keeps its place.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let recipient = self.recipient(cx);
-        let rows = model::thread(
-            self.views(),
-            &recipient,
-            self.sending.is_some(),
-            Local::now(),
-        );
-        splice(&self.scroller, &mut self.rows, rows, cx);
-        if let Some(day) = self.history {
-            let rows = model::history(self.messages(), day);
-            splice(&self.history_scroller, &mut self.history_rows, rows, cx);
+        if self
+            .pick
+            .as_ref()
+            .is_some_and(|pick| model::lapsed(pick, self.messages()))
+        {
+            self.pick = None;
         }
+        let recipient = self.recipient(cx);
+        let thread = model::thread(
+            self.views(),
+            Show {
+                recipient: &recipient,
+                sending: self.sending.is_some(),
+                toggled: &self.toggled,
+                days: self.days,
+                now: Local::now(),
+            },
+        );
+        self.earlier = thread.earlier;
+        splice(&self.scroller, &mut self.rows, thread.rows, cx);
         if let Some(key) = lesson_key(recipient.session()) {
             self.want_reading(key, cx);
         }
@@ -401,7 +559,14 @@ impl Workspace {
                 .spawn(async move { opsi.reading(&asked) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.readings.insert(key, sources.unwrap_or_default());
+                match sources {
+                    Ok(sources) => {
+                        this.readings.insert(key, sources);
+                    }
+                    Err(_) => {
+                        this.reading_asked.remove(&key);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -419,7 +584,21 @@ impl Workspace {
             InputEvent::PressEnter { shift: false, .. } => self.send(window, cx),
             InputEvent::Focus => self.composer_focused = true,
             InputEvent::Blur => self.composer_focused = false,
-            InputEvent::Change => self.notice = None,
+            InputEvent::Change => {
+                self.notice = None;
+                let empty = self.composer.read(cx).value().trim().is_empty();
+                if empty {
+                    self.appealing = false;
+                }
+                if empty || self.pin.is_none() {
+                    if !empty && self.reading_back(cx) {
+                        self.scroller
+                            .update(cx, |state, cx| state.scroll_to_end(cx));
+                    }
+                    self.pin_box(cx);
+                    self.rebuild(cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -430,6 +609,8 @@ impl Workspace {
             role: Role::Dean,
             after: self.messages().len(),
         });
+        self.pin = None;
+        self.pin_box(cx);
         self.notice = None;
         self.rebuild(cx);
         self.focus_composer(window, cx);
@@ -449,11 +630,19 @@ impl Workspace {
             state.set_value(text, window, cx);
             state.set_selected_range(end..end, cx);
         });
+        let examining = model::room(self.views()).is_some();
         let examiner = self.sessions().iter().any(|s| s.role == Role::Examiner);
         self.pick = Some(Pick {
-            role: if examiner { Role::Examiner } else { Role::Dean },
+            role: if examiner && !examining {
+                Role::Examiner
+            } else {
+                Role::Dean
+            },
             after: self.messages().len(),
         });
+        self.appealing = true;
+        self.pin = None;
+        self.pin_box(cx);
         self.notice = None;
         self.rebuild(cx);
         self.focus_composer(window, cx);
@@ -463,8 +652,30 @@ impl Workspace {
     /// asking the dean starts one first.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let recipient = self.recipient(cx);
-        let question = recipient.session().and_then(|s| s.question.clone());
+        if let Recipient::Closed(role) = recipient {
+            self.notice = Some(Notice::Refused {
+                role,
+                reason: "it has closed".into(),
+            });
+            cx.notify();
+            return;
+        }
+        let examining = model::room(self.views()).map(|room| room.examiner.id);
+        let question = model::answers(&recipient, examining.as_deref(), self.appealing);
         self.deliver(self.composer.clone(), recipient, question, window, cx);
+    }
+
+    /// Sends the home page's box to the dean, starting one if none is open. The thread
+    /// opens on the dean's chapter once it arrives; until then the text stays on the page.
+    fn send_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() || self.dean_draft.read(cx).value().trim().is_empty() {
+            return;
+        }
+        let recipient = match self.sessions().iter().find(|s| s.role == Role::Dean) {
+            Some(dean) => Recipient::Session(dean.clone()),
+            None => Recipient::NewDean,
+        };
+        self.deliver(self.dean_draft.clone(), recipient, None, window, cx);
     }
 
     /// Sends the room's answer field as the answer to the open question.
@@ -506,6 +717,8 @@ impl Workspace {
         }
         let role = recipient.role();
         let before = self.messages().len();
+        let mark = self.messages().last().map(|m| m.id.clone());
+        let from_home = field == self.dean_draft;
         self.sending = Some(role);
         self.notice = None;
         self.rebuild(cx);
@@ -513,17 +726,40 @@ impl Workspace {
             .update(cx, |state, cx| state.scroll_to_end(cx));
         let opsi = self.opsi.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = cx
+            let sent = text.clone();
+            let (outcome, began, messages, sessions) = cx
                 .background_executor()
-                .spawn(async move { hand_over(&opsi, &recipient, question, &text, before) })
+                .spawn(async move {
+                    let outcome = hand_over(&opsi, &recipient, question, &sent, mark.as_deref());
+                    let began = Instant::now();
+                    (outcome, began, opsi.messages(), opsi.sessions())
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = None;
+                this.messages.set_read(began, messages);
+                this.sessions.set_read(began, sessions);
                 match outcome {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
-                        field.update(cx, |state, cx| state.set_value("", window, cx));
+                        let current = field.read(cx).value().to_string();
+                        if let Some(rest) = model::after_send(&current, &text) {
+                            field.update(cx, |state, cx| state.set_value(rest, window, cx));
+                        }
+                        if from_home {
+                            this.pick = Some(Pick {
+                                role: Role::Dean,
+                                after: before,
+                            });
+                            this.home = Some(false);
+                            this.subjects = None;
+                            this.scroller
+                                .update(cx, |state, cx| state.scroll_to_end(cx));
+                        } else {
+                            this.appealing = false;
+                            this.pin_box(cx);
+                        }
                     }
                     Some(Delivery { reason, .. }) => {
                         this.notice = Some(Notice::Refused {
@@ -546,6 +782,10 @@ impl Workspace {
         }
         self.starting = true;
         self.start_error = None;
+        self.pick = None;
+        self.home = Some(false);
+        self.subjects = None;
+        self.day_open = false;
         cx.notify();
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
@@ -555,13 +795,15 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.starting = false;
-                this.start_error = match result {
-                    Ok(started) if started.started || started.shown => None,
-                    Ok(started) => Some(
-                        started
-                            .reason
-                            .unwrap_or_else(|| "opsi did not say why".into()),
-                    ),
+                this.start_error = match result.map(|started| model::start_outcome(&started)) {
+                    Ok(Ok(role)) => {
+                        this.pick = role.map(|role| Pick {
+                            role,
+                            after: this.messages().len(),
+                        });
+                        None
+                    }
+                    Ok(Err(reason)) => Some(reason),
                     Err(error) => Some(format!("{error:#}")),
                 };
                 this.refresh(cx);
@@ -570,16 +812,27 @@ impl Workspace {
         .detach();
     }
 
+    /// Sets the day's minutes, one change at a time; a choice made meanwhile follows.
     fn set_minutes(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.minutes_busy {
+            self.minutes_next = Some(minutes);
+            return;
+        }
+        self.minutes_busy = true;
         let opsi = self.opsi.clone();
+        let began = Instant::now();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { opsi.set_minutes(minutes) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.today.set(result);
+                this.minutes_busy = false;
+                this.today.set_read(began, result);
                 this.rebuild(cx);
+                if let Some(next) = this.minutes_next.take() {
+                    this.set_minutes(next, cx);
+                }
             });
         })
         .detach();
@@ -587,30 +840,167 @@ impl Workspace {
 
     fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = self.theme.next();
-        if let Err(error) = self.theme.remember() {
-            eprintln!("the theme will not be remembered: {error:#}");
-        }
+        let choice = self.theme;
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = choice.remember() {
+                    eprintln!("the theme will not be remembered: {error:#}");
+                }
+            })
+            .detach();
         theme::apply(self.theme, window, cx);
         cx.notify();
     }
 
-    fn open_history(&mut self, day: Option<NaiveDate>, cx: &mut Context<Self>) {
-        self.history = day;
-        let rows = day
-            .map(|day| model::history(self.messages(), day))
-            .unwrap_or_default();
-        self.history_rows = Rc::new(rows);
-        let count = self.history_rows.len();
-        self.history_scroller.update(cx, |state, cx| {
-            state.reset(count, cx);
-            state.scroll_to_item(0, cx);
-        });
+    /// Opens or folds a chapter, or shows the next earlier day.
+    fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == thread::EARLIER {
+            self.show_earlier(cx);
+            return;
+        }
+        if !self.toggled.remove(key) {
+            self.toggled.insert(key.to_string());
+        }
+        self.rebuild(cx);
+    }
+
+    fn show_earlier(&mut self, cx: &mut Context<Self>) {
+        if self.days >= self.earlier {
+            return;
+        }
+        self.days += 1;
+        self.rebuild(cx);
+        if self
+            .past
+            .value
+            .as_ref()
+            .is_some_and(|past| past.len() >= PAST_RUNS)
+        {
+            self.refresh(cx);
+        }
+    }
+
+    /// Shows the next earlier day once the learner has scrolled up to its row.
+    fn reach_back(&mut self, cx: &mut Context<Self>) {
+        let state = self.scroller.read(cx);
+        let top = state.logical_scroll_top().item_ix;
+        if top == 0 && state.is_scrolled_up() && matches!(self.rows.first(), Some(Row::Earlier(_)))
+        {
+            self.show_earlier(cx);
+        }
+    }
+
+    /// Opens a chapter in the thread and scrolls to its results card, else its head,
+    /// reaching back to its day.
+    fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.home = Some(false);
+        self.subjects = None;
+        self.day_open = false;
+        self.rebuild(cx);
+        let days = self.days;
+        while self.days < self.earlier
+            && !self
+                .rows
+                .iter()
+                .any(|row| model::head_key(row) == Some(key))
+        {
+            self.days += 1;
+            self.rebuild(cx);
+        }
+        let shut = self
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Chapter(h) | Row::Struck(h) if h.key == key && !h.open));
+        if shut {
+            self.toggle(key, cx);
+        }
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| model::head_key(row) == Some(key))
+        {
+            let to = model::landing(&self.rows, index);
+            self.scroller
+                .update(cx, |state, cx| state.scroll_to_item(to, cx));
+        }
+        let more_runs = self
+            .past
+            .value
+            .as_ref()
+            .is_some_and(|past| past.len() >= PAST_RUNS);
+        if self.days > days && more_runs {
+            self.refresh(cx);
+        }
         cx.notify();
+    }
+
+    /// Opens the thread at its top, where the closed chapters are.
+    fn open_earlier(&mut self, cx: &mut Context<Self>) {
+        self.home = Some(false);
+        self.subjects = None;
+        self.day_open = false;
+        self.rebuild(cx);
+        self.scroller
+            .update(cx, |state, cx| state.scroll_to_item(0, cx));
+        cx.notify();
+    }
+
+    /// Opens Subjects on the next step's subject, else the first.
+    fn open_any_subject(&mut self, cx: &mut Context<Self>) {
+        let next = self
+            .today
+            .value
+            .as_ref()
+            .and_then(|today| model::next_step(today, &self.views(), Local::now()))
+            .and_then(|next| next.step.topics.first().cloned());
+        let topic = next.or_else(|| self.map().first().map(|t| t.name.clone()));
+        if let Some(topic) = topic {
+            self.open_subjects(&topic, cx);
+        }
+    }
+
+    fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.home = Some(true);
+        self.subjects = None;
+        self.day_open = false;
+        cx.notify();
+    }
+
+    /// Puts a subject off with `opsi topic hold`, or resumes it.
+    fn hold(&mut self, topic: String, until: Option<Vec<String>>, cx: &mut Context<Self>) {
+        if self.hold_busy.is_some() {
+            return;
+        }
+        self.hold_busy = Some(topic.clone());
+        self.hold_error = None;
+        cx.notify();
+        let opsi = self.opsi.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = topic.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match until {
+                        Some(until) => opsi.hold(&asked, &until),
+                        None => opsi.resume(&asked),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.hold_busy = None;
+                match result {
+                    Ok(()) => this.holding = None,
+                    Err(error) => this.hold_error = Some((topic, format!("{error:#}"))),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
     }
 
     fn open_subjects(&mut self, topic: &str, cx: &mut Context<Self>) {
         let open = self.map().iter().find(|t| t.name == topic).and_then(|t| {
-            model::parts(t, Local::now())
+            model::parts(t, self.map(), Local::now())
                 .into_iter()
                 .flat_map(|part| part.lessons)
                 .find(|lesson| lesson.now)
@@ -642,6 +1032,7 @@ impl Workspace {
             return;
         };
         let opsi = self.opsi.clone();
+        let began = Instant::now();
         cx.spawn(async move |this, cx| {
             let asked = topic.clone();
             let log = cx
@@ -650,7 +1041,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(sheet) = this.subjects.as_mut().filter(|s| s.topic == topic) {
-                    sheet.log.set(log);
+                    sheet.log.set_read(began, log);
                     cx.notify();
                 }
             });
@@ -658,62 +1049,95 @@ impl Workspace {
         .detach();
     }
 
+    fn day(&self) -> Option<model::Day> {
+        let today = self.today.value.as_ref()?;
+        Some(model::day(today, &self.views(), Local::now()))
+    }
+
+    /// What the day's buttons do, for the day column and the home page.
+    fn day_actions(&self, cx: &mut Context<Self>) -> day::Actions {
+        let minutes = cx.entity();
+        let start = cx.entity();
+        let chapter = cx.entity();
+        let subject = cx.entity();
+        let choices = cx.entity();
+        let pick = cx.entity();
+        let hold = cx.entity();
+        day::Actions {
+            on_minutes: Rc::new(move |value, _, cx| {
+                minutes.update(cx, |this, cx| this.set_minutes(value, cx))
+            }),
+            on_start: Rc::new(move |args, _, cx| {
+                let args = args.to_vec();
+                start.update(cx, |this, cx| this.start(args, cx))
+            }),
+            starting: self.starting,
+            on_chapter: Rc::new(move |key, _, cx| {
+                chapter.update(cx, |this, cx| this.open_chapter(key, cx))
+            }),
+            on_subject: Rc::new(move |topic, _, cx| {
+                subject.update(cx, |this, cx| this.open_subjects(topic, cx))
+            }),
+            open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
+            hold: day::Hold {
+                open: self.holding.as_ref().map(|h| (h.topic.clone(), h.picking)),
+                busy: self.hold_busy.clone(),
+                error: self.hold_error.clone(),
+                on_choices: Rc::new(move |topic, _, cx| {
+                    choices.update(cx, |this, cx| {
+                        let same = this.holding.as_ref().is_some_and(|h| h.topic == topic);
+                        this.holding = (!same).then(|| Holding {
+                            topic: topic.to_string(),
+                            picking: false,
+                        });
+                        this.hold_error = None;
+                        cx.notify();
+                    })
+                }),
+                on_pick: Rc::new(move |_, cx| {
+                    pick.update(cx, |this, cx| {
+                        if let Some(holding) = &mut this.holding {
+                            holding.picking = !holding.picking;
+                        }
+                        cx.notify();
+                    })
+                }),
+                on_hold: Rc::new(move |topic, until, _, cx| {
+                    let topic = topic.to_string();
+                    hold.update(cx, |this, cx| this.hold(topic, until, cx))
+                }),
+            },
+        }
+    }
+
     fn day_column(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = Palette::get(cx);
-        let day = self
-            .today
-            .value
-            .as_ref()
-            .map(|today| model::day(today, self.sessions()));
-        let entity = cx.entity();
+        let day = self.day();
         let theme_entity = cx.entity();
-        let subject_entity = cx.entity();
+        let actions = self.day_actions(cx);
         day::column(
             day.as_ref(),
             self.today.error.as_deref(),
             Local::now(),
             p,
-            day::Actions {
-                on_minutes: Box::new(move |minutes, _, cx| {
-                    entity.update(cx, |this, cx| this.set_minutes(minutes, cx))
-                }),
-                on_theme: Box::new(move |_, window, cx| {
-                    theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
-                }),
-                theme_label: self.theme.label(),
-                on_subject: Rc::new(move |topic, _, cx| {
-                    subject_entity.update(cx, |this, cx| this.open_subjects(topic, cx))
-                }),
-                open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
-            },
+            actions,
+            Box::new(move |_, window, cx| {
+                theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
+            }),
+            self.theme.label(),
         )
     }
 
     fn top_bar(&self, recipient: &Recipient, narrow: bool, cx: &mut Context<Self>) -> Div {
         let p = Palette::get(cx);
         let today = self.today.value.as_ref();
-        let (place, detail) = match self.history {
-            Some(day) => (day.format("%A %-d %B").to_string(), Some("History".into())),
-            None => match recipient.session() {
-                Some(Session {
-                    role: Role::Tutor,
-                    topic: Some(topic),
-                    node: Some(node),
-                    ..
-                }) => {
-                    let key = format!("{topic}/{node}");
-                    let title = today.map(|t| t.title(&key).to_string()).unwrap_or(key);
-                    let subject = today.map(|t| t.subject(topic).to_string());
-                    (
-                        title,
-                        Some(format!("lesson · {}", subject.unwrap_or(topic.clone()))),
-                    )
-                }
-                _ => (format!("The {}", recipient.role().name()), None),
-            },
+        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let (place, detail) = match model::heading(&self.rows, top) {
+            Some(head) => (head.what.clone(), (!narrow).then(|| head.who())),
+            None => (format!("The {}", recipient.role().name()), None),
         };
         let button = |id: &'static str, label: String, on: bool| {
-            thread::quiet_button(id, &label, p).when(on, |el| el.bg(p.sunk))
+            thread::quiet_button(id, &label, p).when(on, |el| el.bg(p.selected))
         };
         let quiet = |id: &'static str, label: String| {
             div()
@@ -721,35 +1145,50 @@ impl Workspace {
                 .flex_none()
                 .px(px(6.))
                 .py(px(8.))
+                .rounded(px(6.))
                 .text_size(px(13.))
                 .line_height(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.muted)
                 .cursor_pointer()
-                .hover(|el| el.text_color(p.ink))
+                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                .active(|el| el.bg(p.selected))
                 .child(label)
         };
-        let reading = match (self.history, lesson_key(recipient.session())) {
-            (None, Some(key)) => self
-                .readings
+        let reading = lesson_key(recipient.session()).and_then(|key| {
+            self.readings
                 .get(&key)
                 .and_then(|sources| sources.iter().find(|s| s.url.is_some()))
-                .cloned(),
-            _ => None,
-        };
+                .cloned()
+        });
         let minutes = today.map(|t| t.budget_minutes).unwrap_or(0);
-        let days = model::days(self.messages(), Local::now());
         let left_room = self.left_room.is_some() && model::room(self.views()).is_some();
-        let mut bar = h_flex()
+        h_flex()
             .h(px(46.))
             .flex_none()
-            .px(px(24.))
-            .gap(px(12.))
+            .px(px(16.))
+            .gap(px(10.))
             .items_center()
             .border_b_1()
             .border_color(p.rule)
             .bg(p.paper)
             .text_size(px(13.5))
+            .child(
+                button("home", "Home".into(), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
+            )
+            .child(
+                button("subjects", "Subjects".into(), self.subjects.is_some()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if this.subjects.is_some() {
+                            this.subjects = None;
+                            cx.notify();
+                        } else {
+                            this.open_any_subject(cx);
+                        }
+                    }),
+                ),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -758,52 +1197,28 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight::MEDIUM)
                             .truncate()
                             .child(place),
                     )
                     .when_some(detail, |el, detail| {
-                        el.child(div().text_size(px(13.)).text_color(p.muted).child(detail))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(detail),
+                        )
                     }),
-            );
-        if let Some(shown) = self.history {
-            let at = days.iter().position(|d| *d == shown);
-            let earlier = at.and_then(|i| days.get(i + 1)).copied();
-            let later = at
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| days.get(i))
-                .copied();
-            return bar
-                .when_some(earlier, |el, day| {
-                    el.child(quiet("earlier", "‹ Earlier".into()).on_click(
-                        cx.listener(move |this, _, _, cx| this.open_history(Some(day), cx)),
-                    ))
-                })
-                .when_some(later, |el, day| {
-                    el.child(quiet("later", "Later ›".into()).on_click(
-                        cx.listener(move |this, _, _, cx| this.open_history(Some(day), cx)),
-                    ))
-                })
-                .child(
-                    button("back-today", "Back to today".into(), false)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_history(None, cx))),
-                );
-        }
-        bar = bar
+            )
             .when_some(reading, |el, source| {
                 let url = source.url.clone().unwrap_or_default();
                 el.child(
                     quiet("reading", format!("{} ↗", source.text))
-                        .max_w(px(260.))
+                        .max_w(px(if narrow { 150. } else { 260. }))
                         .truncate()
                         .on_click(move |_, _, cx| cx.open_url(&url)),
-                )
-            })
-            .when(!days.is_empty(), |el| {
-                let latest = days.first().copied();
-                el.child(
-                    quiet("history", "History".into())
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_history(latest, cx))),
                 )
             })
             .when(left_room, |el| {
@@ -830,29 +1245,27 @@ impl Workspace {
                     })),
                 )
             })
-            .when(recipient.role() != Role::Dean, |el| {
-                el.child(
-                    button("ask-dean", "Ask the dean".into(), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.ask_the_dean(window, cx))),
-                )
-            });
-        bar
+            .when(
+                recipient.role() != Role::Dean || matches!(recipient, Recipient::Closed(_)),
+                |el| {
+                    el.child(
+                        button("ask-dean", "Ask the dean".into(), false).on_click(
+                            cx.listener(|this, _, window, cx| this.ask_the_dean(window, cx)),
+                        ),
+                    )
+                },
+            )
     }
 
-    fn notice_text(&self) -> Option<String> {
-        self.notice.as_ref().map(|notice| match notice {
-            Notice::Refused { role, reason } if self.thread_shows(reason) => format!(
-                "Not delivered to the {}. Your message is still in the box.",
-                role.name()
-            ),
-            Notice::Refused { role, reason } => format!(
-                "Not delivered to the {}: {reason}. Your message is still in the box.",
-                role.name()
-            ),
-            Notice::Unconfirmed(role) => format!(
-                "Could not confirm that the {} got this. Check before you send it again.",
-                role.name()
-            ),
+    /// The notice in words. In the thread, a refusal the thread already shows under the
+    /// message leaves its reason out; elsewhere the notice is all the learner sees.
+    fn notice_text(&self, in_thread: bool) -> Option<String> {
+        self.notice.as_ref().map(|notice| {
+            let shown = match notice {
+                Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
+                Notice::Unconfirmed(_) => false,
+            };
+            notice_words(notice, shown)
         })
     }
 
@@ -864,19 +1277,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = Palette::get(cx);
-        let question = recipient
-            .session()
-            .and_then(|s| s.question.as_ref())
-            .is_some();
+        let examining = model::room(self.views()).map(|room| room.examiner.id);
+        let question = model::answers(recipient, examining.as_deref(), self.appealing).is_some();
         let working = recipient.session().is_some_and(Session::working);
-        let empty = self.composer.read(cx).value().trim().is_empty();
-        let wanted = placeholder(recipient, working);
+        let closed = matches!(recipient, Recipient::Closed(_));
+        let empty = self.composer.read(cx).value().trim().is_empty() || closed;
+        let wanted = placeholder(recipient, working, question);
         if self.placeholder != wanted {
             self.placeholder = wanted;
             self.composer
                 .update(cx, |state, cx| state.set_placeholder(wanted, window, cx));
         }
         let scrolled_up = self.scroller.read(cx).is_scrolled_up();
+        let fresh = self.reading_back(cx);
         let to = h_flex()
             .mb(px(8.))
             .gap(px(8.))
@@ -894,9 +1307,20 @@ impl Workspace {
                     .text_color(p.ink)
                     .child(format!("the {}", recipient.role().name())),
             )
-            .when(question, |el| el.child("· answering the question above"))
+            .when(question && !fresh, |el| {
+                el.child("· answering the question above")
+            })
+            .when(question && fresh, |el| {
+                el.child("· open now, answering its question, not the conversation above")
+            })
+            .when(!question && fresh, |el| {
+                el.child("· open now; a new message, not a reply to the conversation above")
+            })
             .when(*recipient == Recipient::NewDean, |el| {
                 el.child("· the dean starts when you send")
+            })
+            .when(matches!(recipient, Recipient::Closed(_)), |el| {
+                el.child("· closed. Your message stays here: clear the box, or ask the dean.")
             })
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
@@ -967,7 +1391,7 @@ impl Workspace {
                     .child(Textarea::new(&self.composer).appearance(false)),
             )
             .child(send);
-        let notice = self.notice_text();
+        let notice = self.notice_text(true);
         h_flex()
             .flex_none()
             .w_full()
@@ -981,6 +1405,7 @@ impl Workspace {
                     .font_family(SANS)
                     .child(to)
                     .child(field)
+                    .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
                     .when_some(notice, |el, notice| {
                         el.child(
                             div()
@@ -1019,17 +1444,9 @@ impl Workspace {
         }
     }
 
-    /// A list of thread rows. The rows of today carry the cards' buttons; History's
-    /// rows have none.
-    fn list(
-        &self,
-        id: &'static str,
-        rows: Rc<Vec<Row>>,
-        scroller: Entity<MessageScrollerState>,
-        measure: Pixels,
-        wide: Pixels,
-        cx: &mut Context<Self>,
-    ) -> MessageScroller {
+    /// The thread's rows, with the cards' buttons and the chapters' toggles.
+    fn list(&self, measure: Pixels, wide: Pixels, cx: &mut Context<Self>) -> MessageScroller {
+        let rows = self.rows.clone();
         let entity = cx.entity();
         let now = Local::now();
         let starting = self.starting;
@@ -1038,14 +1455,17 @@ impl Workspace {
         let on_appeal: OnAppeal = Rc::new(move |draft, window, cx| {
             appeal_entity.update(cx, |this, cx| this.appeal(draft, window, cx))
         });
-        MessageScroller::new(id, scroller, move |index, _, cx| {
+        let toggle_entity = cx.entity();
+        let on_toggle: subjects::OnKey =
+            Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
+        MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
             };
             let continues = match (index.checked_sub(1).and_then(|i| rows.get(i)), row) {
                 (Some(Row::Message(before)), Row::Message(message)) => {
                     before.session == message.session
-                        && !before.kind.by_learner()
+                        && matches!(before.kind, Kind::Say | Kind::Ask)
                         && (message.ts - before.ts).num_minutes() < 10
                 }
                 _ => false,
@@ -1059,13 +1479,13 @@ impl Workspace {
                 continues,
             };
             let next = match row {
-                Row::LeftOff(card) => Some(card.next.as_ref()),
+                Row::Next(next) => Some(Some(next)),
                 Row::Results(card) => Some(card.next.as_ref()),
                 _ => None,
             };
             let card = next.map(|next| {
                 let entity = entity.clone();
-                let args = next.and_then(|s| s.start.clone());
+                let args = next.and_then(|n| n.step.start.clone());
                 Card {
                     starting,
                     error: start_error.as_deref(),
@@ -1077,7 +1497,7 @@ impl Workspace {
                     on_appeal: on_appeal.clone(),
                 }
             });
-            thread::row(row, &frame, card)
+            thread::row(row, &frame, card, &on_toggle)
         })
         .jump_button(false)
         .with_list_style(StyleRefinement::default().pt(px(4.)).pb(px(22.)))
@@ -1102,8 +1522,10 @@ impl Workspace {
                 ask: &self.ask,
                 answer_empty: self.answer.read(cx).value().trim().is_empty(),
                 ask_empty: self.ask.read(cx).value().trim().is_empty(),
+                answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
+                ask_hint: self.ask_focused.then_some(ENTER_SENDS),
                 sending: self.sending.is_some(),
-                notice: self.notice_text(),
+                notice: self.notice_text(false),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.left_room = model::room(this.views()).map(|r| r.examiner.run);
                     this.notice = None;
@@ -1119,6 +1541,127 @@ impl Workspace {
         )
     }
 
+    fn home_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = Palette::get(cx);
+        let width = window.viewport_size().width;
+        let now = Local::now();
+        let day = self.day();
+        let views = self.views();
+        let left_off = self
+            .today
+            .value
+            .as_ref()
+            .and_then(|today| model::left_off(today, &views, now));
+        let conversations = model::conversations(views, now);
+        let open = self.recipient(cx).session().map(|s| s.role);
+        let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
+        let frame = Frame {
+            palette: p,
+            dark: Palette::is_dark(cx),
+            measure: px(MEASURE),
+            wide: px(WIDE),
+            now,
+            continues: false,
+        };
+        let conversation = cx.entity();
+        let theme_entity = cx.entity();
+        let note_entity = cx.entity();
+        let actions = self.day_actions(cx);
+        let page = home::draw(
+            home::Home {
+                day: day.as_ref(),
+                error: self.today.error.as_deref(),
+                now,
+                actions,
+                left_off,
+                notes_open: &self.notes_open,
+                on_note: Rc::new(move |topic, _, cx| {
+                    note_entity.update(cx, |this, cx| {
+                        if !this.notes_open.remove(topic) {
+                            this.notes_open.insert(topic.to_string());
+                        }
+                        cx.notify();
+                    })
+                }),
+                conversations,
+                on_conversation: Rc::new(move |key, _, cx| {
+                    conversation.update(cx, |this, cx| this.open_chapter(key, cx))
+                }),
+                on_earlier: Box::new(cx.listener(|this, _, _, cx| this.open_earlier(cx))),
+                on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
+                back: Some(match open {
+                    Some(role) => format!("Back to the {}", role.name()),
+                    None => "Conversation".to_string(),
+                }),
+                on_back: Box::new(cx.listener(|this, _, _, cx| {
+                    this.home = Some(false);
+                    this.subjects = None;
+                    this.rebuild(cx);
+                    this.scroller
+                        .update(cx, |state, cx| state.scroll_to_end(cx));
+                })),
+                on_theme: Box::new(move |_, window, cx| {
+                    theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
+                }),
+                theme_label: self.theme.label(),
+                dean: home::Dean {
+                    field: &self.dean_draft,
+                    empty: self.dean_draft.read(cx).value().trim().is_empty(),
+                    focused: self.dean_focused,
+                    sending: self.sending.is_some(),
+                    notice: self.notice_text(false),
+                    starts: !dean_open,
+                    hint: ENTER_SENDS,
+                    on_send: Box::new(
+                        cx.listener(|this, _, window, cx| this.send_home(window, cx)),
+                    ),
+                },
+            },
+            width,
+            &frame,
+        );
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .children(self.sheet_overlay(cx))
+    }
+
+    fn sheet_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = Palette::get(cx);
+        let sheet = self.subjects_sheet(cx)?;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(
+                    div()
+                        .id("subjects-scrim")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(p.scrim)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.subjects = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(14.))
+                        .left(px(14.))
+                        .right(px(14.))
+                        .bottom_0()
+                        .occlude()
+                        .child(sheet),
+                ),
+        )
+    }
+
     fn subjects_sheet(&self, cx: &mut Context<Self>) -> Option<Div> {
         let sheet = self.subjects.as_ref()?;
         let p = Palette::get(cx);
@@ -1129,7 +1672,7 @@ impl Workspace {
         let detail = sheet
             .open
             .as_deref()
-            .and_then(|key| model::detail(topic, key, log, now));
+            .and_then(|key| model::detail(topic, topics, key, log, now));
         let reading = sheet
             .open
             .as_ref()
@@ -1142,10 +1685,15 @@ impl Workspace {
             subjects::Sheet {
                 topics,
                 topic: &sheet.topic,
-                parts: model::parts(topic, now),
+                parts: model::parts(topic, topics, now),
                 open: sheet.open.as_deref(),
                 detail,
                 reading,
+                no_records: match (&sheet.log.value, &sheet.log.error) {
+                    (_, Some(error)) => format!("The records could not be read: {error}"),
+                    (None, None) => "Reading the records…".to_string(),
+                    (Some(_), None) => "Nothing recorded yet.".to_string(),
+                },
                 on_topic: Rc::new(move |name, _, cx| {
                     topic_entity.update(cx, |this, cx| this.open_subjects(name, cx))
                 }),
@@ -1174,6 +1722,11 @@ impl Render for Workspace {
                 .filter(|q| q.is_open_question())
                 .map(|q| q.id.clone());
             if open.is_some() && open != self.focused_question {
+                if self.focused_question.is_some() {
+                    for field in [&self.answer, &self.ask] {
+                        field.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                }
                 self.focused_question = open;
                 self.answer.update(cx, |state, cx| state.focus(window, cx));
             } else if window.focused(cx).is_none() {
@@ -1188,6 +1741,22 @@ impl Render for Workspace {
                 .child(self.room_view(&room, window, cx))
                 .into_any_element();
         }
+        if self.home == Some(true) {
+            if self.composer_focused || window.focused(cx).is_none() {
+                self.dean_draft
+                    .update(cx, |state, cx| state.focus(window, cx));
+            }
+            return div()
+                .id("workspace")
+                .size_full()
+                .font_family(SANS)
+                .on_action(switch)
+                .child(self.home_view(window, cx))
+                .into_any_element();
+        }
+        if self.dean_focused {
+            self.focus_composer(window, cx);
+        }
         let width = window.viewport_size().width;
         let narrow = width < px(NARROW);
         let pane = if narrow {
@@ -1199,24 +1768,7 @@ impl Render for Workspace {
         let wide = px(WIDE).min(pane - px(48.)).max(measure);
         let recipient = self.recipient(cx);
 
-        let list = match self.history {
-            Some(_) => self.list(
-                "history",
-                self.history_rows.clone(),
-                self.history_scroller.clone(),
-                measure,
-                wide,
-                cx,
-            ),
-            None => self.list(
-                "thread",
-                self.rows.clone(),
-                self.scroller.clone(),
-                measure,
-                wide,
-                cx,
-            ),
-        };
+        let list = self.list(measure, wide, cx);
 
         let banner = self.banner().map(|text| {
             h_flex().w_full().justify_center().pt(px(14.)).child(
@@ -1233,50 +1785,9 @@ impl Render for Workspace {
             )
         });
 
-        let foot = match self.history {
-            Some(_) => h_flex()
-                .flex_none()
-                .w_full()
-                .justify_center()
-                .py(px(16.))
-                .border_t_1()
-                .border_color(p.rule)
-                .text_size(px(13.))
-                .text_color(p.muted)
-                .child("History shows what was said. The thread opens on today."),
-            None => self.composer_view(&recipient, measure, window, cx),
-        };
+        let foot = self.composer_view(&recipient, measure, window, cx);
 
-        let sheet = self.subjects_sheet(cx).map(|sheet| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(
-                    div()
-                        .id("subjects-scrim")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .bg(p.scrim)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.subjects = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(14.))
-                        .left(px(14.))
-                        .right(px(14.))
-                        .bottom_0()
-                        .occlude()
-                        .child(sheet),
-                )
-        });
+        let sheet = self.sheet_overlay(cx);
 
         let pane_view = v_flex()
             .relative()
@@ -1354,6 +1865,19 @@ fn splice(
     }
 }
 
+const ENTER_SENDS: &str = "Enter sends. Shift+Enter starts a new line.";
+const CTRL_ENTER_SENDS: &str = "Enter starts a new line. Ctrl+Enter sends your answer.";
+
+/// The keys a text field takes, shown under it while it has focus.
+fn enter_hint(text: &'static str, p: Palette) -> Div {
+    div()
+        .mt(px(6.))
+        .px(px(4.))
+        .text_size(px(11.5))
+        .text_color(p.muted)
+        .child(text)
+}
+
 /// The `topic/node` of a tutor's lesson.
 fn lesson_key(session: Option<&Session>) -> Option<String> {
     match session? {
@@ -1367,8 +1891,25 @@ fn lesson_key(session: Option<&Session>) -> Option<String> {
     }
 }
 
-fn placeholder(recipient: &Recipient, working: bool) -> &'static str {
-    let question = recipient.session().is_some_and(|s| s.question.is_some());
+/// What a notice says. `shown`: the thread already shows a refusal's reason.
+fn notice_words(notice: &Notice, shown: bool) -> String {
+    match notice {
+        Notice::Refused { role, .. } if shown => format!(
+            "Not delivered to the {}. Your message is still in the box.",
+            role.name()
+        ),
+        Notice::Refused { role, reason } => format!(
+            "Not delivered to the {}: {reason}. Your message is still in the box.",
+            role.name()
+        ),
+        Notice::Unconfirmed(role) => format!(
+            "Could not confirm that the {} got this. Check before you send it again.",
+            role.name()
+        ),
+    }
+}
+
+fn placeholder(recipient: &Recipient, working: bool, question: bool) -> &'static str {
     match (recipient.role(), working, question) {
         (_, _, true) => "Write your answer",
         (Role::Tutor, true, _) => "Write a message. The tutor gets it when it stops working.",
@@ -1390,10 +1931,16 @@ fn hand_over(
     recipient: &Recipient,
     question: Option<String>,
     text: &str,
-    before: usize,
+    mark: Option<&str>,
 ) -> Option<Delivery> {
     let session = match recipient {
         Recipient::Session(session) => session.id.clone(),
+        Recipient::Closed(role) => {
+            return Some(Delivery {
+                delivered: false,
+                reason: Some(format!("the {} has closed", role.name())),
+            });
+        }
         Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
             Ok(started) => match started.id {
                 Some(id) => id,
@@ -1416,10 +1963,22 @@ fn hand_over(
             }
         },
     };
-    opsi.send(question.as_deref(), &session, text).or_else(|| {
-        let messages = opsi.messages().ok()?;
-        model::logged(&messages, before, &session, text)
-    })
+    let kind = if question.is_some() {
+        Kind::Reply
+    } else {
+        Kind::Tell
+    };
+    match opsi.send(question.as_deref(), &session, text) {
+        Ok(Some(delivery)) => Some(delivery),
+        Ok(None) => {
+            let messages = opsi.messages().ok()?;
+            model::logged(&messages, mark, &session, kind, text)
+        }
+        Err(error) => Some(Delivery {
+            delivered: false,
+            reason: Some(format!("{error:#}")),
+        }),
+    }
 }
 
 fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> anyhow::Result<T> {
@@ -1435,40 +1994,142 @@ fn watch(
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = sender.send(event);
     })?;
-    watcher.watch(vault, RecursiveMode::Recursive)?;
+    // Each folder alone, not recursively: a subject's labs hold build trees that would
+    // take thousands of watches and change on every check.
+    watcher.watch(vault, RecursiveMode::NonRecursive)?;
+    for entry in std::fs::read_dir(vault)?.flatten() {
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if entry.path().is_dir() && (!hidden || entry.file_name() == ".opsimath") {
+            watcher.watch(&entry.path(), RecursiveMode::NonRecursive)?;
+        }
+    }
     Ok((watcher, receiver))
 }
 
-// opsi writes its own bookkeeping under .opsimath on every read; only the message log
-// and the session registry there say something changed.
+/// A write that changes what the window shows. opsi writes its own bookkeeping under
+/// .opsimath on every read; only the message log, the sessions, the runs and the day
+/// there say something changed. In a subject's folder, its graph, log and notes do.
 fn relevant(vault: &Path, event: &notify::Event) -> bool {
     let writes = matches!(
         event.kind,
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+    );
+    let folder = matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
     );
     writes
         && event.paths.iter().any(|path| {
             let Ok(inside) = path.strip_prefix(vault) else {
                 return false;
             };
-            match inside.strip_prefix(".opsimath") {
-                Ok(rest) => {
-                    rest == Path::new("messages.jsonl") || rest == Path::new("sessions.json")
+            let parts: Vec<String> = inside
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            match parts.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                [".opsimath", file] => {
+                    ["messages.jsonl", "sessions.json", "runs.json", "day.json"].contains(&file)
                 }
-                Err(_) => !inside.starts_with(".git"),
+                ["opsimath.toml"] => true,
+                [name] => folder && !name.starts_with('.'),
+                [topic, file] => {
+                    !topic.starts_with('.')
+                        && ["log.jsonl", "graph.toml", "resume.md", "resources.md"].contains(&file)
+                }
+                _ => false,
             }
         })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::relevant;
+    use super::{Loaded, Notice, hand_over, notice_words, relevant};
+    use crate::model::Recipient;
+    use crate::opsi::tests::scripted;
+    use crate::views::Role;
+    use crate::views::Session;
     use notify::EventKind;
     use notify::event::{AccessKind, CreateKind, ModifyKind};
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     fn event(kind: EventKind, path: &str) -> notify::Event {
         notify::Event::new(kind).add_path(Path::new("/v").join(path))
+    }
+
+    #[test]
+    fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
+        let (dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
+        let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", None).unwrap();
+        assert!(!refused.delivered);
+        assert_eq!(
+            refused.reason.as_deref(),
+            Some("the dean could not be started: no agent is set")
+        );
+        let closed =
+            hand_over(&opsi, &Recipient::Closed(Role::Tutor), None, "hello", None).unwrap();
+        assert_eq!(closed.reason.as_deref(), Some("the tutor has closed"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_send_opsi_did_not_answer_is_read_from_the_log() {
+        let log = r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"},
+                      {"id":"m2","ts":"2026-11-24T16:01:00Z","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}]"#;
+        let (dir, opsi) = scripted(
+            "unanswered",
+            &format!("case \"$3\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
+        );
+        let tutor = Session {
+            id: "t1".into(),
+            role: Role::Tutor,
+            topic: None,
+            node: None,
+            started: chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap(),
+            status: None,
+            question: None,
+            run: chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap(),
+            follows: None,
+        };
+        let outcome =
+            hand_over(&opsi, &Recipient::Session(tutor), None, "hello", Some("m1")).unwrap();
+        assert!(!outcome.delivered);
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("the tutor is still working")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_that_began_earlier_never_replaces_a_newer_one() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(5);
+        let mut sessions: Loaded<u32> = Loaded::default();
+        sessions.set_read(second, Ok(2));
+        sessions.set_read(first, Ok(1));
+        assert_eq!(sessions.value, Some(2), "the older read finished last");
+        sessions.set_read(
+            second + Duration::from_millis(5),
+            Err(anyhow::anyhow!("gone")),
+        );
+        assert_eq!(sessions.value, Some(2));
+        assert_eq!(sessions.error.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn a_refusal_gives_its_reason_unless_the_thread_in_view_shows_it() {
+        let refused = Notice::Refused {
+            role: Role::Examiner,
+            reason: "the examiner is still working".into(),
+        };
+        let reason = "Not delivered to the examiner: the examiner is still working. Your message is still in the box.";
+        assert_eq!(notice_words(&refused, false), reason);
+        assert_eq!(
+            notice_words(&refused, true),
+            "Not delivered to the examiner. Your message is still in the box."
+        );
     }
 
     #[test]
@@ -1482,6 +2143,25 @@ mod tests {
             &event(EventKind::Create(CreateKind::File), "rust/log.jsonl")
         ));
         assert!(!relevant(vault, &event(write, ".opsimath/state.json")));
+        assert!(relevant(vault, &event(write, ".opsimath/day.json")));
+        assert!(relevant(vault, &event(write, ".opsimath/runs.json")));
+        assert!(relevant(vault, &event(write, "opsimath.toml")));
+        for file in ["graph.toml", "resume.md", "resources.md"] {
+            assert!(
+                relevant(vault, &event(write, &format!("rust/{file}"))),
+                "{file}"
+            );
+        }
+        assert!(relevant(
+            vault,
+            &event(EventKind::Create(CreateKind::Folder), "go")
+        ));
+        assert!(!relevant(
+            vault,
+            &event(write, "rust/labs/r9.2/target/debug/app")
+        ));
+        assert!(!relevant(vault, &event(write, "rust/labs/r9.2/src/lib.rs")));
+        assert!(!relevant(vault, &event(write, "rust/sessions/t1.md")));
         assert!(!relevant(vault, &event(write, ".git/index")));
         assert!(!relevant(
             vault,

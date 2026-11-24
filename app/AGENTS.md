@@ -12,14 +12,15 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/main.rs          arguments, fonts, theme and the window
     src/views.rs         the JSON views of opsi, as types
     src/opsi.rs          runs opsi, without the caller's session variables
-    src/model.rs         who the box writes to, the thread's rows, the exam room,
-                         results, History, Subjects and the day
+    src/model.rs         who the box writes to, the thread's chapters, the exam
+                         room, results, Subjects, the day and the conversations
     src/syntax.rs        the colours of code and compiler output, as tokens
     src/window.rs        the window: loading, watching, sending, layout
     src/thread.rs        draws the thread's rows, cards and code figures
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
-    src/day.rs           draws the day column
+    src/day.rs           draws the day column and the day's parts of the home page
+    src/home.rs          draws the home page
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
     tools/               a demo vault and a private headless session

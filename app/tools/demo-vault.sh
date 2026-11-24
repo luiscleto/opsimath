@@ -2,16 +2,29 @@
 # Builds a vault for trying the app without agents: two subjects, a conversation and a
 # stand-in `hc` that serves the live sessions from files, as tests/journey.rs does.
 #
-#   demo-vault.sh DIR home|lesson|writing|exam|results|subjects|history
+#   demo-vault.sh DIR SCENE
 #
-# home: no session open, yesterday's resume note, the dean's words from today.
-# lesson: an idle tutor whose question waits for the learner.
+# home: no session open, yesterday's lesson and Rust's resume note, the dean's words from
+#   today and a note the dean wrote for Go since. The app lands on the home page.
+# earlier: as home, with a dean's session two days ago too, for reaching back.
+# hold: as home, with Go put off until next week.
+# lesson: the dean planned the day and is still open; the tutor took over and its
+#   question waits for the learner. A handoff.
 # writing: the tutor works on the learner's last message.
+# ended: today's lesson ended a few minutes ago and nothing is open.
+# next: as ended, with the dean open since the morning, so the thread shows the lesson
+#   just ended and the next step under it, above the dean's chapter.
+# asking: as home, with the dean open and its question waiting.
+# chapters: as home, with two dean conversations earlier today, both closed, and the
+#   dean open now.
+# struck: the dean struck today's lesson and says so; the dean is open.
 # exam: an examiner has graded a review and asked its second question, which the learner
 #   asked about.
 # results: the examiner has graded the exam too, given its feedback and asked what next.
 # subjects: as results; the shot opens Rust on the Subjects sheet.
-# history: as home; the shot opens yesterday in History.
+# beyond: as results, but the examiner has closed and the day is 20 minutes, so nothing
+#   is left within it.
+# long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
 # real session. A session the app starts shows as working until DIR/fake-hc/ls changes.
@@ -20,6 +33,20 @@
 set -eu
 dir=$1
 scene=$2
+rust="Rust"
+go="Go"
+moves="Moves and copies"
+recoverable="Recoverable errors with Result"
+question="Result and the ? operator"
+case $scene in long-*)
+  scene=${scene#long-}
+  rust="Systems programming in Rust from scratch"
+  go="Electronics and circuit design, hands-on"
+  moves="Moves, copies and clones, and what each one costs at run time"
+  recoverable="Recoverable errors with Result and when to reach for a panic"
+  question="Result, the question-mark operator, and the From conversions"
+  ;;
+esac
 opsi=${OPSI:-opsi}
 rm -rf "$dir"
 mkdir -p "$dir/fake-bin" "$dir/fake-hc"
@@ -60,6 +87,15 @@ register() {
   mkdir -p "$dir/.opsimath"
   printf '[%s]\n' "$1" >"$dir/.opsimath/sessions.json"
 }
+# Every run, kept as opsi keeps them in runs.json, so `opsi sessions --past` sees the
+# closed ones: keep ENTRY [MINUTES_AGO_CLOSED].
+kept=""
+keep() {
+  local run=$1
+  [ -n "${2:-}" ] && run="${run%\}},\"closed\":\"$(ago "$2")\"}"
+  kept="${kept:+$kept,}$run"
+  printf '[%s]\n' "$kept" >"$dir/.opsimath/runs.json"
+}
 entry() { printf '{"id":"%s","name":"%s","role":"%s"%s,"started":"%s"}' "$1" "$2" "$3" "$4" "$(ago "$5")"; }
 live() { printf '{"terminals":[%s]}\n' "$1" >"$fake/ls"; }
 term() { printf '{"address":"%s","name":"%s","status":"%s"}' "$1" "$2" "$3"; }
@@ -69,8 +105,8 @@ echo '{"terminals":[]}' >"$fake/ls"
 printf '\n[learner]\nchannel = true\n' >>"$dir/opsimath.toml"
 "$opsi" --vault "$dir" topic new rust >/dev/null
 "$opsi" --vault "$dir" topic new go >/dev/null
-cat >"$dir/rust/graph.toml" <<'EOF'
-title = "Rust"
+cat >"$dir/rust/graph.toml" <<EOF
+title = "$rust"
 
 [[module]]
 id = "r4"
@@ -78,7 +114,7 @@ title = "Ownership"
 
 [[node]]
 id = "r4.1"
-title = "Moves and copies"
+title = "$moves"
 module = "r4"
 
 [[module]]
@@ -87,17 +123,17 @@ title = "Errors"
 
 [[node]]
 id = "r9.1"
-title = "Recoverable errors with Result"
+title = "$recoverable"
 module = "r9"
 
 [[node]]
 id = "r9.2"
-title = "Result and the ? operator"
+title = "$question"
 module = "r9"
 requires = ["r9.1"]
 EOF
-cat >"$dir/go/graph.toml" <<'EOF'
-title = "Go"
+cat >"$dir/go/graph.toml" <<EOF
+title = "$go"
 
 [[module]]
 id = "g3"
@@ -117,13 +153,23 @@ cat >>"$dir/rust/resources.md" <<'EOF'
 - Book 9.2 · Recoverable errors with Result https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html
 EOF
 
-# The lesson ran yesterday on the home scene and the examiner's, and runs now on the others.
+# The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | history | exam | results | subjects) back=1440 ;; esac
+case $scene in home | earlier | hold | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
+mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
 echo '{"address":"t5","name":"opsi-dean","labels":{}}' >"$fake/get-t5"
 echo '{"address":"t1","name":"opsi-tutor-rust","labels":{}}' >"$fake/get-t1"
+if [ "$scene" = earlier ]; then
+  old=$(entry t5 opsi-dean dean "" 2900)
+  register "$old"
+  live "$(term t5 opsi-dean idle)"
+  as t5 2890 say "Welcome. I have set up **Rust** and **Go** for you. We start with Rust's errors tomorrow."
+  as "" 2885 tell t5 "Sounds good. Is an hour a day enough?"
+  as t5 2884 say "An hour is plenty. Some days will be shorter, and nothing is lost by a gap."
+  keep "$old" 2860
+fi
 register "$dean,$tutor"
 live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust idle)"
 
@@ -165,7 +211,8 @@ as "" $((back + 15)) tell t1 "Oh. I thought ? only checked for an error and left
 
 examiner() {
   echo '{"address":"t2","name":"opsi-examiner","labels":{}}' >"$fake/get-t2"
-  register "$dean,$(entry t2 opsi-examiner examiner "" 30)"
+  exam=$(entry t2 opsi-examiner examiner "" 30)
+  register "$dean,$exam"
   live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
   as t2 28 say "Two questions, across your subjects. No hints, and feedback once at the end."
   first=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 27) "$opsi" --vault "$dir" ask "Why does \`let b = a;\` leave \`a\` unusable when \`a\` is a \`Vec<i32>\`, but not when it is an \`i32\`?")
@@ -188,16 +235,87 @@ EOF
   as t2 20 say "Any function that calls \`parse_port\`. Say what that function gets back."
 }
 
+go_note() {
+  printf '%s\n' "Go starts with a placement check, about 15 minutes." \
+    "No lessons yet: the dean builds them after the check." |
+    HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 29) "$opsi" --vault "$dir" note resume go >/dev/null
+}
+
 case $scene in
-home | history)
+asking)
+  printf '%s\n' \
+    "Result and the ? operator reached 'can follow along'." \
+    "To clear up: you thought \`?\` works in any function, \`main\` included." |
+    HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
+  as t5 30 say "Yesterday's lesson ended with one point to clear up. Today starts with an exam."
+  go_note
+  as t5 4 ask "Before the exam: would you rather take it now, or after a short review of \`?\`?"
+  register "$dean"
+  live "$(term t5 opsi-dean idle)"
+  keep "$tutor" $((back + 3))
+  keep "$dean"
+  ;;
+chapters)
+  morning=$(entry t4 opsi-dean dean "" 300)
+  noon=$(entry t6 opsi-dean dean "" 200)
+  register "$morning,$noon,$dean"
+  live "$(term t4 opsi-dean idle),$(term t6 opsi-dean idle),$(term t5 opsi-dean idle)"
+  as t4 298 say "Good morning. Today: the exam on **Recoverable errors with Result**, then a placement check for Go."
+  as "" 296 tell t4 "Can Go wait until tomorrow?"
+  as t4 290 say "Done: Go waits until tomorrow. Nothing is lost by the gap."
+  as t6 199 say "Go is back on today's plan, as you asked."
+  as "" 197 tell t6 "Thanks. I will start after lunch."
+  as t5 30 say "Welcome back. The exam is first, about 14 minutes."
+  register "$dean"
+  live "$(term t5 opsi-dean idle)"
+  keep "$tutor" $((back + 3))
+  keep "$morning" 285
+  keep "$noon" 195
+  keep "$dean"
+  ;;
+home | earlier | hold)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
     "The tutor starts next time from \`?\` inside \`main\`." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
   as t5 30 say "Yesterday's lesson ended with one point to clear up. Today starts with an exam."
+  go_note
   register ""
   live ""
+  keep "$tutor" $((back + 3))
+  keep "$dean" 28
+  if [ "$scene" = hold ]; then
+    "$opsi" --vault "$dir" topic hold go --until "$(date -d '7 days' +%F)" >/dev/null
+  fi
+  ;;
+ended | next)
+  as "" 12 tell t1 "Got it: in main I need main to return a Result too."
+  as t1 10 say "Exactly. That is the lesson for today: \`?\` needs a function that returns a \`Result\`, and \`main\` can be one. Next time we write our own error type."
+  printf '%s\n' "Result and the ? operator reached 'can follow along'." \
+    "Next: our own error type." |
+    HC_TERMINAL_ID=t1 OPSI_NOW=$(ago 9) "$opsi" --vault "$dir" note resume rust >/dev/null
+  if [ "$scene" = next ]; then
+    register "$dean"
+    live "$(term t5 opsi-dean idle)"
+    keep "$dean"
+  else
+    register ""
+    live ""
+    keep "$dean" 30
+  fi
+  keep "$tutor" 8
+  ;;
+struck)
+  as t1 12 record rust r9.2 practice good --question "rewrite port without ?"
+  register "$dean,$tutor"
+  live "$(term t5 opsi-dean idle)"
+  HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 6) "$opsi" --vault "$dir" strike t1 \
+    --reason "The tutor marked a practice as unassisted when it was helped." >/dev/null
+  register "$dean"
+  keep "$dean"
+  keep "$tutor" 6
+  as t5 5 say "I struck today's lesson from the record: the tutor counted a helped practice as your own work. Nothing you did is lost; the lesson simply does not count yet."
   ;;
 writing)
   live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust working)"
@@ -205,8 +323,10 @@ writing)
 exam)
   register "$dean"
   examiner
+  keep "$dean"
+  keep "$exam"
   ;;
-results | subjects)
+results | subjects | beyond)
   register "$dean"
   examiner
   as "" 12 reply "$second" "let n = value.parse::<u16>()?; Ok(n). The caller gets 0 when the line is port=x."
@@ -214,8 +334,19 @@ results | subjects)
     --note "Recall was right. On the problem you said the caller gets 0 for \`port=x\`. \`?\` hands the \`Err\` from \`parse\` straight back, so the caller gets \`Err(ParseIntError)\`; nothing turns into 0."
   as t2 9 say "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
   as t2 8 ask "Next is the placement check for Go, about 15 minutes. Start it now, or stop for today?"
+  keep "$dean"
+  if [ "$scene" = beyond ]; then
+    register "$dean"
+    live "$(term t5 opsi-dean idle)"
+    keep "$exam" 5
+    "$opsi" --vault "$dir" today --minutes 20 >/dev/null
+  else
+    keep "$exam"
+  fi
   ;;
 *)
+  keep "$dean"
+  keep "$tutor"
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
   ;;
 esac

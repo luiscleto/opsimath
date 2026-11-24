@@ -1,11 +1,14 @@
 //! What the window shows, worked out from the views: who the reply box writes to, the
 //! thread's rows, and the day's steps. No GPUI here, so all of it is tested directly.
 
-use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone};
+use std::collections::HashSet;
+
+use chrono::{DateTime, Local, NaiveDate};
 
 use crate::views::{
     Delivery, Evidence, Focus, Graded, GradedResult, Kind, LogEntry, MapNode, MapTopic, Message,
-    Role, Session, Step, StepKind, StepStatus, Time, Today, Upcoming, UpcomingKind, find_node,
+    NextExam, PastRun, Resume, Role, Session, Started, Step, StepKind, StepStatus, Takes, Time,
+    Today, Upcoming, UpcomingKind, find_node,
 };
 
 /// Who the reply box writes to.
@@ -14,6 +17,9 @@ pub enum Recipient {
     Session(Session),
     /// No dean is open: sending starts one first.
     NewDean,
+    /// The session the learner was writing to has closed. Nothing is sent until they
+    /// choose again.
+    Closed(Role),
 }
 
 impl Recipient {
@@ -21,13 +27,37 @@ impl Recipient {
         match self {
             Recipient::Session(session) => session.role,
             Recipient::NewDean => Role::Dean,
+            Recipient::Closed(role) => *role,
         }
     }
 
     pub fn session(&self) -> Option<&Session> {
         match self {
             Recipient::Session(session) => Some(session),
-            Recipient::NewDean => None,
+            Recipient::NewDean | Recipient::Closed(_) => None,
+        }
+    }
+}
+
+/// Whom the box wrote to when the learner began typing. It holds until the box is empty
+/// again, so a session that asks or closes meanwhile does not take their text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pin {
+    Run { id: String, run: Time, role: Role },
+    NewDean,
+}
+
+impl Pin {
+    /// None for a recipient that has closed: there is nothing to hold to.
+    pub fn from(recipient: &Recipient) -> Option<Pin> {
+        match recipient {
+            Recipient::Session(session) => Some(Pin::Run {
+                id: session.id.clone(),
+                run: session.run,
+                role: session.role,
+            }),
+            Recipient::NewDean => Some(Pin::NewDean),
+            Recipient::Closed(_) => None,
         }
     }
 }
@@ -49,31 +79,76 @@ fn own(message: &Message, session: &Session) -> bool {
         }
 }
 
-/// The session the box writes to. The learner's pick holds while no other session has
-/// spoken since, or while the box has text, so what they type goes where they meant.
-/// Otherwise: the session whose question waits, else the one that spoke last, else the
-/// newest. With no session open, the dean.
+/// The session the box writes to. While the box has text, the one it named when the
+/// learner began typing, or none if that one has closed. The learner's pick holds while
+/// no other session has spoken since. An examiner that is `examining`, by id, is written to
+/// only in its room, so the box never takes it on its own. Otherwise: the session whose question waits, else the one that spoke
+/// last, else the newest. With no session open, the dean.
 pub fn recipient(
     sessions: &[Session],
     messages: &[Message],
     pick: Option<&Pick>,
-    typing: bool,
+    pin: Option<&Pin>,
+    examining: Option<&str>,
 ) -> Recipient {
     let speakers: Vec<&Session> = sessions.iter().filter(|s| s.role.speaks()).collect();
-    if let Some(pick) = pick {
-        let since = messages.get(pick.after..).unwrap_or_default();
-        let interrupted = since
-            .iter()
-            .any(|m| m.role != pick.role && !m.struck && matches!(m.kind, Kind::Say | Kind::Ask));
-        if !interrupted || typing {
-            return match speakers.iter().find(|s| s.role == pick.role) {
+    match pin {
+        Some(Pin::Run { id, run, role }) => {
+            return match speakers.iter().find(|s| s.id == *id && s.run == *run) {
                 Some(session) => Recipient::Session((*session).clone()),
-                None if pick.role == Role::Dean => Recipient::NewDean,
-                None => fallback(&speakers, messages),
+                None => Recipient::Closed(*role),
             };
         }
+        Some(Pin::NewDean) => {
+            return match speakers.iter().find(|s| s.role == Role::Dean) {
+                Some(dean) => Recipient::Session((*dean).clone()),
+                None => Recipient::NewDean,
+            };
+        }
+        None => {}
+    }
+    let speakers: Vec<&Session> = speakers
+        .into_iter()
+        .filter(|s| Some(s.id.as_str()) != examining)
+        .collect();
+    if let Some(pick) = pick.filter(|pick| !lapsed(pick, messages)) {
+        return match speakers.iter().find(|s| s.role == pick.role) {
+            Some(session) => Recipient::Session((*session).clone()),
+            None if pick.role == Role::Dean => Recipient::NewDean,
+            None => fallback(&speakers, messages),
+        };
     }
     fallback(&speakers, messages)
+}
+
+/// The question a send from the thread's box answers: the open question of the session it
+/// writes to, except an examiner's while it examines, which only the room answers, and
+/// never for an appeal.
+pub fn answers(recipient: &Recipient, examining: Option<&str>, appeal: bool) -> Option<String> {
+    let session = recipient.session()?;
+    if appeal || Some(session.id.as_str()) == examining {
+        return None;
+    }
+    session.question.clone()
+}
+
+/// What came of `opsi start`: the role of the session it started, showed or found open,
+/// else why nothing started.
+pub fn start_outcome(started: &Started) -> Result<Option<Role>, String> {
+    match &started.reason {
+        Some(reason) => Err(reason.clone()),
+        None if started.started || started.shown || started.id.is_some() => Ok(started.role),
+        None => Err("opsi did not say why".into()),
+    }
+}
+
+/// Another session has spoken since the learner picked, so the pick no longer holds.
+pub fn lapsed(pick: &Pick, messages: &[Message]) -> bool {
+    messages
+        .get(pick.after..)
+        .unwrap_or_default()
+        .iter()
+        .any(|m| m.role != pick.role && !m.struck && matches!(m.kind, Kind::Say | Kind::Ask))
 }
 
 fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
@@ -88,38 +163,160 @@ fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
         .unwrap_or(Recipient::NewDean)
 }
 
-/// The text of the reply or tell the log holds for a send opsi gave no answer to, if it
-/// logged one, with its outcome.
-pub fn logged(messages: &[Message], before: usize, session: &str, text: &str) -> Option<Delivery> {
-    let found =
-        messages.get(before..)?.iter().rev().find(|m| {
-            m.kind.by_learner() && m.session == session && m.text.trim() == text.trim()
-        })?;
+/// The reply or tell of `text` the log holds for a send opsi gave no answer to, with its
+/// outcome. Only what came after `after`, the newest message read before sending, counts.
+pub fn logged(
+    messages: &[Message],
+    after: Option<&str>,
+    session: &str,
+    kind: Kind,
+    text: &str,
+) -> Option<Delivery> {
+    let start = match after {
+        Some(id) => messages.iter().position(|m| m.id == id)? + 1,
+        None => 0,
+    };
+    let found = messages[start..]
+        .iter()
+        .rev()
+        .find(|m| m.kind == kind && m.session == session && m.text.trim() == text.trim())?;
     Some(Delivery {
         delivered: found.delivered?,
         reason: found.reason.clone(),
     })
 }
 
+/// What the box holds once `sent` has arrived: empty, or what the learner added after it
+/// while it was on its way. None when they changed the text itself, which then stays.
+pub fn after_send(current: &str, sent: &str) -> Option<String> {
+    let rest = current.trim_start().strip_prefix(sent.trim())?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim().to_string())
+}
+
 /// One row of the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
-    /// A different session speaks from here on.
-    Handoff(Role),
+    /// The next earlier day, not yet shown: reaching it shows it.
+    Earlier(NaiveDate),
+    /// An earlier day begins, or today, under earlier days.
+    Date(NaiveDate),
+    /// A chapter's head: a row that folds and opens, or, for the chapter the box writes
+    /// to, a divider.
+    Chapter(Head),
+    /// A chapter struck from the record: one quiet line that shows it on request.
+    Struck(Head),
     Message(Message),
     /// The session the box writes to is working.
     Writing(Role),
-    LeftOff(LeftOff),
+    /// A finished chapter that graded nothing ends on this line.
+    Ended(String),
+    /// The step to take next, under the end line of the chapter that has just ended.
+    Next(Next),
     /// What an examiner's run graded, after its last message.
     Results(Results),
 }
 
-/// The card shown when no session is open: the latest resume note and the next step.
+/// The head of one session's run in the thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Head {
+    /// Names the run, for remembering whether the learner opened it.
+    pub key: String,
+    /// "Lesson: Lifetime annotations".
+    pub what: String,
+    pub role: Role,
+    /// When its run began; none for a dean the box starts when the learner sends.
+    pub at: Option<Time>,
+    /// The day, for a chapter of an earlier day.
+    pub day: Option<NaiveDate>,
+    pub count: usize,
+    pub open: bool,
+    /// The chapter the box writes to: always open.
+    pub current: bool,
+    /// Its session is open now.
+    pub live: bool,
+    /// When a closed chapter ended.
+    pub until: Option<Time>,
+    /// When the conversation it continues began.
+    pub follows: Option<Time>,
+}
+
+impl Head {
+    /// "the tutor · 13:05 · now", "the dean · 09:50 to 14:30 · ended", with the day for
+    /// an earlier one.
+    pub fn who(&self) -> String {
+        let Some(at) = self.at else {
+            return format!("the {}", self.role.name());
+        };
+        let local = at.with_timezone(&Local);
+        let when = match self.day {
+            Some(_) => local.format("%a %-d %b, %H:%M").to_string(),
+            None => local.format("%H:%M").to_string(),
+        };
+        let span = match (self.live, self.until) {
+            (true, _) => format!("{when} · now"),
+            (false, Some(until)) => {
+                let end = until.with_timezone(&Local);
+                let end = if end.date_naive() == local.date_naive() {
+                    end.format("%H:%M").to_string()
+                } else {
+                    end.format("%a %-d %b, %H:%M").to_string()
+                };
+                format!("{when} to {end} · ended")
+            }
+            (false, None) => when,
+        };
+        format!("the {} · {span}", self.role.name())
+    }
+
+    /// "continues the conversation from 09:50", for a session that continues another.
+    pub fn continues(&self) -> Option<String> {
+        let from = self.follows?.with_timezone(&Local);
+        let same_day = self
+            .at
+            .is_some_and(|at| at.with_timezone(&Local).date_naive() == from.date_naive());
+        let when = if same_day {
+            from.format("%H:%M").to_string()
+        } else {
+            from.format("%a %-d %b, %H:%M").to_string()
+        };
+        Some(format!("continues the conversation from {when}"))
+    }
+}
+
+/// Whether what the learner types now is a new message rather than a reply to what they
+/// read: the list is scrolled up and the chapter at its top is not the box's.
+pub fn new_message(rows: &[Row], top: usize, scrolled_up: bool) -> bool {
+    scrolled_up && heading(rows, top).is_some_and(|head| !head.current)
+}
+
+/// "Where you left off" on the home page: the resume note of the next step's subject
+/// first, then the other subjects' notes, each under its subject's name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeftOff {
-    pub subject: Option<String>,
-    pub notes: Vec<String>,
-    pub next: Option<DayStep>,
+    /// The next step's subject's note; none when that subject has none.
+    pub first: Option<Note>,
+    pub others: Vec<Note>,
+}
+
+/// One subject's resume note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub topic: String,
+    pub subject: String,
+    /// "from the tutor, yesterday at 14:13".
+    pub from: Option<String>,
+    pub lines: Vec<String>,
+}
+
+/// The step a card proposes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Next {
+    pub step: DayStep,
+    /// Nothing is left within today's time; this is the first step beyond it.
+    pub beyond: bool,
 }
 
 /// The views the thread and the exam room are worked out from.
@@ -129,95 +326,682 @@ pub struct Views<'a> {
     pub sessions: &'a [Session],
     pub today: Option<&'a Today>,
     pub map: &'a [MapTopic],
-    pub log: &'a [LogEntry],
+    pub past: &'a [PastRun],
 }
 
-/// Today's thread: what was said since midnight, and all of every open session's run.
-/// Struck messages and what builders and scouts said stay out. A handoff line marks
-/// where another role takes over. An examiner's run that has stopped examining ends on
-/// its results card.
-pub fn thread(
-    views: Views,
-    recipient: &Recipient,
-    sending: bool,
-    now: DateTime<Local>,
-) -> Vec<Row> {
-    let midnight = start_of_day(now);
-    let shown: Vec<&Message> = views
+/// How the thread is shown: to whom the box writes, and what the learner opened.
+#[derive(Debug, Clone, Copy)]
+pub struct Show<'a> {
+    pub recipient: &'a Recipient,
+    pub sending: bool,
+    /// Chapters the learner opened or folded, against how each starts.
+    pub toggled: &'a HashSet<String>,
+    /// How many earlier days the thread reaches back.
+    pub days: usize,
+    pub now: DateTime<Local>,
+}
+
+/// The thread's rows, and how many earlier days it could reach back to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thread {
+    pub rows: Vec<Row>,
+    pub earlier: usize,
+}
+
+/// One session's run: what it said and what the learner said to it.
+#[derive(Debug, Clone)]
+struct Chapter<'a> {
+    session: &'a str,
+    run: Option<Time>,
+    first: Time,
+    role: Role,
+    topic: Option<&'a str>,
+    node: Option<&'a str>,
+    messages: Vec<&'a Message>,
+    struck: bool,
+}
+
+impl Chapter<'_> {
+    fn last(&self) -> Time {
+        self.messages.last().map_or(self.first, |m| m.ts)
+    }
+
+    fn start(&self) -> Time {
+        self.run.unwrap_or(self.first)
+    }
+
+    fn key(&self) -> String {
+        chapter_key(self.session, self.start(), self.struck)
+    }
+
+    /// The run `session` is, open or closed.
+    fn is_run(&self, id: &str, run: Time) -> bool {
+        self.session == id && self.run.map_or(self.first >= run, |own| own == run)
+    }
+}
+
+/// Names a run whatever offset its time was written in.
+fn chapter_key(session: &str, start: Time, struck: bool) -> String {
+    let struck = if struck { "/struck" } else { "" };
+    format!("{session}@{}{struck}", start.timestamp())
+}
+
+/// What was said, by run. A message without a run joins the latest run opsi knows of its
+/// session that began before it. Struck messages are chapters of their own.
+fn chapters<'a>(views: &Views<'a>) -> Vec<Chapter<'a>> {
+    let mut out: Vec<Chapter<'a>> = Vec::new();
+    for message in views
         .messages
         .iter()
-        .filter(|m| {
-            !m.struck
-                && m.role.speaks()
-                && (m.ts >= midnight || views.sessions.iter().any(|s| own(m, s)))
+        .filter(|m| m.role.speaks() && m.kind != Kind::Other)
+    {
+        let run = message.run.or_else(|| {
+            let live = views.sessions.iter().map(|s| (&s.id, s.run));
+            let past = views.past.iter().map(|p| (&p.id, p.run));
+            live.chain(past)
+                .filter(|(id, run)| **id == message.session && *run <= message.ts)
+                .map(|(_, run)| run)
+                .max()
+        });
+        let day = |at: Time| at.with_timezone(&Local).date_naive();
+        let found = out.iter_mut().rev().find(|c| {
+            c.session == message.session
+                && c.run == run
+                && c.struck == message.struck
+                && c.role == message.role
+                && (run.is_some() || day(c.last()) == day(message.ts))
+        });
+        match found {
+            Some(chapter) => {
+                chapter.topic = chapter.topic.or(message.topic.as_deref());
+                chapter.node = chapter.node.or(message.node.as_deref());
+                chapter.messages.push(message);
+            }
+            None => out.push(Chapter {
+                session: &message.session,
+                run,
+                first: message.ts,
+                role: message.role,
+                topic: message.topic.as_deref(),
+                node: message.node.as_deref(),
+                messages: vec![message],
+                struck: message.struck,
+            }),
+        }
+    }
+    out
+}
+
+/// The thread, as chapters. Each run of a session is one, under a head that says what it
+/// was, who with and when. The last is the one the box writes to; with no session open,
+/// the dean's, even before the dean has said anything. A chapter that has just ended stays
+/// open above it until the learner writes to someone else or starts a step; every other
+/// chapter folds to its head, and a struck one to one quiet line. Earlier days come above
+/// today's, `show.days` of them, each under its date. The chapter that has just ended
+/// proposes the next step, when no lesson or exam is open; the box's chapter ends on its
+/// latest message.
+pub fn thread(views: Views, show: Show) -> Thread {
+    let today = show.now.date_naive();
+    let all = chapters(&views);
+    let live = |c: &Chapter| {
+        !c.struck
+            && views
+                .sessions
+                .iter()
+                .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
+    };
+    let day_of = |c: &Chapter| {
+        if live(c) {
+            today
+        } else {
+            c.last().with_timezone(&Local).date_naive().min(today)
+        }
+    };
+    let current = show.recipient.session().and_then(|session| {
+        all.iter()
+            .position(|c| !c.struck && c.is_run(&session.id, session.run))
+    });
+    let latest = all.iter().filter(|c| !c.struck).map(Chapter::last).max();
+    let ended = all.iter().position(|c| {
+        !c.struck
+            && !live(c)
+            && day_of(c) == today
+            && Some(c.last()) == latest
+            && !views
+                .sessions
+                .iter()
+                .any(|s| s.role.speaks() && s.run > c.last())
+    });
+    let ended = ended.filter(|index| Some(*index) != current);
+    let studying = views
+        .sessions
+        .iter()
+        .any(|s| matches!(s.role, Role::Tutor | Role::Examiner));
+
+    let mut earlier: Vec<NaiveDate> = all.iter().map(day_of).filter(|day| *day < today).collect();
+    earlier.sort_unstable_by(|a, b| b.cmp(a));
+    earlier.dedup();
+
+    let mut rows = Vec::new();
+    if let Some(day) = earlier.get(show.days) {
+        rows.push(Row::Earlier(*day));
+    }
+    let place = Place {
+        views: &views,
+        show: &show,
+        all: &all,
+        offer: !studying,
+    };
+    for day in earlier.iter().take(show.days).rev() {
+        rows.push(Row::Date(*day));
+        let mut order: Vec<(usize, How)> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !live(c) && day_of(c) == *day)
+            .map(|(index, _)| (index, How::Folded))
+            .collect();
+        place.keep_together(&mut order);
+        for (index, how) in order {
+            place.chapter(&mut rows, &all[index], Some(*day), how);
+        }
+    }
+    if show.days > 0 && !earlier.is_empty() {
+        rows.push(Row::Date(today));
+    }
+    let mut order: Vec<(usize, How)> = all
+        .iter()
+        .enumerate()
+        .filter(|(index, c)| day_of(c) == today && Some(*index) != current && Some(*index) != ended)
+        .map(|(index, _)| (index, How::Folded))
+        .collect();
+    order.extend(ended.map(|index| (index, How::Ended)));
+    order.extend(current.map(|index| (index, How::Box)));
+    place.keep_together(&mut order);
+    for (index, how) in order {
+        place.chapter(&mut rows, &all[index], None, how);
+    }
+    if current.is_none() {
+        rows.push(Row::Chapter(empty_head(&views, show.recipient)));
+    }
+    let working = show.recipient.session().is_some_and(Session::working);
+    if show.sending || working {
+        rows.push(Row::Writing(show.recipient.role()));
+    }
+    Thread {
+        rows,
+        earlier: earlier.len(),
+    }
+}
+
+/// The head of the chapter the box writes to before its session has said anything.
+fn empty_head(views: &Views, recipient: &Recipient) -> Head {
+    let (what, at, key) = match recipient.session() {
+        Some(session) => (
+            what_it_was(
+                views,
+                session.role,
+                session.topic.as_deref(),
+                session.node.as_deref(),
+                None,
+            ),
+            Some(session.run),
+            chapter_key(&session.id, session.run, false),
+        ),
+        None => (
+            what_it_was(views, Role::Dean, None, None, None),
+            None,
+            "new-dean".to_string(),
+        ),
+    };
+    Head {
+        key,
+        what,
+        role: recipient.role(),
+        at,
+        day: None,
+        count: 0,
+        open: true,
+        current: true,
+        live: recipient.session().is_some(),
+        until: None,
+        follows: None,
+    }
+}
+
+/// "Lesson: Result and the ? operator", "Exam and a review", "Planning".
+fn what_it_was(
+    views: &Views,
+    role: Role,
+    topic: Option<&str>,
+    node: Option<&str>,
+    results: Option<&Results>,
+) -> String {
+    match role {
+        Role::Tutor => match (topic, node) {
+            (Some(topic), Some(node)) => {
+                format!(
+                    "Lesson: {}",
+                    lesson_title(views, &format!("{topic}/{node}"))
+                )
+            }
+            (Some(topic), None) => format!("Lesson: {}", subject_title(views, topic)),
+            _ => "Lesson".to_string(),
+        },
+        Role::Examiner => results
+            .filter(|r| !r.title.is_empty())
+            .map_or_else(|| "Exam".to_string(), |r| r.title.clone()),
+        Role::Dean => "Planning".to_string(),
+        Role::Other => "Session".to_string(),
+    }
+}
+
+fn lesson_title(views: &Views, key: &str) -> String {
+    match find_node(views.map, key) {
+        Some(node) => node.title.clone(),
+        None => views
+            .today
+            .map_or(key, |today| today.title(key))
+            .to_string(),
+    }
+}
+
+fn subject_title(views: &Views, topic: &str) -> String {
+    match views.map.iter().find(|t| t.name == topic) {
+        Some(found) => found.title.clone(),
+        None => views
+            .today
+            .map_or(topic, |today| today.subject(topic))
+            .to_string(),
+    }
+}
+
+/// How a chapter is placed: folded until the learner opens it, open because it has just
+/// ended, or open as the one the box writes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Folded,
+    Ended,
+    Box,
+}
+
+/// What places chapters in the thread needs.
+struct Place<'a, 'b> {
+    views: &'b Views<'a>,
+    show: &'b Show<'a>,
+    all: &'b [Chapter<'a>],
+    /// The chapter that has just ended proposes the next step.
+    offer: bool,
+}
+
+impl Place<'_, '_> {
+    /// The run a chapter's session continues, by its chapter, when opsi says.
+    fn follows(&self, chapter: &Chapter) -> Option<usize> {
+        let views = self.views;
+        let live = views
+            .sessions
+            .iter()
+            .filter(|s| chapter.is_run(&s.id, s.run))
+            .filter_map(|s| s.follows.as_ref());
+        let past = views
+            .past
+            .iter()
+            .filter(|p| chapter.is_run(&p.id, p.run))
+            .filter_map(|p| p.follows.as_ref());
+        let follows = live.chain(past).next()?;
+        self.all
+            .iter()
+            .position(|c| !c.struck && c.is_run(&follows.id, follows.run))
+    }
+
+    /// Moves each chapter a later one continues to just above it, when both are in
+    /// `order`.
+    fn keep_together(&self, order: &mut Vec<(usize, How)>) {
+        let pairs: Vec<(usize, usize)> = order
+            .iter()
+            .filter_map(|(index, _)| Some((*index, self.follows(&self.all[*index])?)))
+            .collect();
+        for (later, earlier) in pairs {
+            let Some(from) = order.iter().position(|(index, _)| *index == earlier) else {
+                continue;
+            };
+            let moved = order.remove(from);
+            let to = order
+                .iter()
+                .position(|(index, _)| *index == later)
+                .unwrap_or(order.len());
+            order.insert(to, moved);
+        }
+    }
+
+    /// Puts a chapter's head and, when it is open, what was said and how it closed. A
+    /// chapter that has just ended proposes the next step after its end line or in its
+    /// results card. In the box's chapter the results card comes where the grades fell,
+    /// and never after the latest message, which stays next to the box.
+    fn chapter(&self, rows: &mut Vec<Row>, chapter: &Chapter, day: Option<NaiveDate>, how: How) {
+        let views = self.views;
+        let live = views
+            .sessions
+            .iter()
+            .any(|s| s.role.speaks() && chapter.is_run(&s.id, s.run));
+        let key = chapter.key();
+        let toggled = self.show.toggled.contains(&key);
+        let begun = chapter.start().with_timezone(&Local).date_naive();
+        let day = day.or_else(|| (begun < self.show.now.date_naive()).then_some(begun));
+        let open = match how {
+            How::Folded => toggled,
+            How::Ended => !toggled,
+            How::Box => true,
+        };
+        let offer = how == How::Ended && self.offer;
+        let results = self.results(chapter, live, offer);
+        let head = Head {
+            what: what_it_was(
+                views,
+                chapter.role,
+                chapter.topic,
+                chapter.node,
+                results.as_ref(),
+            ),
+            key,
+            role: chapter.role,
+            at: Some(chapter.start()),
+            day,
+            count: chapter.messages.len(),
+            open,
+            current: how == How::Box,
+            live,
+            until: (!live).then(|| self.closed_at(chapter)),
+            follows: self.follows(chapter).map(|index| self.all[index].start()),
+        };
+        if chapter.struck {
+            rows.push(Row::Struck(head));
+            if open {
+                rows.extend(chapter.messages.iter().map(|m| Row::Message((*m).clone())));
+            }
+            return;
+        }
+        rows.push(Row::Chapter(head));
+        if !open {
+            return;
+        }
+        let mut said: Vec<Row> = chapter
+            .messages
+            .iter()
+            .map(|m| Row::Message((*m).clone()))
+            .collect();
+        match results {
+            Some(results) if how == How::Box => {
+                let graded = results.at;
+                let after = chapter.messages.iter().position(|m| m.ts > graded);
+                let at = after
+                    .unwrap_or(said.len())
+                    .min(said.len().saturating_sub(1));
+                said.insert(at, Row::Results(results));
+                rows.extend(said);
+            }
+            Some(results) => {
+                rows.extend(said);
+                rows.push(Row::Results(results));
+                if !live {
+                    rows.push(Row::Ended(self.ended(chapter)));
+                }
+            }
+            None if !live => {
+                rows.extend(said);
+                rows.push(Row::Ended(self.ended(chapter)));
+                if offer
+                    && let Some(today) = views.today
+                    && let Some(next) = next_step(today, views, self.show.now)
+                {
+                    rows.push(Row::Next(next));
+                }
+            }
+            None => rows.extend(said),
+        }
+    }
+
+    /// The results card of an examiner's run that has stopped examining and graded
+    /// something. `latest` gives it the next step.
+    fn results(&self, chapter: &Chapter, live: bool, latest: bool) -> Option<Results> {
+        let views = self.views;
+        if chapter.role != Role::Examiner {
+            return None;
+        }
+        let examiner = views.sessions.iter().find(|s| chapter.is_run(&s.id, s.run));
+        if live
+            && views
+                .today
+                .is_none_or(|today| examiner.is_none_or(|e| examining(today, e)))
+        {
+            return None;
+        }
+        let past = views.past.iter().find(|p| chapter.is_run(&p.id, p.run));
+        let graded: Vec<&GradedResult> = match past.and_then(|p| p.results.as_ref()) {
+            Some(results) => results.iter().collect(),
+            None => {
+                let start = chapter.start();
+                let chapters = self
+                    .all
+                    .iter()
+                    .filter(|c| c.session == chapter.session)
+                    .map(Chapter::start);
+                let runs = views
+                    .past
+                    .iter()
+                    .map(|p| (&p.id, p.run))
+                    .chain(views.sessions.iter().map(|s| (&s.id, s.run)))
+                    .filter(|(id, _)| **id == chapter.session)
+                    .map(|(_, run)| run);
+                let end = chapters
+                    .chain(runs)
+                    .filter(|at| *at > start)
+                    .chain(past.and_then(|p| p.closed))
+                    .min();
+                views
+                    .today
+                    .map(|today| today.results.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|r| {
+                        r.session == chapter.session
+                            && r.at >= start
+                            && end.is_none_or(|end| r.at < end)
+                    })
+                    .collect()
+            }
+        };
+        if graded.is_empty() {
+            return None;
+        }
+        Some(results(views, &graded, latest, self.show.now))
+    }
+
+    /// When a closed chapter ended: when its run closed, else its last message.
+    fn closed_at(&self, chapter: &Chapter) -> Time {
+        self.views
+            .past
+            .iter()
+            .find(|p| chapter.is_run(&p.id, p.run))
+            .and_then(|p| p.closed)
+            .filter(|closed| *closed >= chapter.last())
+            .unwrap_or_else(|| chapter.last())
+    }
+
+    /// "The lesson ended at 13:42."
+    fn ended(&self, chapter: &Chapter) -> String {
+        let closed = self.closed_at(chapter);
+        let what = match chapter.role {
+            Role::Tutor => "The lesson",
+            Role::Examiner => "The exam",
+            Role::Dean => "The session with the dean",
+            Role::Other => "The session",
+        };
+        format!(
+            "{what} ended at {}.",
+            closed.with_timezone(&Local).format("%H:%M")
+        )
+    }
+}
+
+/// The head that names the part of the thread at `index`: the chapter it is in, else
+/// the first one after it. A struck chapter names it only while it is shown.
+pub fn heading(rows: &[Row], index: usize) -> Option<&Head> {
+    fn head(row: &Row) -> Option<&Head> {
+        match row {
+            Row::Chapter(head) => Some(head),
+            Row::Struck(head) if head.open => Some(head),
+            _ => None,
+        }
+    }
+    let index = index.min(rows.len().checked_sub(1)?);
+    for row in rows[..=index].iter().rev() {
+        if matches!(row, Row::Date(_) | Row::Earlier(_)) {
+            break;
+        }
+        if let Some(found) = head(row) {
+            return Some(found);
+        }
+    }
+    rows[index..].iter().find_map(head)
+}
+
+/// An open conversation on the home page: a session that is live, and its chapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversation {
+    pub key: String,
+    /// "Lesson: Result and the ? operator".
+    pub what: String,
+    /// "the tutor · 13:05", with the day for an earlier one.
+    pub who: String,
+    pub count: usize,
+    /// Its session waits for the learner's answer.
+    pub waiting: bool,
+}
+
+/// The conversations the home page lists, and whether closed ones lie behind them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversations {
+    pub open: Vec<Conversation>,
+    pub earlier: bool,
+}
+
+/// The sessions open now, the one that waits for the learner first, then the latest to
+/// start or speak. Closed chapters stay in the thread, behind one row.
+pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
+    let today = now.date_naive();
+    let all: Vec<Chapter> = chapters(&views).into_iter().filter(|c| !c.struck).collect();
+    let place = Place {
+        views: &views,
+        show: &Show {
+            recipient: &Recipient::NewDean,
+            sending: false,
+            toggled: &HashSet::new(),
+            days: 0,
+            now,
+        },
+        all: &all,
+        offer: false,
+    };
+    let mut open: Vec<(bool, Time, Conversation)> = views
+        .sessions
+        .iter()
+        .filter(|s| s.role.speaks())
+        .map(|session| {
+            let chapter = all.iter().find(|c| c.is_run(&session.id, session.run));
+            let results = chapter.and_then(|c| place.results(c, true, false));
+            let (topic, node) = match chapter {
+                Some(c) => (c.topic, c.node),
+                None => (session.topic.as_deref(), session.node.as_deref()),
+            };
+            let started = session.run.with_timezone(&Local).date_naive();
+            let head = Head {
+                key: chapter_key(&session.id, session.run, false),
+                what: String::new(),
+                role: session.role,
+                at: Some(session.run),
+                day: (started < today).then_some(started),
+                count: chapter.map_or(0, |c| c.messages.len()),
+                open: false,
+                current: false,
+                live: false,
+                until: None,
+                follows: None,
+            };
+            let latest = chapter.map_or(session.run, |c| c.last().max(session.run));
+            let waiting = session.question.is_some();
+            let conversation = Conversation {
+                key: head.key.clone(),
+                what: what_it_was(&views, session.role, topic, node, results.as_ref()),
+                who: head.who(),
+                count: head.count,
+                waiting,
+            };
+            (waiting, latest, conversation)
         })
         .collect();
-    let mut cards = results_cards(views, &shown, now);
-    let mut rows = Vec::new();
-    let mut speaker: Option<Role> = None;
-    for (index, message) in shown.iter().enumerate() {
-        said(&mut rows, &mut speaker, message);
-        if let Some(at) = cards.iter().position(|(after, _)| *after == index) {
-            rows.push(Row::Results(cards.remove(at).1));
-        }
+    open.sort_by_key(|(waiting, latest, _)| std::cmp::Reverse((*waiting, *latest)));
+    let live = |c: &Chapter| {
+        views
+            .sessions
+            .iter()
+            .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
+    };
+    Conversations {
+        open: open.into_iter().map(|(_, _, c)| c).collect(),
+        earlier: all.iter().any(|c| !live(c)),
     }
-    let working = recipient.session().is_some_and(Session::working);
-    if sending || working {
-        rows.push(Row::Writing(recipient.role()));
-    }
-    let open = views.sessions.iter().any(|s| s.role.speaks());
-    let ends_on_results = matches!(rows.last(), Some(Row::Results(_)));
-    if let (false, false, Some(today)) = (open, ends_on_results, views.today)
-        && let Some(card) = left_off(today, views.sessions)
-    {
-        rows.push(Row::LeftOff(card));
-    }
-    rows
 }
 
-fn said(rows: &mut Vec<Row>, speaker: &mut Option<Role>, message: &Message) {
-    if message.kind != Kind::Poke {
-        if speaker.is_some_and(|role| role != message.role) {
-            rows.push(Row::Handoff(message.role));
-        }
-        *speaker = Some(message.role);
-    }
-    rows.push(Row::Message(message.clone()));
+/// Where opening the chapter whose head is at `head` scrolls to: its results card, else
+/// its head.
+pub fn landing(rows: &[Row], head: usize) -> usize {
+    rows.iter()
+        .enumerate()
+        .skip(head + 1)
+        .take_while(|(_, row)| {
+            !matches!(
+                row,
+                Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+            )
+        })
+        .find(|(_, row)| matches!(row, Row::Results(_)))
+        .map_or(head, |(index, _)| index)
 }
 
-/// The days before today that the thread holds messages for, newest first.
-pub fn days(messages: &[Message], now: DateTime<Local>) -> Vec<NaiveDate> {
-    let today = now.date_naive();
-    let mut days: Vec<NaiveDate> = messages
-        .iter()
-        .filter(|m| !m.struck && m.role.speaks())
-        .map(|m| m.ts.with_timezone(&Local).date_naive())
-        .filter(|day| *day < today)
-        .collect();
-    days.sort_unstable_by(|a, b| b.cmp(a));
-    days.dedup();
-    days
-}
-
-/// What was said on an earlier day, as the thread showed it.
-pub fn history(messages: &[Message], day: NaiveDate) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let mut speaker = None;
-    for message in messages {
-        let on_day = message.ts.with_timezone(&Local).date_naive() == day;
-        if on_day && !message.struck && message.role.speaks() {
-            said(&mut rows, &mut speaker, message);
-        }
+/// The key of the chapter a head row names.
+pub fn head_key(row: &Row) -> Option<&str> {
+    match row {
+        Row::Chapter(head) | Row::Struck(head) => Some(&head.key),
+        _ => None,
     }
-    rows
 }
 
 /// Whether the examiner still has work in today's plan: an examined step not done.
-fn examining(today: &Today) -> bool {
-    today
-        .agenda
+/// The examiner still has examined work open: a step of its subject with a lesson this
+/// run has not graded yet. What lies beyond today's time counts only for a run that has
+/// graded nothing, which was started on it.
+fn examining(today: &Today, examiner: &Session) -> bool {
+    let graded: Vec<&str> = today
+        .results
         .iter()
-        .any(|s| s.kind.examined() && s.status != StepStatus::Done && !s.daily_limit)
+        .filter(|r| r.session == examiner.id && r.at >= examiner.run)
+        .map(|r| r.node.as_str())
+        .collect();
+    let ours = |step: &Step| match examiner.topic.as_deref() {
+        Some(topic) => step
+            .nodes
+            .iter()
+            .any(|n| n.split('/').next() == Some(topic)),
+        None => true,
+    };
+    today.agenda.iter().any(|step| {
+        step.kind.examined()
+            && step.status != StepStatus::Done
+            && !step.daily_limit
+            && ours(step)
+            && step.nodes.iter().any(|n| !graded.contains(&n.as_str()))
+            && (step.status != StepStatus::Beyond || graded.is_empty())
+    })
 }
 
 /// The exam room: the open examiner's current question, the learner's answer to it, and
@@ -229,6 +1013,8 @@ pub struct Room {
     pub number: usize,
     pub question: Option<Message>,
     pub answer: Option<Message>,
+    /// opsi confirmed the answer arrived.
+    pub confirmed: bool,
     /// The examiner's words and the learner's since the question, or before the first one.
     pub aside: Vec<Message>,
 }
@@ -237,7 +1023,7 @@ pub struct Room {
 /// last words, the feedback and the next step, then belong to the thread.
 pub fn room(views: Views) -> Option<Room> {
     let examiner = views.sessions.iter().find(|s| s.role == Role::Examiner)?;
-    if !examining(views.today?) {
+    if !examining(views.today?, examiner) {
         return None;
     }
     let run: Vec<&Message> = views.messages.iter().filter(|m| own(m, examiner)).collect();
@@ -248,10 +1034,15 @@ pub fn room(views: Views) -> Option<Room> {
     let answer = question.as_ref().and_then(|question| {
         run[after..]
             .iter()
-            .rfind(|m| m.kind == Kind::Reply && m.delivered != Some(false))
+            .rfind(|m| {
+                m.kind == Kind::Reply
+                    && m.delivered != Some(false)
+                    && m.answers.as_deref() == Some(question.id.as_str())
+            })
             .filter(|_| !question.is_open_question())
             .map(|m| (*m).clone())
     });
+    let confirmed = answer.as_ref().is_some_and(|m| m.delivered == Some(true));
     let aside = run[after..]
         .iter()
         .filter(|m| matches!(m.kind, Kind::Say | Kind::Tell))
@@ -262,6 +1053,7 @@ pub fn room(views: Views) -> Option<Room> {
         number,
         question,
         answer,
+        confirmed,
         aside,
     })
 }
@@ -271,20 +1063,27 @@ pub fn room(views: Views) -> Option<Room> {
 pub struct Results {
     /// "Exam and two reviews".
     pub title: String,
+    /// When its last grade was given.
+    pub at: Time,
     pub outcomes: Vec<Outcome>,
-    pub next: Option<DayStep>,
+    /// The card of the latest chapter proposes the next step; others propose nothing.
+    pub latest: bool,
+    pub next: Option<Next>,
 }
 
 /// One graded lesson on the results card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub title: String,
+    /// It counts as passed, as graded or regraded on appeal.
     pub passed: bool,
+    /// The dean set it aside on appeal: it counts for nothing.
+    pub set_aside: bool,
     /// "exam · Rust".
     pub detail: String,
-    /// The examiner's note on the grade, when it left one.
+    /// The examiner's note on a grade that did not pass, when it left one.
     pub reason: Option<String>,
-    /// Its level now and when it next opens.
+    /// How its level moved and what examines it next.
     pub standing: String,
     pub appeal: Appeal,
 }
@@ -303,94 +1102,54 @@ pub enum Appeal {
     },
 }
 
-/// The examiner runs among `shown` that have stopped examining and graded something,
-/// each with the index of its last message.
-fn results_cards(views: Views, shown: &[&Message], now: DateTime<Local>) -> Vec<(usize, Results)> {
-    let Some(today) = views.today else {
-        return Vec::new();
+fn results(views: &Views, graded: &[&GradedResult], latest: bool, now: DateTime<Local>) -> Results {
+    let count = |kind: Graded| graded.iter().filter(|r| r.kind == kind).count();
+    let title = examined_title(
+        count(Graded::Gate),
+        count(Graded::Teach),
+        count(Graded::Review),
+    );
+    let outcomes = graded
+        .iter()
+        .map(|result| outcome(views, result, now))
+        .collect();
+    let next = match (latest, views.today) {
+        (true, Some(today)) => next_step(today, views, now),
+        _ => None,
     };
-    let mut runs: Vec<(&str, Option<Time>, Time, usize)> = Vec::new();
-    for (index, message) in shown.iter().enumerate() {
-        if message.role != Role::Examiner {
-            continue;
-        }
-        match runs
-            .iter_mut()
-            .find(|(id, run, _, _)| *id == message.session && *run == message.run)
-        {
-            Some(found) => found.3 = index,
-            None => runs.push((
-                &message.session,
-                message.run,
-                message.run.unwrap_or(message.ts),
-                index,
-            )),
-        }
+    Results {
+        title,
+        at: graded
+            .iter()
+            .map(|r| r.at)
+            .max()
+            .unwrap_or(now.fixed_offset()),
+        outcomes,
+        latest,
+        next,
     }
-    let mut cards = Vec::new();
-    for (position, &(id, run, start, last)) in runs.iter().enumerate() {
-        let end = runs[position + 1..]
-            .iter()
-            .filter(|(other, ..)| *other == id)
-            .map(|(_, _, start, _)| *start)
-            .min();
-        let open = views
-            .sessions
-            .iter()
-            .any(|s| s.id == id && run.is_none_or(|run| run == s.run));
-        if open && examining(today) {
-            continue;
-        }
-        let graded: Vec<&GradedResult> = today
-            .results
-            .iter()
-            .filter(|r| r.session == id && r.at >= start && end.is_none_or(|end| r.at < end))
-            .collect();
-        if graded.is_empty() {
-            continue;
-        }
-        cards.push((last, results(views, today, &graded, now)));
-    }
-    cards
 }
 
-fn results(views: Views, today: &Today, graded: &[&GradedResult], now: DateTime<Local>) -> Results {
-    let count = |kind: Graded| graded.iter().filter(|r| r.kind == kind).count();
+/// "Exam and two reviews".
+fn examined_title(gates: usize, teach: usize, reviews: usize) -> String {
     let mut parts = Vec::new();
-    for (kind, one, many) in [
-        (Graded::Gate, "an exam", "exams"),
-        (Graded::Teach, "a teach-back", "teach-backs"),
-        (Graded::Review, "a review", "reviews"),
+    for (count, one, many) in [
+        (gates, "an exam", "exams"),
+        (teach, "a teach-back", "teach-backs"),
+        (reviews, "a review", "reviews"),
     ] {
-        match count(kind) {
+        match count {
             0 => {}
             1 => parts.push(one.to_string()),
             n => parts.push(format!("{} {many}", number(n))),
         }
     }
-    let outcomes = graded
-        .iter()
-        .map(|result| outcome(views, today, result, now))
-        .collect();
-    let next = day(today, views.sessions)
-        .steps
-        .into_iter()
-        .find(|step| step.state != StepState::Done && step.start.is_some());
-    Results {
-        title: capitalise(&join_and(&parts)),
-        outcomes,
-        next,
-    }
+    capitalise(&join_and(&parts))
 }
 
-fn outcome(views: Views, today: &Today, result: &GradedResult, now: DateTime<Local>) -> Outcome {
-    let title = today.title(&result.node).to_string();
+fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>) -> Outcome {
+    let title = lesson_title(views, &result.node);
     let topic = result.node.split('/').next().unwrap_or("");
-    let reason = views
-        .log
-        .iter()
-        .find(|entry| entry.node == result.node && entry.ts == result.at)
-        .and_then(|entry| entry.note.clone());
     let appeal = match result.appeal.as_deref() {
         Some("open") => Appeal::Filed {
             status: "Under appeal. The dean rules on it.".into(),
@@ -408,15 +1167,24 @@ fn outcome(views: Views, today: &Today, result: &GradedResult, now: DateTime<Loc
         },
         None => Appeal::None,
     };
+    let (passed, set_aside) = counts_as(result);
     Outcome {
-        detail: format!("{} · {}", result.kind.name(), today.subject(topic)),
-        passed: result.passed,
-        reason: reason.filter(|_| !result.passed),
-        standing: find_node(views.map, &result.node)
-            .map(|node| standing(node, result, now))
-            .unwrap_or_default(),
+        detail: format!("{} · {}", result.kind.name(), subject_title(views, topic)),
+        passed,
+        set_aside,
+        reason: result.note.clone().filter(|_| !passed && !set_aside),
+        standing: standing(result, find_node(views.map, &result.node), now),
         appeal,
         title,
+    }
+}
+
+/// Whether a result counts as passed, and whether it was set aside, after any ruling.
+fn counts_as(result: &GradedResult) -> (bool, bool) {
+    match result.appeal.as_deref() {
+        Some("regraded") => (true, false),
+        Some("set-aside") => (false, true),
+        _ => (result.passed, false),
     }
 }
 
@@ -429,28 +1197,69 @@ fn ruling_words(ruling: &str) -> &'static str {
     }
 }
 
-/// "Now at 'can do alone'. The next review opens Sun 13 Dec."
-fn standing(node: &MapNode, result: &GradedResult, now: DateTime<Local>) -> String {
-    let now_at = format!("Now at '{}'.", level_words(node.level));
-    let review = node
-        .due
-        .map(|due| format!("The next review opens {}.", on_day(due, now)));
-    let then = match (result.passed, result.kind) {
-        (false, Graded::Gate) => Some(match node.gate_opens {
-            Some(opens) => format!(
-                "The exam opens again {}.",
-                on_day(opens.with_timezone(&Local).date_naive(), now)
-            ),
-            None => format!(
-                "The exam opens again once it is back at '{}'.",
-                level_words(3)
-            ),
-        }),
-        _ => review,
+/// "Down to 'can follow along' from 'can do with help'. The exam opens again once it is
+/// back at 'can do with help'." Without the engine's levels, the map's level now.
+fn standing(result: &GradedResult, node: Option<&MapNode>, now: DateTime<Local>) -> String {
+    let after = result.level_after.or(node.map(|n| n.level));
+    let moved = match (result.level_before, after) {
+        (Some(before), Some(after)) if after > before => Some(format!(
+            "Up to '{}' from '{}'.",
+            level_words(after),
+            level_words(before)
+        )),
+        (Some(before), Some(after)) if after < before => Some(format!(
+            "Down to '{}' from '{}'.",
+            level_words(after),
+            level_words(before)
+        )),
+        (_, Some(after)) => Some(format!("Now at '{}'.", level_words(after))),
+        _ => None,
     };
-    match then {
-        Some(then) => format!("{now_at} {then}"),
-        None => now_at,
+    let then = result
+        .next
+        .as_ref()
+        .and_then(|next| next_words(next, result, now));
+    [moved, then]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What examines the lesson next, in words.
+fn next_words(next: &NextExam, result: &GradedResult, now: DateTime<Local>) -> Option<String> {
+    if next.after == "ruling" {
+        return Some("It waits for the dean's ruling on the appeal.".into());
+    }
+    let kind = match next.kind.as_deref()? {
+        "review" => Graded::Review,
+        "gate" => Graded::Gate,
+        "teach" => Graded::Teach,
+        _ => return None,
+    };
+    let passed = counts_as(result).0;
+    let again = kind == result.kind && !(kind == Graded::Review && passed);
+    match next.after.as_str() {
+        "date" => {
+            let day = on_day(next.opens?.with_timezone(&Local).date_naive(), now);
+            Some(match (kind, again) {
+                (Graded::Review, false) => format!("The next review opens {day}."),
+                (_, true) => format!("The {} opens again {day}.", kind.name()),
+                (_, false) => format!("The {} opens {day}.", kind.name()),
+            })
+        }
+        "level" => {
+            let level = level_words(next.level?);
+            Some(if again {
+                format!(
+                    "The {} opens again once it is back at '{level}'.",
+                    kind.name()
+                )
+            } else {
+                format!("The {} opens once it is at '{level}'.", kind.name())
+            })
+        }
+        _ => None,
     }
 }
 
@@ -460,6 +1269,20 @@ fn on_day(date: NaiveDate, now: DateTime<Local>) -> String {
         "today".to_string()
     } else {
         date.format("%a %-d %b").to_string()
+    }
+}
+
+/// "today at 14:13", "yesterday at 14:13", "on Sun 22 Nov".
+fn when_words(at: Time, now: DateTime<Local>) -> String {
+    let local = at.with_timezone(&Local);
+    let day = local.date_naive();
+    let today = now.date_naive();
+    if day == today {
+        format!("today at {}", local.format("%H:%M"))
+    } else if today.pred_opt() == Some(day) {
+        format!("yesterday at {}", local.format("%H:%M"))
+    } else {
+        format!("on {}", day.format("%a %-d %b"))
     }
 }
 
@@ -480,38 +1303,93 @@ pub fn busy(sessions: &[Session]) -> bool {
     sessions.iter().any(|s| s.role.speaks() && s.working())
 }
 
-fn start_of_day(now: DateTime<Local>) -> Time {
-    let midnight = now.date_naive().and_time(NaiveTime::MIN);
-    Local
-        .from_local_datetime(&midnight)
-        .earliest()
-        .unwrap_or(now)
-        .fixed_offset()
-}
-
-fn left_off(today: &Today, sessions: &[Session]) -> Option<LeftOff> {
-    let resume = today.resumes.first();
-    let notes: Vec<String> = resume
-        .map(|r| {
-            r.lines
-                .iter()
-                .map(|line| line.trim().trim_start_matches(['-', '*']).trim())
-                .filter(|line| !line.is_empty() && !line.starts_with('#'))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let next = day(today, sessions)
-        .steps
-        .into_iter()
-        .find(|step| step.state != StepState::Done && step.start.is_some());
-    if notes.is_empty() && next.is_none() {
+/// The resume notes, the next step's subject's first. A step that spans subjects
+/// belongs to the one taught most recently. With no step to take, the latest note leads.
+pub fn left_off(today: &Today, views: &Views, now: DateTime<Local>) -> Option<LeftOff> {
+    let mut notes: Vec<Note> = today
+        .resumes
+        .iter()
+        .map(|resume| note(resume, now))
+        .filter(|note| !note.lines.is_empty())
+        .collect();
+    if notes.is_empty() {
         return None;
     }
+    let lead = match next_step(today, views, now) {
+        Some(next) => taught_last(today, views, &next.step.topics),
+        None => notes.first().map(|n| n.topic.clone()),
+    };
+    let first = lead
+        .and_then(|topic| notes.iter().position(|n| n.topic == topic))
+        .map(|index| notes.remove(index));
     Some(LeftOff {
-        subject: resume.map(|r| r.title.clone()),
-        notes,
-        next,
+        first,
+        others: notes,
+    })
+}
+
+fn note(resume: &Resume, now: DateTime<Local>) -> Note {
+    let from = resume.role.filter(|role| role.speaks()).map(|role| {
+        let when = resume
+            .written
+            .map(|at| format!(", {}", when_words(at, now)))
+            .unwrap_or_default();
+        format!("from the {}{when}", role.name())
+    });
+    Note {
+        topic: resume.topic.clone(),
+        subject: resume.title.clone(),
+        from,
+        lines: resume
+            .lines
+            .iter()
+            .map(|line| line.trim().trim_start_matches(['-', '*']).trim())
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Of `topics`, the one a tutor taught most recently, by what tutors said and the notes
+/// they wrote; the first when none was taught.
+fn taught_last(today: &Today, views: &Views, topics: &[String]) -> Option<String> {
+    let said = views
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tutor && !m.struck)
+        .filter_map(|m| Some((m.topic.as_deref()?, m.ts)));
+    let live = views
+        .sessions
+        .iter()
+        .filter(|s| s.role == Role::Tutor)
+        .filter_map(|s| Some((s.topic.as_deref()?, s.run)));
+    let noted = today
+        .resumes
+        .iter()
+        .filter(|r| r.role == Some(Role::Tutor))
+        .filter_map(|r| Some((r.topic.as_str(), r.written?)));
+    said.chain(live)
+        .chain(noted)
+        .filter(|(topic, _)| topics.iter().any(|t| t == topic))
+        .max_by_key(|(_, at)| *at)
+        .map(|(topic, _)| topic.to_string())
+        .or_else(|| topics.first().cloned())
+}
+
+/// The step a card proposes: today's next one that can be started, else the first beyond
+/// today's time.
+pub fn next_step(today: &Today, views: &Views, now: DateTime<Local>) -> Option<Next> {
+    let day = day(today, views, now);
+    let open = |step: &DayStep| step.state != StepState::Done && step.start.is_some();
+    if let Some(step) = day.steps.iter().find(|s| open(s)) {
+        return Some(Next {
+            step: step.clone(),
+            beyond: false,
+        });
+    }
+    day.more.iter().find(|s| open(s)).map(|step| Next {
+        step: step.clone(),
+        beyond: true,
     })
 }
 
@@ -530,7 +1408,17 @@ pub struct DayStep {
     pub title: String,
     pub detail: String,
     pub state: StepState,
+    /// The arguments of `opsi start`; none for a step done, held back, or taken by the
+    /// session of the step above.
     pub start: Option<Vec<String>>,
+    /// Its session is open.
+    pub live: bool,
+    /// Why it cannot be started today.
+    pub held_back: Option<String>,
+    /// The chapter of the examiner run that graded it, for a done examined step.
+    pub chapter: Option<String>,
+    /// The subjects it belongs to, in the plan's order.
+    pub topics: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -554,41 +1442,157 @@ pub struct Subject {
     pub topic: String,
     pub title: String,
     pub next: String,
+    /// "2 of 5 lessons at your target".
+    pub progress: String,
+    /// How many of its lessons are at the target, of how many; none without a target or
+    /// lessons.
+    pub reached: Option<usize>,
+    pub lessons: usize,
+    pub held: bool,
 }
 
-pub fn day(today: &Today, sessions: &[Session]) -> Day {
+pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
     let mut steps = Vec::new();
     let mut more = Vec::new();
-    let mut agenda = today.agenda.iter().filter(|s| !s.daily_limit).peekable();
+    let mut waiting = Vec::new();
+    let mut runs = Some(graded_runs(today, views, now));
+    let mut agenda = today.agenda.iter().peekable();
     while let Some(first) = agenda.next() {
+        if first.daily_limit {
+            if first.status != StepStatus::Done {
+                waiting.push(held_back(today, views, first));
+            }
+            continue;
+        }
+        if first.kind.examined() && first.status == StepStatus::Done {
+            steps.extend(runs.take().into_iter().flatten());
+            continue;
+        }
         let mut group = vec![first];
         while first.kind.examined()
-            && first.status != StepStatus::Done
             && let Some(next) = agenda
                 .next_if(|s| s.kind.examined() && s.start.is_none() && s.status == first.status)
         {
             group.push(next);
         }
-        let step = day_step(today, sessions, &group);
+        let step = day_step(today, views, &group);
         match first.status {
             StepStatus::Beyond => more.push(step),
             _ => steps.push(step),
         }
     }
+    if let Some(runs) = runs {
+        steps.splice(0..0, runs);
+    }
+    more.extend(waiting);
     Day {
         budget_minutes: today.budget_minutes,
         steps,
         more,
         coming: coming(today, &today.upcoming),
-        subjects: subjects(today),
+        subjects: subjects(today, views.map, now),
     }
 }
 
-fn day_step(today: &Today, sessions: &[Session], group: &[&Step]) -> DayStep {
+/// Today's grades as done steps, one per examiner run that gave them: by the run each
+/// fell in, not by the plan's order. One grade names its lesson, now that it is done.
+fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DayStep> {
+    let mut runs: Vec<(&str, Option<Time>, Vec<&GradedResult>)> = Vec::new();
+    let graded_today = today
+        .results
+        .iter()
+        .filter(|r| r.at.with_timezone(&Local).date_naive() == now.date_naive());
+    for result in graded_today {
+        let live = views.sessions.iter().map(|s| (&s.id, s.run));
+        let past = views.past.iter().map(|p| (&p.id, p.run));
+        let run = live
+            .chain(past)
+            .filter(|(id, run)| **id == result.session && *run <= result.at)
+            .map(|(_, run)| run)
+            .max();
+        match runs
+            .iter_mut()
+            .find(|(session, at, _)| *session == result.session && *at == run)
+        {
+            Some((_, _, results)) => results.push(result),
+            None => runs.push((&result.session, run, vec![result])),
+        }
+    }
+    runs.sort_by_key(|(_, _, results)| results.iter().map(|r| r.at).min());
+    runs.into_iter()
+        .map(|(session, run, results)| {
+            let counted: Vec<(bool, bool)> = results.iter().map(|r| counts_as(r)).collect();
+            let failed = counted.iter().filter(|(p, aside)| !p && !aside).count();
+            let aside = counted.iter().filter(|(_, aside)| *aside).count();
+            let (title, detail) = match results[..] {
+                [one] => (
+                    format!(
+                        "{} · {}",
+                        capitalise(one.kind.name()),
+                        lesson_title(views, &one.node)
+                    ),
+                    match counted[0] {
+                        (true, _) => "passed",
+                        (false, true) => "set aside",
+                        (false, false) => "did not pass",
+                    }
+                    .to_string(),
+                ),
+                _ => {
+                    let count = |kind: Graded| results.iter().filter(|r| r.kind == kind).count();
+                    let title = examined_title(
+                        count(Graded::Gate),
+                        count(Graded::Teach),
+                        count(Graded::Review),
+                    );
+                    let mut parts = Vec::new();
+                    if failed > 0 {
+                        parts.push(format!("{} did not pass", number(failed)));
+                    }
+                    if aside > 0 {
+                        parts.push(format!("{} set aside", number(aside)));
+                    }
+                    let detail = match parts.is_empty() {
+                        true => "all passed".to_string(),
+                        false => parts.join(", "),
+                    };
+                    (title, detail)
+                }
+            };
+            DayStep {
+                title,
+                detail,
+                state: StepState::Done,
+                start: None,
+                live: false,
+                held_back: None,
+                chapter: run.map(|run| chapter_key(session, run, false)),
+                topics: topics_of(results.iter().map(|r| r.node.as_str())),
+            }
+        })
+        .collect()
+}
+
+/// A new lesson past the day's limit of new lessons, which waits for tomorrow.
+fn held_back(today: &Today, views: &Views, step: &Step) -> DayStep {
+    let lessons = match today.new_today {
+        1 => "one new lesson".to_string(),
+        n => format!("{} new lessons", number(n as usize)),
+    };
+    DayStep {
+        start: None,
+        held_back: Some(format!(
+            "You have started {lessons} today, your daily limit. This one waits for tomorrow."
+        )),
+        ..day_step(today, views, &[step])
+    }
+}
+
+fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
     let first = group[0];
     let minutes: u32 = group.iter().map(|s| s.minutes).sum();
     let open = |role: Role, node: Option<&str>| {
-        sessions.iter().any(|s| {
+        views.sessions.iter().any(|s| {
             s.role == role
                 && node.is_none_or(|node| {
                     s.topic
@@ -600,33 +1604,54 @@ fn day_step(today: &Today, sessions: &[Session], group: &[&Step]) -> DayStep {
         })
     };
     let subject = first.topic.as_deref().map(|t| today.subject(t).to_string());
+    let done = first.status == StepStatus::Done;
     let (title, detail, live) = match first.kind {
         StepKind::Lesson => {
             let node = first.nodes.first().map(String::as_str).unwrap_or("");
+            let level = find_node(views.map, node).map(|n| level_words(n.level).to_string());
+            let tail = match done {
+                true => ["done".to_string()].into_iter().chain(level).collect(),
+                false => vec![format!("{minutes} min")],
+            };
             let detail = ["lesson".to_string()]
                 .into_iter()
                 .chain(subject)
-                .chain([format!("{minutes} min")])
+                .chain(tail)
                 .collect::<Vec<_>>()
                 .join(" · ");
             (
-                today.title(node).to_string(),
+                lesson_title(views, node),
                 detail,
                 open(Role::Tutor, Some(node)),
             )
         }
         StepKind::Diagnostic => {
+            let tail = if done {
+                "done".to_string()
+            } else {
+                format!("{minutes} min")
+            };
             let detail = subject
                 .into_iter()
-                .chain([format!("{minutes} min")])
+                .chain([tail])
                 .collect::<Vec<_>>()
                 .join(" · ");
             ("Placement check".to_string(), detail, false)
         }
         _ => {
-            let parts: Vec<String> = group.iter().map(|s| examined_name(s)).collect();
+            let title = match first.takes {
+                Some(Takes {
+                    reviews,
+                    gates,
+                    teach_checks,
+                }) => examined_title(gates, teach_checks, reviews),
+                None => {
+                    let parts: Vec<String> = group.iter().map(|s| examined_name(s)).collect();
+                    capitalise(&join_and(&parts))
+                }
+            };
             (
-                capitalise(&join_and(&parts)),
+                title,
                 format!("about {minutes} min"),
                 open(Role::Examiner, None),
             )
@@ -637,40 +1662,33 @@ fn day_step(today: &Today, sessions: &[Session], group: &[&Step]) -> DayStep {
         _ if live || first.started => StepState::Now,
         _ => StepState::Waiting,
     };
-    let detail = match state {
-        StepState::Done => done_detail(today, group),
-        _ => detail,
-    };
     DayStep {
         title,
         detail,
         state,
         start: first.start.clone().filter(|_| state != StepState::Done),
+        live,
+        held_back: None,
+        chapter: None,
+        topics: topics_of(
+            group
+                .iter()
+                .flat_map(|s| s.topic.iter().chain(&s.nodes))
+                .map(String::as_str),
+        ),
     }
 }
 
-/// "done", and how many of its results today did not pass.
-fn done_detail(today: &Today, group: &[&Step]) -> String {
-    let failed = today
-        .results
-        .iter()
-        .filter(|r| !r.passed && group.iter().any(|s| s.nodes.contains(&r.node)))
-        .filter(|r| {
-            group.iter().any(|s| {
-                matches!(
-                    (s.kind, r.kind),
-                    (StepKind::Reviews, Graded::Review)
-                        | (StepKind::Gate, Graded::Gate)
-                        | (StepKind::Teach, Graded::Teach)
-                )
-            })
-        })
-        .count();
-    match failed {
-        0 => "done".to_string(),
-        1 => "done · one result did not pass".to_string(),
-        n => format!("done · {} results did not pass", number(n)),
+/// The subjects of `topic/node` keys and bare topics, each once, in order.
+fn topics_of<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut topics: Vec<String> = Vec::new();
+    for key in keys {
+        let topic = key.split('/').next().unwrap_or(key);
+        if !topic.is_empty() && !topics.iter().any(|t| t == topic) {
+            topics.push(topic.to_string());
+        }
     }
+    topics
 }
 
 fn examined_name(step: &Step) -> String {
@@ -767,29 +1785,76 @@ fn capitalise_keep_article(text: &str) -> String {
     }
 }
 
-fn subjects(today: &Today) -> Vec<Subject> {
+fn subjects(today: &Today, map: &[MapTopic], now: DateTime<Local>) -> Vec<Subject> {
     today
         .topic_titles
         .iter()
         .map(|(topic, title)| {
-            let held = today.held.iter().any(|h| &h.topic == topic);
+            let held = today.held.iter().find(|h| &h.topic == topic);
             let focus = today
                 .focus
                 .iter()
                 .find(|f| f.node().split('/').next() == Some(topic.as_str()));
+            let found = map.iter().find(|t| &t.name == topic);
+            let (reached, lessons) = found.map_or((None, 0), counts);
             let next = match (held, focus) {
-                (true, _) => "on hold".to_string(),
-                (false, Some(Focus::Continue { node })) => format!("next: {}", today.title(node)),
-                (false, Some(Focus::Diagnostic { .. })) => "next: a placement check".to_string(),
-                (false, None) => "nothing open".to_string(),
+                (Some(held), _) => hold_words(held.until, now),
+                (None, Some(Focus::Continue { node })) => format!("next: {}", today.title(node)),
+                (None, Some(Focus::Diagnostic { .. })) => "next: a placement check".to_string(),
+                (None, None) if lessons == 0 => "no lessons yet".to_string(),
+                (None, None) => "nothing open".to_string(),
             };
             Subject {
                 topic: topic.clone(),
                 title: title.clone(),
                 next,
+                progress: found.map(progress).unwrap_or_default(),
+                reached,
+                lessons,
+                held: held.is_some(),
             }
         })
         .collect()
+}
+
+/// How many of a subject's lessons are at the target, of how many.
+fn counts(topic: &MapTopic) -> (Option<usize>, usize) {
+    let nodes: Vec<&MapNode> = topic.modules.iter().flat_map(|m| &m.nodes).collect();
+    let reached = topic
+        .target_level
+        .filter(|_| !nodes.is_empty())
+        .map(|_| nodes.iter().filter(|n| at_target(topic, n)).count());
+    (reached, nodes.len())
+}
+
+/// "2 of 5 lessons at your target"; without a target, only how many lessons.
+fn progress(topic: &MapTopic) -> String {
+    let (reached, total) = counts(topic);
+    let lessons = match total {
+        0 => return String::new(),
+        1 => "1 lesson".to_string(),
+        n => format!("{n} lessons"),
+    };
+    match reached {
+        Some(reached) => format!("{reached} of {lessons} at your target"),
+        None => lessons,
+    }
+}
+
+/// A held subject in the learner's words. `until` is the day it comes back.
+pub fn hold_words(until: Option<NaiveDate>, now: DateTime<Local>) -> String {
+    match until {
+        None => "On hold until you resume it".to_string(),
+        Some(day) if now.date_naive().succ_opt() == Some(day) => {
+            "Not today, back tomorrow".to_string()
+        }
+        Some(day) => format!("On hold until {}", day.format("%a %-d %b")),
+    }
+}
+
+/// The days a subject can be put off until, for the choices: tomorrow on, four weeks.
+pub fn hold_days(now: DateTime<Local>) -> Vec<NaiveDate> {
+    now.date_naive().iter_days().skip(1).take(28).collect()
 }
 
 /// One part of a subject on the Subjects sheet, with its lessons.
@@ -813,7 +1878,7 @@ pub struct Lesson {
     pub now: bool,
 }
 
-pub fn parts(topic: &MapTopic, now: DateTime<Local>) -> Vec<Part> {
+pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
     topic
         .modules
         .iter()
@@ -822,13 +1887,13 @@ pub fn parts(topic: &MapTopic, now: DateTime<Local>) -> Vec<Part> {
             lessons: module
                 .nodes
                 .iter()
-                .map(|node| lesson(&topic.name, node, now))
+                .map(|node| lesson(topic, node, map, now))
                 .collect(),
         })
         .collect()
 }
 
-fn lesson(topic: &str, node: &MapNode, now: DateTime<Local>) -> Lesson {
+fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
     let mut standing = if node.provisional {
         format!("{} · placed, unconfirmed", level_words(node.level))
     } else {
@@ -837,9 +1902,9 @@ fn lesson(topic: &str, node: &MapNode, now: DateTime<Local>) -> Lesson {
     if node.stale {
         standing.push_str(" · fading");
     }
-    let (waits, urgent) = waits(node, now);
+    let (waits, urgent) = waits(topic, node, map, now);
     Lesson {
-        key: format!("{topic}/{}", node.id),
+        key: format!("{}/{}", topic.name, node.id),
         title: node.title.clone(),
         level: node.level,
         standing,
@@ -849,7 +1914,28 @@ fn lesson(topic: &str, node: &MapNode, now: DateTime<Local>) -> Lesson {
     }
 }
 
-fn waits(node: &MapNode, now: DateTime<Local>) -> (String, bool) {
+/// The level the subject aims for, and the lesson is at or past it.
+fn at_target(topic: &MapTopic, node: &MapNode) -> bool {
+    topic
+        .target_level
+        .is_some_and(|target| node.level >= target)
+}
+
+/// "Recoverable errors with Result and Custom error types".
+fn titles(map: &[MapTopic], keys: &[String]) -> String {
+    let names: Vec<String> = keys
+        .iter()
+        .map(|key| find_node(map, key).map_or(key.clone(), |n| n.title.clone()))
+        .collect();
+    join_and(&names)
+}
+
+fn waits(
+    topic: &MapTopic,
+    node: &MapNode,
+    map: &[MapTopic],
+    now: DateTime<Local>,
+) -> (String, bool) {
     if node.appeal_open {
         return ("under appeal".into(), false);
     }
@@ -864,13 +1950,25 @@ fn waits(node: &MapNode, now: DateTime<Local>) -> (String, bool) {
     }
     if let (3, Some(opens)) = (node.level, node.gate_opens) {
         let day = opens.with_timezone(&Local).date_naive();
-        return (format!("exam opens {}", on_day(day, now)), false);
+        if node.due.is_none_or(|due| due >= day) {
+            return (format!("exam opens {}", on_day(day, now)), false);
+        }
     }
     if let (1.., Some(due)) = (node.level, node.due) {
-        return (format!("review opens {}", on_day(due, now)), false);
+        let opens = format!("review opens {}", on_day(due, now));
+        if at_target(topic, node) {
+            return (format!("at your target · {opens}"), false);
+        }
+        return (opens, false);
+    }
+    if !node.unlocked && !node.waits_for.is_empty() {
+        return (format!("waits for {}", titles(map, &node.waits_for)), false);
     }
     if !node.unlocked {
         return ("locked".into(), false);
+    }
+    if at_target(topic, node) {
+        return ("at your target".into(), false);
     }
     (String::new(), false)
 }
@@ -882,6 +1980,10 @@ pub struct LessonDetail {
     /// "Ownership · review due · recall about 70%".
     pub summary: String,
     pub level: u8,
+    /// "At your target. Reviews keep it there."
+    pub target: Option<String>,
+    /// "Builds on Recoverable errors with Result."
+    pub requires: Option<String>,
     pub evidence: Vec<Line>,
 }
 
@@ -899,16 +2001,17 @@ pub struct Line {
 
 pub fn detail(
     topic: &MapTopic,
+    map: &[MapTopic],
     key: &str,
     log: &[LogEntry],
     now: DateTime<Local>,
 ) -> Option<LessonDetail> {
+    let node = topic.node(key)?;
     let module = topic
         .modules
         .iter()
-        .find(|module| module.nodes.iter().any(|n| topic.node(key) == Some(n)))?;
-    let node = topic.node(key)?;
-    let (waiting, _) = waits(node, now);
+        .find(|module| module.nodes.iter().any(|n| n.id == node.id))?;
+    let (waiting, _) = waits(topic, node, map, now);
     let recall = node
         .retrievability
         .map(|r| format!("recall about {}%", ((r * 10.).round() * 10.) as u32));
@@ -924,45 +2027,58 @@ pub fn detail(
         .filter_map(|entry| line(entry, now))
         .collect();
     evidence.reverse();
+    let target =
+        at_target(topic, node).then(|| "At your target. Reviews keep it there.".to_string());
+    let requires =
+        (!node.requires.is_empty()).then(|| format!("Builds on {}.", titles(map, &node.requires)));
     Some(LessonDetail {
         title: node.title.clone(),
         summary,
         level: node.level,
+        target,
+        requires,
         evidence,
     })
 }
 
 fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
-    let passed = entry.passed();
-    let outcome = |what: &str| {
-        if passed {
-            format!("{what} passed")
-        } else {
-            format!("{what} did not pass")
-        }
+    let set_aside = entry.appeal.as_deref() == Some("set-aside");
+    let passed = entry.passed() || entry.appeal.as_deref() == Some("regraded");
+    let help = if entry.assisted { ", with help" } else { "" };
+    let outcome = |what: &str| match (set_aside, passed) {
+        (true, _) => format!("{what} set aside"),
+        (false, true) => format!("{what} passed{help}"),
+        (false, false) => format!("{what} did not pass{help}"),
     };
     let grader = entry.by.split(',').next().unwrap_or("").trim();
-    let graded = format!("graded by the {grader}");
-    let (what, how) = match entry.kind {
+    let graded = if grader == "learner" {
+        "recorded by you".to_string()
+    } else {
+        format!("graded by the {grader}")
+    };
+    let on_appeal = match entry.appeal.as_deref() {
+        Some("open") => ", under appeal",
+        Some("regraded") => ", regraded on appeal",
+        Some("set-aside") => ", set aside on appeal",
+        Some("upheld") => ", upheld on appeal",
+        _ => "",
+    };
+    let checked = if passed {
+        "the checker's tests passed"
+    } else {
+        "the checker's tests failed"
+    };
+    let (what, mut how) = match entry.kind {
         Evidence::Diagnostic => ("Placement check".to_string(), graded),
+        Evidence::Lesson if grader == "learner" => ("Lesson".to_string(), graded),
         Evidence::Lesson => (format!("Lesson with the {grader}"), String::new()),
-        Evidence::Practice if entry.assisted => (
-            "Practice, with help".to_string(),
-            format!("does not count toward '{}'", level_words(3)),
-        ),
+        Evidence::Practice if entry.assisted => (outcome("Practice"), graded),
         Evidence::Practice => (outcome("Practice"), format!("{graded}, without help")),
-        Evidence::Lab if entry.by.contains("machine") => (
-            outcome("Lab"),
-            if passed {
-                "the checker's tests passed".to_string()
-            } else {
-                "the checker's tests failed".to_string()
-            },
-        ),
+        Evidence::Lab if entry.by.contains("machine") => (outcome("Lab"), checked.to_string()),
         Evidence::Lab => (outcome("Lab"), graded),
-        Evidence::Review => (outcome("Review"), graded),
-        Evidence::Gate => (outcome("Exam"), graded),
-        Evidence::Teach => (outcome("Teach-back"), graded),
+        Evidence::Review => (outcome("Review"), format!("{graded}{on_appeal}")),
+        Evidence::Gate => (outcome("Exam"), format!("{graded}{on_appeal}")),
+        Evidence::Teach => (outcome("Teach-back"), format!("{graded}{on_appeal}")),
         Evidence::Override => (
             "Level set by hand".to_string(),
             entry.note.clone().unwrap_or_default(),
@@ -977,6 +2093,13 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
         ),
         Evidence::Other => return None,
     };
+    if entry.assisted && passed && matches!(entry.kind, Evidence::Practice | Evidence::Lab) {
+        how = format!(
+            "{how}. Counts toward '{}', not '{}'",
+            level_words(2),
+            level_words(3)
+        );
+    }
     let day = entry.ts.with_timezone(&Local).date_naive();
     Some(Line {
         date: if day == now.date_naive() {
@@ -987,14 +2110,14 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
         what,
         how,
         level: entry.level.map(level_words).unwrap_or("").to_string(),
-        counted: !(entry.kind == Evidence::Practice && entry.assisted),
+        counted: !set_aside,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::{AskState, Resume, Status};
+    use crate::views::{AskState, Follows, Held, MapModule, Resume, Status};
     use std::collections::BTreeMap;
 
     fn at(text: &str) -> Time {
@@ -1011,6 +2134,15 @@ mod tests {
             status: Some(Status::Idle),
             question: None,
             run: at(started),
+            follows: None,
+        }
+    }
+
+    fn tutor(id: &str, started: &str) -> Session {
+        Session {
+            topic: Some("rust".into()),
+            node: Some("r9.2".into()),
+            ..session(id, Role::Tutor, started)
         }
     }
 
@@ -1020,6 +2152,8 @@ mod tests {
             ts: at(ts),
             session: session.id.clone(),
             role: session.role,
+            topic: session.topic.clone(),
+            node: session.node.clone(),
             kind,
             text: format!("text of {id}"),
             delivered: kind.by_learner().then_some(true),
@@ -1027,6 +2161,7 @@ mod tests {
             state: (kind == Kind::Ask).then_some(AskState::Answered),
             run: Some(session.run),
             struck: false,
+            answers: None,
         }
     }
 
@@ -1050,6 +2185,7 @@ mod tests {
             ]),
             held: vec![],
             channel: true,
+            new_today: 0,
             results: vec![],
         }
     }
@@ -1059,12 +2195,17 @@ mod tests {
         sessions: &'a [Session],
         today: Option<&'a Today>,
     ) -> Views<'a> {
+        let map = Box::leak(Box::new(rust_map(vec![map_node(
+            "r9.2",
+            "Result and the ? operator",
+            0,
+        )])));
         Views {
             messages,
             sessions,
             today,
-            map: &[],
-            log: &[],
+            map,
+            past: &[],
         }
     }
 
@@ -1081,243 +2222,575 @@ mod tests {
             start: start.map(|args| args.iter().map(|a| a.to_string()).collect()),
             started: false,
             daily_limit: false,
+            takes: None,
         }
     }
 
-    #[test]
-    fn the_box_writes_to_the_session_whose_question_waits() {
-        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
-        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
-        let messages = vec![
-            message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z"),
-            message("m2", &dean, Kind::Say, "2026-11-24T17:30:00Z"),
-        ];
-        tutor.question = Some("m1".into());
-        let chosen = recipient(&[dean.clone(), tutor.clone()], &messages, None, false);
-        assert_eq!(chosen, Recipient::Session(tutor.clone()));
-
-        tutor.question = None;
-        let chosen = recipient(&[dean.clone(), tutor], &messages, None, false);
-        assert_eq!(
-            chosen,
-            Recipient::Session(dean),
-            "else the one that spoke last"
-        );
-    }
-
-    #[test]
-    fn with_no_session_open_the_box_writes_to_a_new_dean() {
-        let builder = session("t3", Role::Other, "2026-11-24T17:00:00Z");
-        assert_eq!(recipient(&[builder], &[], None, false), Recipient::NewDean);
-    }
-
-    #[test]
-    fn what_an_earlier_run_said_does_not_count_as_the_session_speaking() {
-        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
-        let tutor = session("t1", Role::Tutor, "2026-11-24T17:40:00Z");
-        let earlier = Session {
-            run: at("2026-11-24T16:00:00Z"),
-            ..tutor.clone()
-        };
-        let messages = vec![
-            message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z"),
-            message("m2", &earlier, Kind::Say, "2026-11-24T17:30:00Z"),
-        ];
-        let chosen = recipient(&[dean.clone(), tutor], &messages, None, false);
-        assert_eq!(chosen, Recipient::Session(dean));
-    }
-
-    #[test]
-    fn asking_the_dean_holds_until_another_session_speaks() {
-        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
-        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
-        tutor.question = Some("m1".into());
-        let mut messages = vec![message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z")];
-        let pick = Pick {
-            role: Role::Dean,
-            after: messages.len(),
-        };
-        let sessions = [dean.clone(), tutor.clone()];
-        let chosen = recipient(&sessions, &messages, Some(&pick), false);
-        assert_eq!(chosen, Recipient::Session(dean.clone()));
-
-        messages.push(message("m2", &tutor, Kind::Say, "2026-11-24T17:25:00Z"));
-        assert_eq!(
-            recipient(&sessions, &messages, Some(&pick), false),
-            Recipient::Session(tutor),
-            "the tutor spoke since"
-        );
-        assert_eq!(
-            recipient(&sessions, &messages, Some(&pick), true),
-            Recipient::Session(dean),
-            "text in the box keeps the pick"
-        );
-        assert_eq!(
-            recipient(&[], &messages, Some(&pick), false),
-            Recipient::NewDean
-        );
-    }
-
-    #[test]
-    fn a_send_without_an_answer_reads_its_outcome_from_the_log() {
-        let tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
-        let mut refused = message("m2", &tutor, Kind::Tell, "2026-11-24T17:20:00Z");
-        refused.text = "my answer".into();
-        refused.delivered = Some(false);
-        refused.reason = Some("the tutor is still working".into());
-        let log = vec![
-            message("m1", &tutor, Kind::Say, "2026-11-24T17:00:00Z"),
-            refused,
-        ];
-        let outcome = logged(&log, 1, "t1", "my answer\n").unwrap();
-        assert!(!outcome.delivered);
-        assert_eq!(
-            outcome.reason.as_deref(),
-            Some("the tutor is still working")
-        );
-        assert_eq!(
-            logged(&log, 2, "t1", "my answer"),
-            None,
-            "only what came after"
-        );
-        assert_eq!(logged(&log, 1, "t9", "my answer"), None);
-    }
-
-    #[test]
-    fn the_thread_opens_on_today_and_marks_each_handoff() {
-        let dean = session("t5", Role::Dean, "2026-11-23T08:00:00Z");
-        let tutor = session("t1", Role::Tutor, "2026-11-24T17:00:00Z");
-        let new_dean = session("t6", Role::Dean, "2026-11-24T17:20:00Z");
-        let later_dean = session("t7", Role::Dean, "2026-11-24T17:35:00Z");
-        let mut struck = message("m4", &tutor, Kind::Say, "2026-11-24T17:06:00Z");
-        struck.struck = true;
-        let messages = vec![
-            message("m1", &dean, Kind::Say, "2026-11-23T08:10:00Z"),
-            message("m2", &dean, Kind::Say, "2026-11-24T09:00:00Z"),
-            message("m3", &tutor, Kind::Say, "2026-11-24T17:05:00Z"),
-            struck,
-            message("m5", &tutor, Kind::Tell, "2026-11-24T17:07:00Z"),
-            message("m6", &new_dean, Kind::Say, "2026-11-24T17:30:00Z"),
-            message("m7", &later_dean, Kind::Say, "2026-11-24T17:40:00Z"),
-        ];
-        let rows = thread(
-            views(&messages, &[], None),
-            &Recipient::NewDean,
-            false,
-            now(),
-        );
-        let shown: Vec<String> = rows
-            .iter()
-            .map(|row| match row {
-                Row::Message(m) => m.id.clone(),
-                Row::Handoff(role) => format!("to {}", role.name()),
-                other => format!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(shown, ["m2", "to tutor", "m3", "m5", "to dean", "m6", "m7"]);
-    }
-
-    #[test]
-    fn an_open_session_keeps_its_whole_run_in_the_thread() {
-        let tutor = session("t1", Role::Tutor, "2026-11-23T23:30:00Z");
-        let messages = vec![message("m1", &tutor, Kind::Say, "2026-11-23T23:40:00Z")];
-        let rows = thread(
-            views(&messages, std::slice::from_ref(&tutor), None),
-            &Recipient::Session(tutor.clone()),
-            false,
-            now(),
-        );
-        assert!(matches!(&rows[..], [Row::Message(m)] if m.id == "m1"));
-    }
-
-    #[test]
-    fn a_working_recipient_adds_one_quiet_row_and_no_card() {
-        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:00:00Z");
-        tutor.status = Some(Status::Working);
-        let messages = vec![message("m1", &tutor, Kind::Tell, "2026-11-24T17:05:00Z")];
-        let day = today(vec![step(
+    fn lesson_step() -> Step {
+        step(
             StepKind::Lesson,
             StepStatus::Today,
             &["rust/r9.2"],
             Some(&["tutor", "rust", "r9.2"]),
-        )]);
-        let rows = thread(
-            views(&messages, std::slice::from_ref(&tutor), Some(&day)),
-            &Recipient::Session(tutor.clone()),
-            false,
-            now(),
+        )
+    }
+
+    /// The thread's rows in short: a message by its id, a folded chapter as "> what", an
+    /// open one as "v what", the box's as "== what", and the other rows by their kind.
+    fn shown(
+        views: Views,
+        recipient: &Recipient,
+        toggled: &HashSet<String>,
+        days: usize,
+    ) -> Vec<String> {
+        let thread = thread(
+            views,
+            Show {
+                recipient,
+                sending: false,
+                toggled,
+                days,
+                now: now(),
+            },
         );
-        assert_eq!(rows.last(), Some(&Row::Writing(Role::Tutor)));
-        assert!(!rows.iter().any(|r| matches!(r, Row::LeftOff(_))));
+        labels(&thread.rows)
+    }
+
+    fn labels(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                Row::Earlier(day) => format!("earlier {day}"),
+                Row::Date(day) => format!("date {day}"),
+                Row::Chapter(head) if head.current => format!("== {}", head.what),
+                Row::Chapter(head) if head.open => format!("v {}", head.what),
+                Row::Chapter(head) => format!("> {}", head.what),
+                Row::Struck(head) if head.open => "struck, shown".into(),
+                Row::Struck(_) => "struck".into(),
+                Row::Message(m) => m.id.clone(),
+                Row::Writing(_) => "writing".into(),
+                Row::Ended(_) => "ended".into(),
+                Row::Next(_) => "next".into(),
+                Row::Results(_) => "results".into(),
+            })
+            .collect()
+    }
+
+    const LESSON: &str = "Lesson: Result and the ? operator";
+
+    #[test]
+    fn with_no_session_open_the_last_chapter_is_the_deans_even_before_it_speaks() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:55:00Z");
+        let old_tutor = tutor("t1", "2026-11-24T07:00:00Z");
+        let messages = vec![
+            message("m0", &old_tutor, Kind::Say, "2026-11-24T07:05:00Z"),
+            message("m1", &dean, Kind::Say, "2026-11-24T09:00:00Z"),
+            message("m2", &dean, Kind::Tell, "2026-11-24T09:01:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let none = HashSet::new();
+        let rows = shown(
+            views(&messages[..1], &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            rows,
+            [&format!("v {LESSON}"), "m0", "ended", "next", "== Planning"],
+            "the lesson has just ended, so it stays open above the dean's divider"
+        );
+        let rows = shown(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            rows,
+            [
+                &format!("> {LESSON}"),
+                "v Planning",
+                "m1",
+                "m2",
+                "ended",
+                "next",
+                "== Planning"
+            ]
+        );
     }
 
     #[test]
-    fn with_no_session_open_the_thread_ends_on_the_left_off_card() {
-        let mut day = today(vec![
+    fn a_chapter_that_just_ended_folds_once_the_learner_writes_to_someone_else() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let dean = session("t6", Role::Dean, "2026-11-24T10:40:00Z");
+        let mut messages = vec![
+            message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:20:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let none = HashSet::new();
+        let ended = shown(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            ended,
+            [
+                &format!("v {LESSON}"),
+                "m1",
+                "m2",
+                "ended",
+                "next",
+                "== Planning"
+            ]
+        );
+
+        messages.push(message("m3", &dean, Kind::Tell, "2026-11-24T10:41:00Z"));
+        let sessions = [dean.clone()];
+        let wrote = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean),
+            &none,
+            0,
+        );
+        assert_eq!(wrote, [&format!("> {LESSON}"), "== Planning", "m3"]);
+    }
+
+    #[test]
+    fn a_chapter_that_just_ended_folds_once_the_next_step_starts() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let next = tutor("t7", "2026-11-24T10:40:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let sessions = [next.clone()];
+        let plan = today(vec![lesson_step()]);
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(next),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [format!("> {LESSON}"), format!("== {LESSON}")]);
+    }
+
+    #[test]
+    fn a_handoff_folds_the_dean_and_ends_on_the_session_the_box_writes_to() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        lesson.question = Some("m2".into());
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Ask, "2026-11-24T10:05:00Z"),
+        ];
+        let sessions = [dean.clone(), lesson.clone()];
+        let to = recipient(&sessions, &messages, None, None, None);
+        assert_eq!(to, Recipient::Session(lesson));
+        let rows = shown(views(&messages, &sessions, None), &to, &HashSet::new(), 0);
+        assert_eq!(rows, ["> Planning", &format!("== {LESSON}"), "m2"]);
+
+        let pick = Pick {
+            role: Role::Dean,
+            after: messages.len(),
+        };
+        let to = recipient(&sessions, &messages, Some(&pick), None, None);
+        let rows = shown(views(&messages, &sessions, None), &to, &HashSet::new(), 0);
+        assert_eq!(
+            rows,
+            [&format!("> {LESSON}"), "== Planning", "m1"],
+            "the dean's chapter moves to the bottom when the box writes to it"
+        );
+    }
+
+    #[test]
+    fn a_folded_chapter_opens_in_place_when_toggled() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+        ];
+        let sessions = [lesson.clone()];
+        let to = Recipient::Session(lesson);
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &to,
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+            },
+        );
+        let key = head_key(&thread.rows[0]).unwrap().to_string();
+        let opened = HashSet::from([key]);
+        let rows = shown(views(&messages, &sessions, None), &to, &opened, 0);
+        assert_eq!(
+            rows,
+            ["v Planning", "m1", "ended", &format!("== {LESSON}"), "m2"]
+        );
+    }
+
+    #[test]
+    fn a_struck_run_is_one_quiet_line_until_shown() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let mut struck = message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z");
+        struck.struck = true;
+        let messages = vec![struck];
+        let none = HashSet::new();
+        let rows = shown(views(&messages, &[], None), &Recipient::NewDean, &none, 0);
+        assert_eq!(rows, ["struck", "== Planning"]);
+        let key = chapter_key("t1", lesson.run, true);
+        let shown_rows = shown(
+            views(&messages, &[], None),
+            &Recipient::NewDean,
+            &HashSet::from([key]),
+            0,
+        );
+        assert_eq!(shown_rows, ["struck, shown", "m1", "== Planning"]);
+    }
+
+    #[test]
+    fn earlier_days_come_above_today_one_at_a_time_with_their_chapters_folded() {
+        let old_dean = session("t5", Role::Dean, "2026-11-22T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-23T10:00:00Z");
+        let messages = vec![
+            message("m1", &old_dean, Kind::Say, "2026-11-22T08:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        let none = HashSet::new();
+        let at_days = |days| {
+            shown(
+                views(&messages, &[], None),
+                &Recipient::NewDean,
+                &none,
+                days,
+            )
+        };
+        assert_eq!(at_days(0), ["earlier 2026-11-23", "== Planning"]);
+        assert_eq!(
+            at_days(1),
+            [
+                "earlier 2026-11-22",
+                "date 2026-11-23",
+                &format!("> {LESSON}"),
+                "date 2026-11-24",
+                "== Planning"
+            ]
+        );
+        assert_eq!(
+            at_days(2),
+            [
+                "date 2026-11-22",
+                "> Planning",
+                "date 2026-11-23",
+                &format!("> {LESSON}"),
+                "date 2026-11-24",
+                "== Planning"
+            ]
+        );
+        let thread = thread(
+            views(&messages, &[], None),
+            Show {
+                recipient: &Recipient::NewDean,
+                sending: false,
+                toggled: &none,
+                days: 0,
+                now: now(),
+            },
+        );
+        assert_eq!(thread.earlier, 2);
+    }
+
+    #[test]
+    fn an_open_session_from_before_midnight_is_todays_last_chapter() {
+        let lesson = tutor("t1", "2026-11-23T23:30:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-23T23:40:00Z")];
+        let sessions = [lesson.clone()];
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &Recipient::Session(lesson),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+            },
+        );
+        assert_eq!(labels(&thread.rows), [&format!("== {LESSON}"), "m1"]);
+        assert_eq!(thread.earlier, 0);
+    }
+
+    #[test]
+    fn the_top_bar_names_the_chapter_in_view() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let old = tutor("t9", "2026-11-23T10:00:00Z");
+        let messages = vec![
+            message("m0", &old, Kind::Say, "2026-11-23T10:05:00Z"),
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-24T10:06:00Z"),
+        ];
+        let sessions = [lesson.clone()];
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &Recipient::Session(lesson),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 1,
+                now: now(),
+            },
+        );
+        let rows = &thread.rows;
+        let last = rows.len() - 1;
+        assert_eq!(heading(rows, last).unwrap().what, LESSON);
+        assert_eq!(
+            heading(rows, last).unwrap().who(),
+            "the tutor · 10:00 · now"
+        );
+        assert_eq!(
+            heading(rows, 0).unwrap().what,
+            LESSON,
+            "a date line names what follows"
+        );
+        assert_eq!(
+            heading(rows, 0).unwrap().who(),
+            "the tutor · Mon 23 Nov, 10:00 to 10:05 · ended"
+        );
+        assert_eq!(heading(rows, 999).unwrap().what, LESSON);
+        assert!(heading(&[], 0).is_none());
+    }
+
+    #[test]
+    fn a_working_recipient_adds_one_quiet_row_and_no_card() {
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Working);
+        let messages = vec![message("m1", &lesson, Kind::Tell, "2026-11-24T17:05:00Z")];
+        let plan = today(vec![lesson_step()]);
+        let sessions = [lesson.clone()];
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(lesson),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [&format!("== {LESSON}"), "m1", "writing"]);
+    }
+
+    #[test]
+    fn a_question_waiting_in_the_last_chapter_is_the_last_thing_above_the_box() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let mut dean = session("t5", Role::Dean, "2026-11-24T11:00:00Z");
+        dean.question = Some("q".into());
+        let mut question = message("q", &dean, Kind::Ask, "2026-11-24T11:05:00Z");
+        question.state = Some(AskState::Open);
+        let messages = vec![
+            message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m0", &dean, Kind::Say, "2026-11-24T11:01:00Z"),
+            question,
+        ];
+        let mut plan = today(vec![lesson_step()]);
+        plan.resumes = vec![resume("go", "Go", "2026-11-24T11:02:00Z", Role::Dean)];
+        let sessions = [dean.clone()];
+        let to = recipient(&sessions, &messages, None, None, None);
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &to,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [&format!("> {LESSON}"), "== Planning", "m0", "q"]);
+    }
+
+    #[test]
+    fn a_chapter_that_just_ended_proposes_the_next_step_under_its_end_line() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let plan = today(vec![
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            lesson_step(),
+        ]);
+        let rows = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            [&format!("v {LESSON}"), "m1", "ended", "next", "== Planning"]
+        );
+        let Row::Next(next) = &rows[3] else {
+            unreachable!()
+        };
+        assert!(!next.beyond);
+        assert_eq!(next.step.title, "Result and the ? operator");
+        assert_eq!(
+            next.step.start.as_deref().unwrap(),
+            ["tutor", "rust", "r9.2"]
+        );
+
+        let done = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Done,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let rows = shown(
+            views(&messages, &[], Some(&done)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            rows,
+            [&format!("v {LESSON}"), "m1", "ended", "== Planning"],
+            "with nothing to start, the end line stands alone"
+        );
+        let rows = shown(
+            views(&[], &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            rows,
+            ["== Planning"],
+            "no chapter ended, so nothing proposes"
+        );
+    }
+
+    fn resume(topic: &str, title: &str, written: &str, role: Role) -> Resume {
+        Resume {
+            topic: topic.into(),
+            title: title.into(),
+            lines: vec![
+                "# Resume".into(),
+                format!("- Where {title} stands."),
+                "".into(),
+            ],
+            role: Some(role),
+            written: Some(at(written)),
+        }
+    }
+
+    #[test]
+    fn the_home_page_shows_the_next_steps_subjects_note_first() {
+        let mut plan = today(vec![lesson_step()]);
+        plan.resumes = vec![
+            resume("go", "Go", "2026-11-24T09:00:00Z", Role::Dean),
+            resume("rust", "Rust", "2026-11-23T14:13:00Z", Role::Tutor),
+        ];
+        let card = left_off(&plan, &views(&[], &[], Some(&plan)), now()).unwrap();
+        let first = card.first.unwrap();
+        assert_eq!(first.subject, "Rust");
+        assert_eq!(
+            first.from.as_deref(),
+            Some("from the tutor, yesterday at 14:13")
+        );
+        assert_eq!(first.lines, ["Where Rust stands."]);
+        let others: Vec<&str> = card.others.iter().map(|n| n.subject.as_str()).collect();
+        assert_eq!(others, ["Go"], "the other subjects' notes fold under it");
+
+        let mut new_subject = today(vec![step(
+            StepKind::Lesson,
+            StepStatus::Today,
+            &["go/g3.1"],
+            Some(&["tutor", "go", "g3.1"]),
+        )]);
+        new_subject.resumes = vec![resume("rust", "Rust", "2026-11-23T14:13:00Z", Role::Tutor)];
+        let seen = views(&[], &[], Some(&new_subject));
+        let card = left_off(&new_subject, &seen, now()).unwrap();
+        assert_eq!(card.first, None, "the next step's subject has no note");
+        assert_eq!(card.others.len(), 1);
+    }
+
+    #[test]
+    fn an_examined_step_across_subjects_shows_the_note_of_the_one_taught_last() {
+        let mut exam = step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            Some(&["examiner"]),
+        );
+        exam.takes = Some(Takes {
+            reviews: 1,
+            gates: 1,
+            teach_checks: 0,
+        });
+        let review = step(StepKind::Reviews, StepStatus::Today, &["go/g1.1"], None);
+        let mut plan = today(vec![exam, review]);
+        plan.resumes = vec![
+            resume("rust", "Rust", "2026-11-24T09:00:00Z", Role::Dean),
+            resume("go", "Go", "2026-11-22T09:00:00Z", Role::Dean),
+        ];
+        let go_tutor = Session {
+            topic: Some("go".into()),
+            node: Some("g1.1".into()),
+            ..session("t3", Role::Tutor, "2026-11-23T10:00:00Z")
+        };
+        let rust_tutor = tutor("t1", "2026-11-22T10:00:00Z");
+        let messages = vec![
+            message("m1", &rust_tutor, Kind::Say, "2026-11-22T10:05:00Z"),
+            message("m2", &go_tutor, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        let seen = views(&messages, &[], Some(&plan));
+        let next = next_step(&plan, &seen, now()).unwrap();
+        assert_eq!(next.step.topics, ["rust", "go"]);
+        let card = left_off(&plan, &seen, now()).unwrap();
+        assert_eq!(card.first.unwrap().subject, "Go");
+        assert_eq!(card.others[0].subject, "Rust");
+    }
+
+    #[test]
+    fn with_nothing_left_today_the_card_offers_the_first_step_beyond_it() {
+        let plan = today(vec![
             step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
             step(
                 StepKind::Lesson,
-                StepStatus::Today,
-                &["rust/r9.2"],
-                Some(&["tutor", "rust", "r9.2"]),
+                StepStatus::Beyond,
+                &["go/g3.1"],
+                Some(&["tutor", "go", "g3.1"]),
             ),
         ]);
-        day.resumes = vec![Resume {
-            topic: "rust".into(),
-            title: "Rust".into(),
-            lines: vec![
-                "# Resume".into(),
-                "- Reached 'can follow along'.".into(),
-                "".into(),
-            ],
-        }];
-        let rows = thread(
-            views(&[], &[], Some(&day)),
-            &Recipient::NewDean,
-            false,
-            now(),
-        );
-        let Some(Row::LeftOff(card)) = rows.last() else {
-            panic!("no card in {rows:?}");
-        };
-        assert_eq!(card.subject.as_deref(), Some("Rust"));
-        assert_eq!(card.notes, ["Reached 'can follow along'."]);
-        let next = card.next.as_ref().unwrap();
-        assert_eq!(next.title, "Result and the ? operator");
-        assert_eq!(next.start.as_deref().unwrap(), ["tutor", "rust", "r9.2"]);
+        let next = next_step(&plan, &views(&[], &[], Some(&plan)), now()).unwrap();
+        assert!(next.beyond);
+        assert_eq!(next.step.start.as_deref().unwrap(), ["tutor", "go", "g3.1"]);
+        let none = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Done,
+            &["rust/r9.1"],
+            None,
+        )]);
+        assert_eq!(next_step(&none, &views(&[], &[], Some(&none)), now()), None);
     }
 
     #[test]
     fn examined_steps_one_session_takes_are_one_row_without_lesson_names() {
-        let day = day(
-            &today(vec![
-                step(
-                    StepKind::Gate,
-                    StepStatus::Today,
-                    &["rust/r9.1"],
-                    Some(&["examiner"]),
-                ),
-                step(
-                    StepKind::Reviews,
-                    StepStatus::Today,
-                    &["rust/r8.1", "go/g1.1"],
-                    None,
-                ),
-                step(
-                    StepKind::Lesson,
-                    StepStatus::Today,
-                    &["rust/r9.2"],
-                    Some(&["tutor", "rust", "r9.2"]),
-                ),
-                step(
-                    StepKind::Lesson,
-                    StepStatus::Beyond,
-                    &["go/g3.1"],
-                    Some(&["tutor", "go", "g3.1"]),
-                ),
-            ]),
-            &[],
-        );
+        let plan = today(vec![
+            step(
+                StepKind::Gate,
+                StepStatus::Today,
+                &["rust/r9.1"],
+                Some(&["examiner"]),
+            ),
+            step(
+                StepKind::Reviews,
+                StepStatus::Today,
+                &["rust/r8.1", "go/g1.1"],
+                None,
+            ),
+            lesson_step(),
+            step(
+                StepKind::Lesson,
+                StepStatus::Beyond,
+                &["go/g3.1"],
+                Some(&["tutor", "go", "g3.1"]),
+            ),
+        ]);
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
         let titles: Vec<&str> = day.steps.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -1326,36 +2799,72 @@ mod tests {
         assert_eq!(day.steps[0].detail, "about 15 min");
         assert_eq!(day.steps[1].detail, "lesson · Rust · 5 min");
         assert_eq!(day.more[0].title, "go/g3.1");
+        assert_eq!(
+            day.more[0].start.as_deref().unwrap(),
+            ["tutor", "go", "g3.1"]
+        );
         assert_eq!(day.subjects[1].next, "next: Result and the ? operator");
-        assert_eq!(day.subjects[0].next, "nothing open");
+        assert_eq!(day.subjects[0].next, "no lessons yet");
     }
 
     #[test]
-    fn the_step_whose_session_is_open_is_now() {
-        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:00:00Z");
-        tutor.topic = Some("rust".into());
-        tutor.node = Some("r9.2".into());
-        let day = day(
-            &today(vec![
-                step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
-                step(
-                    StepKind::Lesson,
-                    StepStatus::Today,
-                    &["rust/r9.2"],
-                    Some(&["tutor", "rust", "r9.2"]),
-                ),
-            ]),
-            &[tutor],
+    fn what_one_examiner_session_takes_names_the_step() {
+        let mut first = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r8.1"],
+            Some(&["examiner"]),
         );
+        first.takes = Some(Takes {
+            reviews: 2,
+            gates: 1,
+            teach_checks: 0,
+        });
+        let plan = today(vec![first]);
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
+        assert_eq!(day.steps[0].title, "Exam and two reviews");
+    }
+
+    #[test]
+    fn a_new_lesson_past_the_daily_limit_says_why_and_offers_no_start() {
+        let mut held = step(
+            StepKind::Lesson,
+            StepStatus::Beyond,
+            &["go/g3.1"],
+            Some(&["tutor", "go", "g3.1"]),
+        );
+        held.daily_limit = true;
+        let mut plan = today(vec![held]);
+        plan.new_today = 4;
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
+        assert_eq!(day.more[0].start, None);
+        assert_eq!(
+            day.more[0].held_back.as_deref(),
+            Some(
+                "You have started four new lessons today, your daily limit. This one waits for tomorrow."
+            )
+        );
+    }
+
+    #[test]
+    fn the_step_whose_session_is_open_is_now_and_offers_no_start() {
+        let lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        let plan = today(vec![
+            step(StepKind::Diagnostic, StepStatus::Done, &["go/g3.1"], None),
+            lesson_step(),
+        ]);
+        let sessions = [lesson];
+        let day = day(&plan, &views(&[], &sessions, Some(&plan)), now());
         let states: Vec<StepState> = day.steps.iter().map(|s| s.state).collect();
         assert_eq!(states, [StepState::Done, StepState::Now]);
-        assert_eq!(day.steps[0].title, "Exam");
+        assert!(day.steps[1].live);
+        assert_eq!(day.steps[0].detail, "Go · done");
     }
 
     #[test]
     fn dates_coming_up_group_by_day() {
-        let mut day_view = today(vec![]);
-        day_view.upcoming = vec![
+        let mut plan = today(vec![]);
+        plan.upcoming = vec![
             Upcoming {
                 node: "rust/r9.1".into(),
                 kind: UpcomingKind::Gate,
@@ -1372,12 +2881,32 @@ mod tests {
                 opens: at("2026-12-01T12:30:00Z"),
             },
         ];
-        let coming = day(&day_view, &[]).coming;
+        let coming = day(&plan, &views(&[], &[], Some(&plan)), now()).coming;
         let texts: Vec<&str> = coming.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(
             texts,
             ["An exam opens · Rust", "Two reviews open · Rust, Go"]
         );
+    }
+
+    #[test]
+    fn a_held_subject_says_until_when() {
+        let mut plan = today(vec![]);
+        plan.held = vec![Held {
+            topic: "go".into(),
+            until: NaiveDate::from_ymd_opt(2026, 11, 25),
+        }];
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
+        assert!(day.subjects[0].held);
+        assert_eq!(day.subjects[0].next, "Not today, back tomorrow");
+        assert_eq!(
+            hold_words(NaiveDate::from_ymd_opt(2026, 12, 1), now()),
+            "On hold until Tue 1 Dec"
+        );
+        assert_eq!(hold_words(None, now()), "On hold until you resume it");
+        let days = hold_days(now());
+        assert_eq!(days.first(), NaiveDate::from_ymd_opt(2026, 11, 25).as_ref());
+        assert_eq!(days.len(), 28);
     }
 
     fn graded(node: &str, kind: Graded, passed: bool, when: &str, by: &str) -> GradedResult {
@@ -1390,7 +2919,128 @@ mod tests {
             appeal: None,
             reason: None,
             appealable: !passed,
+            note: None,
+            level_before: None,
+            level_after: None,
+            next: None,
         }
+    }
+
+    fn past(id: &str, role: Role, run: &str, results: Vec<GradedResult>) -> PastRun {
+        PastRun {
+            id: id.into(),
+            role,
+            run: at(run),
+            closed: None,
+            results: Some(results),
+            follows: None,
+        }
+    }
+
+    #[test]
+    fn done_examined_steps_are_one_row_per_run_that_graded_them() {
+        let mut plan = today(vec![
+            step(StepKind::Reviews, StepStatus::Done, &["rust/r4.1"], None),
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            step(StepKind::Gate, StepStatus::Done, &["go/g1.1"], None),
+            lesson_step(),
+        ]);
+        plan.titles
+            .insert("go/g1.1".into(), "Errors as values".into());
+        plan.results = vec![
+            graded(
+                "rust/r4.1",
+                Graded::Review,
+                true,
+                "2026-11-24T09:05:00Z",
+                "t2",
+            ),
+            graded("go/g1.1", Graded::Gate, true, "2026-11-24T15:05:00Z", "t2"),
+            graded(
+                "rust/r9.1",
+                Graded::Gate,
+                false,
+                "2026-11-24T09:10:00Z",
+                "t2",
+            ),
+            graded(
+                "rust/r8.1",
+                Graded::Review,
+                true,
+                "2026-11-20T09:10:00Z",
+                "t2",
+            ),
+        ];
+        let runs = [
+            past("t2", Role::Examiner, "2026-11-24T09:00:00Z", vec![]),
+            past("t2", Role::Examiner, "2026-11-24T15:00:00Z", vec![]),
+        ];
+        let seen = Views {
+            past: &runs,
+            ..views(&[], &[], Some(&plan))
+        };
+        let day = day(&plan, &seen, now());
+        let rows: Vec<(&str, &str)> = day
+            .steps
+            .iter()
+            .map(|s| (s.title.as_str(), s.detail.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Exam and a review", "one did not pass"),
+                ("Exam · Errors as values", "passed"),
+                ("Result and the ? operator", "lesson · Rust · 5 min"),
+            ]
+        );
+        assert_eq!(
+            day.steps[0].chapter,
+            Some(chapter_key("t2", at("2026-11-24T09:00:00Z"), false))
+        );
+        assert_eq!(
+            day.steps[1].chapter,
+            Some(chapter_key("t2", at("2026-11-24T15:00:00Z"), false))
+        );
+        assert!(day.steps[..2].iter().all(|s| s.state == StepState::Done));
+
+        plan.results.truncate(1);
+        plan.results.push(graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-24T09:10:00Z",
+            "t2",
+        ));
+        let seen = Views {
+            past: &runs,
+            ..views(&[], &[], Some(&plan))
+        };
+        let day = super::day(&plan, &seen, now());
+        assert_eq!(day.steps[0].title, "Exam and a review");
+        assert_eq!(day.steps[0].detail, "all passed");
+        assert_eq!(day.steps.len(), 2, "a run's grades are one row");
+    }
+
+    #[test]
+    fn a_done_lesson_keeps_its_title_and_gives_its_level_now() {
+        let plan = today(vec![step(
+            StepKind::Lesson,
+            StepStatus::Done,
+            &["rust/r9.2"],
+            Some(&["tutor", "rust", "r9.2"]),
+        )]);
+        let map = rust_map(vec![map_node("r9.2", "Result and the ? operator", 2)]);
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], Some(&plan))
+        };
+        let day = day(&plan, &seen, now());
+        assert_eq!(day.steps[0].title, "Result and the ? operator");
+        assert_eq!(
+            day.steps[0].detail,
+            "lesson · Rust · done · can follow along"
+        );
+        assert_eq!(day.steps[0].start, None);
     }
 
     fn map_node(id: &str, title: &str, level: u8) -> MapNode {
@@ -1408,6 +3058,8 @@ mod tests {
             unlocked: true,
             focus: false,
             appeal_open: false,
+            requires: vec![],
+            waits_for: vec![],
         }
     }
 
@@ -1415,11 +3067,12 @@ mod tests {
         vec![MapTopic {
             name: "rust".into(),
             title: "Rust".into(),
-            modules: vec![crate::views::MapModule {
+            modules: vec![MapModule {
                 id: "r9".into(),
                 title: "Errors".into(),
                 nodes,
             }],
+            target_level: Some(4),
         }]
     }
 
@@ -1435,6 +3088,7 @@ mod tests {
             session: "t2".into(),
             note: None,
             ruling: None,
+            appeal: None,
             struck: false,
             void: false,
         }
@@ -1457,6 +3111,948 @@ mod tests {
             tell,
             say,
         ]
+    }
+
+    fn results_card(rows: &[Row]) -> Results {
+        rows.iter()
+            .rev()
+            .find_map(|row| match row {
+                Row::Results(card) => Some(card.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no results card in {:?}", labels(rows)))
+    }
+
+    fn rows_of(
+        views: Views,
+        recipient: &Recipient,
+        toggled: &HashSet<String>,
+        days: usize,
+    ) -> Vec<Row> {
+        thread(
+            views,
+            Show {
+                recipient,
+                sending: false,
+                toggled,
+                days,
+                now: now(),
+            },
+        )
+        .rows
+    }
+
+    #[test]
+    fn a_run_that_stopped_examining_ends_on_its_results() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![
+            step(StepKind::Reviews, StepStatus::Done, &["go/g1.1"], None),
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            lesson_step(),
+        ]);
+        plan.titles
+            .insert("rust/r9.1".into(), "Recoverable errors with Result".into());
+        plan.results = vec![
+            graded(
+                "go/g1.1",
+                Graded::Review,
+                true,
+                "2026-11-24T17:06:30Z",
+                "t2",
+            ),
+            graded(
+                "rust/r9.1",
+                Graded::Gate,
+                false,
+                "2026-11-24T17:11:00Z",
+                "t2",
+            ),
+            graded(
+                "rust/r9.1",
+                Graded::Gate,
+                false,
+                "2026-11-24T09:00:00Z",
+                "t9",
+            ),
+        ];
+        let sessions = [examiner.clone()];
+        let to = Recipient::Session(examiner.clone());
+        let rows = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &to,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            [
+                "== Exam and a review",
+                "m0",
+                "m1",
+                "m2",
+                "m3",
+                "m4",
+                "results",
+                "m5"
+            ],
+            "the card never comes between the latest message and the box"
+        );
+        let card = results_card(&rows);
+        assert_eq!(card.title, "Exam and a review");
+        assert_eq!(card.outcomes.len(), 2, "only this run's grades");
+        assert!(card.outcomes[0].passed);
+        assert_eq!(card.outcomes[1].detail, "exam · Rust");
+        assert_eq!(
+            card.outcomes[1].appeal,
+            Appeal::Open {
+                draft:
+                    "I want to appeal the result of the exam on Recoverable errors with Result: "
+                        .into()
+            }
+        );
+        assert!(!card.latest);
+        assert_eq!(card.next, None, "the box's chapter has not ended");
+
+        let late: Vec<Message> = messages
+            .iter()
+            .cloned()
+            .map(|mut m| {
+                m.ts += chrono::Duration::minutes(30);
+                m
+            })
+            .collect();
+        let late_rows = rows_of(
+            views(&late, &sessions, Some(&plan)),
+            &to,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&late_rows)[1..4],
+            ["results", "m0", "m1"],
+            "graded before anything was said, the card comes first"
+        );
+
+        let examining = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let rows = rows_of(
+            views(&messages, &sessions, Some(&examining)),
+            &to,
+            &HashSet::new(),
+            0,
+        );
+        assert!(!rows.iter().any(|r| matches!(r, Row::Results(_))));
+    }
+
+    #[test]
+    fn a_closed_examiners_results_close_its_chapter_in_place_of_the_card() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let rows = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        let shown = labels(&rows);
+        assert_eq!(shown[0], "v Review");
+        assert_eq!(
+            shown[shown.len() - 3..],
+            ["results", "ended", "== Planning"],
+            "the results card and the end line close the chapter; the dean's divider follows"
+        );
+        assert!(results_card(&rows).next.is_some());
+    }
+
+    #[test]
+    fn a_past_chapter_shows_the_results_of_its_run_and_proposes_nothing() {
+        let examiner = session("t2", Role::Examiner, "2026-11-23T10:00:00Z");
+        let messages = vec![message("m1", &examiner, Kind::Say, "2026-11-23T10:20:00Z")];
+        let mut result = graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-23T10:15:00Z",
+            "t2",
+        );
+        result.level_before = Some(3);
+        result.level_after = Some(4);
+        let runs = [past(
+            "t2",
+            Role::Examiner,
+            "2026-11-23T10:00:00Z",
+            vec![result],
+        )];
+        let plan = today(vec![lesson_step()]);
+        let seen = Views {
+            past: &runs,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let key = chapter_key("t2", at("2026-11-23T10:00:00Z"), false);
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::from([key]), 1);
+        assert_eq!(
+            labels(&rows)[..4],
+            ["date 2026-11-23", "v Exam", "m1", "results"]
+        );
+        let card = results_card(&rows[..4]);
+        assert!(!card.latest);
+        assert_eq!(card.next, None);
+        assert_eq!(
+            card.outcomes[0].standing,
+            "Up to 'can do alone' from 'can do with help'."
+        );
+    }
+
+    #[test]
+    fn a_result_says_how_its_level_moved_and_what_brings_it_back() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![]);
+        let mut passed = graded(
+            "rust/r4.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        );
+        passed.level_before = Some(4);
+        passed.level_after = Some(4);
+        passed.next = Some(NextExam {
+            after: "date".into(),
+            kind: Some("review".into()),
+            opens: Some(at("2027-01-12T00:00:00Z")),
+            level: None,
+        });
+        let mut failed = graded(
+            "rust/r9.1",
+            Graded::Gate,
+            false,
+            "2026-11-24T17:11:00Z",
+            "t2",
+        );
+        failed.level_before = Some(3);
+        failed.level_after = Some(2);
+        failed.note = Some("Recall was right; the problem was not.".into());
+        failed.next = Some(NextExam {
+            after: "level".into(),
+            kind: Some("gate".into()),
+            opens: None,
+            level: Some(3),
+        });
+        failed.appeal = Some("upheld".into());
+        failed.reason = Some("The transfer answer missed From.".into());
+        let mut ruled = graded(
+            "rust/r9.3",
+            Graded::Teach,
+            false,
+            "2026-11-24T17:12:00Z",
+            "t2",
+        );
+        ruled.next = Some(NextExam {
+            after: "ruling".into(),
+            kind: None,
+            opens: None,
+            level: None,
+        });
+        let older = graded(
+            "rust/r9.4",
+            Graded::Review,
+            true,
+            "2026-11-24T17:13:00Z",
+            "t2",
+        );
+        plan.results = vec![passed, failed, ruled, older];
+        let map = rust_map(vec![map_node("r9.4", "Errors in main", 3)]);
+        let seen = Views {
+            map: &map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        let card = results_card(&rows);
+        let standing: Vec<&str> = card.outcomes.iter().map(|o| o.standing.as_str()).collect();
+        assert_eq!(
+            standing,
+            [
+                "Now at 'can do alone'. The next review opens Tue 12 Jan.",
+                "Down to 'can follow along' from 'can do with help'. The exam opens again once it is back at 'can do with help'.",
+                "It waits for the dean's ruling on the appeal.",
+                "Now at 'can do with help'.",
+            ]
+        );
+        assert_eq!(card.outcomes[0].reason, None);
+        assert_eq!(
+            card.outcomes[1].reason.as_deref(),
+            Some("Recall was right; the problem was not.")
+        );
+        assert_eq!(
+            card.outcomes[1].appeal,
+            Appeal::Filed {
+                status: "Appeal upheld: the grade stands.".into(),
+                reason: Some("The transfer answer missed From.".into())
+            }
+        );
+    }
+
+    #[test]
+    fn the_home_page_lists_the_open_conversations_the_one_waiting_first() {
+        let old = session("t4", Role::Dean, "2026-11-20T09:00:00Z");
+        let closed = session("t6", Role::Dean, "2026-11-24T08:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        lesson.question = Some("m4".into());
+        let fresh = session("t2", Role::Examiner, "2026-11-24T11:00:00Z");
+        let messages = vec![
+            message("m1", &old, Kind::Say, "2026-11-20T09:05:00Z"),
+            message("m2", &closed, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("m4", &lesson, Kind::Ask, "2026-11-24T10:05:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-24T10:30:00Z"),
+        ];
+        let sessions = [dean, lesson, fresh];
+        let list = conversations(views(&messages, &sessions, None), now());
+        let shown: Vec<(&str, &str, bool, usize)> = list
+            .open
+            .iter()
+            .map(|c| (c.what.as_str(), c.who.as_str(), c.waiting, c.count))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (LESSON, "the tutor · 10:00", true, 1),
+                ("Exam", "the examiner · 11:00", false, 0),
+                ("Planning", "the dean · 09:00", false, 1),
+            ],
+            "only open sessions; the one waiting first, then the latest to start or speak"
+        );
+        assert_eq!(
+            list.open[0].key,
+            chapter_key("t1", at("2026-11-24T10:00:00Z"), false)
+        );
+        assert!(list.earlier, "closed chapters are behind one row");
+
+        let none = conversations(views(&messages[..1], &[], None), now());
+        assert!(none.open.is_empty());
+        assert!(none.earlier);
+        let empty = conversations(views(&[], &[], None), now());
+        assert!(!empty.earlier, "nothing was said yet");
+    }
+
+    #[test]
+    fn the_box_writes_to_the_session_whose_question_waits() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let messages = vec![
+            message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z"),
+            message("m2", &dean, Kind::Say, "2026-11-24T17:30:00Z"),
+        ];
+        tutor.question = Some("m1".into());
+        let chosen = recipient(&[dean.clone(), tutor.clone()], &messages, None, None, None);
+        assert_eq!(chosen, Recipient::Session(tutor.clone()));
+
+        tutor.question = None;
+        let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
+        assert_eq!(
+            chosen,
+            Recipient::Session(dean),
+            "else the one that spoke last"
+        );
+    }
+
+    #[test]
+    fn with_no_session_open_the_box_writes_to_a_new_dean() {
+        let builder = session("t3", Role::Other, "2026-11-24T17:00:00Z");
+        assert_eq!(
+            recipient(&[builder], &[], None, None, None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn what_an_earlier_run_said_does_not_count_as_the_session_speaking() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let tutor = session("t1", Role::Tutor, "2026-11-24T17:40:00Z");
+        let earlier = Session {
+            run: at("2026-11-24T16:00:00Z"),
+            ..tutor.clone()
+        };
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z"),
+            message("m2", &earlier, Kind::Say, "2026-11-24T17:30:00Z"),
+        ];
+        let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
+        assert_eq!(chosen, Recipient::Session(dean));
+    }
+
+    #[test]
+    fn asking_the_dean_holds_until_another_session_speaks() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        tutor.question = Some("m1".into());
+        let mut messages = vec![message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z")];
+        let pick = Pick {
+            role: Role::Dean,
+            after: messages.len(),
+        };
+        let sessions = [dean.clone(), tutor.clone()];
+        let chosen = recipient(&sessions, &messages, Some(&pick), None, None);
+        assert_eq!(chosen, Recipient::Session(dean.clone()));
+
+        messages.push(message("m2", &tutor, Kind::Say, "2026-11-24T17:25:00Z"));
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, None),
+            Recipient::Session(tutor.clone()),
+            "the tutor spoke since"
+        );
+        let pinned = Pin::from(&recipient(&sessions, &messages, Some(&pick), None, None)).unwrap();
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), Some(&pinned), None),
+            Recipient::Session(tutor.clone()),
+            "a pick that lapsed does not come back when the learner types"
+        );
+        assert_eq!(
+            recipient(&[], &messages, Some(&pick), None, None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn what_the_learner_types_goes_to_whom_the_box_named_when_they_began() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let messages = vec![message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z")];
+        let sessions = [dean.clone(), tutor.clone()];
+        let began = recipient(&sessions, &messages, None, None, None);
+        assert_eq!(began, Recipient::Session(dean.clone()));
+        let pinned = Pin::from(&began).unwrap();
+
+        tutor.question = Some("m2".into());
+        let mut later = messages.clone();
+        later.push(message("m2", &tutor, Kind::Ask, "2026-11-24T17:21:00Z"));
+        let sessions = [dean.clone(), tutor.clone()];
+        assert_eq!(
+            recipient(&sessions, &later, None, Some(&pinned), None),
+            Recipient::Session(dean.clone()),
+            "a question asked while the learner types does not take their text"
+        );
+        assert_eq!(
+            recipient(&sessions, &later, None, None, None),
+            Recipient::Session(tutor.clone()),
+            "an empty box follows the question"
+        );
+        assert_eq!(
+            recipient(&[tutor.clone()], &later, None, Some(&pinned), None),
+            Recipient::Closed(Role::Dean),
+            "the dean closed: the text goes nowhere else"
+        );
+        let reopened = Session {
+            run: at("2026-11-24T17:30:00Z"),
+            ..dean.clone()
+        };
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&reopened),
+                &later,
+                None,
+                Some(&pinned),
+                None
+            ),
+            Recipient::Closed(Role::Dean),
+            "a new run under the same id is another session"
+        );
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&reopened),
+                &later,
+                None,
+                Some(&Pin::NewDean),
+                None
+            ),
+            Recipient::Session(reopened),
+            "a new dean the learner was writing to is the one that opened"
+        );
+        assert_eq!(
+            recipient(&[], &later, None, Some(&Pin::NewDean), None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn outside_the_room_the_box_never_answers_an_exam_question() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:10:00Z");
+        examiner.question = Some("q".into());
+        let mut question = message("q", &examiner, Kind::Ask, "2026-11-24T17:20:00Z");
+        question.state = Some(AskState::Open);
+        let messages = vec![question];
+        let sessions = [dean.clone(), examiner.clone()];
+        let examining = Some(examiner.id.as_str());
+        assert_eq!(
+            recipient(&sessions, &messages, None, None, examining),
+            Recipient::Session(dean.clone()),
+            "stepping out of the room writes to the dean"
+        );
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&examiner),
+                &messages,
+                None,
+                None,
+                examining
+            ),
+            Recipient::NewDean
+        );
+        let pick = Pick {
+            role: Role::Examiner,
+            after: 0,
+        };
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, examining),
+            Recipient::Session(dean),
+            "not even when picked"
+        );
+        let to_examiner = Recipient::Session(examiner.clone());
+        assert_eq!(answers(&to_examiner, examining, false), None);
+        assert_eq!(
+            answers(&to_examiner, None, false).as_deref(),
+            Some("q"),
+            "once it stops examining, its question is the box's"
+        );
+        assert_eq!(
+            answers(&to_examiner, None, true),
+            None,
+            "an appeal is never sent as an answer"
+        );
+    }
+
+    #[test]
+    fn a_ruling_on_appeal_changes_what_a_result_counts_as() {
+        let mut regraded = graded(
+            "rust/r4.1",
+            Graded::Review,
+            false,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        );
+        regraded.appeal = Some("regraded".into());
+        regraded.note = Some("the examiner's note".into());
+        regraded.next = Some(NextExam {
+            after: "date".into(),
+            kind: Some("review".into()),
+            opens: Some(at("2026-12-13T09:00:00Z")),
+            level: None,
+        });
+        let mut set_aside = graded(
+            "rust/r9.1",
+            Graded::Gate,
+            false,
+            "2026-11-24T17:11:00Z",
+            "t2",
+        );
+        set_aside.appeal = Some("set-aside".into());
+        let plan = Today {
+            results: vec![regraded.clone(), set_aside.clone()],
+            ..today(vec![])
+        };
+        let seen = views(&[], &[], Some(&plan));
+        let first = outcome(&seen, &regraded, now());
+        assert!(first.passed, "regraded counts as passed");
+        assert!(!first.set_aside);
+        assert_eq!(first.reason, None);
+        assert!(
+            first
+                .standing
+                .ends_with("The next review opens Sun 13 Dec."),
+            "{}",
+            first.standing
+        );
+        let second = outcome(&seen, &set_aside, now());
+        assert!(!second.passed);
+        assert!(second.set_aside, "set aside counts for nothing");
+
+        let day = day(&plan, &seen, now());
+        assert_eq!(day.steps[0].detail, "one set aside", "{:?}", day.steps);
+        let one = Today {
+            results: vec![regraded],
+            ..today(vec![])
+        };
+        let day = super::day(&one, &views(&[], &[], Some(&one)), now());
+        assert_eq!(day.steps[0].detail, "passed");
+    }
+
+    #[test]
+    fn opening_a_chapter_lands_on_its_own_results_or_its_head() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let mut all = vec![message("d1", &dean, Kind::Say, "2026-11-24T08:05:00Z")];
+        all.extend(messages);
+        let rows = rows_of(
+            views(&all, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::from([chapter_key("t5", dean.run, false)]),
+            0,
+        );
+        let planning = rows
+            .iter()
+            .position(|r| head_key(r) == Some(&chapter_key("t5", dean.run, false)))
+            .unwrap();
+        assert_eq!(
+            landing(&rows, planning),
+            planning,
+            "the dean's chapter has no card"
+        );
+        let exam = rows
+            .iter()
+            .position(|r| head_key(r) == Some(&chapter_key("t2", examiner.run, false)))
+            .unwrap();
+        assert!(matches!(rows[landing(&rows, exam)], Row::Results(_)));
+    }
+
+    #[test]
+    fn a_run_that_graded_nothing_does_not_take_a_later_runs_grades() {
+        let first = session("t2", Role::Examiner, "2026-11-24T09:00:00Z");
+        let messages = vec![message("m1", &first, Kind::Say, "2026-11-24T09:05:00Z")];
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T10:10:00Z",
+            "t2",
+        )];
+        let mut runs = [
+            past("t2", Role::Examiner, "2026-11-24T09:00:00Z", vec![]),
+            past("t2", Role::Examiner, "2026-11-24T10:00:00Z", vec![]),
+        ];
+        runs[0].results = Some(vec![]);
+        runs[0].closed = Some(at("2026-11-24T09:30:00Z"));
+        let seen = Views {
+            past: &runs,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        assert!(
+            !rows.iter().any(|r| matches!(r, Row::Results(_))),
+            "{:?}",
+            labels(&rows)
+        );
+        runs[0].results = None;
+        let seen = Views {
+            past: &runs,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        assert!(
+            !rows.iter().any(|r| matches!(r, Row::Results(_))),
+            "without the run's own list, its close and the next run bound it"
+        );
+    }
+
+    fn head_of<'a>(rows: &'a [Row], key: &str) -> &'a Head {
+        rows.iter()
+            .find_map(|r| match r {
+                Row::Chapter(h) if h.key == key => Some(h),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no head {key} in {:?}", labels(rows)))
+    }
+
+    #[test]
+    fn a_closed_chapter_says_when_it_ran_and_ends_on_its_end_line() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let mut runs = [past("t2", Role::Examiner, "2026-11-24T17:00:00Z", vec![])];
+        runs[0].results = None;
+        runs[0].closed = Some(at("2026-11-24T17:30:00Z"));
+        let seen = Views {
+            past: &runs,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        let shown = labels(&rows);
+        assert_eq!(
+            shown[shown.len() - 3..],
+            ["results", "ended", "== Planning"],
+            "a closed chapter's last row is its end line, after its results"
+        );
+        let head = head_of(&rows, &chapter_key("t2", examiner.run, false));
+        assert_eq!(head.who(), "the examiner · 17:00 to 17:30 · ended");
+    }
+
+    #[test]
+    fn chapters_of_one_role_on_one_day_are_told_apart_and_the_open_one_says_now() {
+        let morning = session("t5", Role::Dean, "2026-11-24T09:50:00Z");
+        let noon = session("t6", Role::Dean, "2026-11-24T12:00:00Z");
+        let now_dean = session("t7", Role::Dean, "2026-11-24T16:00:00Z");
+        let messages = vec![
+            message("a1", &morning, Kind::Say, "2026-11-24T09:55:00Z"),
+            message("a2", &morning, Kind::Say, "2026-11-24T14:30:00Z"),
+            message("b1", &noon, Kind::Say, "2026-11-24T12:05:00Z"),
+            message("c1", &now_dean, Kind::Say, "2026-11-24T16:05:00Z"),
+        ];
+        let sessions = [now_dean.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(now_dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let who = |id: &str, s: &Session| head_of(&rows, &chapter_key(id, s.run, false)).who();
+        assert_eq!(who("t5", &morning), "the dean · 09:50 to 14:30 · ended");
+        assert_eq!(who("t6", &noon), "the dean · 12:00 to 12:05 · ended");
+        assert_eq!(who("t7", &now_dean), "the dean · 16:00 · now");
+        assert_eq!(
+            head_of(&rows, &chapter_key("t5", morning.run, false)).count,
+            2
+        );
+    }
+
+    #[test]
+    fn the_box_says_a_new_message_while_an_older_chapter_is_in_view() {
+        let old = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let dean = session("t7", Role::Dean, "2026-11-24T16:00:00Z");
+        let messages = vec![
+            message("a1", &old, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("c1", &dean, Kind::Say, "2026-11-24T16:05:00Z"),
+        ];
+        let sessions = [dean.clone()];
+        let opened = HashSet::from([chapter_key("t5", old.run, false)]);
+        let rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(dean),
+            &opened,
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            ["v Planning", "a1", "ended", "== Planning", "c1"]
+        );
+        assert!(new_message(&rows, 1, true), "reading the old dean's words");
+        assert!(!new_message(&rows, 4, true), "the box's chapter is in view");
+        assert!(
+            !new_message(&rows, 1, false),
+            "at the bottom, the box's chapter shows"
+        );
+    }
+
+    #[test]
+    fn a_session_that_continues_another_says_so_and_stays_next_to_it() {
+        let first = session("t5", Role::Dean, "2026-11-24T09:50:00Z");
+        let lesson = tutor("t1", "2026-11-24T11:00:00Z");
+        let mut later = session("t8", Role::Dean, "2026-11-24T16:00:00Z");
+        later.follows = Some(Follows {
+            id: "t5".into(),
+            run: first.run,
+        });
+        let messages = vec![
+            message("a1", &first, Kind::Say, "2026-11-24T09:55:00Z"),
+            message("l1", &lesson, Kind::Say, "2026-11-24T11:05:00Z"),
+            message("c1", &later, Kind::Say, "2026-11-24T16:05:00Z"),
+        ];
+        let sessions = [later.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(later.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            [&format!("> {LESSON}"), "> Planning", "== Planning", "c1"],
+            "the conversation it continues sits right above it"
+        );
+        let head = head_of(&rows, &chapter_key("t8", later.run, false));
+        assert_eq!(
+            head.continues().as_deref(),
+            Some("continues the conversation from 09:50")
+        );
+        let none = head_of(&rows, &chapter_key("t5", first.run, false));
+        assert_eq!(none.continues(), None);
+    }
+
+    #[test]
+    fn messages_without_a_run_split_by_role_and_day() {
+        let tutor = tutor("t1", "2026-11-22T10:00:00Z");
+        let dean = session("t1", Role::Dean, "2026-11-23T10:00:00Z");
+        let mut messages = vec![
+            message("m1", &tutor, Kind::Say, "2026-11-22T10:05:00Z"),
+            message("m2", &tutor, Kind::Say, "2026-11-23T09:05:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        for m in &mut messages {
+            m.run = None;
+        }
+        let rows = shown(
+            views(&messages, &[], None),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            2,
+        );
+        assert_eq!(
+            rows,
+            [
+                "date 2026-11-22",
+                &format!("> {LESSON}"),
+                "date 2026-11-23",
+                &format!("> {LESSON}"),
+                "> Planning",
+                "date 2026-11-24",
+                "== Planning"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chapter_begun_before_midnight_gives_its_day() {
+        let lesson = tutor("t1", "2026-11-23T23:50:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T00:05:00Z")];
+        let sessions = [lesson.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(lesson.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let head = head_of(&rows, &chapter_key("t1", lesson.run, false));
+        let started = lesson.run.with_timezone(&Local);
+        if started.date_naive() < now().date_naive() {
+            assert!(
+                head.who()
+                    .contains(&started.format("%a %-d %b").to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_clock_set_back_never_hides_a_chapter() {
+        let dean = session("t5", Role::Dean, "2026-11-25T09:00:00Z");
+        let messages = vec![message("m1", &dean, Kind::Say, "2026-11-25T09:05:00Z")];
+        let rows = shown(
+            views(&messages, &[], None),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, ["v Planning", "m1", "ended", "== Planning"]);
+    }
+
+    #[test]
+    fn a_start_that_finds_its_session_open_goes_to_it() {
+        let open: Started = serde_json::from_str(
+            r#"{"id": "t5", "name": "opsi-dean", "role": "dean", "title": "Dean",
+                "started": false, "shown": false, "closed": [], "reason": null}"#,
+        )
+        .unwrap();
+        assert_eq!(start_outcome(&open), Ok(Some(Role::Dean)));
+        let refused = Started {
+            id: None,
+            role: None,
+            started: false,
+            shown: false,
+            reason: Some("the day's limit of new lessons is reached".into()),
+        };
+        assert_eq!(
+            start_outcome(&refused),
+            Err("the day's limit of new lessons is reached".to_string())
+        );
+        let silent = Started {
+            reason: None,
+            ..refused
+        };
+        assert_eq!(
+            start_outcome(&silent),
+            Err("opsi did not say why".to_string())
+        );
+    }
+
+    #[test]
+    fn a_send_without_an_answer_reads_its_outcome_from_the_log() {
+        let tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let mut earlier = message("m1", &tutor, Kind::Tell, "2026-11-24T17:00:00Z");
+        earlier.text = "yes".into();
+        let mut refused = message("m3", &tutor, Kind::Tell, "2026-11-24T17:20:00Z");
+        refused.text = "yes".into();
+        refused.delivered = Some(false);
+        refused.reason = Some("the tutor is still working".into());
+        let log = vec![
+            earlier,
+            message("m2", &tutor, Kind::Say, "2026-11-24T17:05:00Z"),
+            refused,
+        ];
+        let outcome = logged(&log, Some("m2"), "t1", Kind::Tell, "yes\n").unwrap();
+        assert!(!outcome.delivered);
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("the tutor is still working")
+        );
+        assert_eq!(
+            logged(&log[..2], Some("m2"), "t1", Kind::Tell, "yes"),
+            None,
+            "the same words sent before do not count"
+        );
+        assert_eq!(
+            logged(&log, Some("m2"), "t1", Kind::Reply, "yes"),
+            None,
+            "an answer is not a tell"
+        );
+        assert_eq!(logged(&log, Some("m2"), "t9", Kind::Tell, "yes"), None);
+        assert!(
+            logged(&log, None, "t1", Kind::Tell, "yes").is_some(),
+            "with nothing read before, the whole log"
+        );
+        assert_eq!(
+            logged(&log, Some("gone"), "t1", Kind::Tell, "yes"),
+            None,
+            "a log that no longer holds the mark says nothing"
+        );
+    }
+
+    #[test]
+    fn what_was_typed_during_a_send_stays_in_the_box() {
+        assert_eq!(after_send("my answer", "my answer").as_deref(), Some(""));
+        assert_eq!(
+            after_send("  my answer\n", "my answer").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            after_send("my answer\nand more", "my answer").as_deref(),
+            Some("and more"),
+            "words added after it stay"
+        );
+        assert_eq!(
+            after_send("my changed answer", "my answer"),
+            None,
+            "an edited text stays whole"
+        );
+        assert_eq!(after_send("my answers", "my answer"), None);
     }
 
     #[test]
@@ -1485,6 +4081,7 @@ mod tests {
         messages[3].state = Some(AskState::Answered);
         let mut reply = message("m6", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
         reply.text = "my answer".into();
+        reply.answers = Some("m3".into());
         messages.push(reply);
         let plan = today(vec![step(
             StepKind::Gate,
@@ -1493,8 +4090,95 @@ mod tests {
             None,
         )]);
         let sessions = [examiner];
-        let room = room(views(&messages, &sessions, Some(&plan))).unwrap();
-        assert_eq!(room.answer.unwrap().text, "my answer");
+        let shown = room(views(&messages, &sessions, Some(&plan))).unwrap();
+        assert_eq!(shown.answer.unwrap().text, "my answer");
+        assert!(shown.confirmed);
+
+        let mut unsure = messages.clone();
+        unsure[6].delivered = None;
+        let shown = room(views(&unsure, &sessions, Some(&plan))).unwrap();
+        assert!(
+            !shown.confirmed,
+            "a send opsi could not confirm is not 'sent'"
+        );
+
+        let mut other = messages.clone();
+        other[6].answers = Some("m1".into());
+        let shown = room(views(&other, &sessions, Some(&plan))).unwrap();
+        assert_eq!(
+            shown.answer, None,
+            "a reply to an earlier question is not this answer"
+        );
+    }
+
+    #[test]
+    fn the_room_closes_once_the_examiner_has_graded_what_is_left_today() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let sessions = [examiner.clone()];
+        let mut teach = today(vec![step(
+            StepKind::Teach,
+            StepStatus::Today,
+            &["rust/r4.1"],
+            Some(&["examiner"]),
+        )]);
+        teach.results = vec![graded(
+            "rust/r4.1",
+            Graded::Teach,
+            false,
+            "2026-11-24T17:08:00Z",
+            "t2",
+        )];
+        assert_eq!(
+            room(views(&messages, &sessions, Some(&teach))),
+            None,
+            "a failed teach-back stays on the plan, but this run graded it"
+        );
+
+        let mut beyond = today(vec![
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            step(
+                StepKind::Reviews,
+                StepStatus::Beyond,
+                &["go/g1.1"],
+                Some(&["examiner"]),
+            ),
+        ]);
+        beyond.results = vec![graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-24T17:08:00Z",
+            "t2",
+        )];
+        assert_eq!(
+            room(views(&messages, &sessions, Some(&beyond))),
+            None,
+            "what lies beyond today's time is not this run's"
+        );
+        beyond.results.clear();
+        beyond.agenda.remove(0);
+        assert!(
+            room(views(&messages, &sessions, Some(&beyond))).is_some(),
+            "a run started on what lies beyond examines it"
+        );
+
+        let rust_only = Session {
+            topic: Some("rust".into()),
+            ..examiner
+        };
+        let go = today(vec![step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["go/g1.1"],
+            Some(&["examiner"]),
+        )]);
+        let sessions = [rust_only];
+        assert_eq!(
+            room(views(&messages, &sessions, Some(&go))),
+            None,
+            "an examiner of one subject does not examine another"
+        );
     }
 
     #[test]
@@ -1537,229 +4221,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_stopped_examining_ends_on_its_results() {
-        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
-        let messages = exam_run(&examiner);
-        let mut plan = today(vec![
-            step(StepKind::Reviews, StepStatus::Done, &["go/g1.1"], None),
-            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
-            step(
-                StepKind::Lesson,
-                StepStatus::Today,
-                &["rust/r9.2"],
-                Some(&["tutor", "rust", "r9.2"]),
-            ),
-        ]);
-        plan.titles
-            .insert("rust/r9.1".into(), "Recoverable errors with Result".into());
-        plan.results = vec![
-            graded(
-                "go/g1.1",
-                Graded::Review,
-                true,
-                "2026-11-24T17:06:30Z",
-                "t2",
-            ),
-            graded(
-                "rust/r9.1",
-                Graded::Gate,
-                false,
-                "2026-11-24T17:11:00Z",
-                "t2",
-            ),
-            graded(
-                "rust/r9.1",
-                Graded::Gate,
-                false,
-                "2026-11-24T09:00:00Z",
-                "t9",
-            ),
-        ];
-        let sessions = [examiner.clone()];
-        let rows = thread(
-            views(&messages, &sessions, Some(&plan)),
-            &Recipient::Session(examiner.clone()),
-            false,
-            now(),
-        );
-        let Some(Row::Results(card)) = rows.last() else {
-            panic!("no results card in {rows:?}");
-        };
-        assert_eq!(card.title, "Exam and a review");
-        assert_eq!(card.outcomes.len(), 2, "only this run's grades");
-        assert!(card.outcomes[0].passed);
-        assert_eq!(card.outcomes[1].detail, "exam · Rust");
-        assert_eq!(
-            card.outcomes[1].appeal,
-            Appeal::Open {
-                draft:
-                    "I want to appeal the result of the exam on Recoverable errors with Result: "
-                        .into()
-            }
-        );
-        assert_eq!(
-            card.next.as_ref().unwrap().title,
-            "Result and the ? operator"
-        );
-
-        let examining = today(vec![step(
-            StepKind::Gate,
-            StepStatus::Today,
-            &["rust/r9.1"],
-            None,
-        )]);
-        let rows = thread(
-            views(&messages, &sessions, Some(&examining)),
-            &Recipient::Session(examiner),
-            false,
-            now(),
-        );
-        assert!(!rows.iter().any(|r| matches!(r, Row::Results(_))));
-    }
-
-    #[test]
-    fn a_closed_examiners_results_replace_the_left_off_card() {
-        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
-        let messages = exam_run(&examiner);
-        let mut plan = today(vec![step(
-            StepKind::Lesson,
-            StepStatus::Today,
-            &["rust/r9.2"],
-            Some(&["tutor", "rust", "r9.2"]),
-        )]);
-        plan.results = vec![graded(
-            "go/g1.1",
-            Graded::Review,
-            true,
-            "2026-11-24T17:06:30Z",
-            "t2",
-        )];
-        let rows = thread(
-            views(&messages, &[], Some(&plan)),
-            &Recipient::NewDean,
-            false,
-            now(),
-        );
-        assert!(matches!(rows.last(), Some(Row::Results(_))));
-        assert!(!rows.iter().any(|r| matches!(r, Row::LeftOff(_))));
-    }
-
-    #[test]
-    fn a_result_says_the_level_now_and_what_brings_it_back() {
-        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
-        let messages = exam_run(&examiner);
-        let mut plan = today(vec![]);
-        plan.results = vec![
-            graded(
-                "rust/r4.1",
-                Graded::Review,
-                true,
-                "2026-11-24T17:06:30Z",
-                "t2",
-            ),
-            graded(
-                "rust/r9.1",
-                Graded::Gate,
-                false,
-                "2026-11-24T17:11:00Z",
-                "t2",
-            ),
-        ];
-        plan.results[1].appeal = Some("upheld".into());
-        plan.results[1].reason = Some("The transfer answer missed From.".into());
-        let mut passed = map_node("r4.1", "Moves and copies", 4);
-        passed.due = NaiveDate::from_ymd_opt(2026, 12, 13);
-        let failed = map_node("r9.1", "Recoverable errors with Result", 2);
-        let map = rust_map(vec![passed, failed]);
-        let mut log = vec![entry(
-            "rust/r9.1",
-            Evidence::Gate,
-            Some("again"),
-            "2026-11-24T17:11:00Z",
-            "examiner",
-        )];
-        log[0].note = Some("Recall was right; the problem was not.".into());
-        let seen = Views {
-            map: &map,
-            log: &log,
-            ..views(&messages, &[], Some(&plan))
-        };
-        let rows = thread(seen, &Recipient::NewDean, false, now());
-        let Some(Row::Results(card)) = rows.last() else {
-            panic!("no card");
-        };
-        assert_eq!(
-            card.outcomes[0].standing,
-            "Now at 'can do alone'. The next review opens Sun 13 Dec."
-        );
-        assert_eq!(card.outcomes[0].reason, None);
-        assert_eq!(
-            card.outcomes[1].standing,
-            "Now at 'can follow along'. The exam opens again once it is back at 'can do with help'."
-        );
-        assert_eq!(
-            card.outcomes[1].reason.as_deref(),
-            Some("Recall was right; the problem was not.")
-        );
-        assert_eq!(
-            card.outcomes[1].appeal,
-            Appeal::Filed {
-                status: "Appeal upheld: the grade stands.".into(),
-                reason: Some("The transfer answer missed From.".into())
-            }
-        );
-    }
-
-    #[test]
-    fn a_done_examined_step_counts_the_results_that_did_not_pass() {
-        let mut plan = today(vec![step(
-            StepKind::Gate,
-            StepStatus::Done,
-            &["rust/r9.1"],
-            None,
-        )]);
-        plan.results = vec![graded(
-            "rust/r9.1",
-            Graded::Gate,
-            false,
-            "2026-11-24T17:11:00Z",
-            "t2",
-        )];
-        assert_eq!(
-            day(&plan, &[]).steps[0].detail,
-            "done · one result did not pass"
-        );
-    }
-
-    #[test]
-    fn history_lists_earlier_days_and_shows_one_of_them() {
-        let dean = session("t5", Role::Dean, "2026-11-20T08:00:00Z");
-        let messages = vec![
-            message("m1", &dean, Kind::Say, "2026-11-20T09:00:00Z"),
-            message("m2", &dean, Kind::Say, "2026-11-22T09:00:00Z"),
-            message("m3", &dean, Kind::Tell, "2026-11-22T09:05:00Z"),
-            message("m4", &dean, Kind::Say, "2026-11-24T09:00:00Z"),
-        ];
-        let found = days(&messages, now());
-        assert_eq!(
-            found,
-            [
-                NaiveDate::from_ymd_opt(2026, 11, 22).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 11, 20).unwrap()
-            ]
-        );
-        let rows = history(&messages, found[0]);
-        let ids: Vec<&str> = rows
-            .iter()
-            .filter_map(|r| match r {
-                Row::Message(m) => Some(m.id.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ids, ["m2", "m3"]);
-    }
-
-    #[test]
     fn only_a_working_session_that_speaks_is_busy() {
         let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:00:00Z");
         let mut builder = session("t3", Role::Other, "2026-11-24T17:00:00Z");
@@ -1781,7 +4242,7 @@ mod tests {
         let mut locked = map_node("r9.4", "Errors in main", 0);
         locked.unlocked = false;
         let map = rust_map(vec![due, gate, later, locked]);
-        let parts = parts(&map[0], now());
+        let parts = parts(&map[0], &map, now());
         assert_eq!(parts[0].title, "Errors");
         let lessons = &parts[0].lessons;
         assert_eq!(lessons[0].standing, "can do alone · fading");
@@ -1791,7 +4252,7 @@ mod tests {
             ("review due", true)
         );
         assert_eq!(lessons[1].waits, "exam opens Thu 26 Nov");
-        assert_eq!(lessons[2].waits, "review opens Tue 1 Dec");
+        assert_eq!(lessons[2].waits, "at your target · review opens Tue 1 Dec");
         assert_eq!(
             (lessons[3].standing.as_str(), lessons[3].waits.as_str()),
             ("not started", "locked")
@@ -1854,7 +4315,7 @@ mod tests {
                 "examiner",
             ),
         ];
-        let detail = detail(&map[0], "rust/r9.1", &log, now()).unwrap();
+        let detail = detail(&map[0], &map, "rust/r9.1", &log, now()).unwrap();
         assert_eq!(detail.summary, "Errors · review due · recall about 70%");
         let lines: Vec<(&str, &str, &str)> = detail
             .evidence
@@ -1868,14 +4329,205 @@ mod tests {
                 ("Wed 4 Nov", "Lab passed", "the checker's tests passed"),
                 (
                     "Mon 2 Nov",
-                    "Practice, with help",
-                    "does not count toward 'can do with help'"
+                    "Practice passed, with help",
+                    "graded by the tutor. Counts toward 'can follow along', not 'can do with help'"
                 ),
                 ("Sun 1 Nov", "Placement check", "graded by the dean"),
             ]
         );
-        assert!(!detail.evidence[2].counted);
+        assert!(
+            detail.evidence[2].counted,
+            "a pass with help still counts toward level 2"
+        );
         assert_eq!(detail.evidence[3].level, "can follow along");
-        assert!(super::detail(&map[0], "rust/r1.1", &log, now()).is_none());
+        assert!(super::detail(&map[0], &map, "rust/r1.1", &log, now()).is_none());
+    }
+
+    #[test]
+    fn evidence_says_what_help_rulings_and_the_learner_did() {
+        let mut lab = entry(
+            "rust/r9.1",
+            Evidence::Lab,
+            Some("good"),
+            "2026-11-04T10:00:00Z",
+            "tutor, machine-checked",
+        );
+        lab.assisted = true;
+        let mut failed = entry(
+            "rust/r9.1",
+            Evidence::Practice,
+            Some("again"),
+            "2026-11-03T10:00:00Z",
+            "tutor",
+        );
+        failed.assisted = true;
+        let mut regraded = entry(
+            "rust/r9.1",
+            Evidence::Gate,
+            Some("again"),
+            "2026-11-06T10:00:00Z",
+            "examiner",
+        );
+        regraded.appeal = Some("regraded".into());
+        let mut aside = entry(
+            "rust/r9.1",
+            Evidence::Review,
+            Some("again"),
+            "2026-11-07T10:00:00Z",
+            "examiner",
+        );
+        aside.appeal = Some("set-aside".into());
+        let mut open = entry(
+            "rust/r9.1",
+            Evidence::Gate,
+            Some("again"),
+            "2026-11-08T10:00:00Z",
+            "examiner",
+        );
+        open.appeal = Some("open".into());
+        let by_hand = entry(
+            "rust/r9.1",
+            Evidence::Practice,
+            Some("good"),
+            "2026-11-09T10:00:00Z",
+            "learner",
+        );
+        let lesson = entry(
+            "rust/r9.1",
+            Evidence::Lesson,
+            None,
+            "2026-11-10T10:00:00Z",
+            "learner",
+        );
+        let said = |e: &LogEntry| {
+            let l = line(e, now()).unwrap();
+            (l.what, l.how, l.counted)
+        };
+        assert_eq!(
+            said(&lab),
+            (
+                "Lab passed, with help".into(),
+                "the checker's tests passed. Counts toward 'can follow along', not 'can do with help'".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&failed),
+            (
+                "Practice did not pass, with help".into(),
+                "graded by the tutor".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&regraded),
+            (
+                "Exam passed".into(),
+                "graded by the examiner, regraded on appeal".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&aside),
+            (
+                "Review set aside".into(),
+                "graded by the examiner, set aside on appeal".into(),
+                false
+            )
+        );
+        assert_eq!(
+            said(&open),
+            (
+                "Exam did not pass".into(),
+                "graded by the examiner, under appeal".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&by_hand),
+            (
+                "Practice passed".into(),
+                "recorded by you, without help".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&lesson),
+            ("Lesson".into(), "recorded by you".into(), true)
+        );
+    }
+
+    #[test]
+    fn a_locked_lesson_names_what_it_waits_for_and_one_at_target_says_so() {
+        let mut first = map_node("r9.1", "Recoverable errors with Result", 2);
+        first.due = None;
+        let mut second = map_node("r9.2", "Result and the ? operator", 0);
+        second.unlocked = false;
+        second.requires = vec!["rust/r9.1".into()];
+        second.waits_for = vec!["rust/r9.1".into()];
+        let mut done = map_node("r9.3", "Custom error types", 4);
+        done.due = NaiveDate::from_ymd_opt(2026, 12, 1);
+        done.provisional = true;
+        let map = rust_map(vec![first, second, done]);
+        let lessons = &parts(&map[0], &map, now())[0].lessons;
+        assert_eq!(lessons[1].waits, "waits for Recoverable errors with Result");
+        assert_eq!(
+            lessons[2].waits, "at your target · review opens Tue 1 Dec",
+            "a lesson at the target has a review card, and a provisional level counts"
+        );
+        let detail = detail(&map[0], &map, "rust/r9.2", &[], now()).unwrap();
+        assert_eq!(
+            detail.requires.as_deref(),
+            Some("Builds on Recoverable errors with Result.")
+        );
+        assert_eq!(detail.target, None);
+        let at_target = super::detail(&map[0], &map, "rust/r9.3", &[], now()).unwrap();
+        assert_eq!(
+            at_target.target.as_deref(),
+            Some("At your target. Reviews keep it there.")
+        );
+    }
+
+    #[test]
+    fn at_level_three_the_review_shows_when_it_opens_before_the_exam() {
+        let mut node = map_node("r9.2", "Result and the ? operator", 3);
+        node.gate_opens = Some(at("2026-11-30T10:00:00Z"));
+        node.due = NaiveDate::from_ymd_opt(2026, 11, 26);
+        let map = rust_map(vec![node]);
+        assert_eq!(
+            parts(&map[0], &map, now())[0].lessons[0].waits,
+            "review opens Thu 26 Nov"
+        );
+        let mut untargeted = map.clone();
+        untargeted[0].target_level = None;
+        let plan = today(vec![]);
+        let seen = Views {
+            map: &untargeted,
+            ..views(&[], &[], Some(&plan))
+        };
+        let rust = &day(&plan, &seen, now()).subjects[1];
+        assert_eq!(rust.progress, "1 lesson", "no target is made up");
+        assert_eq!(rust.reached, None);
+    }
+
+    #[test]
+    fn a_subject_counts_its_lessons_at_the_target() {
+        let map = rust_map(vec![
+            map_node("r9.1", "Recoverable errors with Result", 4),
+            map_node("r9.2", "Result and the ? operator", 2),
+        ]);
+        let plan = today(vec![]);
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], Some(&plan))
+        };
+        let day = day(&plan, &seen, now());
+        let rust = &day.subjects[1];
+        assert_eq!(rust.progress, "1 of 2 lessons at your target");
+        assert_eq!((rust.reached, rust.lessons), (Some(1), 2));
+        let go = &day.subjects[0];
+        assert_eq!((go.reached, go.lessons), (None, 0));
+        assert_eq!(go.progress, "");
+        assert_eq!(go.next, "no lessons yet", "not 'nothing open'");
     }
 }

@@ -22,12 +22,17 @@ inside() { "$app/tools/in.sh" "$@"; }
 [ -f "$run/pid" ] && kill "$(cat "$run/pid")" 2>/dev/null || true
 OPSI=$opsi "$app/tools/demo-vault.sh" "$vault" "$scene" >/dev/null
 mkdir -p "$(dirname "$out")"
-# Each wtype call adds and removes the seat's only keyboard, which loses keys. One
-# long-lived call keeps a keyboard on the seat.
-if ! [ -f "$run/keeper" ] || ! kill -0 "$(cat "$run/keeper")" 2>/dev/null; then
-  "$app/tools/in.sh" wtype -s 86400000 -k F24 &
+# Each wtype call adds and removes a keyboard, which loses keys, and leaves the seat with
+# no active keyboard once it goes; the app then gets no keymap and fails on its next key
+# event. One long-lived call keeps a keyboard on the seat. Its key comes first, which makes
+# it the active one again, so it is started afresh before the app and after other wtypes.
+keeper() {
+  [ -f "$run/keeper" ] && kill "$(cat "$run/keeper")" 2>/dev/null || true
+  "$app/tools/in.sh" wtype -k F24 -s 86400000 &
   echo $! >"$run/keeper"
-fi
+  sleep 0.3
+}
+keeper
 inside swaymsg -q -- output HEADLESS-1 mode --custom "${width}x800@60Hz"
 bin=$run/bin
 mkdir -p "$bin"
@@ -39,7 +44,8 @@ sleep "${WAIT:-6}"
 if [ "$theme" = dark ]; then
   inside wtype -M ctrl -M shift -k t -m shift -m ctrl
   inside wtype -M ctrl -M shift -k t -m shift -m ctrl
-  sleep 0.8
+  keeper
+  sleep 0.5
 fi
 inside grim "$out"
 [ "${KEEP:-}" = 1 ] || { kill "$(cat "$run/pid")" 2>/dev/null || true; rm -f "$run/pid"; }

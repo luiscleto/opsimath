@@ -22,6 +22,9 @@ pub struct Sheet<'a> {
     pub open: Option<&'a str>,
     pub detail: Option<LessonDetail>,
     pub reading: &'a [Source],
+    /// What the records say while there are none to list: still being read, could not
+    /// be read, or none yet.
+    pub no_records: String,
     pub on_topic: OnKey,
     pub on_lesson: OnKey,
     pub on_link: OnKey,
@@ -36,31 +39,40 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
         open,
         detail,
         reading,
+        no_records,
         on_topic,
         on_lesson,
         on_link,
         on_close,
     } = sheet;
-    let tabs = h_flex().gap(px(4.)).children(topics.iter().map(|t| {
-        let on = t.name == topic;
-        let name = t.name.clone();
-        let on_topic = on_topic.clone();
-        div()
-            .id(SharedString::from(format!("subject-{}", t.name)))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(7.))
-            .text_size(px(14.))
-            .line_height(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if on { p.ink } else { p.muted })
-            .when(on, |el| el.bg(p.sunk))
-            .when(!on, |el| {
-                el.cursor_pointer()
-                    .on_click(move |_, window, cx| on_topic(&name, window, cx))
-            })
-            .child(t.title.clone())
-    }));
+    let tabs = h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(4.))
+        .children(topics.iter().map(|t| {
+            let on = t.name == topic;
+            let name = t.name.clone();
+            let on_topic = on_topic.clone();
+            div()
+                .id(SharedString::from(format!("subject-{}", t.name)))
+                .min_w_0()
+                .truncate()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(7.))
+                .text_size(px(14.))
+                .line_height(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { p.ink } else { p.muted })
+                .when(on, |el| el.bg(p.selected))
+                .when(!on, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.bg(p.hover).text_color(p.ink))
+                        .active(|el| el.bg(p.selected))
+                        .on_click(move |_, window, cx| on_topic(&name, window, cx))
+                })
+                .child(t.title.clone())
+        }));
     let head = h_flex()
         .gap(px(12.))
         .items_center()
@@ -70,10 +82,10 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
         .border_b_1()
         .border_color(p.rule)
         .child(tabs)
-        .child(div().flex_1())
         .child(
             div()
                 .id("close-subjects")
+                .flex_none()
                 .size(px(30.))
                 .flex()
                 .items_center()
@@ -84,13 +96,17 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
                 .text_size(px(16.))
                 .text_color(p.muted)
                 .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                .active(|el| el.bg(p.selected))
                 .on_click(on_close)
                 .child("×"),
         );
     let list =
         v_flex()
             .id("lessons")
-            .w(px(470.))
+            .w(relative(0.5))
+            .min_w(px(380.))
+            .max_w(px(470.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
@@ -124,7 +140,9 @@ pub fn draw(sheet: Sheet, p: Palette) -> Div {
         .px(px(28.))
         .py(px(22.))
         .child(match detail {
-            Some(detail) => lesson_detail(detail, reading, &on_link, p).into_any_element(),
+            Some(detail) => {
+                lesson_detail(detail, reading, &no_records, &on_link, p).into_any_element()
+            }
             None => div()
                 .text_size(px(14.))
                 .text_color(p.muted)
@@ -187,8 +205,9 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
         .rounded(px(8.))
         .text_size(px(14.))
         .cursor_pointer()
-        .when(open, |el| el.bg(p.raised).border_1().border_color(p.rule2))
-        .when(!open, |el| el.hover(|el| el.bg(p.sunk)))
+        .when(open, |el| el.bg(p.selected))
+        .when(!open, |el| el.hover(|el| el.bg(p.hover)))
+        .active(|el| el.bg(p.selected))
         .on_click(move |_, window, cx| on_lesson(&key, window, cx))
         .child(
             v_flex()
@@ -197,12 +216,14 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .truncate()
+                        .line_height(relative(1.3))
                         .child(lesson.title.clone()),
                 )
                 .child(
                     div()
                         .mt(px(2.))
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(12.5))
                         .text_color(p.muted)
                         .when(lesson.fading, |el| el.italic())
@@ -212,7 +233,7 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
         .child(pips(lesson.level, lesson.fading, p))
         .child(
             div()
-                .w(px(150.))
+                .w(px(112.))
                 .flex_none()
                 .text_right()
                 .text_size(px(12.5))
@@ -222,7 +243,13 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
         )
 }
 
-fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: Palette) -> Div {
+fn lesson_detail(
+    detail: LessonDetail,
+    reading: &[Source],
+    no_records: &str,
+    on_link: &OnKey,
+    p: Palette,
+) -> Div {
     let links = reading.iter().enumerate().filter_map(|(index, source)| {
         let url = source.url.clone()?;
         let on_link = on_link.clone();
@@ -237,6 +264,7 @@ fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: P
         )
     });
     let ladder = h_flex()
+        .items_start()
         .gap(px(4.))
         .mt(px(18.))
         .mb(px(6.))
@@ -244,6 +272,7 @@ fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: P
             let filled = step <= detail.level;
             div()
                 .flex_1()
+                .min_w_0()
                 .pt(px(6.))
                 .border_t(px(4.))
                 .border_color(if filled { p.ink2 } else { p.rule2 })
@@ -314,6 +343,18 @@ fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: P
                 .text_color(p.muted)
                 .child(detail.summary.clone()),
         )
+        .children(
+            [detail.requires.clone(), detail.target.clone()]
+                .into_iter()
+                .flatten()
+                .map(|line| {
+                    div()
+                        .mt(px(4.))
+                        .text_size(px(14.))
+                        .text_color(p.ink2)
+                        .child(line)
+                }),
+        )
         .child(h_flex().flex_wrap().gap(px(8.)).mt(px(12.)).children(links))
         .child(ladder)
         .child(
@@ -336,7 +377,7 @@ fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: P
                             .py(px(8.))
                             .text_size(px(13.5))
                             .text_color(p.muted)
-                            .child("Nothing recorded yet."),
+                            .child(no_records.to_string()),
                     )
                 }),
         )

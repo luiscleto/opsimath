@@ -3,6 +3,7 @@
 //!     opsimath <vault>
 
 mod day;
+mod home;
 mod model;
 mod opsi;
 mod room;

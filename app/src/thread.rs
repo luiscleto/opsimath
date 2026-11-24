@@ -1,15 +1,17 @@
-//! Draws the thread's rows: what sessions said, the learner's words, code figures, the
-//! quiet working row, the "Where you left off" card and the results card.
+//! Draws the thread's rows: chapter heads, what sessions said, the learner's words, code
+//! figures, the quiet working row, the next step after a chapter's end and the results
+//! card.
 
 use std::rc::Rc;
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::model::{Appeal, DayStep, LeftOff, Outcome, Results, Row};
+use crate::model::{Appeal, DayStep, Head, Next, Outcome, Results, Row};
+use crate::subjects::OnKey;
 use crate::syntax::{self, Token};
 use crate::theme::{MONO, Palette, SANS, SERIF, Syntax};
 use crate::views::{Kind, Message, Role, Time};
@@ -42,20 +44,28 @@ pub struct Card<'a> {
     pub on_appeal: OnAppeal,
 }
 
-pub fn row(row: &Row, frame: &Frame, card: Option<Card>) -> AnyElement {
+/// Draws one row. `on_toggle` opens or folds a chapter by its key.
+pub fn row(row: &Row, frame: &Frame, card: Option<Card>, on_toggle: &OnKey) -> AnyElement {
     let body = match (row, card) {
         (Row::Message(message), _) if message.kind == Kind::Poke => poke(message, frame),
         (Row::Message(message), _) if message.kind.by_learner() => learner(message, frame),
         (Row::Message(message), _) => session(message, frame),
-        (Row::Handoff(role), _) => handoff(*role, frame),
+        (Row::Date(day), _) => date_line(*day, frame),
+        (Row::Earlier(day), _) => earlier(*day, frame, on_toggle),
+        (Row::Chapter(head), _) if head.current => divider(head, frame),
+        (Row::Chapter(head), _) => folded(head, frame, on_toggle),
+        (Row::Struck(head), _) => struck(head, frame, on_toggle),
+        (Row::Ended(text), _) => ended(text, frame),
         (Row::Writing(role), _) => writing(*role, frame),
-        (Row::LeftOff(left), Some(card)) => left_off(left, card, frame),
+        (Row::Next(next), Some(card)) => next_row(next, card, frame),
         (Row::Results(results), Some(card)) => results_card(results, card, frame),
-        (Row::LeftOff(_) | Row::Results(_), None) => div().into_any_element(),
+        (Row::Next(_) | Row::Results(_), None) => div().into_any_element(),
     };
+    let dim = matches!(row, Row::Message(message) if message.struck);
     h_flex()
         .w_full()
         .justify_center()
+        .when(dim, |el| el.opacity(0.55))
         .child(body)
         .into_any_element()
 }
@@ -198,13 +208,14 @@ fn poke(message: &Message, frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
-fn handoff(role: Role, frame: &Frame) -> AnyElement {
+/// The head of the chapter the box writes to: a rule with what, who and when on it.
+fn divider(head: &Head, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let line = || div().flex_1().h(px(1.)).bg(p.rule2);
-    h_flex()
+    let line = || div().flex_1().min_w(px(24.)).h(px(1.)).bg(p.rule2);
+    let rule = h_flex()
         .w(frame.measure)
         .mt(px(26.))
-        .mb(px(8.))
+        .mb(px(4.))
         .gap(px(14.))
         .items_center()
         .text_size(px(13.))
@@ -212,16 +223,223 @@ fn handoff(role: Role, frame: &Frame) -> AnyElement {
         .child(line())
         .child(
             h_flex()
-                .gap(px(4.))
+                .flex_shrink(1.)
+                .min_w_0()
+                .gap(px(6.))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.ink2)
-                        .child(format!("The {}", role.name())),
+                        .child(head.what.clone()),
                 )
-                .child("takes it from here"),
+                .child(div().flex_none().child(format!("· {}", head.who())))
+                .when(head.count > 0, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .child(format!("· {}", messages(head.count))),
+                    )
+                }),
         )
         .child(line())
+        .into_any_element();
+    match head.continues() {
+        Some(continues) => v_flex()
+            .items_center()
+            .child(rule)
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(continues),
+            )
+            .into_any_element(),
+        None => rule,
+    }
+}
+
+fn messages(count: usize) -> String {
+    match count {
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    }
+}
+
+/// A chapter before the box's: one row that opens it in place, and closes it again.
+fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
+    let p = frame.palette;
+    let key = head.key.clone();
+    let on_toggle = on_toggle.clone();
+    let count = messages(head.count);
+    h_flex()
+        .id(SharedString::from(format!("chapter-{}", head.key)))
+        .w(frame.measure)
+        .mt(px(if head.open { 22. } else { 8. }))
+        .px(px(12.))
+        .py(px(9.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(p.rule)
+        .font_family(SANS)
+        .text_size(px(13.5))
+        .line_height(px(17.))
+        .cursor_pointer()
+        .when(head.open, |el| el.bg(p.selected).border_color(p.rule2))
+        .hover(|el| el.bg(p.hover).border_color(p.rule2))
+        .active(|el| el.bg(p.selected))
+        .on_click(move |_, window, cx| on_toggle(&key, window, cx))
+        .child(
+            div()
+                .w(px(10.))
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(p.muted)
+                .child(if head.open { "▾" } else { "▸" }),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
+                        .child(head.what.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(p.muted)
+                        .child(format!("· {}", head.who())),
+                )
+                .when_some(head.continues(), |el, continues| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.muted)
+                            .child(format!("· {continues}")),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .child(count),
+        )
+        .into_any_element()
+}
+
+/// A chapter struck from the record: one quiet line, with Show to read it.
+fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
+    let p = frame.palette;
+    let key = head.key.clone();
+    let on_toggle = on_toggle.clone();
+    let clock = head
+        .at
+        .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default();
+    let when = match head.day {
+        Some(day) => format!("on {} at {clock}", day.format("%a %-d %b")),
+        None => format!("today at {clock}"),
+    };
+    h_flex()
+        .w(frame.measure)
+        .mt(px(12.))
+        .gap(px(8.))
+        .items_center()
+        .text_size(px(12.5))
+        .text_color(p.muted)
+        .child(format!(
+            "A {} session {when} was struck from the record.",
+            head.role.name()
+        ))
+        .child(
+            div()
+                .id(SharedString::from(format!("struck-{}", head.key)))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .text_color(p.accent)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover))
+                .active(|el| el.bg(p.selected))
+                .on_click(move |_, window, cx| on_toggle(&key, window, cx))
+                .child(if head.open { "Hide" } else { "Show" }),
+        )
+        .into_any_element()
+}
+
+/// The start of an earlier day, or of today under earlier days.
+fn date_line(day: NaiveDate, frame: &Frame) -> AnyElement {
+    let p = frame.palette;
+    let text = if day == frame.now.date_naive() {
+        "Today".to_string()
+    } else if frame.now.date_naive().pred_opt() == Some(day) {
+        format!("Yesterday · {}", day.format("%A %-d %B"))
+    } else {
+        day.format("%A %-d %B").to_string()
+    };
+    h_flex()
+        .w(frame.measure)
+        .mt(px(30.))
+        .mb(px(2.))
+        .gap(px(12.))
+        .items_center()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink2)
+        .child(text)
+        .child(div().flex_1().h(px(1.)).bg(p.rule))
+        .into_any_element()
+}
+
+/// The next earlier day, which shows when the learner reaches it or clicks it.
+fn earlier(day: NaiveDate, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
+    let p = frame.palette;
+    let on_toggle = on_toggle.clone();
+    h_flex()
+        .w(frame.measure)
+        .justify_center()
+        .mt(px(10.))
+        .child(
+            div()
+                .id("earlier-day")
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                .active(|el| el.bg(p.selected))
+                .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx))
+                .child(format!("↑ {}", day.format("%A %-d %B"))),
+        )
+        .into_any_element()
+}
+
+/// The key `row`'s toggle passes for the next earlier day.
+pub const EARLIER: &str = "earlier-day";
+
+/// How a finished chapter that graded nothing closes.
+fn ended(text: &str, frame: &Frame) -> AnyElement {
+    div()
+        .w(frame.measure)
+        .mt(px(18.))
+        .text_center()
+        .text_size(px(12.5))
+        .text_color(frame.palette.muted)
+        .child(text.to_string())
         .into_any_element()
 }
 
@@ -252,7 +470,9 @@ fn writing(role: Role, frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
-fn left_off(card: &LeftOff, actions: Card, frame: &Frame) -> AnyElement {
+/// The step to take next, one compact row under a chapter's end line: its Start button
+/// and the step.
+fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement {
     let Card {
         starting,
         error,
@@ -260,75 +480,60 @@ fn left_off(card: &LeftOff, actions: Card, frame: &Frame) -> AnyElement {
         ..
     } = actions;
     let p = frame.palette;
-    let title = if card.notes.is_empty() {
-        "Next"
+    let (label, words) = start_words(&next.step);
+    let words = if next.beyond {
+        format!("{BEYOND} {words}")
     } else {
-        "Where you left off"
+        words
     };
-    let notes = card.notes.iter().enumerate().map(|(index, note)| {
-        h_flex()
-            .items_start()
-            .gap(px(11.))
-            .child(
-                div()
-                    .mt(px(10.))
-                    .ml(px(2.))
-                    .size(px(5.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(p.faint),
-            )
-            .child(div().flex_1().min_w_0().child(prose(
-                &format!("note-{index}"),
-                note.clone(),
-                Voice::card(frame),
-                frame,
-            )))
-    });
-    let button = card
-        .next
-        .as_ref()
-        .map(|next| start_button(start_words(next).0, starting, on_start, p));
-    raised_card(frame)
-        .px(px(22.))
-        .py(px(20.))
+    v_flex()
+        .w(frame.measure)
+        .mt(px(12.))
+        .font_family(SANS)
         .child(
             h_flex()
-                .justify_between()
-                .items_baseline()
                 .gap(px(12.))
+                .items_center()
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(p.rule)
+                .bg(p.raised)
                 .child(
                     div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .child(title),
+                        .id("start-next")
+                        .flex_none()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(p.ink)
+                        .text_color(p.paper)
+                        .text_size(px(13.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(!starting, |el| el.cursor_pointer().on_click(on_start))
+                        .when(starting, |el| el.opacity(0.6))
+                        .child(if starting {
+                            "Starting…".to_string()
+                        } else {
+                            label
+                        }),
                 )
-                .when_some(card.subject.clone(), |el, subject| {
-                    el.child(div().text_size(px(13.)).text_color(p.muted).child(subject))
-                }),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.5))
+                        .text_color(p.ink2)
+                        .child(words),
+                ),
         )
-        .when(!card.notes.is_empty(), |el| {
-            el.child(v_flex().mt(px(12.)).gap(px(4.)).children(notes))
-        })
-        .when_some(card.next.as_ref(), |el, next| {
-            el.child(
-                h_flex()
-                    .mt(px(18.))
-                    .gap(px(14.))
-                    .items_center()
-                    .children(button)
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .text_color(p.muted)
-                            .child(start_words(next).1),
-                    ),
-            )
-        })
         .when_some(error, |el, error| el.child(start_error(error, p)))
         .into_any_element()
 }
+
+const BEYOND: &str = "Done for today. If you have more time:";
 
 fn start_error(error: &str, p: Palette) -> Div {
     div()
@@ -395,6 +600,8 @@ pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Statef
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.ink)
         .cursor_pointer()
+        .hover(|el| el.bg(p.hover))
+        .active(|el| el.bg(p.selected))
         .child(label.to_string())
 }
 
@@ -416,7 +623,7 @@ fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
         .enumerate()
         .map(|(index, outcome)| result_row(index, outcome, index == last, &on_appeal, frame));
     let next = match &results.next {
-        Some(next) => {
+        Some(Next { step: next, beyond }) => {
             let label = if is_lesson(next) {
                 "Start lesson"
             } else {
@@ -435,7 +642,7 @@ fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.muted)
-                                .child("Next"),
+                                .child(if *beyond { BEYOND } else { "Next" }),
                         )
                         .child(
                             div()
@@ -447,6 +654,8 @@ fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
                         .child(
                             div()
                                 .mt(px(2.))
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(13.))
                                 .text_color(p.muted)
                                 .child(next.detail.clone()),
@@ -471,6 +680,8 @@ fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
                 .gap(px(12.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.ink)
@@ -478,24 +689,27 @@ fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .text_size(px(13.))
                         .text_color(p.muted)
                         .child("graded by the examiner"),
                 ),
         )
-        .child(v_flex().px(px(22.)).children(outcomes))
-        .child(
-            v_flex()
-                .mt(px(6.))
-                .px(px(22.))
-                .py(px(14.))
-                .border_t_1()
-                .border_color(p.rule)
-                .bg(p.column)
-                .rounded_b(px(14.))
-                .child(next)
-                .when_some(error, |el, error| el.child(start_error(error, p))),
-        )
+        .child(v_flex().px(px(22.)).pb(px(8.)).children(outcomes))
+        .when(results.latest, |el| {
+            el.child(
+                v_flex()
+                    .mt(px(-2.))
+                    .px(px(22.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(p.rule)
+                    .bg(p.column)
+                    .rounded_b(px(14.))
+                    .child(next)
+                    .when_some(error, |el, error| el.child(start_error(error, p))),
+            )
+        })
         .into_any_element()
 }
 
@@ -535,10 +749,7 @@ fn result_row(
             .font_weight(FontWeight::SEMIBOLD)
             .child("–")
     };
-    let heading = h_flex()
-        .flex_wrap()
-        .items_baseline()
-        .gap(px(5.))
+    let heading = v_flex()
         .child(
             div()
                 .text_size(px(15.5))
@@ -547,20 +758,30 @@ fn result_row(
                 .child(outcome.title.clone()),
         )
         .child(
-            div()
-                .text_size(px(15.5))
-                .text_color(p.ink2)
-                .child(if outcome.passed {
-                    "· passed"
-                } else {
-                    "· did not pass"
-                }),
-        )
-        .child(
-            div()
+            h_flex()
+                .min_w_0()
+                .mt(px(2.))
+                .gap(px(5.))
                 .text_size(px(13.5))
-                .text_color(p.muted)
-                .child(format!("· {}", outcome.detail)),
+                .line_height(relative(1.4))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink2)
+                        .child(match (outcome.passed, outcome.set_aside) {
+                            (true, _) => "Passed",
+                            (false, true) => "Set aside",
+                            (false, false) => "Did not pass",
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(p.muted)
+                        .child(format!("· {}", outcome.detail)),
+                ),
         );
     let reason = match (&outcome.reason, outcome.passed) {
         (Some(reason), _) => Some(
@@ -574,7 +795,7 @@ fn result_row(
                 ))
                 .into_any_element(),
         ),
-        (None, false) => Some(
+        (None, false) if !outcome.set_aside => Some(
             div()
                 .mt(px(5.))
                 .text_size(px(13.5))
@@ -583,7 +804,7 @@ fn result_row(
                 .child("The examiner's feedback above says why.")
                 .into_any_element(),
         ),
-        (None, true) => None,
+        (None, _) => None,
     };
     let note = |text: String| {
         div()
@@ -607,7 +828,9 @@ fn result_row(
                     .text_size(px(13.5))
                     .line_height(relative(1.4))
                     .text_color(p.ink2)
-                    .child("Think this grade is wrong? Appeal it and the dean will rule on it.")
+                    .child(div().flex_1().min_w_0().child(
+                        "Think this grade is wrong? Appeal it and the dean will rule on it.",
+                    ))
                     .child(
                         quiet_button(("appeal", index), "Appeal this result", p)
                             .on_click(move |_, window, cx| on_appeal(&draft, window, cx)),
@@ -716,16 +939,6 @@ impl Voice {
             line: 1.55,
             ink: frame.palette.ink,
             code: frame.palette.raised,
-        }
-    }
-
-    fn card(frame: &Frame) -> Voice {
-        Voice {
-            family: SANS,
-            size: 15.,
-            line: 1.6,
-            ink: frame.palette.ink2,
-            code: frame.palette.sunk,
         }
     }
 

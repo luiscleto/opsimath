@@ -151,7 +151,12 @@ pub struct Palette {
     pub column: Hsla,
     pub raised: Hsla,
     pub sunk: Hsla,
-    pub chip_on: Hsla,
+    /// What a pointer over a row, chip or button fills it with. At least about 6 points of
+    /// lightness (CIELAB L*) from every ground it sits on, the paper, the column, raised
+    /// cards and the chips' track, since a laptop panel flattens anything subtler.
+    pub hover: Hsla,
+    /// A selected chip, tab or row, and one being pressed: further still from its ground.
+    pub selected: Hsla,
     pub ink: Hsla,
     pub ink2: Hsla,
     pub muted: Hsla,
@@ -224,7 +229,8 @@ impl Palette {
         column: hex(0xEFEBE3),
         raised: hex(0xFFFFFF),
         sunk: hex(0xEDE8DF),
-        chip_on: hex(0xFFFFFF),
+        hover: hex(0xDDD6CA),
+        selected: hex(0xD3CABB),
         ink: hex(0x23201C),
         ink2: hex(0x4A453E),
         muted: hex(0x6F685D),
@@ -273,7 +279,8 @@ impl Palette {
         column: hex(0x161513),
         raised: hex(0x242320),
         sunk: hex(0x302E29),
-        chip_on: hex(0x46433C),
+        hover: hex(0x403D37),
+        selected: hex(0x504C45),
         ink: hex(0xECE6DB),
         ink2: hex(0xCCC4B7),
         muted: hex(0xA0988B),
@@ -370,6 +377,45 @@ mod tests {
         }
         let translucent: Hsla = rgba(0x23201C52).into();
         assert!((hex_alpha(0x23201C52).a - translucent.a).abs() < 1e-4);
+    }
+
+    /// CIELAB lightness, 0 to 100.
+    fn lightness(colour: Hsla) -> f32 {
+        let rgb = colour.to_rgb();
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let y = 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b);
+        let f = if y > 0.008856 {
+            y.cbrt()
+        } else {
+            7.787 * y + 16. / 116.
+        };
+        116. * f - 16.
+    }
+
+    #[test]
+    fn hover_and_selected_fills_stand_plainly_apart_from_every_ground() {
+        for (name, p) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
+            for (fill, what) in [(p.hover, "hover"), (p.selected, "selected")] {
+                for (ground, on) in [
+                    (p.paper, "paper"),
+                    (p.column, "column"),
+                    (p.raised, "raised"),
+                    (p.sunk, "the chips' track"),
+                ] {
+                    let apart = (lightness(fill) - lightness(ground)).abs();
+                    assert!(
+                        apart >= 6.,
+                        "{name}: {what} is {apart:.1} from {on}, under 6 points"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

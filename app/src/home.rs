@@ -1,0 +1,563 @@
+//! Draws the home page: today's plan with a Start on each step, where the learner left
+//! off, the subjects, the conversations, and a box to the dean at the foot. It fills the
+//! window; given room, the plan sits beside the rest.
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, Local};
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::day::{self, Actions};
+use crate::model::{Conversations, Day, LeftOff, Note};
+use crate::subjects::OnKey;
+use crate::theme::{Palette, SANS};
+use crate::thread::{self, OnClick, Voice};
+
+/// From this width the plan and the rest stand side by side.
+const TWO_COLUMNS: f32 = 1100.;
+/// The single column's widest.
+const COLUMN: f32 = 720.;
+
+pub struct Home<'a> {
+    pub day: Option<&'a Day>,
+    pub error: Option<&'a str>,
+    pub now: DateTime<Local>,
+    pub actions: Actions,
+    pub left_off: Option<LeftOff>,
+    /// The subjects whose folded notes the learner opened.
+    pub notes_open: &'a HashSet<String>,
+    pub on_note: OnKey,
+    pub conversations: Conversations,
+    pub on_conversation: OnKey,
+    /// Opens the thread at its closed chapters.
+    pub on_earlier: OnClick,
+    pub on_subjects: OnClick,
+    /// A session is open, so the thread has a conversation to go back to.
+    pub back: Option<String>,
+    pub on_back: OnClick,
+    pub on_theme: OnClick,
+    pub theme_label: &'static str,
+    pub dean: Dean<'a>,
+}
+
+/// The box to the dean at the foot.
+pub struct Dean<'a> {
+    pub field: &'a Entity<TextareaState>,
+    pub empty: bool,
+    pub focused: bool,
+    pub sending: bool,
+    pub notice: Option<String>,
+    /// The dean is not open and starts when the learner sends.
+    pub starts: bool,
+    pub hint: &'static str,
+    pub on_send: OnClick,
+}
+
+pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
+    let p = frame.palette;
+    let Home {
+        day,
+        error,
+        now,
+        actions,
+        left_off,
+        notes_open,
+        on_note,
+        conversations,
+        on_conversation,
+        on_earlier,
+        on_subjects,
+        back,
+        on_back,
+        on_theme,
+        theme_label,
+        dean,
+    } = home;
+    let two = width >= px(TWO_COLUMNS);
+
+    let mut plan = v_flex().gap(px(22.)).child(
+        v_flex()
+            .child(heading("Today", p))
+            .child(
+                div()
+                    .mt(px(2.))
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .child(now.format("%A %-d %B").to_string()),
+            )
+            .child(
+                day::chips(day, &actions.on_minutes, p)
+                    .mt(px(12.))
+                    .max_w(px(360.)),
+            ),
+    );
+    if let Some(error) = error {
+        plan = plan.child(
+            div()
+                .text_size(px(13.))
+                .text_color(p.ink2)
+                .child(format!("The plan could not be read: {error}")),
+        );
+    }
+    if let Some(day) = day {
+        plan = plan.child(
+            v_flex()
+                .child(day::label("In this order", p))
+                .child(day::steps(day, &actions, p, true)),
+        );
+        if !day.more.is_empty() {
+            plan = plan.child(
+                v_flex()
+                    .child(day::label("If you have more time", p))
+                    .child(day::more(day, &actions, p, true)),
+            );
+        }
+        if !day.coming.is_empty() {
+            plan = plan.child(
+                v_flex()
+                    .child(day::label("Coming up", p))
+                    .child(day::coming(&day.coming, p)),
+            );
+        }
+    }
+
+    let mut rest = v_flex().gap(px(26.));
+    if let Some(card) = left_off {
+        rest = rest.child(left_off_section(&card, notes_open, &on_note, frame));
+    }
+    let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
+    if !subjects.is_empty() {
+        rest = rest.child(
+            v_flex()
+                .child(heading("Subjects", p).mb(px(8.)))
+                .child(day::subject_list(subjects, &actions, now, p, true)),
+        );
+    }
+    rest = rest.child(conversation_list(
+        &conversations,
+        &on_conversation,
+        on_earlier,
+        p,
+    ));
+
+    let body = if two {
+        h_flex()
+            .w_full()
+            .max_w(px(1120.))
+            .items_start()
+            .gap(px(48.))
+            .child(div().w(px(400.)).flex_none().child(plan))
+            .child(div().flex_1().min_w_0().child(rest))
+    } else {
+        v_flex()
+            .w_full()
+            .max_w(px(COLUMN))
+            .gap(px(30.))
+            .child(plan)
+            .child(rest)
+    };
+
+    let bar = h_flex()
+        .h(px(46.))
+        .flex_none()
+        .px(px(16.))
+        .gap(px(10.))
+        .items_center()
+        .border_b_1()
+        .border_color(p.rule)
+        .bg(p.paper)
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .child("Home"),
+        )
+        .child(thread::quiet_button("subjects", "Subjects", p).on_click(on_subjects))
+        .child(div().flex_1())
+        .when_some(back, |el, back| {
+            el.child(thread::quiet_button("back-to-thread", &back, p).on_click(on_back))
+        });
+
+    v_flex()
+        .size_full()
+        .bg(p.paper)
+        .text_color(p.ink)
+        .font_family(SANS)
+        .child(bar)
+        .child(
+            div()
+                .id("home")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .px(px(24.))
+                        .pt(px(24.))
+                        .pb(px(28.))
+                        .child(body)
+                        .child(
+                            div()
+                                .id("theme")
+                                .mt(px(28.))
+                                .px(px(6.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .text_size(px(12.5))
+                                .text_color(p.muted)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                                .active(|el| el.bg(p.selected))
+                                .on_click(on_theme)
+                                .child(theme_label),
+                        ),
+                ),
+        )
+        .child(dean_box(dean, two, p))
+}
+
+fn heading(text: &str, p: Palette) -> Div {
+    div()
+        .text_size(px(17.))
+        .line_height(px(22.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink)
+        .child(text.to_string())
+}
+
+/// The next step's subject's note, then a folded row for each other subject's, which
+/// opens in place.
+fn left_off_section(
+    card: &LeftOff,
+    open: &HashSet<String>,
+    on_note: &OnKey,
+    frame: &thread::Frame,
+) -> Div {
+    let p = frame.palette;
+    let folded = card.others.iter().map(|note| {
+        let shown = open.contains(&note.topic);
+        let topic = note.topic.clone();
+        let on_note = on_note.clone();
+        v_flex()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("note-{}", note.topic)))
+                    .gap(px(8.))
+                    .items_center()
+                    .px(px(10.))
+                    .mx(px(-10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover))
+                    .active(|el| el.bg(p.selected))
+                    .on_click(move |_, window, cx| on_note(&topic, window, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(if shown { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(note.subject.clone()),
+                    )
+                    .when_some(note.from.clone(), |el, from| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(p.muted)
+                                .child(from),
+                        )
+                    }),
+            )
+            .when(shown, |el| {
+                el.child(div().pl(px(20.)).pb(px(6.)).child(note_lines(note, frame)))
+            })
+    });
+    v_flex()
+        .child(heading("Where you left off", p))
+        .when_some(card.first.as_ref(), |el, note| {
+            let byline = [Some(note.subject.clone()), note.from.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            el.child(
+                div()
+                    .mt(px(2.))
+                    .text_size(px(13.))
+                    .text_color(p.muted)
+                    .child(byline),
+            )
+            .child(div().mt(px(8.)).child(note_lines(note, frame)))
+        })
+        .when(!card.others.is_empty(), |el| {
+            el.child(
+                v_flex()
+                    .mt(px(if card.first.is_some() { 10. } else { 6. }))
+                    .children(folded),
+            )
+        })
+}
+
+fn note_lines(note: &Note, frame: &thread::Frame) -> Div {
+    let p = frame.palette;
+    let lines = note.lines.iter().enumerate().map(|(index, line)| {
+        h_flex()
+            .items_start()
+            .gap(px(11.))
+            .child(
+                div()
+                    .mt(px(10.))
+                    .ml(px(2.))
+                    .size(px(5.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(p.faint),
+            )
+            .child(div().flex_1().min_w_0().child(thread::prose(
+                &format!("home-note-{}-{index}", note.topic),
+                line.clone(),
+                Voice {
+                    family: SANS,
+                    size: 14.5,
+                    line: 1.55,
+                    ink: p.ink2,
+                    code: p.sunk,
+                },
+                frame,
+            )))
+    });
+    v_flex().gap(px(2.)).children(lines)
+}
+
+/// The sessions open now, the one waiting for an answer first and marked as now, then one
+/// row into the thread's closed chapters.
+fn conversation_list(
+    list: &Conversations,
+    on_open: &OnKey,
+    on_earlier: OnClick,
+    p: Palette,
+) -> Div {
+    let rows = list.open.iter().map(|c| {
+        let key = c.key.clone();
+        let on_open = on_open.clone();
+        let count = match c.count {
+            0 => "nothing said yet".to_string(),
+            1 => "1 message".to_string(),
+            n => format!("{n} messages"),
+        };
+        row(SharedString::from(format!("conversation-{}", c.key)), p)
+            .on_click(move |_, window, cx| on_open(&key, window, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(c.what.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .text_size(px(12.5))
+                            .text_color(p.muted)
+                            .when(c.waiting, |el| {
+                                el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(p.accent)
+                                            .child("now · waits for your answer ·"),
+                                    )
+                            })
+                            .child(div().min_w_0().truncate().child(c.who.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(count),
+            )
+            .child(chevron(p))
+    });
+    v_flex()
+        .child(heading("Conversations", p).mb(px(6.)))
+        .when(list.open.is_empty(), |el| {
+            el.child(
+                div()
+                    .py(px(4.))
+                    .text_size(px(13.5))
+                    .text_color(p.muted)
+                    .child(if list.earlier {
+                        "No conversation is open. Write to the dean below, or start a step."
+                    } else {
+                        "Nothing said yet. Write to the dean below to begin."
+                    }),
+            )
+        })
+        .children(rows)
+        .when(list.earlier, |el| {
+            el.child(
+                row("earlier-conversations".into(), p)
+                    .on_click(on_earlier)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.5))
+                            .text_color(p.ink2)
+                            .child("Earlier conversations"),
+                    )
+                    .child(chevron(p)),
+            )
+        })
+}
+
+/// A row that opens something: the whole of it is the click, with the hover fill.
+fn row(id: SharedString, p: Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .gap(px(10.))
+        .items_center()
+        .px(px(10.))
+        .mx(px(-10.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|el| el.bg(p.hover))
+        .active(|el| el.bg(p.selected))
+}
+
+fn chevron(p: Palette) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(15.))
+        .text_color(p.faint)
+        .child("›")
+}
+
+fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
+    let Dean {
+        field,
+        empty,
+        focused,
+        sending,
+        notice,
+        starts,
+        hint,
+        on_send,
+    } = dean;
+    let send = div()
+        .id("home-send")
+        .flex_none()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(7.))
+        .text_size(px(13.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .map(|el| {
+            if empty || sending {
+                el.text_color(p.muted)
+            } else {
+                el.bg(p.ink)
+                    .text_color(p.paper)
+                    .cursor_pointer()
+                    .on_click(on_send)
+            }
+        })
+        .child(if sending { "Sending…" } else { "Send" });
+    h_flex()
+        .flex_none()
+        .w_full()
+        .justify_center()
+        .px(px(24.))
+        .pt(px(10.))
+        .pb(px(16.))
+        .border_t_1()
+        .border_color(p.rule)
+        .bg(p.paper)
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(px(if two { 1120. } else { COLUMN }))
+                .child(
+                    h_flex()
+                        .mb(px(8.))
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(p.muted)
+                        .child("To")
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child("the dean"),
+                        )
+                        .when(starts, |el| el.child("· the dean starts when you send")),
+                )
+                .child(
+                    h_flex()
+                        .items_end()
+                        .gap(px(10.))
+                        .min_h(px(48.))
+                        .pl(px(16.))
+                        .pr(px(10.))
+                        .py(px(9.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(if focused { p.accent } else { p.rule2 })
+                        .bg(p.raised)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pb(px(1.))
+                                .text_size(px(15.))
+                                .text_color(p.ink)
+                                .child(Textarea::new(field).appearance(false)),
+                        )
+                        .child(send),
+                )
+                .when(focused, |el| {
+                    el.child(
+                        div()
+                            .mt(px(6.))
+                            .px(px(4.))
+                            .text_size(px(11.5))
+                            .text_color(p.muted)
+                            .child(hint),
+                    )
+                })
+                .when_some(notice, |el, notice| {
+                    el.child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(12.5))
+                            .text_color(p.ink2)
+                            .child(notice),
+                    )
+                }),
+        )
+}

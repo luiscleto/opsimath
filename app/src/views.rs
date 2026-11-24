@@ -52,6 +52,9 @@ pub enum Kind {
     Reply,
     Tell,
     Poke,
+    /// A kind this app does not know, from a newer opsi; the thread leaves it out.
+    #[serde(other)]
+    Other,
 }
 
 impl Kind {
@@ -77,6 +80,10 @@ pub struct Message {
     pub ts: Time,
     pub session: String,
     pub role: Role,
+    #[serde(default)]
+    pub topic: Option<String>,
+    #[serde(default)]
+    pub node: Option<String>,
     pub kind: Kind,
     pub text: String,
     #[serde(default)]
@@ -89,6 +96,9 @@ pub struct Message {
     pub run: Option<Time>,
     #[serde(default)]
     pub struck: bool,
+    /// For a reply, the id of the question it answers.
+    #[serde(default)]
+    pub answers: Option<String>,
 }
 
 impl Message {
@@ -110,6 +120,7 @@ pub enum Status {
 
 /// One live session of `opsi sessions --json`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "SessionView")]
 pub struct Session {
     pub id: String,
     pub role: Role,
@@ -123,6 +134,52 @@ pub struct Session {
     /// The id of the question it waits on the learner for.
     #[serde(default)]
     pub question: Option<String>,
+    pub run: Time,
+    /// The earlier session this one continues.
+    #[serde(default)]
+    pub follows: Option<Follows>,
+}
+
+/// A session as opsi prints it. An opsi older than runs gives none; the start stands in.
+#[derive(Deserialize)]
+struct SessionView {
+    id: String,
+    role: Role,
+    #[serde(default)]
+    topic: Option<String>,
+    #[serde(default)]
+    node: Option<String>,
+    started: Time,
+    #[serde(default)]
+    status: Option<Status>,
+    #[serde(default)]
+    question: Option<String>,
+    #[serde(default)]
+    run: Option<Time>,
+    #[serde(default)]
+    follows: Option<Follows>,
+}
+
+impl From<SessionView> for Session {
+    fn from(view: SessionView) -> Session {
+        Session {
+            run: view.run.unwrap_or(view.started),
+            id: view.id,
+            role: view.role,
+            topic: view.topic,
+            node: view.node,
+            started: view.started,
+            status: view.status,
+            question: view.question,
+            follows: view.follows,
+        }
+    }
+}
+
+/// An earlier session's run that a later one continues.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Follows {
+    pub id: String,
     pub run: Time,
 }
 
@@ -146,6 +203,9 @@ pub struct Today {
     #[serde(default)]
     pub held: Vec<Held>,
     pub channel: bool,
+    /// New lessons begun today, which the daily limit counts.
+    #[serde(default)]
+    pub new_today: u32,
     /// Today's grades, and older ones that can still be appealed or were ruled today.
     #[serde(default)]
     pub results: Vec<GradedResult>,
@@ -169,6 +229,11 @@ pub struct Resume {
     pub topic: String,
     pub title: String,
     pub lines: Vec<String>,
+    /// The role of the session that wrote it; none for a note opsi has no record of.
+    #[serde(default)]
+    pub role: Option<Role>,
+    #[serde(default)]
+    pub written: Option<Time>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -242,11 +307,27 @@ pub struct Step {
     pub started: bool,
     #[serde(default)]
     pub daily_limit: bool,
+    /// What the examiner session this step starts takes with it.
+    #[serde(default)]
+    pub takes: Option<Takes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Takes {
+    #[serde(default)]
+    pub reviews: usize,
+    #[serde(default)]
+    pub gates: usize,
+    #[serde(default)]
+    pub teach_checks: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Held {
     pub topic: String,
+    /// The day it comes back; none while it waits for `opsi topic resume`.
+    #[serde(default)]
+    pub until: Option<NaiveDate>,
 }
 
 /// What an examiner grades.
@@ -285,6 +366,48 @@ pub struct GradedResult {
     #[serde(default)]
     pub reason: Option<String>,
     pub appealable: bool,
+    /// The grader's note.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The lesson's level just before and after it, as it counts now.
+    #[serde(default)]
+    pub level_before: Option<u8>,
+    #[serde(default)]
+    pub level_after: Option<u8>,
+    /// What examines the lesson next, when this is its latest result.
+    #[serde(default)]
+    pub next: Option<NextExam>,
+}
+
+/// What brings a lesson's examination back: `after` is `date`, with `kind` and `opens`;
+/// `level`, with `kind` and `level`; or `ruling`. Kept as text, so a kind the app does not
+/// know reads as nothing rather than failing the whole view.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct NextExam {
+    pub after: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub opens: Option<Time>,
+    #[serde(default)]
+    pub level: Option<u8>,
+}
+
+/// One run of `opsi sessions --past --json`, closed or open.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PastRun {
+    pub id: String,
+    pub role: Role,
+    pub run: Time,
+    #[serde(default)]
+    pub closed: Option<Time>,
+    /// The reviews, exams and teach-backs it graded that still count; none from an opsi
+    /// too old to say.
+    #[serde(default)]
+    pub results: Option<Vec<GradedResult>>,
+    /// The earlier session this run continues.
+    #[serde(default)]
+    pub follows: Option<Follows>,
 }
 
 /// One subject of `opsi map --json`.
@@ -293,6 +416,9 @@ pub struct MapTopic {
     pub name: String,
     pub title: String,
     pub modules: Vec<MapModule>,
+    /// The level the learner aims for, the vault's.
+    #[serde(default)]
+    pub target_level: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -325,6 +451,12 @@ pub struct MapNode {
     /// The subject's next lesson.
     pub focus: bool,
     pub appeal_open: bool,
+    /// The lessons it requires, as `topic/id`.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// Those of them still below level 3, which keep it locked.
+    #[serde(default)]
+    pub waits_for: Vec<String>,
 }
 
 impl MapTopic {
@@ -382,6 +514,9 @@ pub struct LogEntry {
     /// For a ruling: upheld, regraded or set-aside.
     #[serde(default)]
     pub ruling: Option<String>,
+    /// For an appealed exam, review or teach-back: `open`, or the ruling.
+    #[serde(default)]
+    pub appeal: Option<String>,
     #[serde(default)]
     pub struck: bool,
     #[serde(default)]
@@ -422,6 +557,8 @@ pub struct Delivery {
 pub struct Started {
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default)]
+    pub role: Option<Role>,
     pub started: bool,
     pub shown: bool,
     #[serde(default)]
@@ -523,6 +660,67 @@ mod tests {
     }
 
     #[test]
+    fn the_engines_newer_fields_read_and_their_absence_does_not_fail() {
+        let json = r#"{"budget_minutes": 45, "focus": [], "upcoming": [], "titles": {}, "topic_titles": {}, "channel": true,
+          "new_today": 2, "held": [{"topic": "go", "until": "2026-11-25"}, {"topic": "c"}],
+          "resumes": [{"topic": "rust", "title": "Rust", "lines": [], "role": "tutor", "written": "2026-11-23T14:13:44Z"},
+                      {"topic": "go", "title": "Go", "lines": []}],
+          "agenda": [{"kind": "reviews", "status": "today", "minutes": 4, "nodes": ["rust/r4.1"], "start": ["examiner"],
+                      "takes": {"reviews": 1, "gates": 1, "teach_checks": 0}}],
+          "results": [
+            {"node": "rust/r9.1", "kind": "gate", "passed": false, "at": "2026-11-24T14:07:17Z", "session": "t2", "appealable": true,
+             "note": "Missed From.", "level_before": 3, "level_after": 2, "next": {"after": "level", "kind": "gate", "level": 3}},
+            {"node": "rust/r4.1", "kind": "review", "passed": true, "at": "2026-11-24T13:54:17Z", "session": "t2", "appealable": false,
+             "next": {"after": "someday", "kind": "quiz"}},
+            {"node": "rust/r4.2", "kind": "review", "passed": true, "at": "2026-11-24T13:54:17Z", "session": "t2", "appealable": false}
+          ]}"#;
+        let today: Today = parse("today", json).unwrap();
+        assert_eq!(today.new_today, 2);
+        assert_eq!(today.held[0].until, NaiveDate::from_ymd_opt(2026, 11, 25));
+        assert_eq!(today.held[1].until, None);
+        assert_eq!(today.resumes[0].role, Some(Role::Tutor));
+        assert!(today.resumes[1].written.is_none());
+        let takes = today.agenda[0].takes.unwrap();
+        assert_eq!((takes.reviews, takes.gates, takes.teach_checks), (1, 1, 0));
+        let failed = &today.results[0];
+        assert_eq!(failed.note.as_deref(), Some("Missed From."));
+        assert_eq!(
+            (failed.level_before, failed.level_after),
+            (Some(3), Some(2))
+        );
+        assert_eq!(failed.next.as_ref().unwrap().level, Some(3));
+        assert_eq!(today.results[1].next.as_ref().unwrap().after, "someday");
+        assert_eq!(today.results[2].next, None);
+
+        let past: Vec<PastRun> = parse(
+            "sessions",
+            r#"[{"id":"t2","name":"opsi-examiner","role":"examiner","topic":null,"node":null,"run":"2026-11-24T13:48:16Z",
+                 "closed":"2026-11-24T14:20:00Z","open":false,"records":{"rust":2},"struck":{},"messages":9,
+                 "results":[{"node":"rust/r4.1","kind":"review","passed":true,"at":"2026-11-24T13:54:17Z","session":"t2","appealable":false}]},
+                {"id":"t5","role":"dean","run":"2026-11-24T13:38:16Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(past[0].results.as_ref().unwrap().len(), 1);
+        assert!(past[0].closed.is_some());
+        assert_eq!(past[1].results, None, "an opsi too old to list them");
+
+        let map: Vec<MapTopic> = parse(
+            "map",
+            r#"[{"name": "rust", "title": "Rust", "target_level": 4, "modules": [{"id": "r9", "title": "Errors", "nodes": [
+              {"id": "r9.2", "title": "Result and ?", "level": 0, "provisional": false, "review_due": false, "stale": false,
+               "gate_ready": false, "unlocked": false, "focus": false, "appeal_open": false,
+               "requires": ["rust/r9.1"], "waits_for": ["rust/r9.1"]},
+              {"id": "r9.1", "title": "Result", "level": 2, "provisional": false, "review_due": false, "stale": false,
+               "gate_ready": false, "unlocked": true, "focus": false, "appeal_open": false}]}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(map[0].target_level, Some(4));
+        let node = find_node(&map, "rust/r9.2").unwrap();
+        assert_eq!(node.waits_for, ["rust/r9.1"]);
+        assert!(find_node(&map, "rust/r9.1").unwrap().requires.is_empty());
+    }
+
+    #[test]
     fn the_map_finds_a_lesson_by_its_key() {
         let json = r#"[{"name": "rust", "title": "Rust", "hold": null, "percent": 30, "modules": [
           {"id": "r9", "title": "Errors", "started": true, "nodes": [
@@ -567,5 +765,73 @@ mod tests {
         .unwrap();
         assert_eq!(started.id.as_deref(), Some("t13z"));
         assert!(parse::<Delivery>("tell", "not json").is_err());
+    }
+
+    #[test]
+    fn a_session_may_say_which_earlier_one_it_continues() {
+        let sessions: Vec<Session> = parse(
+            "sessions",
+            r#"[{"id":"t8","role":"dean","started":"2026-11-24T16:00:00Z","run":"2026-11-24T16:00:00Z",
+                 "follows":{"id":"t5","run":"2026-11-24T09:50:00Z"}},
+                {"id":"t5","role":"dean","started":"2026-11-24T09:50:00Z","run":"2026-11-24T09:50:00Z"}]"#,
+        )
+        .unwrap();
+        let follows = sessions[0].follows.as_ref().unwrap();
+        assert_eq!(follows.id, "t5");
+        assert_eq!(sessions[1].follows, None);
+        let past: Vec<PastRun> = parse(
+            "sessions",
+            r#"[{"id":"t8","role":"dean","run":"2026-11-24T16:00:00Z",
+                 "follows":{"id":"t5","run":"2026-11-24T09:50:00Z"}}]"#,
+        )
+        .unwrap();
+        assert!(past[0].follows.is_some());
+    }
+
+    #[test]
+    fn an_older_opsi_without_runs_or_with_new_kinds_still_reads() {
+        let sessions: Vec<Session> = parse(
+            "sessions",
+            r#"[{"id":"t5","role":"dean","started":"2026-11-24T16:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(sessions[0].run, sessions[0].started);
+        let messages: Vec<Message> = parse(
+            "messages",
+            r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t5","role":"dean","kind":"react","text":"+1"}]"#,
+        )
+        .unwrap();
+        assert_eq!(messages[0].kind, Kind::Other);
+        assert!(!messages[0].kind.by_learner());
+    }
+
+    #[test]
+    fn readings_unconfirmed_sends_and_ruled_records_read() {
+        let readings: Vec<Reading> = parse(
+            "resources",
+            r#"[{"node":"rust/r9.2","items":[{"text":"Book 9.2","url":"https://doc.rust-lang.org/book/ch09-02.html"},{"text":"Ask the tutor"}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(readings[0].items.len(), 2);
+        assert!(readings[0].items[0].url.is_some());
+        assert_eq!(readings[0].items[1].url, None);
+
+        let messages: Vec<Message> = parse(
+            "messages",
+            r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t2","role":"examiner","kind":"reply","text":"B","delivered":null,"answers":"m0"}]"#,
+        )
+        .unwrap();
+        assert_eq!(messages[0].delivered, None, "a send opsi could not confirm");
+        assert_eq!(messages[0].answers.as_deref(), Some("m0"));
+
+        let log: Vec<LogEntry> = parse(
+            "log",
+            r#"[{"ts":"2026-11-24T16:00:00Z","node":"rust/r9.1","kind":"gate","grade":"again","assisted":false,"by":"examiner","session":"t2","appeal":"regraded","struck":true,"void":true},
+                {"ts":"2026-11-24T17:00:00Z","node":"rust/r9.1","kind":"ruling","assisted":false,"by":"dean","session":"t5","ruling":"regraded"}]"#,
+        )
+        .unwrap();
+        assert_eq!(log[0].appeal.as_deref(), Some("regraded"));
+        assert!(log[0].struck && log[0].void);
+        assert_eq!(log[1].ruling.as_deref(), Some("regraded"));
     }
 }

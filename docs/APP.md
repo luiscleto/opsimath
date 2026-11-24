@@ -4,9 +4,9 @@ The opsimath app is a desktop window for studying with opsimath. The learner
 installs it, says what they want to learn, and studies. They never open a
 terminal of their own, type an `opsi` command or manage a session.
 
-*The app is being built in [`app/`](../app/). The thread, the day column, the
-exam room for open questions, results, Subjects and History exist. The lab
-drawer, the terminal view, first setup, closed questions and installers do
+*The app is being built in [`app/`](../app/). The home page, the thread, the
+day column, the exam room for open questions, results and Subjects exist. The
+lab drawer, the terminal view, first setup, closed questions and installers do
 not. This document is the design of the whole.*
 
 It is for someone who wants to learn a subject properly without running agent
@@ -35,33 +35,95 @@ herdr-app panel, over the same host and the same vault.
 
 ## The window
 
+**The home page.** The window opens on the home page when no session is open,
+and the Home button in the thread's top bar returns to it at any time. It fills
+the window, with no day column beside it, since it holds the day itself:
+
+- today's plan: the time picked for today, the steps in order with a Start on
+  each, the next one set larger with a filled Start, "If you have more time",
+  and the dates coming up;
+- "Where you left off": the resume note of the subject the next step belongs
+  to, with the role that wrote it and when. An exam that spans subjects
+  shows the note of the subject taught most recently. The other subjects'
+  notes fold under it, one row each under the subject's name, and open in
+  place;
+- the subjects. Each row opens Subjects on that subject and ends in a
+  chevron. It shows how many of the subject's lessons are at the target, as
+  a thin bar and a count such as "2 of 5 lessons at your target", or says
+  "no lessons yet", and names the next lesson. "Not today…" on the row puts
+  the subject off without opening it;
+- the conversations open now, each with what it is, who with and when. The
+  one waiting for the learner's answer comes first, marked as now. With none
+  open, one quiet line says so. Under them, "Earlier conversations" opens
+  the thread at its closed chapters;
+- at the foot, a box to the dean with a draft of its own. Once the message
+  arrives, the thread opens on the dean's chapter.
+
+The top bar holds Home and Subjects buttons, on the home page and in the
+thread.
+
+In a wide window the plan stands beside the rest; at about 780 pixels it all
+runs in one column. Starting a step or opening a conversation goes to the
+thread. A session that ends leaves the thread on its chapter, closed by its
+results or its end line.
+
 ![A lesson: the day column on the left, the thread with the tutor's code, the compiler output and an open question, and the reply box addressed to the tutor](img/app/lesson.png)
 
 *Design drawing: a lesson in a wide window. The day column lists the steps,
 the thread carries the lesson, and the reply box sends to the tutor.*
 
-**One thread.** Every conversation runs in one thread: the dean, the tutor,
-the examiner's handoff and results, and rulings on appeals. When one session
-hands off to another, the thread shows a single line, such as "The examiner
-takes it from here", and opens no new tab. A short thread starts at the top
-of the window. A full one keeps its newest turn above the reply box and holds
-its place when the learner scrolls up. Older days live in History, and the
-thread opens on today. Before a session starts, the thread shows a "Where you
-left off" card with the notes from the last session and the next step's Start
-button, and the reply box sends to the dean, starting the dean if none is
-open.
+**One thread, in chapters.** Every conversation runs in one thread: the dean,
+the tutor, the examiner's handoff and results, and rulings on appeals. Each
+session's run is a chapter under a head that says what it was, who with and
+when, such as "Lesson: Lifetime annotations · the tutor · 13:05". What the
+learner reads at the bottom is always the chapter of whoever the reply box
+writes to. With no session open, that is the dean's, under a divider naming
+the dean even before the dean has said anything. A chapter that has just
+ended stays open above it, closed by its results card or an end line, until
+the learner writes to someone else or starts the next step. Every other
+chapter folds to one row with its message count and opens in place on a
+click; the app remembers which are open while it runs. A chapter struck from
+the record is one quiet line with Show. Scrolling up reaches earlier days, one
+at a time as the learner gets to them, each under its date with its chapters
+folded. The top bar names the chapter at the top of the pane; the line above
+the box names who it writes to. A short thread starts at the top of the
+window. A full one keeps its newest turn above the reply box and holds its
+place when the learner scrolls up. In the chapter the box writes to, the
+last thing above the box is that session's latest message, and no card
+follows it. The chapter that has just ended proposes the next step: one
+compact row under its end line, with the Start button and the step, or the
+Next row of its results card. With no session open, the reply box sends to
+the dean, starting the dean if none is open.
+
+A chapter whose session has closed is read-only and says so: its head gives
+when it ran and that it ended, such as "Planning · the dean · 09:50 to 14:30 ·
+ended", and its last row is its end line. The open chapter's head says "now".
+Folded rows and heads give each chapter's time range and message count, so
+chapters of one role on one day are told apart. A session that continues an
+earlier one says "continues the conversation from 09:50" and sits right under
+it. While an older chapter is in view, the line above the box says the
+message is new, such as "To the dean · open now; a new message, not a reply to
+the conversation above", and the first key typed scrolls the box's chapter
+into view.
 
 Messages sit in a column of about 70 characters. Code and compiler output
 share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
 learner can select and copy any text, and copied code stays plain text.
 
-**The day column.** In a wide window a column on the left shows the day: the
-time picked for today, the steps in order, "If you have more time", the dates
-coming up, and the subjects. It starts no step: the one Start button is in
-the thread. Dates are openings, and the column says so: nothing is lost by
-coming later. In a window narrower than about 1000 pixels, the column folds
-into a button in the top bar, such as "Today · 45 min".
+**The day column.** Beside the thread in a wide window, a column shows the
+day: the time picked for today, the steps in order, "If you have more time",
+the dates coming up, and the subjects. Each step that can be started has a
+quiet Start on its row, so the learner can take any step, not only the one
+proposed. A new lesson past the day's limit says so and waits for tomorrow.
+Steps one examiner session graded are one row once done, such as "Exam and a
+review · one did not pass", and open that session's chapter at its results; a
+single done exam or review names its lesson. "Not today…" beside a subject
+offers Not today, Next week, a date picked from the next four weeks, or On
+hold until it is resumed; a subject put off shows until when, with Resume.
+Dates are openings, and the column says so: nothing is lost by coming later.
+In a window narrower than about 1000 pixels, the column folds into a button in
+the top bar, such as "Today · 45 min".
 
 ![The exam room: a dark background, a question card with a code snippet and four options, option B picked with a "Send B as your answer?" row, and below the card a short exchange asking the examiner about the question](img/app/exam.png)
 
@@ -78,6 +140,7 @@ without a total, since the examiner decides how many to ask. An open question
 takes a plain text field. A closed question shows its options in a grid.
 Picking an option does not send it: a row under the grid asks, for example,
 "Send B as your answer?", and picking another option changes the choice.
+Enter starts a new line in an answer; Ctrl+Enter or "Send answer" sends it.
 Under the card the learner can ask the examiner what the question means. That
 is not an answer, and the question stays open. "Stop for now" returns to the
 thread, and what has not been examined stays due. There is no timer.
@@ -88,12 +151,16 @@ thread, and what has not been examined stays due. There is no timer.
 examiner open under it.*
 
 **Results.** When the exam ends, the window returns to the thread, and the
-examiner's last turn is a card. Each entry names the lesson, says whether it
+examiner's results are a card. While the examiner is open, the card stands
+where the grades were given, before the examiner's latest message. Each entry names the lesson, says whether it
 passed and gives its level now. A pass gives the date the lesson next opens.
 A result that did not pass gives the examiner's reason and what brings the
 exam back. It is not red, and it carries "Think this grade is wrong? Appeal
-it and the dean will rule on it." beside an "Appeal this result" button. The
-card ends with the next step and its Start button. The reply box under the
+it and the dean will rule on it." beside an "Appeal this result" button.
+Once the examiner's chapter has ended, the card ends with the next step and
+its Start button, or, when nothing is left within today's time, "Done for
+today. If you have more time:" and the first step beyond it. A result says how its level moved, such as "Down to 'can
+follow along' from 'can do with help'", and what examines it next. The reply box under the
 card sends to the examiner, so the learner can ask about any result with the
 card still in view.
 
@@ -110,8 +177,9 @@ open, the day column folds into its button, so the thread keeps its width. In
 a narrow window the drawer opens as a sheet over the thread. A lesson without
 a lab shows only its reading link.
 
-**Subjects.** Subjects opens as a sheet over the thread, with the day column
-still in view. It lists each subject's lessons by part, with each lesson's
+**Subjects.** Subjects opens as a sheet over the thread or the home page, from
+the top bar's Subjects button or a subject's row, with the day column still
+in view. It lists each subject's lessons by part, with each lesson's
 level, what is due and when its next review or exam opens. Opening a lesson
 shows its level and the evidence that earned it, such as "Exam passed Thu 5
 Nov, graded by the examiner", and its recall. A lesson with low recall is
@@ -120,17 +188,24 @@ target. Reviews keep it there."
 
 **Rules that hold everywhere.**
 
-- One action per moment. The app proposes the next step and shows one Start
-  button for it: on the "Where you left off" card, or in the Next row of a
-  results card. Outside an exam, "Ask the dean" stays in reach to change the
-  plan.
+- One proposal per moment. The chapter that has just ended proposes one next
+  step with a Start button: the row under its end line, or the Next row of
+  its results card. It always offers a step when one can be started: today's
+  next, else the first beyond today's time. The day column and the home page
+  can start any other. Outside an exam, "Ask the dean" stays in reach to
+  change the plan.
 - The learner can always write to whoever they are with: the dean before a
   session starts, the tutor in a lesson, the examiner during an exam (under
   the question card) and after it (under the results). The reply box names
-  who it sends to.
-- The day's steps do not name what an exam covers. The day lists "Exam and
-  two reviews", and the exam room shows no lesson name. The names come with
-  the results.
+  who it sends to. While a box has focus, a line under it says which keys
+  send.
+- What the learner types goes to the session the box named when they began
+  typing. If that session closes first, the box says so and sends nothing
+  until the learner clears it or asks the dean. Outside the exam room the box
+  never answers an exam question, and an appeal is never sent as an answer.
+- Open steps do not name what an exam covers. The day lists "Exam and two
+  reviews", and the exam room shows no lesson name. The names come with the
+  results.
 - Messages arrive whole. While a session works, the thread shows one quiet
   row, such as "The tutor is writing". Nothing streams in.
 - One signal gets the accent colour and may notify: a question is waiting
@@ -183,21 +258,23 @@ signing and updates come last.
 
 - `opsi today --json` gives each result the grader's note, the lesson's level
   before and after it, and what brings it back or opens next (`next`). The
-  agenda counts what one examiner session takes (`takes`), so the day can
-  list "Exam and two reviews" without reading lesson names. Each resume note
+  agenda counts what one examiner session takes (`takes`), today's work and
+  what lies beyond today's time each on its own step, so the day can list
+  "Exam and two reviews" without reading lesson names. Each resume note
   says which role wrote it and when.
 - `opsi map --json` gives the target level, and for each lesson the lessons
   it requires and those it still waits for.
 - `opsi lab <topic> <node> --json` gives a lesson's task, worked example,
-  folder and last check with the checker's output. `opsi check` runs it.
-- `opsi sessions --past --json` gives each run's results, for History.
+  folder and last check with the checker's output. `opsi check` runs the checker.
+- `opsi sessions --past --json` gives each run's results, for the results
+  card of a past chapter.
 
 ## What the engine will provide
 
 None of these exists yet. Each serves the panel too.
 
-1. Notes for the "Where you left off" card that do not name what an exam
-   covers. The notes are the sessions' own words.
+1. Notes for "Where you left off" on the home page that do not name what an
+   exam covers. The notes are the sessions' own words.
 2. A mark in the record of the moment an examiner moves from asking to its
    results, so the exam room closes on it rather than on the plan.
 3. A way to ask the examiner about a question without answering it, which

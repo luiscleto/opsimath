@@ -20,6 +20,9 @@ pub struct Parts<'a> {
     pub ask: &'a Entity<TextareaState>,
     pub answer_empty: bool,
     pub ask_empty: bool,
+    /// The keys each field takes, while it has focus.
+    pub answer_hint: Option<&'static str>,
+    pub ask_hint: Option<&'static str>,
     pub sending: bool,
     /// Why the last send did not arrive.
     pub notice: Option<String>,
@@ -37,6 +40,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         ask,
         answer_empty,
         ask_empty,
+        answer_hint,
+        ask_hint,
         sending,
         notice,
         on_stop,
@@ -88,12 +93,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         state: answer,
         empty: answer_empty,
         sending,
+        hint: answer_hint,
         on_send: on_answer,
     };
     let ask = Field {
         state: ask,
         empty: ask_empty,
         sending,
+        hint: ask_hint,
         on_send: on_ask,
     };
     let card = card(room, answer, notice, frame, column);
@@ -127,6 +134,7 @@ struct Field<'a> {
     state: &'a Entity<TextareaState>,
     empty: bool,
     sending: bool,
+    hint: Option<&'static str>,
     on_send: OnClick,
 }
 
@@ -136,6 +144,7 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
         state: answer,
         empty,
         sending,
+        hint,
         on_send: on_answer,
     } = field;
     let inner = column - px(60.);
@@ -240,7 +249,16 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                     .text_color(x.muted)
                     .child("You can edit this until you send it. Once sent, it is graded.")
                     .child(send),
-            );
+            )
+            .when_some(hint, |el, hint| {
+                el.child(
+                    div()
+                        .mt(px(6.))
+                        .text_size(px(12.))
+                        .text_color(x.muted)
+                        .child(hint),
+                )
+            });
     } else if let Some(answer) = &room.answer {
         body = body.child(
             v_flex()
@@ -254,7 +272,11 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                         .mb(px(4.))
                         .text_size(px(12.5))
                         .text_color(x.muted)
-                        .child("Your answer, sent"),
+                        .child(if room.confirmed {
+                            "Your answer, sent"
+                        } else {
+                            "Your answer. Could not confirm that it arrived."
+                        }),
                 )
                 .child(thread::prose(
                     &answer.id,
@@ -270,13 +292,12 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                 )),
         );
     }
-    let waiting = room.examiner.working() && !open;
-    if waiting {
+    if room.examiner.working() {
         body = body.child(writing(
-            if room.question.is_some() {
-                "The examiner is writing the next question"
-            } else {
-                "The examiner is preparing"
+            match (open, room.question.is_some()) {
+                (true, _) => "The examiner is writing",
+                (false, true) => "The examiner is writing the next question",
+                (false, false) => "The examiner is preparing",
             },
             x.muted,
         ));
@@ -343,6 +364,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
         state: ask,
         empty,
         sending,
+        hint,
         on_send: on_ask,
     } = field;
     let exchange = room.aside.iter().map(|message| {
@@ -485,6 +507,16 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                 )
                 .child(button),
         )
+        .when_some(hint, |el, hint| {
+            el.child(
+                div()
+                    .mt(px(6.))
+                    .px(px(4.))
+                    .text_size(px(12.))
+                    .text_color(x.ground_muted)
+                    .child(hint),
+            )
+        })
         .font_family(SANS)
         .text_color(x.ground_ink)
 }
