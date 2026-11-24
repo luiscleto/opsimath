@@ -1,0 +1,797 @@
+//! Who the reply box writes to, and what becomes of its text: the learner's pick and
+//! the pin that hold it, the line above the box, and what stays after a send or an appeal.
+
+use crate::views::{Delivery, Kind, Message, Role, Session, Started, Time, Today};
+
+/// Who the reply box writes to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Recipient {
+    Session(Session),
+    /// No dean is open: sending starts one first.
+    NewDean,
+    /// The session the learner was writing to has closed. Nothing is sent until they
+    /// choose again.
+    Closed(Role),
+}
+
+impl Recipient {
+    pub fn role(&self) -> Role {
+        match self {
+            Recipient::Session(session) => session.role,
+            Recipient::NewDean => Role::Dean,
+            Recipient::Closed(role) => *role,
+        }
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        match self {
+            Recipient::Session(session) => Some(session),
+            Recipient::NewDean | Recipient::Closed(_) => None,
+        }
+    }
+
+    /// The run the box writes to, by session id and start: a host gives ids again.
+    pub fn run(&self) -> Option<(String, Time)> {
+        self.session().map(|s| (s.id.clone(), s.run))
+    }
+}
+
+/// Whom the box wrote to when the learner began typing. It holds until the box is empty
+/// again, so a session that asks or closes meanwhile does not take their text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pin {
+    Run { id: String, run: Time, role: Role },
+    NewDean,
+}
+
+impl Pin {
+    /// None for a recipient that has closed: there is nothing to hold to.
+    pub fn from(recipient: &Recipient) -> Option<Pin> {
+        match recipient {
+            Recipient::Session(session) => Some(Pin::Run {
+                id: session.id.clone(),
+                run: session.run,
+                role: session.role,
+            }),
+            Recipient::NewDean => Some(Pin::NewDean),
+            Recipient::Closed(_) => None,
+        }
+    }
+}
+
+/// The learner's own choice of recipient: "Ask the dean".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    pub role: Role,
+    /// The session chosen, when the learner chose one, such as one of two tutors open;
+    /// otherwise the open session of the role.
+    pub session: Option<String>,
+    /// How many messages the log held when the learner chose.
+    pub after: usize,
+}
+
+/// The message belongs to this run of the session: one without a run counts from the
+/// run's start.
+pub(super) fn own(message: &Message, session: &Session) -> bool {
+    message.session == session.id
+        && !message.struck
+        && match message.run {
+            Some(run) => run == session.run,
+            None => message.ts >= session.run,
+        }
+}
+
+/// The session the box writes to. While the box has text, the one it named when the
+/// learner began typing, or none if that one has closed. The learner's pick holds while
+/// no other session has spoken since. An examiner that is `examining`, by id, is written to
+/// only in its room, so the box never takes it on its own. Otherwise: the session whose question waits, else the one that spoke
+/// last, else the newest. With no session open, the dean.
+pub fn recipient(
+    sessions: &[Session],
+    messages: &[Message],
+    pick: Option<&Pick>,
+    pin: Option<&Pin>,
+    examining: Option<&str>,
+) -> Recipient {
+    let speakers: Vec<&Session> = sessions.iter().filter(|s| s.role.speaks()).collect();
+    match pin {
+        Some(Pin::Run { id, run, role }) => {
+            return match speakers.iter().find(|s| s.id == *id && s.run == *run) {
+                Some(session) => Recipient::Session((*session).clone()),
+                None => Recipient::Closed(*role),
+            };
+        }
+        Some(Pin::NewDean) => {
+            return match speakers.iter().find(|s| s.role == Role::Dean) {
+                Some(dean) => Recipient::Session((*dean).clone()),
+                None => Recipient::NewDean,
+            };
+        }
+        None => {}
+    }
+    let speakers: Vec<&Session> = speakers
+        .into_iter()
+        .filter(|s| Some(s.id.as_str()) != examining)
+        .collect();
+    if let Some(pick) = pick.filter(|pick| !lapsed(pick, messages)) {
+        let chosen = |s: &&&Session| match &pick.session {
+            Some(id) => &s.id == id,
+            None => s.role == pick.role,
+        };
+        return match speakers.iter().find(chosen) {
+            Some(session) => Recipient::Session((*session).clone()),
+            None if pick.role == Role::Dean => Recipient::NewDean,
+            None => fallback(&speakers, messages),
+        };
+    }
+    fallback(&speakers, messages)
+}
+
+/// What the line above the reply box says: whom it writes to, naming the subject when
+/// another session of the same role is open, and the one state the box is in.
+pub fn to_line(
+    recipient: &Recipient,
+    question: bool,
+    fresh: bool,
+    subject: Option<&str>,
+) -> (String, Option<&'static str>) {
+    let who = match subject {
+        Some(subject) => format!("the {} ({subject})", recipient.role().name()),
+        None => format!("the {}", recipient.role().name()),
+    };
+    let note = match (recipient, question, fresh) {
+        (Recipient::Closed(_), _, _) => {
+            Some("closed. Your message stays here: clear the box, or ask the dean.")
+        }
+        (Recipient::NewDean, _, _) => Some("the dean starts when you send"),
+        (Recipient::Session(session), _, _) if session.blocked() => {
+            Some("waiting on a prompt in its own terminal")
+        }
+        (Recipient::Session(_), true, false) => Some("answering the question above"),
+        (Recipient::Session(_), true, true) => {
+            Some("open now, answering its question, not the conversation above")
+        }
+        (Recipient::Session(_), false, true) => {
+            Some("open now; a new message, not a reply to the conversation above")
+        }
+        (Recipient::Session(_), false, false) => None,
+    };
+    (who, note)
+}
+
+/// The subject to name beside the session the box writes to, when another open session
+/// has its role, as two tutors of different subjects do.
+pub fn twin_subject(
+    recipient: &Recipient,
+    sessions: &[Session],
+    today: Option<&Today>,
+) -> Option<String> {
+    let session = recipient.session()?;
+    let twins = sessions
+        .iter()
+        .filter(|s| s.role == session.role && s.id != session.id)
+        .count();
+    if twins == 0 {
+        return None;
+    }
+    let topic = session.topic.as_deref()?;
+    Some(
+        today
+            .and_then(|t| t.topic_titles.get(topic).cloned())
+            .unwrap_or_else(|| topic.to_string()),
+    )
+}
+
+/// The question a send from the thread's box answers: the open question of the session it
+/// writes to, except an examiner's while it examines, which only the room answers, and
+/// never for an appeal.
+pub fn answers(recipient: &Recipient, examining: Option<&str>, appeal: bool) -> Option<String> {
+    let session = recipient.session()?;
+    if appeal || Some(session.id.as_str()) == examining {
+        return None;
+    }
+    session.question.clone()
+}
+
+/// What came of `opsi start`: the role of the session it started, showed or found open,
+/// else why nothing started.
+pub fn start_outcome(started: &Started) -> Result<Option<Role>, String> {
+    match &started.reason {
+        Some(reason) => Err(reason.clone()),
+        None if started.started || started.shown || started.id.is_some() => Ok(started.role),
+        None => Err("opsi did not say why".into()),
+    }
+}
+
+/// Another session has spoken since the learner picked, so the pick no longer holds.
+pub fn lapsed(pick: &Pick, messages: &[Message]) -> bool {
+    let other = |m: &Message| match &pick.session {
+        Some(id) => &m.session != id,
+        None => m.role != pick.role,
+    };
+    messages
+        .get(pick.after..)
+        .unwrap_or_default()
+        .iter()
+        .any(|m| other(m) && !m.struck && matches!(m.kind, Kind::Say | Kind::Ask))
+}
+
+/// With no pin or pick: the session whose question waits, else the one that spoke last,
+/// else the newest; with none open, a new dean.
+fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
+    let rank = |session: &Session| {
+        let last = messages.iter().rposition(|m| own(m, session));
+        (session.question.is_some(), last, session.started)
+    };
+    speakers
+        .iter()
+        .max_by_key(|session| rank(session))
+        .map(|session| Recipient::Session((*session).clone()))
+        .unwrap_or(Recipient::NewDean)
+}
+
+/// The reply or tell of `text` the log holds for a send opsi gave no answer to, with its
+/// outcome. Only what came after `after`, the newest message read before sending, counts.
+pub fn logged(messages: &[Message], sent: &Sent) -> Option<Delivery> {
+    let start = match sent.after {
+        Some(id) => messages.iter().position(|m| m.id == id)? + 1,
+        None => 0,
+    };
+    let found = messages[start..].iter().rev().find(|m| {
+        m.kind == sent.kind
+            && m.session == sent.session
+            && m.ts >= sent.since
+            && (sent.run.is_none() || m.run.is_none() || m.run == sent.run)
+            && m.answers.as_deref() == sent.question
+            && m.text.trim() == sent.text.trim()
+    })?;
+    Some(Delivery {
+        delivered: found.delivered?,
+        reason: found.reason.clone(),
+    })
+}
+
+/// A message on its way, for finding it in the log when opsi did not answer.
+#[derive(Debug, Clone)]
+pub struct Sent<'a> {
+    /// The last message the window had read before sending.
+    pub after: Option<&'a str>,
+    /// When the send began, to the second, as the log records it.
+    pub since: Time,
+    pub session: &'a str,
+    pub run: Option<Time>,
+    /// The question it answers, for a reply.
+    pub question: Option<&'a str>,
+    pub kind: Kind,
+    pub text: &'a str,
+}
+
+/// What the box holds once `sent` has arrived: empty, or what the learner added after it
+/// while it was on its way. None when they changed the text itself, which then stays.
+pub fn after_send(current: &str, sent: &str) -> Option<String> {
+    let rest = current.trim_start().strip_prefix(sent.trim())?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim().to_string())
+}
+
+/// What the box holds after "Appeal this result": the appeal's first words, after an
+/// appeal already there. None when it holds a draft to someone else, which stays as it
+/// is.
+/// `files`: files wait in the box, which are someone else's too unless it holds an
+/// appeal already.
+pub fn appeal_text(typed: &str, files: bool, draft: &str, appealing: bool) -> Option<String> {
+    let typed = typed.trim();
+    match (appealing, typed.is_empty()) {
+        (true, true) => Some(draft.to_string()),
+        (true, false) => Some(format!("{typed}\n\n{draft}")),
+        (false, true) if !files => Some(draft.to_string()),
+        (false, _) => None,
+    }
+}
+
+/// The box still holds the appeal it was given: its first words are still in it.
+pub fn still_appealing(text: &str, draft: &str) -> bool {
+    text.contains(draft.trim())
+}
+
+/// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
+/// session the rest was typed or the files attached for.
+pub fn pin_after_send(rest: &str, files: bool, pin: Option<Pin>) -> Option<Pin> {
+    if rest.trim().is_empty() && !files {
+        None
+    } else {
+        pin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::chapters::chapter_key;
+    use crate::model::conversation_session;
+    use crate::model::fixtures::{at, message, session, today, tutor};
+    use crate::views::AskState;
+
+    #[test]
+    fn the_box_writes_to_the_session_whose_question_waits() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let messages = vec![
+            message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z"),
+            message("m2", &dean, Kind::Say, "2026-11-24T17:30:00Z"),
+        ];
+        tutor.question = Some("m1".into());
+        let chosen = recipient(&[dean.clone(), tutor.clone()], &messages, None, None, None);
+        assert_eq!(chosen, Recipient::Session(tutor.clone()));
+
+        tutor.question = None;
+        let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
+        assert_eq!(
+            chosen,
+            Recipient::Session(dean),
+            "else the one that spoke last"
+        );
+    }
+
+    #[test]
+    fn with_no_session_open_the_box_writes_to_a_new_dean() {
+        let builder = session("t3", Role::Other, "2026-11-24T17:00:00Z");
+        assert_eq!(
+            recipient(&[builder], &[], None, None, None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn what_an_earlier_run_said_does_not_count_as_the_session_speaking() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let tutor = session("t1", Role::Tutor, "2026-11-24T17:40:00Z");
+        let earlier = Session {
+            run: at("2026-11-24T16:00:00Z"),
+            ..tutor.clone()
+        };
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z"),
+            message("m2", &earlier, Kind::Say, "2026-11-24T17:30:00Z"),
+        ];
+        let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
+        assert_eq!(chosen, Recipient::Session(dean));
+    }
+
+    #[test]
+    fn asking_the_dean_holds_until_another_session_speaks() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        tutor.question = Some("m1".into());
+        let mut messages = vec![message("m1", &tutor, Kind::Ask, "2026-11-24T17:20:00Z")];
+        let pick = Pick {
+            role: Role::Dean,
+            session: None,
+            after: messages.len(),
+        };
+        let sessions = [dean.clone(), tutor.clone()];
+        let chosen = recipient(&sessions, &messages, Some(&pick), None, None);
+        assert_eq!(chosen, Recipient::Session(dean.clone()));
+
+        messages.push(message("m2", &tutor, Kind::Say, "2026-11-24T17:25:00Z"));
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, None),
+            Recipient::Session(tutor.clone()),
+            "the tutor spoke since"
+        );
+        let pinned = Pin::from(&recipient(&sessions, &messages, Some(&pick), None, None)).unwrap();
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), Some(&pinned), None),
+            Recipient::Session(tutor.clone()),
+            "a pick that lapsed does not come back when the learner types"
+        );
+        assert_eq!(
+            recipient(&[], &messages, Some(&pick), None, None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn what_the_learner_types_goes_to_whom_the_box_named_when_they_began() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let messages = vec![message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z")];
+        let sessions = [dean.clone(), tutor.clone()];
+        let began = recipient(&sessions, &messages, None, None, None);
+        assert_eq!(began, Recipient::Session(dean.clone()));
+        let pinned = Pin::from(&began).unwrap();
+
+        tutor.question = Some("m2".into());
+        let mut later = messages.clone();
+        later.push(message("m2", &tutor, Kind::Ask, "2026-11-24T17:21:00Z"));
+        let sessions = [dean.clone(), tutor.clone()];
+        assert_eq!(
+            recipient(&sessions, &later, None, Some(&pinned), None),
+            Recipient::Session(dean.clone()),
+            "a question asked while the learner types does not take their text"
+        );
+        assert_eq!(
+            recipient(&sessions, &later, None, None, None),
+            Recipient::Session(tutor.clone()),
+            "an empty box follows the question"
+        );
+        assert_eq!(
+            recipient(&[tutor.clone()], &later, None, Some(&pinned), None),
+            Recipient::Closed(Role::Dean),
+            "the dean closed: the text goes nowhere else"
+        );
+        let reopened = Session {
+            run: at("2026-11-24T17:30:00Z"),
+            ..dean.clone()
+        };
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&reopened),
+                &later,
+                None,
+                Some(&pinned),
+                None
+            ),
+            Recipient::Closed(Role::Dean),
+            "a new run under the same id is another session"
+        );
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&reopened),
+                &later,
+                None,
+                Some(&Pin::NewDean),
+                None
+            ),
+            Recipient::Session(reopened),
+            "a new dean the learner was writing to is the one that opened"
+        );
+        assert_eq!(
+            recipient(&[], &later, None, Some(&Pin::NewDean), None),
+            Recipient::NewDean
+        );
+    }
+
+    #[test]
+    fn outside_the_room_the_box_never_answers_an_exam_question() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:10:00Z");
+        examiner.question = Some("q".into());
+        let mut question = message("q", &examiner, Kind::Ask, "2026-11-24T17:20:00Z");
+        question.state = Some(AskState::Open);
+        let messages = vec![question];
+        let sessions = [dean.clone(), examiner.clone()];
+        let examining = Some(examiner.id.as_str());
+        assert_eq!(
+            recipient(&sessions, &messages, None, None, examining),
+            Recipient::Session(dean.clone()),
+            "stepping out of the room writes to the dean"
+        );
+        assert_eq!(
+            recipient(
+                std::slice::from_ref(&examiner),
+                &messages,
+                None,
+                None,
+                examining
+            ),
+            Recipient::NewDean
+        );
+        let pick = Pick {
+            role: Role::Examiner,
+            session: None,
+            after: 0,
+        };
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, examining),
+            Recipient::Session(dean),
+            "not even when picked"
+        );
+        let to_examiner = Recipient::Session(examiner.clone());
+        assert_eq!(answers(&to_examiner, examining, false), None);
+        assert_eq!(
+            answers(&to_examiner, None, false).as_deref(),
+            Some("q"),
+            "once it stops examining, its question is the box's"
+        );
+        assert_eq!(
+            answers(&to_examiner, None, true),
+            None,
+            "an appeal is never sent as an answer"
+        );
+    }
+
+    #[test]
+    fn with_two_tutors_open_the_box_writes_to_the_one_chosen() {
+        let go = Session {
+            topic: Some("go".into()),
+            ..tutor("t1", "2026-11-24T09:00:00Z")
+        };
+        let rust = Session {
+            topic: Some("rust".into()),
+            question: Some("m2".into()),
+            ..tutor("t2", "2026-11-24T09:30:00Z")
+        };
+        let messages = vec![
+            message("m1", &go, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &rust, Kind::Ask, "2026-11-24T09:35:00Z"),
+        ];
+        let sessions = [go.clone(), rust.clone()];
+        let pick = Pick {
+            role: Role::Tutor,
+            session: conversation_session(&sessions, &chapter_key("t2", rust.run, false))
+                .map(|s| s.id.clone()),
+            after: messages.len(),
+        };
+        assert_eq!(
+            recipient(&sessions, &messages, Some(&pick), None, None),
+            Recipient::Session(rust.clone()),
+            "the Rust tutor, though the Go tutor comes first"
+        );
+        let mut later = messages.clone();
+        later.push(message("m3", &rust, Kind::Say, "2026-11-24T09:40:00Z"));
+        assert!(
+            !lapsed(&pick, &later),
+            "the chosen tutor speaking keeps the choice"
+        );
+        later.push(message("m4", &go, Kind::Say, "2026-11-24T09:41:00Z"));
+        assert!(lapsed(&pick, &later), "the other tutor speaking ends it");
+    }
+
+    #[test]
+    fn an_appeal_never_takes_up_a_draft_to_someone_else() {
+        let draft = "I think the grade on Moves and copies is wrong because";
+        assert_eq!(
+            appeal_text("", false, draft, false),
+            Some(draft.to_string())
+        );
+        assert_eq!(
+            appeal_text("Yes, the second arm.", false, draft, false),
+            None,
+            "a reply to the tutor stays the tutor's, untouched"
+        );
+        assert_eq!(
+            appeal_text("", true, draft, false),
+            None,
+            "a file waiting for the tutor is not sent with the appeal"
+        );
+        assert_eq!(
+            appeal_text(
+                "I think the grade on Moves is wrong because I",
+                false,
+                draft,
+                true
+            ),
+            Some(format!(
+                "I think the grade on Moves is wrong because I\n\n{draft}"
+            )),
+            "a second appeal joins the first"
+        );
+        assert!(still_appealing(&format!("{draft} I said Copy."), draft));
+        assert!(
+            !still_appealing("Actually, the second arm returns Err.", draft),
+            "the appeal's words were replaced: the box answers again"
+        );
+    }
+
+    #[test]
+    fn a_send_that_leaves_text_keeps_its_pin() {
+        let pin = Some(Pin::Run {
+            id: "t1".into(),
+            run: at("2026-11-24T09:00:00Z"),
+            role: Role::Tutor,
+        });
+        assert_eq!(pin_after_send("", false, pin.clone()), None);
+        assert_eq!(
+            pin_after_send("Also about lifetimes", false, pin.clone()),
+            pin,
+            "what was typed during the send stays with the session it was typed for"
+        );
+        assert_eq!(
+            pin_after_send("", true, pin.clone()),
+            pin,
+            "so does a file attached during the send"
+        );
+    }
+
+    #[test]
+    fn the_line_above_the_box_says_one_state_at_a_time() {
+        let tutor = tutor("t1", "2026-11-24T09:00:00Z");
+        let open = Recipient::Session(tutor.clone());
+        let words = |r: &Recipient, question, fresh| to_line(r, question, fresh, None).1;
+        assert_eq!(words(&open, false, false), None);
+        assert_eq!(
+            words(&open, true, false),
+            Some("answering the question above")
+        );
+        assert_eq!(
+            words(&open, true, true),
+            Some("open now, answering its question, not the conversation above")
+        );
+        assert_eq!(
+            words(&open, false, true),
+            Some("open now; a new message, not a reply to the conversation above")
+        );
+        assert_eq!(
+            words(&Recipient::NewDean, false, true),
+            Some("the dean starts when you send"),
+            "nothing is open, so nothing reads as open now"
+        );
+        assert_eq!(
+            words(&Recipient::Closed(Role::Tutor), true, true),
+            Some("closed. Your message stays here: clear the box, or ask the dean."),
+            "a closed session is never open now"
+        );
+        assert_eq!(
+            to_line(&open, false, false, Some("Rust")).0,
+            "the tutor (Rust)"
+        );
+        assert_eq!(to_line(&open, false, false, None).0, "the tutor");
+
+        let other = Session {
+            topic: Some("go".into()),
+            ..crate::model::fixtures::tutor("t2", "2026-11-24T09:10:00Z")
+        };
+        let rust = Session {
+            topic: Some("rust".into()),
+            ..tutor.clone()
+        };
+        let mut plan = today(vec![]);
+        plan.topic_titles.insert("rust".into(), "Rust".into());
+        let to_rust = Recipient::Session(rust.clone());
+        assert_eq!(
+            twin_subject(&to_rust, &[rust.clone(), other], Some(&plan)),
+            Some("Rust".into())
+        );
+        assert_eq!(twin_subject(&to_rust, &[rust], Some(&plan)), None);
+    }
+
+    #[test]
+    fn a_start_that_finds_its_session_open_goes_to_it() {
+        let open: Started = serde_json::from_str(
+            r#"{"id": "t5", "name": "opsi-dean", "role": "dean", "title": "Dean",
+                "started": false, "shown": false, "closed": [], "reason": null}"#,
+        )
+        .unwrap();
+        assert_eq!(start_outcome(&open), Ok(Some(Role::Dean)));
+        let refused = Started {
+            id: None,
+            role: None,
+            started: false,
+            shown: false,
+            reason: Some("the day's limit of new lessons is reached".into()),
+        };
+        assert_eq!(
+            start_outcome(&refused),
+            Err("the day's limit of new lessons is reached".to_string())
+        );
+        let silent = Started {
+            reason: None,
+            ..refused
+        };
+        assert_eq!(
+            start_outcome(&silent),
+            Err("opsi did not say why".to_string())
+        );
+    }
+
+    #[test]
+    fn a_send_without_an_answer_reads_its_outcome_from_the_log() {
+        let tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let mut earlier = message("m1", &tutor, Kind::Tell, "2026-11-24T17:00:00Z");
+        earlier.text = "yes".into();
+        let mut refused = message("m3", &tutor, Kind::Tell, "2026-11-24T17:20:00Z");
+        refused.text = "yes".into();
+        refused.delivered = Some(false);
+        refused.reason = Some("the tutor is still working".into());
+        let log = vec![
+            earlier,
+            message("m2", &tutor, Kind::Say, "2026-11-24T17:05:00Z"),
+            refused,
+        ];
+        let sent = Sent {
+            after: Some("m2"),
+            since: at("2026-11-24T17:19:59Z"),
+            session: "t1",
+            run: Some(tutor.run),
+            question: None,
+            kind: Kind::Tell,
+            text: "yes\n",
+        };
+        let outcome = logged(&log, &sent).unwrap();
+        assert!(!outcome.delivered);
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("the tutor is still working")
+        );
+        assert_eq!(
+            logged(&log[..2], &sent),
+            None,
+            "the same words sent before do not count"
+        );
+        let reply = Sent {
+            kind: Kind::Reply,
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &reply), None, "an answer is not a tell");
+        let other = Sent {
+            session: "t9",
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &other), None);
+        let gone = Sent {
+            after: Some("gone"),
+            ..sent.clone()
+        };
+        assert_eq!(
+            logged(&log, &gone),
+            None,
+            "a log that no longer holds the mark says nothing"
+        );
+        let unread = Sent {
+            after: None,
+            ..sent.clone()
+        };
+        assert!(
+            logged(&log, &unread).is_some(),
+            "with nothing read before, the whole log, from when it was sent"
+        );
+        let older = Sent {
+            after: None,
+            since: at("2026-11-24T17:30:00Z"),
+            ..sent.clone()
+        };
+        assert_eq!(
+            logged(&log, &older),
+            None,
+            "the same words logged before the send began are another message"
+        );
+        let other_run = Sent {
+            run: Some(at("2026-11-24T18:00:00Z")),
+            ..sent.clone()
+        };
+        assert_eq!(logged(&log, &other_run), None, "a later run of the session");
+
+        let mut answer = message("m4", &tutor, Kind::Reply, "2026-11-24T17:21:00Z");
+        answer.text = "B".into();
+        answer.answers = Some("q7".into());
+        let log = vec![answer];
+        let to = |question| Sent {
+            after: None,
+            since: at("2026-11-24T17:20:00Z"),
+            session: "t1",
+            run: Some(tutor.run),
+            question,
+            kind: Kind::Reply,
+            text: "B",
+        };
+        assert!(logged(&log, &to(Some("q7"))).is_some());
+        assert_eq!(
+            logged(&log, &to(Some("q8"))),
+            None,
+            "the same answer to another question"
+        );
+    }
+
+    #[test]
+    fn what_was_typed_during_a_send_stays_in_the_box() {
+        assert_eq!(after_send("my answer", "my answer").as_deref(), Some(""));
+        assert_eq!(
+            after_send("  my answer\n", "my answer").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            after_send("my answer\nand more", "my answer").as_deref(),
+            Some("and more"),
+            "words added after it stay"
+        );
+        assert_eq!(
+            after_send("my changed answer", "my answer"),
+            None,
+            "an edited text stays whole"
+        );
+        assert_eq!(after_send("my answers", "my answer"), None);
+    }
+}

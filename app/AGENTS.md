@@ -15,9 +15,22 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/alert.rs         desktop notifications, through notify-send where there is one
     src/opsi.rs          runs opsi, without the caller's session variables, and
                          stops a lab's check with all it started
-    src/model.rs         who the box writes to, the thread's chapters, the exam
-                         room, results, Subjects, the day, the conversations and
-                         the lab drawer
+    src/model.rs         what the window shows, worked out from opsi's views: names
+                         what the app takes from the modules below, and the views
+                         they all read
+    src/model/           one part each, with its tests beside it:
+      recipient.rs       who the reply box writes to, and what stays after a send
+      chapters.rs        what each session's run said, as the thread's chapters
+      rows.rs            which chapters fold, earlier days, where the thread lands
+      day.rs             the day's steps, what is coming up, the step proposed next
+      results.rs         the results card of an examiner's run
+      room.rs            the exam room
+      subjects.rs        the Subjects sheet: lessons, and the evidence behind a level
+      home.rs            where the learner left off, and the open conversations
+      alerts.rs          blocked sessions, notifications, showing a terminal
+      lab.rs             the lab drawer's words, and where the drawer stands
+      words.rs           numbers, lists, levels, days, headings and links in words
+      fixtures.rs        what the model's tests are built from
     src/syntax.rs        the colours of code and compiler output, as tokens
     src/terminal.rs      opens a terminal on a blocked session, through the system's
                          terminal emulator
@@ -79,10 +92,9 @@ Plain Rust, written to be read by people new to Rust.
   blocking calls such as running `opsi` inside `background_executor().spawn`.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
-- Logic that needs no window lives in `model.rs`, `views.rs`, `syntax.rs`,
-  `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`, `send.rs` and `watch.rs`,
-  and is tested there.
-  Drawing code stays out of them.
+- Logic that needs no window lives in `model.rs` and `model/`, `views.rs`,
+  `syntax.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`, `send.rs` and
+  `watch.rs`, and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

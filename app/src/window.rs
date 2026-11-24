@@ -67,6 +67,8 @@ pub struct Workspace {
     messages: Loaded<Vec<Message>>,
     map: Loaded<Vec<MapTopic>>,
     past: Loaded<Vec<PastRun>>,
+    /// How many past runs the read kept in `past` asked for.
+    past_asked: usize,
     /// A read of every view is on its way, and a change since asks for one more.
     loading: bool,
     load_again: bool,
@@ -285,6 +287,7 @@ impl Workspace {
             messages: Loaded::default(),
             map: Loaded::default(),
             past: Loaded::default(),
+            past_asked: 0,
             loading: false,
             load_again: false,
             polling: false,

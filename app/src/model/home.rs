@@ -1,0 +1,369 @@
+//! The home page: where the learner left off in each subject, and the conversations open
+//! now.
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, Local};
+
+use crate::views::{Resume, Role, Session, Time, Today};
+
+use super::Views;
+use super::alerts::Blocked;
+use super::chapters::{Chapter, Head, chapter_key, chapters, what_it_was};
+use super::day::next_step;
+use super::recipient::Recipient;
+use super::rows::{Place, Show};
+use super::words::when_words;
+
+/// "Where you left off" on the home page: the resume note of the next step's subject
+/// first, then the other subjects' notes, each under its subject's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeftOff {
+    /// The next step's subject's note; none when that subject has none.
+    pub first: Option<Note>,
+    pub others: Vec<Note>,
+}
+
+/// One subject's resume note.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub topic: String,
+    pub subject: String,
+    /// "from the tutor, yesterday at 14:13".
+    pub from: Option<String>,
+    pub lines: Vec<String>,
+}
+
+/// The resume notes, the next step's subject's first. A step that spans subjects
+/// belongs to the one taught most recently. With no step to take, the latest note leads.
+pub fn left_off(today: &Today, views: &Views, now: DateTime<Local>) -> Option<LeftOff> {
+    let mut notes: Vec<Note> = today
+        .resumes
+        .iter()
+        .map(|resume| note(resume, now))
+        .filter(|note| !note.lines.is_empty())
+        .collect();
+    if notes.is_empty() {
+        return None;
+    }
+    let lead = match next_step(today, views, now) {
+        Some(next) => taught_last(today, views, &next.step.topics),
+        None => notes.first().map(|n| n.topic.clone()),
+    };
+    let first = lead
+        .and_then(|topic| notes.iter().position(|n| n.topic == topic))
+        .map(|index| notes.remove(index));
+    Some(LeftOff {
+        first,
+        others: notes,
+    })
+}
+
+/// A subject's resume note, with who wrote it and when, and its lines without list marks.
+pub(super) fn note(resume: &Resume, now: DateTime<Local>) -> Note {
+    let from = resume.role.filter(|role| role.speaks()).map(|role| {
+        let when = resume
+            .written
+            .map(|at| format!(", {}", when_words(at, now)))
+            .unwrap_or_default();
+        format!("from the {}{when}", role.name())
+    });
+    Note {
+        topic: resume.topic.clone(),
+        subject: resume.title.clone(),
+        from,
+        lines: resume
+            .lines
+            .iter()
+            .map(|line| line.trim().trim_start_matches(['-', '*']).trim())
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Of `topics`, the one a tutor taught most recently, by what tutors said and the notes
+/// they wrote; the first when none was taught.
+fn taught_last(today: &Today, views: &Views, topics: &[String]) -> Option<String> {
+    let said = views
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tutor && !m.struck)
+        .filter_map(|m| Some((m.topic.as_deref()?, m.ts)));
+    let live = views
+        .sessions
+        .iter()
+        .filter(|s| s.role == Role::Tutor)
+        .filter_map(|s| Some((s.topic.as_deref()?, s.run)));
+    let noted = today
+        .resumes
+        .iter()
+        .filter(|r| r.role == Some(Role::Tutor))
+        .filter_map(|r| Some((r.topic.as_str(), r.written?)));
+    said.chain(live)
+        .chain(noted)
+        .filter(|(topic, _)| topics.iter().any(|t| t == topic))
+        .max_by_key(|(_, at)| *at)
+        .map(|(topic, _)| topic.to_string())
+        .or_else(|| topics.first().cloned())
+}
+
+/// An open conversation on the home page: a session that is live, and its chapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversation {
+    pub key: String,
+    /// "Lesson: Result and the ? operator".
+    pub what: String,
+    /// "the tutor · 13:05", with the day for an earlier one.
+    pub who: String,
+    pub count: usize,
+    /// Its session waits for the learner's answer.
+    pub waiting: bool,
+    /// Its session waits on a prompt in its own terminal.
+    pub blocked: Option<Blocked>,
+}
+
+/// The conversations the home page lists, and whether closed ones lie behind them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversations {
+    pub open: Vec<Conversation>,
+    pub earlier: bool,
+}
+
+/// The sessions open now, the one that waits for the learner first, then the latest to
+/// start or speak. Closed chapters stay in the thread, behind one row.
+pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
+    let today = now.date_naive();
+    let all: Vec<Chapter> = chapters(&views).into_iter().filter(|c| !c.struck).collect();
+    let place = Place {
+        views: &views,
+        show: &Show {
+            recipient: &Recipient::NewDean,
+            sending: false,
+            toggled: &HashSet::new(),
+            days: 0,
+            now,
+        },
+        all: &all,
+        offer: false,
+    };
+    let mut open: Vec<(bool, Time, Conversation)> = views
+        .sessions
+        .iter()
+        .filter(|s| s.role.speaks())
+        .map(|session| {
+            let chapter = all.iter().find(|c| c.is_run(&session.id, session.run));
+            let results = chapter.and_then(|c| place.results(c, true, false));
+            let (topic, node) = match chapter {
+                Some(c) => (c.topic, c.node),
+                None => (session.topic.as_deref(), session.node.as_deref()),
+            };
+            let started = session.run.with_timezone(&Local).date_naive();
+            let head = Head {
+                key: chapter_key(&session.id, session.run, false),
+                what: String::new(),
+                role: session.role,
+                at: Some(session.run),
+                day: (started < today).then_some(started),
+                count: chapter.map_or(0, |c| c.messages.len()),
+                open: false,
+                current: false,
+                live: false,
+                until: None,
+                follows: None,
+            };
+            let latest = chapter.map_or(session.run, |c| c.last().max(session.run));
+            let blocked = Blocked::of(session);
+            let waiting = session.question.is_some() || blocked.is_some();
+            let conversation = Conversation {
+                key: head.key.clone(),
+                what: what_it_was(&views, session.role, topic, node, results.as_ref()),
+                who: head.who(),
+                count: head.count,
+                waiting: session.question.is_some(),
+                blocked,
+            };
+            (waiting, latest, conversation)
+        })
+        .collect();
+    open.sort_by_key(|(waiting, latest, _)| std::cmp::Reverse((*waiting, *latest)));
+    let live = |c: &Chapter| {
+        views
+            .sessions
+            .iter()
+            .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
+    };
+    Conversations {
+        open: open.into_iter().map(|(_, _, c)| c).collect(),
+        earlier: all.iter().any(|c| !live(c)),
+    }
+}
+
+/// The open session whose chapter `key` names, for pointing the box at it.
+pub fn conversation_session<'a>(sessions: &'a [Session], key: &str) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .find(|s| s.role.speaks() && chapter_key(&s.id, s.run, false) == key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::fixtures::{
+        LESSON, at, exam_run, graded, lesson_step, message, now, resume, session, step, today,
+        tutor, views,
+    };
+    use crate::views::{Graded, Kind, StepKind, StepStatus, Takes};
+
+    #[test]
+    fn the_home_page_shows_the_next_steps_subjects_note_first() {
+        let mut plan = today(vec![lesson_step()]);
+        plan.resumes = vec![
+            resume("go", "Go", "2026-11-24T09:00:00Z", Role::Dean),
+            resume("rust", "Rust", "2026-11-23T14:13:00Z", Role::Tutor),
+        ];
+        let card = left_off(&plan, &views(&[], &[], Some(&plan)), now()).unwrap();
+        let first = card.first.unwrap();
+        assert_eq!(first.subject, "Rust");
+        assert_eq!(
+            first.from.as_deref(),
+            Some("from the tutor, yesterday at 14:13")
+        );
+        assert_eq!(first.lines, ["Where Rust stands."]);
+        let others: Vec<&str> = card.others.iter().map(|n| n.subject.as_str()).collect();
+        assert_eq!(others, ["Go"], "the other subjects' notes fold under it");
+
+        let mut new_subject = today(vec![step(
+            StepKind::Lesson,
+            StepStatus::Today,
+            &["go/g3.1"],
+            Some(&["tutor", "go", "g3.1"]),
+        )]);
+        new_subject.resumes = vec![resume("rust", "Rust", "2026-11-23T14:13:00Z", Role::Tutor)];
+        let seen = views(&[], &[], Some(&new_subject));
+        let card = left_off(&new_subject, &seen, now()).unwrap();
+        assert_eq!(card.first, None, "the next step's subject has no note");
+        assert_eq!(card.others.len(), 1);
+    }
+
+    #[test]
+    fn an_examined_step_across_subjects_shows_the_note_of_the_one_taught_last() {
+        let mut exam = step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            Some(&["examiner"]),
+        );
+        exam.takes = Some(Takes {
+            reviews: 1,
+            gates: 1,
+            teach_checks: 0,
+        });
+        let review = step(StepKind::Reviews, StepStatus::Today, &["go/g1.1"], None);
+        let mut plan = today(vec![exam, review]);
+        plan.resumes = vec![
+            resume("rust", "Rust", "2026-11-24T09:00:00Z", Role::Dean),
+            resume("go", "Go", "2026-11-22T09:00:00Z", Role::Dean),
+        ];
+        let go_tutor = Session {
+            topic: Some("go".into()),
+            node: Some("g1.1".into()),
+            ..session("t3", Role::Tutor, "2026-11-23T10:00:00Z")
+        };
+        let rust_tutor = tutor("t1", "2026-11-22T10:00:00Z");
+        let messages = vec![
+            message("m1", &rust_tutor, Kind::Say, "2026-11-22T10:05:00Z"),
+            message("m2", &go_tutor, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        let seen = views(&messages, &[], Some(&plan));
+        let next = next_step(&plan, &seen, now()).unwrap();
+        assert_eq!(next.step.topics, ["rust", "go"]);
+        let card = left_off(&plan, &seen, now()).unwrap();
+        assert_eq!(card.first.unwrap().subject, "Go");
+        assert_eq!(card.others[0].subject, "Rust");
+    }
+
+    #[test]
+    fn the_home_page_lists_the_open_conversations_the_one_waiting_first() {
+        let old = session("t4", Role::Dean, "2026-11-20T09:00:00Z");
+        let closed = session("t6", Role::Dean, "2026-11-24T08:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        lesson.question = Some("m4".into());
+        let fresh = session("t2", Role::Examiner, "2026-11-24T11:00:00Z");
+        let messages = vec![
+            message("m1", &old, Kind::Say, "2026-11-20T09:05:00Z"),
+            message("m2", &closed, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("m4", &lesson, Kind::Ask, "2026-11-24T10:05:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-24T10:30:00Z"),
+        ];
+        let sessions = [dean, lesson, fresh];
+        let list = conversations(views(&messages, &sessions, None), now());
+        let shown: Vec<(&str, &str, bool, usize)> = list
+            .open
+            .iter()
+            .map(|c| (c.what.as_str(), c.who.as_str(), c.waiting, c.count))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (LESSON, "the tutor · 10:00", true, 1),
+                ("Exam", "the examiner · 11:00", false, 0),
+                ("Planning", "the dean · 09:00", false, 1),
+            ],
+            "only open sessions; the one waiting first, then the latest to start or speak"
+        );
+        assert_eq!(
+            list.open[0].key,
+            chapter_key("t1", at("2026-11-24T10:00:00Z"), false)
+        );
+        assert!(list.earlier, "closed chapters are behind one row");
+
+        let none = conversations(views(&messages[..1], &[], None), now());
+        assert!(none.open.is_empty());
+        assert!(none.earlier);
+        let empty = conversations(views(&[], &[], None), now());
+        assert!(!empty.earlier, "nothing was said yet");
+    }
+
+    #[test]
+    fn an_examiner_still_examining_is_listed_as_the_exam_without_its_lessons() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        examiner.examining = Some(true);
+        examiner.question = Some("m2".into());
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let sessions = [examiner];
+        let list = conversations(views(&messages, &sessions, Some(&plan)), now());
+        assert_eq!(list.open.len(), 1);
+        assert!(
+            list.open[0].what.starts_with("Exam"),
+            "{}",
+            list.open[0].what
+        );
+        assert!(!list.open[0].what.contains("Go"), "{}", list.open[0].what);
+        assert!(list.open[0].waiting);
+    }
+
+    #[test]
+    fn opening_a_conversation_points_the_box_at_its_session() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let tutor = session("t1", Role::Tutor, "2026-11-24T09:00:00Z");
+        let sessions = [dean.clone(), tutor.clone()];
+        let id = |key: &str| conversation_session(&sessions, key).map(|s| s.id.clone());
+        assert_eq!(id(&chapter_key("t5", dean.run, false)), Some("t5".into()));
+        assert_eq!(id(&chapter_key("t1", tutor.run, false)), Some("t1".into()));
+        assert_eq!(
+            id(&chapter_key("t1", dean.run, false)),
+            None,
+            "an earlier run of the same session is closed"
+        );
+    }
+}

@@ -208,7 +208,7 @@ impl Workspace {
         }
         self.loading = true;
         let opsi = self.opsi.clone();
-        let runs = PAST_RUNS + self.days_back * PAST_RUNS_PER_DAY;
+        let runs = past_runs_asked(self.days_back);
         let began = Instant::now();
         cx.spawn(async move |this, cx| {
             let (today, sessions, messages, map, past) = cx
@@ -237,6 +237,9 @@ impl Workspace {
                 this.keep_messages(began, messages);
                 this.map.set_read(began, map);
                 this.past.set_read(began, past);
+                if this.past.read == Some(began) {
+                    this.past_asked = runs;
+                }
                 if this.home.is_none() && this.sessions.value.is_some() {
                     let open = this.sessions().iter().any(|s| s.role.speaks());
                     this.home = Some(!open);
@@ -260,7 +263,7 @@ impl Workspace {
         self.past
             .value
             .as_ref()
-            .is_some_and(|past| past.len() >= PAST_RUNS)
+            .is_some_and(|past| may_hold_more(past.len(), self.past_asked))
     }
 
     /// Keeps a read of the sessions, and notifies of what started to wait for the learner
@@ -363,4 +366,40 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> an
     handle
         .join()
         .unwrap_or_else(|_| Err(anyhow::anyhow!("reading opsi stopped unexpectedly")))
+}
+
+/// How many past runs a read asks for while the thread reaches `days_back` earlier days.
+fn past_runs_asked(days_back: usize) -> usize {
+    PAST_RUNS + days_back * PAST_RUNS_PER_DAY
+}
+
+/// A read that gave `held` runs of the `asked` may have left older ones out; one that gave
+/// fewer holds them all.
+fn may_hold_more(held: usize, asked: usize) -> bool {
+    held >= asked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{may_hold_more, past_runs_asked};
+
+    #[test]
+    fn past_runs_are_read_again_only_when_the_last_read_was_filled() {
+        let first = past_runs_asked(0);
+        assert!(
+            may_hold_more(first, first),
+            "a full read may have left some out"
+        );
+        assert!(
+            !may_hold_more(first - 1, first),
+            "a short read holds every run"
+        );
+        let one_day_back = past_runs_asked(1);
+        assert!(one_day_back > first);
+        assert!(
+            !may_hold_more(first + 5, one_day_back),
+            "more than the first read asked for, but fewer than this one did"
+        );
+        assert!(may_hold_more(one_day_back, one_day_back));
+    }
 }

@@ -1,0 +1,659 @@
+//! The Subjects sheet: a subject's lessons by part with what each waits for, and an open
+//! lesson with the evidence behind its level.
+
+use chrono::{DateTime, Local};
+
+use crate::views::{Evidence, LogEntry, MapNode, MapTopic, Today, find_node};
+
+use super::day::hold_words;
+use super::home::{Note, note};
+use super::results::ruling_words;
+use super::words::{join_and, level_words, on_day};
+
+/// The Subjects sheet for a subject with no lessons: the note from its last session, and
+/// how long it is put off, when it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoLessons {
+    pub note: Option<Note>,
+    /// "On hold until you resume it".
+    pub held: Option<String>,
+}
+
+/// What the sheet shows in place of the lesson list for a subject that has no lessons;
+/// none for a subject with lessons.
+pub fn no_lessons(
+    topic: &MapTopic,
+    today: Option<&Today>,
+    now: DateTime<Local>,
+) -> Option<NoLessons> {
+    if topic.modules.iter().any(|m| !m.nodes.is_empty()) {
+        return None;
+    }
+    let note = today
+        .and_then(|t| t.resumes.iter().find(|r| r.topic == topic.name))
+        .map(|resume| note(resume, now))
+        .filter(|note| !note.lines.is_empty());
+    let held = today
+        .and_then(|t| t.held.iter().find(|h| h.topic == topic.name))
+        .map(|held| hold_words(held.until, now));
+    Some(NoLessons { note, held })
+}
+
+/// One part of a subject on the Subjects sheet, with its lessons.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub title: String,
+    pub lessons: Vec<Lesson>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lesson {
+    pub key: String,
+    pub title: String,
+    pub level: u8,
+    /// Its level in words: "can do alone · fading".
+    pub standing: String,
+    pub fading: bool,
+    /// What it waits for: "review due", "exam opens Tue 24 Nov".
+    pub waits: String,
+    /// It is the learner's to do now.
+    pub now: bool,
+}
+
+/// A subject's parts, each with its lessons.
+pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
+    topic
+        .modules
+        .iter()
+        .map(|module| Part {
+            title: module.title.clone(),
+            lessons: module
+                .nodes
+                .iter()
+                .map(|node| lesson(topic, node, map, now))
+                .collect(),
+        })
+        .collect()
+}
+
+fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
+    let mut standing = if node.provisional {
+        format!("{} · placed, unconfirmed", level_words(node.level))
+    } else {
+        level_words(node.level).to_string()
+    };
+    if node.stale {
+        standing.push_str(" · fading");
+    }
+    let (waits, urgent) = waits(topic, node, map, now);
+    Lesson {
+        key: format!("{}/{}", topic.name, node.id),
+        title: node.title.clone(),
+        level: node.level,
+        standing,
+        fading: node.stale,
+        waits,
+        now: urgent,
+    }
+}
+
+/// The level the subject aims for, and the lesson is at or past it.
+pub(super) fn at_target(topic: &MapTopic, node: &MapNode) -> bool {
+    topic
+        .target_level
+        .is_some_and(|target| node.level >= target)
+}
+
+/// "Recoverable errors with Result and Custom error types".
+fn titles(map: &[MapTopic], keys: &[String]) -> String {
+    let names: Vec<String> = keys
+        .iter()
+        .map(|key| find_node(map, key).map_or(key.clone(), |n| n.title.clone()))
+        .collect();
+    join_and(&names)
+}
+
+fn waits(
+    topic: &MapTopic,
+    node: &MapNode,
+    map: &[MapTopic],
+    now: DateTime<Local>,
+) -> (String, bool) {
+    if node.appeal_open {
+        return ("under appeal".into(), false);
+    }
+    if node.focus {
+        return ("next".into(), true);
+    }
+    if node.gate_ready {
+        return ("exam open".into(), true);
+    }
+    if node.review_due {
+        return ("review due".into(), true);
+    }
+    if let (3, Some(opens)) = (node.level, node.gate_opens) {
+        let day = opens.with_timezone(&Local).date_naive();
+        if node.due.is_none_or(|due| due >= day) {
+            return (format!("exam opens {}", on_day(day, now)), false);
+        }
+    }
+    if let (1.., Some(due)) = (node.level, node.due) {
+        let opens = format!("review opens {}", on_day(due, now));
+        if at_target(topic, node) {
+            return (format!("at your target · {opens}"), false);
+        }
+        return (opens, false);
+    }
+    if !node.unlocked && !node.waits_for.is_empty() {
+        return (format!("waits for {}", titles(map, &node.waits_for)), false);
+    }
+    if !node.unlocked {
+        return ("locked".into(), false);
+    }
+    if at_target(topic, node) {
+        return ("at your target".into(), false);
+    }
+    (String::new(), false)
+}
+
+/// An open lesson on the Subjects sheet: its level, why, and how well it is recalled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LessonDetail {
+    pub title: String,
+    /// "Ownership · review due · recall about 70%".
+    pub summary: String,
+    pub level: u8,
+    /// "At your target. Reviews keep it there."
+    pub target: Option<String>,
+    /// "Builds on Recoverable errors with Result."
+    pub requires: Option<String>,
+    pub evidence: Vec<Line>,
+}
+
+/// One record behind a lesson's level, newest first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub date: String,
+    pub what: String,
+    pub how: String,
+    /// The level it set, when it set one.
+    pub level: String,
+    /// It counted toward the level.
+    pub counted: bool,
+}
+
+/// The lesson `key` opened on the sheet, with its evidence from `log`.
+pub fn detail(
+    topic: &MapTopic,
+    map: &[MapTopic],
+    key: &str,
+    log: &[LogEntry],
+    now: DateTime<Local>,
+) -> Option<LessonDetail> {
+    let node = topic.node(key)?;
+    let module = topic
+        .modules
+        .iter()
+        .find(|module| module.nodes.iter().any(|n| n.id == node.id))?;
+    let (waiting, _) = waits(topic, node, map, now);
+    let recall = node
+        .retrievability
+        .map(|r| format!("recall about {}%", ((r * 10.).round() * 10.) as u32));
+    let summary = [Some(module.title.clone()), Some(waiting), recall]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut evidence: Vec<Line> = log
+        .iter()
+        .filter(|entry| entry.node == key && !entry.struck && !entry.void)
+        .filter_map(|entry| line(entry, now))
+        .collect();
+    evidence.reverse();
+    let target =
+        at_target(topic, node).then(|| "At your target. Reviews keep it there.".to_string());
+    let requires =
+        (!node.requires.is_empty()).then(|| format!("Builds on {}.", titles(map, &node.requires)));
+    Some(LessonDetail {
+        title: node.title.clone(),
+        summary,
+        level: node.level,
+        target,
+        requires,
+        evidence,
+    })
+}
+
+fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
+    let set_aside = entry.appeal.as_deref() == Some("set-aside");
+    let passed = entry.passed() || entry.appeal.as_deref() == Some("regraded");
+    let help = if entry.assisted { ", with help" } else { "" };
+    let outcome = |what: &str| match (set_aside, passed) {
+        (true, _) => format!("{what} set aside"),
+        (false, true) => format!("{what} passed{help}"),
+        (false, false) => format!("{what} did not pass{help}"),
+    };
+    let grader = entry.by.split(',').next().unwrap_or("").trim();
+    let graded = if grader == "learner" {
+        "recorded by you".to_string()
+    } else {
+        format!("graded by the {grader}")
+    };
+    let on_appeal = match entry.appeal.as_deref() {
+        Some("open") => ", under appeal",
+        Some("regraded") => ", regraded on appeal",
+        Some("set-aside") => ", set aside on appeal",
+        Some("upheld") => ", upheld on appeal",
+        _ => "",
+    };
+    let checked = if passed {
+        "the checker's tests passed"
+    } else {
+        "the checker's tests failed"
+    };
+    let (what, mut how) = match entry.kind {
+        Evidence::Diagnostic => ("Placement check".to_string(), graded),
+        Evidence::Lesson if grader == "learner" => ("Lesson".to_string(), graded),
+        Evidence::Lesson => (format!("Lesson with the {grader}"), String::new()),
+        Evidence::Practice if entry.assisted => (outcome("Practice"), graded),
+        Evidence::Practice => (outcome("Practice"), format!("{graded}, without help")),
+        Evidence::Lab if entry.by.contains("machine") => (outcome("Lab"), checked.to_string()),
+        Evidence::Lab => (outcome("Lab"), graded),
+        Evidence::Review => (outcome("Review"), format!("{graded}{on_appeal}")),
+        Evidence::Gate => (outcome("Exam"), format!("{graded}{on_appeal}")),
+        Evidence::Teach => (outcome("Teach-back"), format!("{graded}{on_appeal}")),
+        Evidence::Override => (
+            "Level set by hand".to_string(),
+            entry.note.clone().unwrap_or_default(),
+        ),
+        Evidence::Appeal => (
+            "Appealed".to_string(),
+            entry.note.clone().unwrap_or_default(),
+        ),
+        Evidence::Ruling => (
+            ruling_words(entry.ruling.as_deref().unwrap_or("")).to_string(),
+            entry.note.clone().unwrap_or_default(),
+        ),
+        Evidence::Other => return None,
+    };
+    if entry.assisted && passed && matches!(entry.kind, Evidence::Practice | Evidence::Lab) {
+        how = format!(
+            "{how}. Counts toward '{}', not '{}'",
+            level_words(2),
+            level_words(3)
+        );
+    }
+    let day = entry.ts.with_timezone(&Local).date_naive();
+    Some(Line {
+        date: if day == now.date_naive() {
+            "today".to_string()
+        } else {
+            day.format("%a %-d %b").to_string()
+        },
+        what,
+        how,
+        level: entry.level.map(level_words).unwrap_or("").to_string(),
+        counted: !set_aside,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::fixtures::{at, map_node, now, resume, rust_map, today, views};
+    use crate::model::{Views, day};
+    use crate::views::{Held, Role};
+    use chrono::NaiveDate;
+
+    fn entry(node: &str, kind: Evidence, grade: Option<&str>, ts: &str, by: &str) -> LogEntry {
+        LogEntry {
+            ts: at(ts),
+            node: node.into(),
+            kind,
+            grade: grade.map(str::to_string),
+            level: None,
+            assisted: false,
+            by: by.into(),
+            session: "t2".into(),
+            note: None,
+            ruling: None,
+            appeal: None,
+            struck: false,
+            void: false,
+        }
+    }
+
+    #[test]
+    fn a_subject_with_no_lessons_shows_its_note_and_hold_instead_of_a_list() {
+        let empty = MapTopic {
+            name: "chem".into(),
+            title: "Chemistry".into(),
+            modules: vec![],
+            target_level: Some(4),
+        };
+        let mut plan = today(vec![]);
+        assert_eq!(
+            no_lessons(&empty, Some(&plan), now()),
+            Some(NoLessons {
+                note: None,
+                held: None
+            })
+        );
+        plan.resumes = vec![resume(
+            "chem",
+            "Chemistry",
+            "2026-11-24T09:00:00Z",
+            Role::Dean,
+        )];
+        plan.held = vec![Held {
+            topic: "chem".into(),
+            until: None,
+        }];
+        let shown = no_lessons(&empty, Some(&plan), now()).unwrap();
+        let note = shown.note.unwrap();
+        assert_eq!(note.lines, ["Where Chemistry stands."]);
+        assert!(
+            note.from.as_deref().unwrap().starts_with("from the dean, "),
+            "{:?}",
+            note.from
+        );
+        assert_eq!(shown.held.as_deref(), Some("On hold until you resume it"));
+        assert_eq!(
+            no_lessons(&empty, None, now()),
+            Some(NoLessons {
+                note: None,
+                held: None
+            }),
+            "before the plan is read"
+        );
+
+        let with_lessons = &rust_map(vec![])[0];
+        assert!(
+            no_lessons(with_lessons, Some(&plan), now()).is_some(),
+            "a part without lessons is still no lessons"
+        );
+        let map = rust_map(vec![map_node("r9.1", "Recoverable errors", 2)]);
+        assert_eq!(no_lessons(&map[0], Some(&plan), now()), None);
+    }
+
+    #[test]
+    fn subjects_list_each_lesson_with_what_it_waits_for() {
+        let mut due = map_node("r9.1", "Recoverable errors with Result", 4);
+        due.review_due = true;
+        due.stale = true;
+        let mut gate = map_node("r9.2", "Result and the ? operator", 3);
+        gate.gate_opens = Some(at("2026-11-26T10:00:00Z"));
+        let mut later = map_node("r9.3", "Custom error types", 4);
+        later.due = NaiveDate::from_ymd_opt(2026, 12, 1);
+        let mut locked = map_node("r9.4", "Errors in main", 0);
+        locked.unlocked = false;
+        let map = rust_map(vec![due, gate, later, locked]);
+        let parts = parts(&map[0], &map, now());
+        assert_eq!(parts[0].title, "Errors");
+        let lessons = &parts[0].lessons;
+        assert_eq!(lessons[0].standing, "can do alone · fading");
+        assert!(lessons[0].fading);
+        assert_eq!(
+            (lessons[0].waits.as_str(), lessons[0].now),
+            ("review due", true)
+        );
+        assert_eq!(lessons[1].waits, "exam opens Thu 26 Nov");
+        assert_eq!(lessons[2].waits, "at your target · review opens Tue 1 Dec");
+        assert_eq!(
+            (lessons[3].standing.as_str(), lessons[3].waits.as_str()),
+            ("not started", "locked")
+        );
+    }
+
+    #[test]
+    fn an_open_lesson_lists_the_evidence_for_its_level_newest_first() {
+        let mut node = map_node("r9.1", "Recoverable errors with Result", 4);
+        node.retrievability = Some(0.72);
+        node.review_due = true;
+        let map = rust_map(vec![node]);
+        let mut help = entry(
+            "rust/r9.1",
+            Evidence::Practice,
+            Some("good"),
+            "2026-11-02T10:00:00Z",
+            "tutor",
+        );
+        help.assisted = true;
+        let mut placed = entry(
+            "rust/r9.1",
+            Evidence::Diagnostic,
+            None,
+            "2026-11-01T10:00:00Z",
+            "dean",
+        );
+        placed.level = Some(2);
+        let mut struck = entry(
+            "rust/r9.1",
+            Evidence::Gate,
+            Some("good"),
+            "2026-11-05T10:00:00Z",
+            "examiner",
+        );
+        struck.struck = true;
+        let log = vec![
+            placed,
+            help,
+            entry(
+                "rust/r9.1",
+                Evidence::Lab,
+                Some("good"),
+                "2026-11-04T10:00:00Z",
+                "tutor, machine-checked",
+            ),
+            struck,
+            entry(
+                "rust/r9.1",
+                Evidence::Gate,
+                Some("good"),
+                "2026-11-24T10:00:00Z",
+                "examiner",
+            ),
+            entry(
+                "go/g1.1",
+                Evidence::Review,
+                Some("good"),
+                "2026-11-24T10:00:00Z",
+                "examiner",
+            ),
+        ];
+        let detail = detail(&map[0], &map, "rust/r9.1", &log, now()).unwrap();
+        assert_eq!(detail.summary, "Errors · review due · recall about 70%");
+        let lines: Vec<(&str, &str, &str)> = detail
+            .evidence
+            .iter()
+            .map(|l| (l.date.as_str(), l.what.as_str(), l.how.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("today", "Exam passed", "graded by the examiner"),
+                ("Wed 4 Nov", "Lab passed", "the checker's tests passed"),
+                (
+                    "Mon 2 Nov",
+                    "Practice passed, with help",
+                    "graded by the tutor. Counts toward 'can follow along', not 'can do with help'"
+                ),
+                ("Sun 1 Nov", "Placement check", "graded by the dean"),
+            ]
+        );
+        assert!(
+            detail.evidence[2].counted,
+            "a pass with help still counts toward level 2"
+        );
+        assert_eq!(detail.evidence[3].level, "can follow along");
+        assert!(super::detail(&map[0], &map, "rust/r1.1", &log, now()).is_none());
+    }
+
+    #[test]
+    fn evidence_says_what_help_rulings_and_the_learner_did() {
+        let mut lab = entry(
+            "rust/r9.1",
+            Evidence::Lab,
+            Some("good"),
+            "2026-11-04T10:00:00Z",
+            "tutor, machine-checked",
+        );
+        lab.assisted = true;
+        let mut failed = entry(
+            "rust/r9.1",
+            Evidence::Practice,
+            Some("again"),
+            "2026-11-03T10:00:00Z",
+            "tutor",
+        );
+        failed.assisted = true;
+        let mut regraded = entry(
+            "rust/r9.1",
+            Evidence::Gate,
+            Some("again"),
+            "2026-11-06T10:00:00Z",
+            "examiner",
+        );
+        regraded.appeal = Some("regraded".into());
+        let mut aside = entry(
+            "rust/r9.1",
+            Evidence::Review,
+            Some("again"),
+            "2026-11-07T10:00:00Z",
+            "examiner",
+        );
+        aside.appeal = Some("set-aside".into());
+        let mut open = entry(
+            "rust/r9.1",
+            Evidence::Gate,
+            Some("again"),
+            "2026-11-08T10:00:00Z",
+            "examiner",
+        );
+        open.appeal = Some("open".into());
+        let by_hand = entry(
+            "rust/r9.1",
+            Evidence::Practice,
+            Some("good"),
+            "2026-11-09T10:00:00Z",
+            "learner",
+        );
+        let lesson = entry(
+            "rust/r9.1",
+            Evidence::Lesson,
+            None,
+            "2026-11-10T10:00:00Z",
+            "learner",
+        );
+        let said = |e: &LogEntry| {
+            let l = line(e, now()).unwrap();
+            (l.what, l.how, l.counted)
+        };
+        assert_eq!(
+            said(&lab),
+            (
+                "Lab passed, with help".into(),
+                "the checker's tests passed. Counts toward 'can follow along', not 'can do with help'".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&failed),
+            (
+                "Practice did not pass, with help".into(),
+                "graded by the tutor".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&regraded),
+            (
+                "Exam passed".into(),
+                "graded by the examiner, regraded on appeal".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&aside),
+            (
+                "Review set aside".into(),
+                "graded by the examiner, set aside on appeal".into(),
+                false
+            )
+        );
+        assert_eq!(
+            said(&open),
+            (
+                "Exam did not pass".into(),
+                "graded by the examiner, under appeal".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&by_hand),
+            (
+                "Practice passed".into(),
+                "recorded by you, without help".into(),
+                true
+            )
+        );
+        assert_eq!(
+            said(&lesson),
+            ("Lesson".into(), "recorded by you".into(), true)
+        );
+    }
+
+    #[test]
+    fn a_locked_lesson_names_what_it_waits_for_and_one_at_target_says_so() {
+        let mut first = map_node("r9.1", "Recoverable errors with Result", 2);
+        first.due = None;
+        let mut second = map_node("r9.2", "Result and the ? operator", 0);
+        second.unlocked = false;
+        second.requires = vec!["rust/r9.1".into()];
+        second.waits_for = vec!["rust/r9.1".into()];
+        let mut done = map_node("r9.3", "Custom error types", 4);
+        done.due = NaiveDate::from_ymd_opt(2026, 12, 1);
+        done.provisional = true;
+        let map = rust_map(vec![first, second, done]);
+        let lessons = &parts(&map[0], &map, now())[0].lessons;
+        assert_eq!(lessons[1].waits, "waits for Recoverable errors with Result");
+        assert_eq!(
+            lessons[2].waits, "at your target · review opens Tue 1 Dec",
+            "a lesson at the target has a review card, and a provisional level counts"
+        );
+        let detail = detail(&map[0], &map, "rust/r9.2", &[], now()).unwrap();
+        assert_eq!(
+            detail.requires.as_deref(),
+            Some("Builds on Recoverable errors with Result.")
+        );
+        assert_eq!(detail.target, None);
+        let at_target = super::detail(&map[0], &map, "rust/r9.3", &[], now()).unwrap();
+        assert_eq!(
+            at_target.target.as_deref(),
+            Some("At your target. Reviews keep it there.")
+        );
+    }
+
+    #[test]
+    fn at_level_three_the_review_shows_when_it_opens_before_the_exam() {
+        let mut node = map_node("r9.2", "Result and the ? operator", 3);
+        node.gate_opens = Some(at("2026-11-30T10:00:00Z"));
+        node.due = NaiveDate::from_ymd_opt(2026, 11, 26);
+        let map = rust_map(vec![node]);
+        assert_eq!(
+            parts(&map[0], &map, now())[0].lessons[0].waits,
+            "review opens Thu 26 Nov"
+        );
+        let mut untargeted = map.clone();
+        untargeted[0].target_level = None;
+        let plan = today(vec![]);
+        let seen = Views {
+            map: &untargeted,
+            ..views(&[], &[], Some(&plan))
+        };
+        let rust = &day(&plan, &seen, now()).subjects[1];
+        assert_eq!(rust.progress, "1 lesson", "no target is made up");
+        assert_eq!(rust.reached, None);
+    }
+}

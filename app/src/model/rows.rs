@@ -1,0 +1,1024 @@
+//! The thread's rows: which chapters fold and which stay open, earlier days above today,
+//! what a chapter that has just ended proposes, and where the thread lands.
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, Local, NaiveDate};
+
+use crate::views::{GradedResult, Role, Session, Time};
+
+use super::Views;
+use super::alerts::Blocked;
+use super::chapters::{Chapter, Head, Row, chapter_key, chapters, head_key, what_it_was};
+use super::day::next_step;
+use super::recipient::Recipient;
+use super::results::{Results, results};
+use super::room::examining;
+
+/// How the thread is shown: to whom the box writes, and what the learner opened.
+#[derive(Debug, Clone, Copy)]
+pub struct Show<'a> {
+    pub recipient: &'a Recipient,
+    pub sending: bool,
+    /// Chapters the learner opened or folded, against how each starts.
+    pub toggled: &'a HashSet<String>,
+    /// How many earlier days the thread reaches back.
+    pub days: usize,
+    pub now: DateTime<Local>,
+}
+
+/// The thread's rows, and how many earlier days it could reach back to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thread {
+    pub rows: Vec<Row>,
+    pub earlier: usize,
+}
+
+/// The thread, as chapters. Each run of a session is one, under a head that says what it
+/// was, who with and when. The last is the one the box writes to; with no session open,
+/// the dean's, even before the dean has said anything. A chapter that has just ended stays
+/// open above it until the learner writes to someone else or starts a step; every other
+/// chapter folds to its head, and a struck one to one quiet line. Earlier days come above
+/// today's, `show.days` of them, each under its date. The chapter that has just ended
+/// proposes the next step, when no lesson or exam is open; the box's chapter ends on its
+/// latest message.
+pub fn thread(views: Views, show: Show) -> Thread {
+    let today = show.now.date_naive();
+    let all = chapters(&views);
+    let live = |c: &Chapter| {
+        !c.struck
+            && views
+                .sessions
+                .iter()
+                .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
+    };
+    let day_of = |c: &Chapter| {
+        if live(c) {
+            today
+        } else {
+            c.last().with_timezone(&Local).date_naive().min(today)
+        }
+    };
+    let current = show.recipient.session().and_then(|session| {
+        all.iter()
+            .position(|c| !c.struck && c.is_run(&session.id, session.run))
+    });
+    let latest = all.iter().filter(|c| !c.struck).map(Chapter::last).max();
+    let ended = all.iter().position(|c| {
+        !c.struck
+            && !live(c)
+            && day_of(c) == today
+            && Some(c.last()) == latest
+            && !views
+                .sessions
+                .iter()
+                .any(|s| s.role.speaks() && s.run > c.last())
+    });
+    let ended = ended.filter(|index| Some(*index) != current);
+    let studying = views
+        .sessions
+        .iter()
+        .any(|s| matches!(s.role, Role::Tutor | Role::Examiner));
+
+    let mut earlier: Vec<NaiveDate> = all.iter().map(day_of).filter(|day| *day < today).collect();
+    earlier.sort_unstable_by(|a, b| b.cmp(a));
+    earlier.dedup();
+
+    let mut rows = Vec::new();
+    if let Some(day) = earlier.get(show.days) {
+        rows.push(Row::Earlier(*day));
+    }
+    let place = Place {
+        views: &views,
+        show: &show,
+        all: &all,
+        offer: !studying,
+    };
+    for day in earlier.iter().take(show.days).rev() {
+        rows.push(Row::Date(*day));
+        let mut order: Vec<(usize, How)> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !live(c) && day_of(c) == *day)
+            .map(|(index, _)| (index, How::Folded))
+            .collect();
+        place.keep_together(&mut order);
+        for (index, how) in order {
+            place.chapter(&mut rows, &all[index], Some(*day), how);
+        }
+    }
+    if show.days > 0 && !earlier.is_empty() {
+        rows.push(Row::Date(today));
+    }
+    let mut order: Vec<(usize, How)> = all
+        .iter()
+        .enumerate()
+        .filter(|(index, c)| day_of(c) == today && Some(*index) != current && Some(*index) != ended)
+        .map(|(index, _)| (index, How::Folded))
+        .collect();
+    order.extend(ended.map(|index| (index, How::Ended)));
+    order.extend(current.map(|index| (index, How::Box)));
+    place.keep_together(&mut order);
+    for (index, how) in order {
+        place.chapter(&mut rows, &all[index], None, how);
+    }
+    // A session the box held to that has closed has its own chapter, which ended; there
+    // is no one new to write to.
+    if current.is_none() && !matches!(show.recipient, Recipient::Closed(_)) {
+        rows.push(Row::Chapter(empty_head(&views, show.recipient)));
+    }
+    let working = show.recipient.session().is_some_and(Session::working);
+    if show.sending || working {
+        rows.push(Row::Writing(show.recipient.role()));
+    }
+    for session in views.sessions.iter().filter(|s| s.role.speaks()) {
+        if let Some(blocked) = Blocked::of(session) {
+            let key = chapter_key(&session.id, session.run, false);
+            let head = rows
+                .iter()
+                .position(|row| matches!(row, Row::Chapter(head) if head.key == key));
+            if let Some(head) = head {
+                let end = rows[head + 1..]
+                    .iter()
+                    .position(|row| {
+                        matches!(
+                            row,
+                            Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+                        )
+                    })
+                    .map_or(rows.len(), |after| head + 1 + after);
+                let full = show.recipient.session().is_some_and(|s| s.id == blocked.id);
+                rows.insert(end, Row::Blocked { blocked, full });
+            }
+        }
+    }
+    Thread {
+        rows,
+        earlier: earlier.len(),
+    }
+}
+
+/// The head of the chapter the box writes to before its session has said anything.
+fn empty_head(views: &Views, recipient: &Recipient) -> Head {
+    let (what, at, key) = match recipient.session() {
+        Some(session) => (
+            what_it_was(
+                views,
+                session.role,
+                session.topic.as_deref(),
+                session.node.as_deref(),
+                None,
+            ),
+            Some(session.run),
+            chapter_key(&session.id, session.run, false),
+        ),
+        None => (
+            what_it_was(views, Role::Dean, None, None, None),
+            None,
+            "new-dean".to_string(),
+        ),
+    };
+    Head {
+        key,
+        what,
+        role: recipient.role(),
+        at,
+        day: None,
+        count: 0,
+        open: true,
+        current: true,
+        live: recipient.session().is_some(),
+        until: None,
+        follows: None,
+    }
+}
+
+/// How a chapter is placed: folded until the learner opens it, open because it has just
+/// ended, or open as the one the box writes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Folded,
+    Ended,
+    Box,
+}
+
+/// What places chapters in the thread needs.
+pub(super) struct Place<'a, 'b> {
+    pub(super) views: &'b Views<'a>,
+    pub(super) show: &'b Show<'a>,
+    pub(super) all: &'b [Chapter<'a>],
+    /// The chapter that has just ended proposes the next step.
+    pub(super) offer: bool,
+}
+
+impl Place<'_, '_> {
+    /// The run a chapter's session continues, by its chapter, when opsi says.
+    fn follows(&self, chapter: &Chapter) -> Option<usize> {
+        let views = self.views;
+        let live = views
+            .sessions
+            .iter()
+            .filter(|s| chapter.is_run(&s.id, s.run))
+            .filter_map(|s| s.follows.as_ref());
+        let past = views
+            .past
+            .iter()
+            .filter(|p| chapter.is_run(&p.id, p.run))
+            .filter_map(|p| p.follows.as_ref());
+        let follows = live.chain(past).next()?;
+        self.all
+            .iter()
+            .position(|c| !c.struck && c.is_run(&follows.id, follows.run))
+    }
+
+    /// Moves each chapter a later one continues to just above it, when both are in
+    /// `order`.
+    fn keep_together(&self, order: &mut Vec<(usize, How)>) {
+        let pairs: Vec<(usize, usize)> = order
+            .iter()
+            .filter_map(|(index, _)| Some((*index, self.follows(&self.all[*index])?)))
+            .collect();
+        for (later, earlier) in pairs {
+            let Some(from) = order.iter().position(|(index, _)| *index == earlier) else {
+                continue;
+            };
+            let moved = order.remove(from);
+            let to = order
+                .iter()
+                .position(|(index, _)| *index == later)
+                .unwrap_or(order.len());
+            order.insert(to, moved);
+        }
+    }
+
+    /// Puts a chapter's head and, when it is open, what was said and how it closed. A
+    /// chapter that has just ended proposes the next step after its end line or in its
+    /// results card. In the box's chapter the results card comes where the grades fell,
+    /// and never after the latest message, which stays next to the box.
+    fn chapter(&self, rows: &mut Vec<Row>, chapter: &Chapter, day: Option<NaiveDate>, how: How) {
+        let views = self.views;
+        let live = views
+            .sessions
+            .iter()
+            .any(|s| s.role.speaks() && chapter.is_run(&s.id, s.run));
+        let key = chapter.key();
+        let toggled = self.show.toggled.contains(&key);
+        let begun = chapter.start().with_timezone(&Local).date_naive();
+        let day = day.or_else(|| (begun < self.show.now.date_naive()).then_some(begun));
+        let open = match how {
+            How::Folded => toggled,
+            How::Ended => !toggled,
+            How::Box => true,
+        };
+        let offer = how == How::Ended && self.offer;
+        let results = self.results(chapter, live, offer);
+        let head = Head {
+            what: what_it_was(
+                views,
+                chapter.role,
+                chapter.topic,
+                chapter.node,
+                results.as_ref(),
+            ),
+            key,
+            role: chapter.role,
+            at: Some(chapter.start()),
+            day,
+            count: chapter.messages.len(),
+            open,
+            current: how == How::Box,
+            live,
+            until: (!live).then(|| self.closed_at(chapter)),
+            follows: self.follows(chapter).map(|index| self.all[index].start()),
+        };
+        if chapter.struck {
+            rows.push(Row::Struck(head));
+            if open {
+                rows.extend(chapter.messages.iter().map(|m| Row::Message((*m).clone())));
+            }
+            return;
+        }
+        rows.push(Row::Chapter(head));
+        if !open {
+            return;
+        }
+        let mut said: Vec<Row> = chapter
+            .messages
+            .iter()
+            .map(|m| Row::Message((*m).clone()))
+            .collect();
+        match results {
+            Some(results) if how == How::Box => {
+                let graded = results.at;
+                let after = chapter.messages.iter().position(|m| m.ts > graded);
+                let at = after
+                    .unwrap_or(said.len())
+                    .min(said.len().saturating_sub(1));
+                said.insert(at, Row::Results(results));
+                rows.extend(said);
+            }
+            Some(results) => {
+                rows.extend(said);
+                rows.push(Row::Results(results));
+                if !live {
+                    rows.push(Row::Ended(self.ended(chapter)));
+                }
+            }
+            None if !live => {
+                rows.extend(said);
+                rows.push(Row::Ended(self.ended(chapter)));
+                if offer
+                    && let Some(today) = views.today
+                    && let Some(next) = next_step(today, views, self.show.now)
+                {
+                    rows.push(Row::Next(next));
+                }
+            }
+            None => rows.extend(said),
+        }
+    }
+
+    /// The results card of an examiner's run that has stopped examining and graded
+    /// something. `latest` gives it the next step.
+    pub(super) fn results(&self, chapter: &Chapter, live: bool, latest: bool) -> Option<Results> {
+        let views = self.views;
+        if chapter.role != Role::Examiner {
+            return None;
+        }
+        let examiner = views.sessions.iter().find(|s| chapter.is_run(&s.id, s.run));
+        if live && examiner.is_none_or(|e| examining(views.today, e) != Some(false)) {
+            return None;
+        }
+        let past = views.past.iter().find(|p| chapter.is_run(&p.id, p.run));
+        let graded: Vec<&GradedResult> = match past.and_then(|p| p.results.as_ref()) {
+            Some(results) => results.iter().collect(),
+            None => {
+                let start = chapter.start();
+                let chapters = self
+                    .all
+                    .iter()
+                    .filter(|c| c.session == chapter.session)
+                    .map(Chapter::start);
+                let runs = views
+                    .past
+                    .iter()
+                    .map(|p| (&p.id, p.run))
+                    .chain(views.sessions.iter().map(|s| (&s.id, s.run)))
+                    .filter(|(id, _)| **id == chapter.session)
+                    .map(|(_, run)| run);
+                let end = chapters
+                    .chain(runs)
+                    .filter(|at| *at > start)
+                    .chain(past.and_then(|p| p.closed))
+                    .min();
+                views
+                    .today
+                    .map(|today| today.results.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|r| {
+                        r.session == chapter.session
+                            && r.at >= start
+                            && end.is_none_or(|end| r.at < end)
+                    })
+                    .collect()
+            }
+        };
+        if graded.is_empty() {
+            return None;
+        }
+        Some(results(views, &graded, latest, self.show.now))
+    }
+
+    /// When a closed chapter ended: when its run closed, else its last message.
+    fn closed_at(&self, chapter: &Chapter) -> Time {
+        self.views
+            .past
+            .iter()
+            .find(|p| chapter.is_run(&p.id, p.run))
+            .and_then(|p| p.closed)
+            .filter(|closed| *closed >= chapter.last())
+            .unwrap_or_else(|| chapter.last())
+    }
+
+    /// "The lesson ended at 13:42."
+    fn ended(&self, chapter: &Chapter) -> String {
+        let closed = self.closed_at(chapter);
+        let what = match chapter.role {
+            Role::Tutor => "The lesson",
+            Role::Examiner => "The exam",
+            Role::Dean => "The session with the dean",
+            Role::Other => "The session",
+        };
+        format!(
+            "{what} ended at {}.",
+            closed.with_timezone(&Local).format("%H:%M")
+        )
+    }
+}
+
+/// The head that names the part of the thread at `index`: the chapter it is in, else
+/// the first one after it. A struck chapter names it only while it is shown.
+pub fn heading(rows: &[Row], index: usize) -> Option<&Head> {
+    fn head(row: &Row) -> Option<&Head> {
+        match row {
+            Row::Chapter(head) => Some(head),
+            Row::Struck(head) if head.open => Some(head),
+            _ => None,
+        }
+    }
+    let index = index.min(rows.len().checked_sub(1)?);
+    for row in rows[..=index].iter().rev() {
+        if matches!(row, Row::Date(_) | Row::Earlier(_)) {
+            break;
+        }
+        if let Some(found) = head(row) {
+            return Some(found);
+        }
+    }
+    rows[index..].iter().find_map(head)
+}
+
+/// Whether what the learner types now is a new message rather than a reply to what they
+/// read: the list is scrolled up and the chapter at its top is not the box's.
+pub fn new_message(rows: &[Row], top: usize, scrolled_up: bool) -> bool {
+    scrolled_up && heading(rows, top).is_some_and(|head| !head.current)
+}
+
+/// Where the thread lands when it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// The newest row, just above the box.
+    End,
+    Row(usize),
+}
+
+/// Where the thread lands: at a done examined step's results card when `results_of` names
+/// that run's chapter, else at that chapter's head; everywhere else, and when the chapter
+/// is not in the thread, at its end.
+pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
+    let Some(head) =
+        results_of.and_then(|key| rows.iter().position(|row| head_key(row) == Some(key)))
+    else {
+        return Landing::End;
+    };
+    let card = rows
+        .iter()
+        .enumerate()
+        .skip(head + 1)
+        .take_while(|(_, row)| {
+            !matches!(
+                row,
+                Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+            )
+        })
+        .find(|(_, row)| matches!(row, Row::Results(_)))
+        .map_or(head, |(index, _)| index);
+    Landing::Row(card)
+}
+
+/// The thread shows a chapter that has closed, folded or open, above the box's.
+pub fn shows_past(rows: &[Row]) -> bool {
+    rows.iter()
+        .any(|row| matches!(row, Row::Chapter(head) if !head.current))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Pick;
+    use crate::model::fixtures::{
+        LESSON, exam_run, graded, labels, lesson_step, message, now, resume, rows_of, session,
+        shown, step, today, tutor, views,
+    };
+    use crate::model::recipient;
+    use crate::views::{AskState, Graded, Kind, Status, StepKind, StepStatus};
+    use std::collections::HashSet;
+
+    #[test]
+    fn with_no_session_open_the_last_chapter_is_the_deans_even_before_it_speaks() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:55:00Z");
+        let old_tutor = tutor("t1", "2026-11-24T07:00:00Z");
+        let messages = vec![
+            message("m0", &old_tutor, Kind::Say, "2026-11-24T07:05:00Z"),
+            message("m1", &dean, Kind::Say, "2026-11-24T09:00:00Z"),
+            message("m2", &dean, Kind::Tell, "2026-11-24T09:01:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let none = HashSet::new();
+        let rows = shown(
+            views(&messages[..1], &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            rows,
+            [&format!("v {LESSON}"), "m0", "ended", "next", "== Planning"],
+            "the lesson has just ended, so it stays open above the dean's divider"
+        );
+        let rows = shown(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            rows,
+            [
+                &format!("> {LESSON}"),
+                "v Planning",
+                "m1",
+                "m2",
+                "ended",
+                "next",
+                "== Planning"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chapter_that_just_ended_folds_once_the_learner_writes_to_someone_else() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let dean = session("t6", Role::Dean, "2026-11-24T10:40:00Z");
+        let mut messages = vec![
+            message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:20:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let none = HashSet::new();
+        let ended = shown(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &none,
+            0,
+        );
+        assert_eq!(
+            ended,
+            [
+                &format!("v {LESSON}"),
+                "m1",
+                "m2",
+                "ended",
+                "next",
+                "== Planning"
+            ]
+        );
+
+        messages.push(message("m3", &dean, Kind::Tell, "2026-11-24T10:41:00Z"));
+        let sessions = [dean.clone()];
+        let wrote = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean),
+            &none,
+            0,
+        );
+        assert_eq!(wrote, [&format!("> {LESSON}"), "== Planning", "m3"]);
+    }
+
+    #[test]
+    fn a_chapter_that_just_ended_folds_once_the_next_step_starts() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let next = tutor("t7", "2026-11-24T10:40:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let sessions = [next.clone()];
+        let plan = today(vec![lesson_step()]);
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(next),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [format!("> {LESSON}"), format!("== {LESSON}")]);
+    }
+
+    #[test]
+    fn a_handoff_folds_the_dean_and_ends_on_the_session_the_box_writes_to() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        lesson.question = Some("m2".into());
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Ask, "2026-11-24T10:05:00Z"),
+        ];
+        let sessions = [dean.clone(), lesson.clone()];
+        let to = recipient(&sessions, &messages, None, None, None);
+        assert_eq!(to, Recipient::Session(lesson));
+        let rows = shown(views(&messages, &sessions, None), &to, &HashSet::new(), 0);
+        assert_eq!(rows, ["> Planning", &format!("== {LESSON}"), "m2"]);
+
+        let pick = Pick {
+            role: Role::Dean,
+            session: None,
+            after: messages.len(),
+        };
+        let to = recipient(&sessions, &messages, Some(&pick), None, None);
+        let rows = shown(views(&messages, &sessions, None), &to, &HashSet::new(), 0);
+        assert_eq!(
+            rows,
+            [&format!("> {LESSON}"), "== Planning", "m1"],
+            "the dean's chapter moves to the bottom when the box writes to it"
+        );
+    }
+
+    #[test]
+    fn a_folded_chapter_opens_in_place_when_toggled() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+        ];
+        let sessions = [lesson.clone()];
+        let to = Recipient::Session(lesson);
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &to,
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+            },
+        );
+        let key = head_key(&thread.rows[0]).unwrap().to_string();
+        let opened = HashSet::from([key]);
+        let rows = shown(views(&messages, &sessions, None), &to, &opened, 0);
+        assert_eq!(
+            rows,
+            ["v Planning", "m1", "ended", &format!("== {LESSON}"), "m2"]
+        );
+    }
+
+    #[test]
+    fn earlier_days_come_above_today_one_at_a_time_with_their_chapters_folded() {
+        let old_dean = session("t5", Role::Dean, "2026-11-22T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-23T10:00:00Z");
+        let messages = vec![
+            message("m1", &old_dean, Kind::Say, "2026-11-22T08:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        let none = HashSet::new();
+        let at_days = |days| {
+            shown(
+                views(&messages, &[], None),
+                &Recipient::NewDean,
+                &none,
+                days,
+            )
+        };
+        assert_eq!(at_days(0), ["earlier 2026-11-23", "== Planning"]);
+        assert_eq!(
+            at_days(1),
+            [
+                "earlier 2026-11-22",
+                "date 2026-11-23",
+                &format!("> {LESSON}"),
+                "date 2026-11-24",
+                "== Planning"
+            ]
+        );
+        assert_eq!(
+            at_days(2),
+            [
+                "date 2026-11-22",
+                "> Planning",
+                "date 2026-11-23",
+                &format!("> {LESSON}"),
+                "date 2026-11-24",
+                "== Planning"
+            ]
+        );
+        let thread = thread(
+            views(&messages, &[], None),
+            Show {
+                recipient: &Recipient::NewDean,
+                sending: false,
+                toggled: &none,
+                days: 0,
+                now: now(),
+            },
+        );
+        assert_eq!(thread.earlier, 2);
+    }
+
+    #[test]
+    fn an_open_session_from_before_midnight_is_todays_last_chapter() {
+        let lesson = tutor("t1", "2026-11-23T23:30:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-23T23:40:00Z")];
+        let sessions = [lesson.clone()];
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &Recipient::Session(lesson),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+            },
+        );
+        assert_eq!(labels(&thread.rows), [&format!("== {LESSON}"), "m1"]);
+        assert_eq!(thread.earlier, 0);
+    }
+
+    #[test]
+    fn the_top_bar_names_the_chapter_in_view() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let old = tutor("t9", "2026-11-23T10:00:00Z");
+        let messages = vec![
+            message("m0", &old, Kind::Say, "2026-11-23T10:05:00Z"),
+            message("m1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-24T10:06:00Z"),
+        ];
+        let sessions = [lesson.clone()];
+        let thread = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &Recipient::Session(lesson),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 1,
+                now: now(),
+            },
+        );
+        let rows = &thread.rows;
+        let last = rows.len() - 1;
+        assert_eq!(heading(rows, last).unwrap().what, LESSON);
+        assert_eq!(
+            heading(rows, last).unwrap().who(),
+            "the tutor · 10:00 · now"
+        );
+        assert_eq!(
+            heading(rows, 0).unwrap().what,
+            LESSON,
+            "a date line names what follows"
+        );
+        assert_eq!(
+            heading(rows, 0).unwrap().who(),
+            "the tutor · Mon 23 Nov, 10:00 to 10:05 · ended"
+        );
+        assert_eq!(heading(rows, 999).unwrap().what, LESSON);
+        assert!(heading(&[], 0).is_none());
+    }
+
+    #[test]
+    fn a_session_blocked_on_its_terminal_says_so_after_its_chapter() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Blocked);
+        let messages = vec![
+            message("m0", &dean, Kind::Say, "2026-11-24T16:05:00Z"),
+            message("m1", &lesson, Kind::Say, "2026-11-24T17:05:00Z"),
+        ];
+        let plan = today(vec![lesson_step()]);
+        let sessions = [dean.clone(), lesson.clone()];
+        let to_lesson = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(lesson.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(to_lesson.last().unwrap(), "blocked t1", "{to_lesson:?}");
+        assert!(!to_lesson.contains(&"writing".to_string()));
+
+        let to_dean = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let head = to_dean
+            .iter()
+            .position(|r| r == &format!("> {LESSON}"))
+            .unwrap();
+        assert_eq!(
+            to_dean[head + 1],
+            "blocked t1, one line",
+            "under its folded chapter, the box's notice being the dean's: {to_dean:?}"
+        );
+        assert_eq!(
+            to_dean.iter().filter(|r| r.starts_with("blocked")).count(),
+            1
+        );
+
+        let free = Session {
+            status: Some(Status::Idle),
+            ..lesson.clone()
+        };
+        let sessions = [dean, free.clone()];
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(free),
+            &HashSet::new(),
+            0,
+        );
+        assert!(
+            !rows.iter().any(|r| r.starts_with("blocked")),
+            "it answered"
+        );
+    }
+
+    #[test]
+    fn a_working_recipient_adds_one_quiet_row_and_no_card() {
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Working);
+        let messages = vec![message("m1", &lesson, Kind::Tell, "2026-11-24T17:05:00Z")];
+        let plan = today(vec![lesson_step()]);
+        let sessions = [lesson.clone()];
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(lesson),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [&format!("== {LESSON}"), "m1", "writing"]);
+    }
+
+    #[test]
+    fn a_question_waiting_in_the_last_chapter_is_the_last_thing_above_the_box() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let mut dean = session("t5", Role::Dean, "2026-11-24T11:00:00Z");
+        dean.question = Some("q".into());
+        let mut question = message("q", &dean, Kind::Ask, "2026-11-24T11:05:00Z");
+        question.state = Some(AskState::Open);
+        let messages = vec![
+            message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+            message("m0", &dean, Kind::Say, "2026-11-24T11:01:00Z"),
+            question,
+        ];
+        let mut plan = today(vec![lesson_step()]);
+        plan.resumes = vec![resume("go", "Go", "2026-11-24T11:02:00Z", Role::Dean)];
+        let sessions = [dean.clone()];
+        let to = recipient(&sessions, &messages, None, None, None);
+        let rows = shown(
+            views(&messages, &sessions, Some(&plan)),
+            &to,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, [&format!("> {LESSON}"), "== Planning", "m0", "q"]);
+    }
+
+    #[test]
+    fn a_chapter_that_just_ended_proposes_the_next_step_under_its_end_line() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let plan = today(vec![
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            lesson_step(),
+        ]);
+        let rows = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            [&format!("v {LESSON}"), "m1", "ended", "next", "== Planning"]
+        );
+        let Row::Next(next) = &rows[3] else {
+            unreachable!()
+        };
+        assert!(!next.beyond);
+        assert_eq!(next.step.title, "Result and the ? operator");
+        assert_eq!(
+            next.step.start.as_deref().unwrap(),
+            ["tutor", "rust", "r9.2"]
+        );
+
+        let done = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Done,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let rows = shown(
+            views(&messages, &[], Some(&done)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            rows,
+            [&format!("v {LESSON}"), "m1", "ended", "== Planning"],
+            "with nothing to start, the end line stands alone"
+        );
+        let rows = shown(
+            views(&[], &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            rows,
+            ["== Planning"],
+            "no chapter ended, so nothing proposes"
+        );
+    }
+
+    #[test]
+    fn the_thread_lands_at_its_end_unless_a_done_exam_opens_its_results() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let mut all = vec![message("d1", &dean, Kind::Say, "2026-11-24T08:05:00Z")];
+        all.extend(messages);
+        let rows = rows_of(
+            views(&all, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::from([chapter_key("t5", dean.run, false)]),
+            0,
+        );
+        let planning = rows
+            .iter()
+            .position(|r| head_key(r) == Some(&chapter_key("t5", dean.run, false)))
+            .unwrap();
+        let planning_key = chapter_key("t5", dean.run, false);
+        assert_eq!(
+            landing(&rows, Some(&planning_key)),
+            Landing::Row(planning),
+            "a chapter with no card opens at its head"
+        );
+        let exam_key = chapter_key("t2", examiner.run, false);
+        let Landing::Row(card) = landing(&rows, Some(&exam_key)) else {
+            panic!("a done exam opens at its results");
+        };
+        assert!(matches!(rows[card], Row::Results(_)));
+        assert_eq!(
+            landing(&rows, None),
+            Landing::End,
+            "a conversation, Earlier conversations, a start, a send and Back land at the end"
+        );
+        assert_eq!(landing(&rows, Some("t9@0")), Landing::End);
+        assert!(shows_past(&rows), "the folded dean and examiner chapters");
+    }
+
+    #[test]
+    fn a_closed_session_the_box_held_to_gets_no_empty_planning_divider() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T10:05:00Z")];
+        let rows = shown(
+            views(&messages, &[], None),
+            &Recipient::Closed(Role::Tutor),
+            &HashSet::new(),
+            0,
+        );
+        assert!(
+            !rows.iter().any(|row| row.starts_with("== Planning")),
+            "{rows:?}"
+        );
+        assert_eq!(rows.last().map(String::as_str), Some("ended"));
+    }
+
+    #[test]
+    fn the_box_says_a_new_message_while_an_older_chapter_is_in_view() {
+        let old = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let dean = session("t7", Role::Dean, "2026-11-24T16:00:00Z");
+        let messages = vec![
+            message("a1", &old, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("c1", &dean, Kind::Say, "2026-11-24T16:05:00Z"),
+        ];
+        let sessions = [dean.clone()];
+        let opened = HashSet::from([chapter_key("t5", old.run, false)]);
+        let rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(dean),
+            &opened,
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            ["v Planning", "a1", "ended", "== Planning", "c1"]
+        );
+        assert!(new_message(&rows, 1, true), "reading the old dean's words");
+        assert!(!new_message(&rows, 4, true), "the box's chapter is in view");
+        assert!(
+            !new_message(&rows, 1, false),
+            "at the bottom, the box's chapter shows"
+        );
+    }
+
+    #[test]
+    fn a_clock_set_back_never_hides_a_chapter() {
+        let dean = session("t5", Role::Dean, "2026-11-25T09:00:00Z");
+        let messages = vec![message("m1", &dean, Kind::Say, "2026-11-25T09:05:00Z")];
+        let rows = shown(
+            views(&messages, &[], None),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(rows, ["v Planning", "m1", "ended", "== Planning"]);
+    }
+}
