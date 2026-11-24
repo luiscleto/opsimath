@@ -8,11 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::day;
+use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
 use crate::theme::{MONO, Palette, SANS};
-use crate::thread::{
-    self, Block, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Part, Voice,
-};
+use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
 
 /// Opens a reading's link.
@@ -49,7 +48,7 @@ pub fn prepare(mut card: LabCard) -> Prepared {
         };
         (!part.code.is_empty()).then(|| Output {
             fenced: thread::fenced(&part),
-            copied: thread::copied_text(&part).to_string().into(),
+            copied: markdown::copied_text(&part).to_string().into(),
             width: thread::part_width(&part, true),
         })
     });
@@ -58,7 +57,7 @@ pub fn prepare(mut card: LabCard) -> Prepared {
             Some(title) => format!("Worked example · {title}"),
             None => "Worked example".to_string(),
         };
-        (label, thread::blocks(&body))
+        (label, markdown::blocks(&body))
     });
     Prepared {
         card,

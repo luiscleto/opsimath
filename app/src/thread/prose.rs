@@ -1,0 +1,104 @@
+//! Markdown set in a voice: a session's, the learner's, or a grade's reason, with links
+//! that only open web addresses.
+
+use gpui_kit::base::{TextView, TextViewStyle};
+use gpui_kit::*;
+
+use gpui_kit::component::tooltip::Tooltip;
+
+use crate::model;
+use crate::theme::{MONO, SANS, SERIF};
+
+use super::Frame;
+
+/// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
+#[derive(Clone, Copy)]
+pub struct Voice {
+    pub family: &'static str,
+    pub size: f32,
+    pub line: f32,
+    pub ink: Hsla,
+    pub code: Hsla,
+}
+
+impl Voice {
+    /// A session: the serif at reading size.
+    pub fn session(frame: &Frame) -> Voice {
+        Voice {
+            family: SERIF,
+            size: 17.5,
+            line: 1.55,
+            ink: frame.palette.ink,
+            code: frame.palette.sunk,
+        }
+    }
+
+    pub(super) fn learner(frame: &Frame) -> Voice {
+        Voice {
+            family: SANS,
+            size: 15.5,
+            line: 1.55,
+            ink: frame.palette.ink,
+            code: frame.palette.raised,
+        }
+    }
+
+    pub(super) fn reason(frame: &Frame) -> Voice {
+        Voice {
+            size: 16.,
+            ..Voice::session(frame)
+        }
+    }
+}
+
+/// Markdown in a voice, selectable, with inline code in the mono face.
+pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement {
+    let p = frame.palette;
+    let inline = StyleRefinement::default()
+        .bg(voice.code)
+        .rounded(px(4.))
+        .px(px(5.))
+        .font_family(MONO)
+        .text_size(rems(0.84))
+        .font_features(FontFeatures::disable_ligatures());
+    let style = TextViewStyle::default()
+        .with_foreground(voice.ink)
+        .with_muted_foreground(p.muted)
+        .with_link(p.accent)
+        .with_selection(p.selection)
+        .with_code_background(voice.code)
+        .with_border(p.rule)
+        .with_inline_code(HighlightStyle::default())
+        .with_paragraph_gap(rems(0.7))
+        .with_dark(frame.dark);
+    div()
+        .w_full()
+        .font_family(voice.family)
+        .text_size(px(voice.size))
+        .line_height(relative(voice.line))
+        .text_color(voice.ink)
+        .child(
+            TextView::markdown(SharedString::from(id.to_string()), text)
+                .selectable(true)
+                .style(style)
+                .inline_code_style(inline)
+                // Anything a session wrote may hold a link: only a web address is one,
+                // with where it leads shown before it is followed.
+                .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
+                .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
+                .on_link_click(|url, _, _, cx| open_web(url, cx)),
+        )
+        .into_any_element()
+}
+
+/// Opens a web address with the system's browser, and nothing that is not one.
+pub fn open_web(url: &str, cx: &mut App) {
+    if model::web_link(url) {
+        cx.open_url(url);
+    }
+}
+
+/// Where a link leads, shown while the pointer is over it.
+pub fn web_tooltip(url: &str, window: &mut Window, cx: &mut App) -> AnyView {
+    Tooltip::new(url.to_string()).build(window, cx)
+}

@@ -100,7 +100,7 @@ pub(super) fn when_words(at: Time, now: DateTime<Local>) -> String {
 }
 
 /// "19:22" today, "Mon 23 Nov, 19:22" on another day.
-pub(super) fn clock_words(at: Time, now: DateTime<Local>) -> String {
+pub fn clock_words(at: Time, now: DateTime<Local>) -> String {
     let local = at.with_timezone(&Local);
     if local.date_naive() == now.date_naive() {
         local.format("%H:%M").to_string()

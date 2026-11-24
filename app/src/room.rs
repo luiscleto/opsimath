@@ -7,9 +7,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::files::{self, Tray};
+use crate::markdown::{self, Block};
 use crate::model::{Blocked, Room};
 use crate::theme::{SANS, SERIF};
-use crate::thread::{self, Block, Figure, Frame, OnClick, Voice};
+use crate::thread::{self, Figure, Frame, OnClick, Voice};
 use crate::views::{Kind, Message};
 
 const COLUMN: f32 = 780.;
@@ -212,7 +213,7 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                 narrowest: inner,
                 widest: inner,
             };
-            for (index, block) in thread::blocks(&question.text).into_iter().enumerate() {
+            for (index, block) in markdown::blocks(&question.text).into_iter().enumerate() {
                 let id = format!("{}-{index}", question.id);
                 body = body.child(match block {
                     Block::Prose(text) => thread::prose(&id, text, voice, frame),
@@ -344,7 +345,7 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                 )
                 .child(thread::prose(
                     &answer.id,
-                    thread::plain_as_markdown(&answer.text),
+                    markdown::plain_as_markdown(&answer.text),
                     Voice {
                         family: SANS,
                         size: 16.,
@@ -460,7 +461,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
             )
         };
         let text = if message.kind == Kind::Tell {
-            thread::plain_as_markdown(&message.text)
+            markdown::plain_as_markdown(&message.text)
         } else {
             message.text.clone()
         };

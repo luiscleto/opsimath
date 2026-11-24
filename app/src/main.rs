@@ -11,6 +11,7 @@ mod drafts;
 mod files;
 mod home;
 mod lab;
+mod markdown;
 mod model;
 mod opsi;
 mod room;

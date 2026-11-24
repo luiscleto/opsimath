@@ -30,7 +30,7 @@ pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, room};
 pub use self::rows::{Landing, Show, heading, landing, new_message, shows_past, thread};
 pub use self::subjects::{Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts};
-pub use self::words::{capitalise_keep_article, level_words, site, web_link};
+pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};
 
 use crate::views::{MapTopic, Message, PastRun, Session, Today};
 

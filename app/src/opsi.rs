@@ -72,6 +72,25 @@ struct Ran {
     stderr: String,
 }
 
+impl Ran {
+    /// Nothing, or opsi's reason when it exited with an error.
+    fn succeeded(&self) -> Result<()> {
+        if !self.ok {
+            bail!("{}", first_line(&self.stderr));
+        }
+        Ok(())
+    }
+
+    /// The JSON answer it printed. One that printed none and failed gives opsi's reason.
+    fn answer<T: DeserializeOwned>(&self, what: &str) -> Result<T> {
+        match parse::<T>(what, &self.stdout) {
+            Ok(answer) => Ok(answer),
+            Err(_) if !self.ok => bail!("{}", first_line(&self.stderr)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Opsi {
     pub fn new(vault: PathBuf) -> Opsi {
         Opsi {
@@ -247,9 +266,7 @@ impl Opsi {
     /// A `--json` view: `command` and its options, then `words` from data after `--`.
     fn view<T: DeserializeOwned>(&self, command: &[&str], words: &[&str]) -> Result<T> {
         let ran = self.run(&with_words(&[command, &["--json"]].concat(), words))?;
-        if !ran.ok {
-            bail!("{}", first_line(&ran.stderr));
-        }
+        ran.succeeded()?;
         parse(command[0], &ran.stdout)
     }
 
@@ -283,11 +300,7 @@ impl Opsi {
     }
 
     fn change<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<()> {
-        let ran = self.run(args)?;
-        if !ran.ok {
-            bail!("{}", first_line(&ran.stderr));
-        }
-        Ok(())
+        self.run(args)?.succeeded()
     }
 
     /// Each role's command, the known agents and the session host; outside a vault, the
@@ -300,9 +313,7 @@ impl Opsi {
     pub fn init(&self, args: &[String]) -> Result<Init> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let ran = self.run(&args)?;
-        if !ran.ok {
-            bail!("{}", first_line(&ran.stderr));
-        }
+        ran.succeeded()?;
         parse("init", &ran.stdout)
     }
 
@@ -333,9 +344,7 @@ impl Opsi {
 
     /// The sources listed for the lesson `topic/node`.
     pub fn reading(&self, key: &str) -> Result<Vec<Source>> {
-        let Some((topic, node)) = key.split_once('/') else {
-            bail!("{key} names no lesson");
-        };
+        let (topic, node) = lesson(key)?;
         let sections: Vec<Reading> = self.view(&["resources"], &[topic, node])?;
         Ok(sections.into_iter().flat_map(|s| s.items).collect())
     }
@@ -344,18 +353,12 @@ impl Opsi {
     /// and the command that attaches a terminal to the session, whichever way it went.
     pub fn focus(&self, session: &str) -> Result<Focused> {
         let ran = self.run(&with_words(&["sessions", "focus", "--json"], &[session]))?;
-        match parse::<Focused>("sessions focus", &ran.stdout) {
-            Ok(focused) => Ok(focused),
-            Err(_) if !ran.ok => bail!("{}", first_line(&ran.stderr)),
-            Err(error) => Err(error),
-        }
+        ran.answer("sessions focus")
     }
 
     /// The lab of the lesson `topic/node`.
     pub fn lab(&self, key: &str) -> Result<Lab> {
-        let Some((topic, node)) = key.split_once('/') else {
-            bail!("{key} names no lesson");
-        };
+        let (topic, node) = lesson(key)?;
         self.view(&["lab"], &[topic, node])
     }
 
@@ -365,9 +368,7 @@ impl Opsi {
     /// warnings about a check that ran. An opsi from before `check --json` is read from its
     /// text, and one that printed no JSON for a refusal from its error line.
     pub fn check(&self, key: &str, stop: Arc<Stop>) -> Result<Vec<String>> {
-        let Some((topic, node)) = key.split_once('/') else {
-            bail!("{key} names no lesson");
-        };
+        let (topic, node) = lesson(key)?;
         let command = self.command(&with_words(&["check", "--json"], &[topic, node]));
         let ran = self.run_until(command, None, CHECK_LIMIT, Some(&stop))?;
         if let Ok(run) = parse::<CheckRun>("check", &ran.stdout) {
@@ -394,11 +395,7 @@ impl Opsi {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         let full = with_words(&["start", "--json"], &words);
         let ran = self.run_with(&full, None, START_LIMIT)?;
-        match parse::<Started>("start", &ran.stdout) {
-            Ok(started) => Ok(started),
-            Err(_) if !ran.ok => bail!("{}", first_line(&ran.stderr)),
-            Err(error) => Err(error),
-        }
+        ran.answer("start")
     }
 
     /// Answers a question, or tells a session something unasked. An error when opsi
@@ -448,6 +445,12 @@ fn with_words<'a>(args: &[&'a str], words: &[&'a str]) -> Vec<&'a str> {
         full.extend(words);
     }
     full
+}
+
+/// The `topic` and `node` of a lesson's `topic/node` key.
+fn lesson(key: &str) -> Result<(&str, &str)> {
+    key.split_once('/')
+        .ok_or_else(|| anyhow!("{key} names no lesson"))
 }
 
 /// What `Opsi::check` says when the learner stopped the check.

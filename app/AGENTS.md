@@ -11,7 +11,14 @@ code and holds no rules. Design: `../docs/APP.md`.
 
     src/main.rs          arguments, fonts, theme, and the window, which holds first
                          open or the open vault
-    src/views.rs         the JSON views of opsi, as types
+    src/views.rs         the JSON views of opsi, as types, and the last good read of one
+    src/views/           the types of one or a few views each:
+      messages.rs        messages, and the answers to reply, tell and start
+      sessions.rs        open sessions, past runs, and what focus did
+      today.rs           the day's plan, resume notes, coming dates, today's grades
+      map.rs             the map, the log and a lesson's reading
+      lab.rs             a lab and its checks
+      config.rs          the vault's agents, attachment limits, the session host
     src/alert.rs         desktop notifications, through notify-send where there is one
     src/opsi.rs          runs opsi, without the caller's session variables, and
                          stops a lab's check with all it started
@@ -50,7 +57,17 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/send.rs          what a send does through opsi, and the words of a send that
                          did not arrive
     src/watch.rs         what the app watches in the vault, and which writes matter
-    src/thread.rs        draws the thread's rows, cards and code figures
+    src/thread.rs        draws the thread's rows: what every row needs, and which
+                         module below draws each kind
+    src/thread/          one kind of row each:
+      messages.rs        what sessions and the learner said
+      chapters.rs        chapter heads, date lines, end lines, the writing row
+      cards.rs           the next step's card and the results card
+      blocked.rs         the notice of a session blocked on its own terminal
+      prose.rs           Markdown in a voice, and links that open only web addresses
+      figures.rs         code figures, with Copy and syntax colours
+    src/markdown.rs      a message split into prose and code, and the learner's words
+                         as Markdown
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page
@@ -65,7 +82,11 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/settings.rs      what the app remembers between runs, in the config folder
     src/setup.rs         what opens at launch, and what first open and Settings send
                          to opsi for the learner's choice of agents
-    src/setup_view.rs    draws first open, the agents part and Settings
+    src/setup_view.rs    draws first open and Settings: the form's shared pieces
+    src/setup_view/      one page or part each:
+      first_open.rs      first open: the folder, then the agents
+      agents.rs          the agents part of first open and Settings
+      settings.rs        Settings: the vault, its agents, theme and notifications
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
     tools/               a demo vault and a private headless session
@@ -92,9 +113,9 @@ Plain Rust, written to be read by people new to Rust.
   blocking calls such as running `opsi` inside `background_executor().spawn`.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
-- Logic that needs no window lives in `model.rs` and `model/`, `views.rs`,
-  `syntax.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`, `send.rs` and
-  `watch.rs`, and is tested there. Drawing code stays out of them.
+- Logic that needs no window lives in `model.rs` and `model/`, `views.rs` and `views/`,
+  `syntax.rs`, `markdown.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`,
+  `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

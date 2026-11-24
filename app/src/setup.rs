@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+use crate::opsi::Opsi;
 use crate::views::Config;
 
 /// The roles a vault starts sessions for, in the order Settings lists them.
@@ -352,6 +353,26 @@ pub fn first_choice(config: &Config) -> Option<Pick> {
             agent: Agent::Known(a.name.clone()),
             model: String::new(),
         })
+}
+
+/// The learner's home, which `~` stands for; an empty or missing HOME falls back to
+/// the working folder, never to a relative path that would land in another folder.
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Readies an existing vault for the app: turns the learner channel on unless it is,
+/// so a vault the app cannot write to but that has it on still opens.
+pub fn ready_to_open(dir: &std::path::Path) -> anyhow::Result<()> {
+    let vault = Opsi::new(dir.to_path_buf());
+    if vault.config()?.channel != Some(true) {
+        vault.channel_on()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
