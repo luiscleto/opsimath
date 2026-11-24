@@ -176,6 +176,7 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts
     opsi role claim dean                  make this session the dean
+    opsi role release                     stop being the dean; the terminal stays
     opsi roles install [--dry-run] [--overwrite]
                                           write hc templates for the roles, from
                                           inside a vault

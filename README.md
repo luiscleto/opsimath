@@ -145,6 +145,7 @@ opsimath up when you ask.
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts
     opsi role claim dean                  make this session the dean
+    opsi role release                     stop being the dean; the terminal stays
     opsi roles install [--dry-run] [--overwrite]
                                           in a vault, write hc templates, so
                                           `hc run opsi-tutor` starts a role by hand

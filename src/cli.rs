@@ -384,6 +384,8 @@ enum RoleCommand {
     Show { role: String },
     /// Make the calling agent session the dean
     Claim { role: String },
+    /// Stop being the dean; the session's terminal stays open
+    Release,
 }
 
 #[derive(Subcommand)]
@@ -509,6 +511,7 @@ pub fn run() -> Result<i32> {
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
         Command::Role(RoleCommand::Claim { role }) => role_claim(&role),
+        Command::Role(RoleCommand::Release) => role_release(),
         Command::Roles(RolesCommand::Install { dry_run, overwrite }) => {
             roles_install(dry_run, overwrite)
         }
@@ -1710,6 +1713,28 @@ fn role_claim(role: &str) -> Result<i32> {
     for dean in session::other_deans(&sessions.entries, &id) {
         println!("another dean session is open: {}", dean.name);
     }
+    Ok(0)
+}
+
+/// Takes the calling session out of the registry and closes its run. The host keeps the
+/// terminal: a dean that claimed the role in place has other work to go back to.
+fn role_release() -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let host = host::find();
+    let current = match host.as_deref() {
+        Some(host) => host.current()?.map(|id| (host, id)),
+        None => None,
+    };
+    let Some((host, id)) = current else {
+        bail!("not in a session opsi can see, so there is no role to release");
+    };
+    let held = registry::entry(&vault.root, host.name(), &id)?;
+    if !held.is_some_and(|entry| entry.role == session::DEAN) {
+        bail!("this session is not the dean");
+    }
+    registry::close(&vault.root, host.name(), &id, now)?;
+    println!("this session is no longer the dean");
     Ok(0)
 }
 

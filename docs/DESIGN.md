@@ -378,7 +378,8 @@ the prompt of its own shell: the agent started there has exited, or the
 terminal was restored without it, so the session has ended. A session that
 starts but cannot be registered is closed.
 A session opsi closes leaves `sessions.json` in the same step that closes its
-run. A registration replaced by a new one under the same id is kept as a closed
+run. `opsi role release` does the same for a dean that claimed the role in
+place, and leaves its terminal open. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began
 in that second; then it begins in the next free one. No two runs of one id
 share a start, and each line names its own.

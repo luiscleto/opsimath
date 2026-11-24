@@ -997,6 +997,24 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
         by_hand.ends_with("\nOPSI_ROLE=dean OPSI_SESSION=dean-20261114-1902\n"),
         "{by_hand}"
     );
+
+    let released = with_fake_hc(vault, "t4", &["role", "release"]);
+    assert_eq!(released, "this session is no longer the dean\n");
+    assert_eq!(registered(vault).len(), 3);
+    assert!(
+        !registered(vault)
+            .iter()
+            .any(|entry| entry.starts_with("t4 ")),
+        "{:?}",
+        registered(vault)
+    );
+    let twice = fake_refused(vault, "t4", &["role", "release"]);
+    assert!(twice.contains("this session is not the dean"), "{twice}");
+    let not_dean = fake_refused(vault, "t1", &["role", "release"]);
+    assert!(
+        not_dean.contains("this session is not the dean"),
+        "{not_dean}"
+    );
 }
 
 #[test]
