@@ -9585,6 +9585,97 @@ fn a_learners_words_cannot_pass_for_a_file_opsi_attached() {
 }
 
 #[test]
+fn a_path_in_the_log_that_opsi_would_not_write_is_not_handed_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    let desk = tempfile::tempdir().unwrap();
+    std::fs::write(desk.path().join("notes.txt"), "my notes").unwrap();
+    std::fs::write(desk.path().join("plan.md"), "a plan").unwrap();
+    let file = |name: &str| desk.path().join(name).to_str().unwrap().to_string();
+    let (notes, plan) = (file("notes.txt"), file("plan.md"));
+    fake_at_ok(
+        vault,
+        "t4",
+        &t(1),
+        &["tell", "t1", "look", "--attach", &notes, "--attach", &plan],
+    );
+    fake_at_ok(
+        vault,
+        "t4",
+        &t(2),
+        &["tell", "t1", "again", "--attach", &notes],
+    );
+    let log_path = vault.join(".opsimath").join("messages.jsonl");
+    let written = read(&log_path);
+    let own = r#""path":".opsimath/attachments/m2/notes.txt""#;
+    assert!(written.contains(own), "{written}");
+
+    for forged in [
+        "/etc/passwd",
+        ".opsimath/attachments/m2/../../messages.jsonl",
+        ".opsimath/attachments/m1/notes.txt",
+        ".opsimath/attachments/m2/",
+    ] {
+        std::fs::write(
+            &log_path,
+            written.replace(own, &format!(r#""path":"{forged}""#)),
+        )
+        .unwrap();
+        let output = fake_at(vault, "", &t(3), &["messages", "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            stderr,
+            "warning: message m2 names an attached file at a path opsi does not write, so it \
+             shows as not kept\n",
+            "{forged}"
+        );
+        let messages: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let messages = messages.as_array().unwrap();
+        assert_eq!(
+            message(messages, "m2")["attachments"][0],
+            serde_json::json!({
+                "name": "notes.txt",
+                "size": 8,
+                "type": "text/plain",
+                "sha256": sha256_of(Path::new(&notes)),
+            }),
+            "{forged}"
+        );
+        assert_eq!(
+            message(messages, "m1")["attachments"][1]["path"],
+            ".opsimath/attachments/m1/plan.md",
+            "another message's files keep their paths"
+        );
+
+        let output = fake_at(vault, "", &t(3), &["messages"]);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.ends_with(
+                " tell, 1 file\n\
+                 \x20   [attachment] notes.txt, not kept (text/plain, 8 B)\n\
+                 \x20   again\n"
+            ),
+            "{forged}: {text}"
+        );
+        let shown = &text[text.find("\nm2 ").unwrap()..];
+        assert!(!shown.contains(forged), "{forged}: {text}");
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("warning: message m2 ")
+        );
+    }
+
+    std::fs::write(&log_path, &written).unwrap();
+    let output = fake_at(vault, "", &t(3), &["messages", "--json"]);
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn no_file_name_breaks_the_lines_opsi_prints() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();

@@ -84,6 +84,20 @@ fn is_message_id(id: &str) -> bool {
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether `path` has the form opsi gives the copy of a file of message `id`:
+/// `.opsimath/attachments/<id>/` and a name `safe_name` leaves as it is. Only the text is
+/// read, so a log edited to name another file gives no path to open.
+pub fn is_copy_path(path: &str, id: &str) -> bool {
+    let name = path
+        .strip_prefix(".opsimath/attachments/")
+        .and_then(|rest| rest.strip_prefix(id))
+        .and_then(|rest| rest.strip_prefix('/'));
+    match name {
+        Some(name) => is_message_id(id) && safe_name(name) == name,
+        None => false,
+    }
+}
+
 /// Copies taken for a message. While they wait in the staging folder, dropping them removes
 /// them. Once they leave it, by `place` or `remove`, the message log decides whether they
 /// stay, and the caller settles that under the log's lock.
@@ -886,6 +900,43 @@ mod tests {
             assert!(state.join("messages.jsonl").exists(), "{id:?}");
             assert!(outside.path().exists(), "{id:?}");
         }
+    }
+
+    #[test]
+    fn only_a_path_opsi_would_write_counts_as_a_copy() {
+        assert!(is_copy_path(".opsimath/attachments/m2/notes.txt", "m2"));
+        assert!(is_copy_path(".opsimath/attachments/m2/notes-2.txt", "m2"));
+        assert!(is_copy_path(".opsimath/attachments/m2/résumé.pdf", "m2"));
+        let long = safe_name(&format!("{}.png", "x".repeat(300)));
+        assert!(is_copy_path(
+            &format!(".opsimath/attachments/m2/{long}"),
+            "m2"
+        ));
+        for path in [
+            "/etc/passwd",
+            "/vault/.opsimath/attachments/m2/notes.txt",
+            "./.opsimath/attachments/m2/notes.txt",
+            ".opsimath/attachments/m2/../../messages.jsonl",
+            ".opsimath/attachments/m2/..",
+            ".opsimath/attachments/m2/.",
+            ".opsimath/attachments/m2/sub/notes.txt",
+            ".opsimath/attachments/m2//notes.txt",
+            ".opsimath/attachments/m2/a\\b.rs",
+            ".opsimath/attachments/m2/.hidden",
+            ".opsimath/attachments/m2/-rf",
+            ".opsimath/attachments/m2/my notes.txt",
+            ".opsimath/attachments/m2/",
+            ".opsimath/attachments/m2",
+            ".opsimath/attachments/m3/notes.txt",
+            ".opsimath/attachments/m22/notes.txt",
+            ".opsimath/attachments/.incoming/notes.txt",
+            ".opsimath/messages.jsonl",
+            "",
+        ] {
+            assert!(!is_copy_path(path, "m2"), "{path:?}");
+        }
+        assert!(!is_copy_path(".opsimath/attachments/../notes.txt", ".."));
+        assert!(!is_copy_path(".opsimath/attachments//notes.txt", ""));
     }
 
     #[test]

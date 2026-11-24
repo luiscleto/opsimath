@@ -479,7 +479,7 @@ fn deliver(
         None => Copies::None,
     };
     let mut message = append_checked(root, message, None, copies)?;
-    let typed = typed_text(&message);
+    let typed = typed_text(&copy_paths_only(message.clone()));
     let begun = Instant::now();
     let refusal = match host.send(&entry.id, &typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
@@ -700,6 +700,28 @@ fn typed_text(message: &Message) -> String {
         typed.push_str(&message.text);
     }
     typed
+}
+
+/// `message` with no path for a file whose path in the log is not one opsi gives a copy of
+/// that message, so whoever reads it opens nothing else; the file then reads as not kept.
+fn copy_paths_only(mut message: Message) -> Message {
+    let mut foreign = false;
+    for attachment in &mut message.attachments {
+        if let Some(path) = &attachment.path
+            && !crate::attach::is_copy_path(path, &message.id)
+        {
+            attachment.path = None;
+            foreign = true;
+        }
+    }
+    if foreign {
+        eprintln!(
+            "warning: message {} names an attached file at a path opsi does not write, so it \
+             shows as not kept",
+            crate::attach::one_line(&message.id)
+        );
+    }
+    message
 }
 
 /// Whether this registry entry is the session that asked. The same id with another role or a
@@ -953,7 +975,7 @@ pub fn select(
             }
             _ => None,
         };
-        let mut message = message.clone();
+        let mut message = copy_paths_only(message.clone());
         let unconfirmed = message.pending.then_some(None);
         message.pending = false;
         // The view says the run once, null when nobody knows it.

@@ -563,7 +563,10 @@ the message's head line and the file lines before the text. A name of a file
 not kept shows its control characters escaped, so no name breaks a line. The
 message's line in the log lists each file's name as the learner had it, its
 path, size, media type and SHA-256, so a grade that rests on the message rests
-on those exact bytes. The type says what the bytes are: an image, PDF,
+on those exact bytes. opsi gives a path from the log, in `opsi messages` and
+what it types, only in the form it writes, the message's own folder and a name
+it could have made, from the text alone; any other path shows as a file not
+kept, with a warning naming the message. The type says what the bytes are: an image, PDF,
 archive, audio or video type only from that format's signature in the first
 bytes, with the extension choosing only among zip containers (docx, xlsx,
 pptx, odt, epub); a text type, chosen by extension, only for bytes that read
