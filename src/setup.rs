@@ -44,12 +44,24 @@ pub struct View {
     pub vault: Option<PathBuf>,
     /// None without a vault.
     pub roles: Option<Vec<RoleLine>>,
+    /// The vault's `[agent]`, which every role without a command of its own starts with.
+    /// None without a vault.
+    pub agent: Option<SharedAgent>,
     pub agents: Vec<AgentLine>,
     /// `[learner] channel`, or None without a vault.
     pub channel: Option<bool>,
     /// What a message of the learner's may carry, or None without a vault.
     pub attachments: Option<attach::Limits>,
     pub host: HostLine,
+}
+
+/// Each field is None when `[agent]` is not set, and `agent` and `model` also when the
+/// command is not a known agent's.
+#[derive(Debug, Serialize)]
+pub struct SharedAgent {
+    pub command: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +100,7 @@ pub fn view(vault: Option<&Vault>, on_path: fn(&str) -> bool) -> View {
     View {
         vault: vault.map(|vault| vault.root.clone()),
         roles: vault.map(|vault| role_lines(&vault.config, on_path)),
+        agent: vault.map(|vault| shared_agent(&vault.config)),
         agents,
         channel: vault.map(|vault| vault.config.learner.channel),
         attachments: vault.map(|vault| vault.config.learner.attachment_limits()),
@@ -95,6 +108,16 @@ pub fn view(vault: Option<&Vault>, on_path: fn(&str) -> bool) -> View {
             present,
             missing: (!present).then(|| herdr::PROGRAM.to_string()),
         },
+    }
+}
+
+fn shared_agent(config: &Config) -> SharedAgent {
+    let command = config.agent.command.clone();
+    let known = command.as_deref().and_then(agent::recognise);
+    SharedAgent {
+        agent: known.as_ref().map(|(known, _)| known.name.to_string()),
+        model: known.and_then(|(_, model)| model),
+        command,
     }
 }
 
@@ -550,6 +573,8 @@ mod tests {
             ]
         );
         assert_eq!(shown.channel, Some(true));
+        let shared = shown.agent.as_ref().unwrap();
+        assert_eq!(shared.command, vault.config.agent.command);
         let limits = shown.attachments.unwrap();
         assert_eq!((limits.max_files, limits.max_mb), (8, 20));
         assert_eq!(shown.agents.len(), agent::KNOWN.len());
@@ -572,7 +597,7 @@ mod tests {
 
         let outside = view(None, only_claude);
         assert!(outside.roles.is_none() && outside.channel.is_none());
-        assert!(outside.attachments.is_none());
+        assert!(outside.attachments.is_none() && outside.agent.is_none());
         assert!(view_text(&outside).starts_with(
             "No vault here. `opsi init <dir> --agent <name>` makes one, with one of:\n  claude        Claude Code  installed\n  codex         Codex\n"
         ));
