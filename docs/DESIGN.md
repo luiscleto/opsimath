@@ -330,7 +330,12 @@ marked correct.
 Surfaces show what `opsi` computes and hold no rules. There are two today:
 the terminal, where `opsi` prints plain text, and a herdr-app panel in
 `surfaces/herdr-app/`, which draws the `--json` views and, with the channel
-on, the conversation with a reply box.
+on, the conversation with a reply box. A standalone app, later, is a third:
+a desktop window over the same views and channel, for a learner who never
+opens a terminal. It starts no agents. Its sessions run under the host, as
+the panel's do, and it shows a terminal inside its window only during first
+setup or when a session is blocked on its own prompt.
+[The opsimath app](APP.md) gives its design.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
 focus, send), with one adapter per host. herdr-core is the only host today. A

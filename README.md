@@ -198,7 +198,10 @@ grade you, until you have answered it. It is off by default, and then `say`,
 - Today: plain-text output in a terminal, sessions run by herdr-core, and a
   herdr-app panel that shows the plan and the map and, with the channel on,
   the conversation with a reply box.
-- Later: a standalone app with a chat view, and Rex as a second session host.
+- Later: Rex as a second session host, and [a standalone app](docs/APP.md)
+  for learners who never open a terminal. The app shows every conversation in
+  one thread, gives exams a room of their own, and leaves running the agents
+  to the session host.
 
 ## Licence
 
