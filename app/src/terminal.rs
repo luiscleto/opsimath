@@ -73,23 +73,20 @@ pub fn start(program: &Path, argv: &[String]) -> Result<()> {
 #[cfg(test)]
 pub mod tests {
     use super::{find, open_with};
-    use crate::opsi::tests::turn;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::opsi::tests::write_program;
     use std::path::Path;
     use std::time::{Duration, Instant};
 
     /// A stand-in program at `path` that keeps its arguments in `args`, one to a line,
     /// written whole once it has them all.
     pub fn recorder(path: &Path, args: &Path) {
-        std::fs::write(
+        write_program(
             path,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
                 args.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// What the stand-in was given, once it has written it.
@@ -103,7 +100,6 @@ pub mod tests {
 
     #[test]
     fn the_terminal_program_is_found_on_the_path_or_not_at_all() {
-        let _turn = turn();
         let root = std::env::temp_dir().join(format!("opsimath-terminal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (empty, plain, bin) = (root.join("empty"), root.join("plain"), root.join("bin"));
@@ -136,7 +132,7 @@ pub mod tests {
             "--\n--dir=/\nattach\nmy studies\n",
             "each word stays one, and none of opsi's is read as the terminal's option"
         );
-        std::fs::write(&program, "#!/nonexistent/sh\n").unwrap();
+        write_program(&program, "#!/nonexistent/sh\n");
         assert!(
             open_with(&program, &argv).is_err(),
             "a terminal program that cannot start"

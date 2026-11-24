@@ -12,7 +12,7 @@ use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
 use crate::model;
-use crate::views::{Message, Session};
+use crate::views::{Loaded, Message, PastRun, Session};
 use crate::{alert, confine, watch};
 
 use super::Workspace;
@@ -236,10 +236,7 @@ impl Workspace {
                 this.keep_sessions(began, sessions, cx);
                 this.keep_messages(began, messages);
                 this.map.set_read(began, map);
-                this.past.set_read(began, past);
-                if this.past.read == Some(began) {
-                    this.past_asked = runs;
-                }
+                this.past.keep(began, runs, past);
                 if this.home.is_none() && this.sessions.value.is_some() {
                     let open = this.sessions().iter().any(|s| s.role.speaks());
                     this.home = Some(!open);
@@ -260,10 +257,7 @@ impl Workspace {
 
     /// The last read of past runs came back full, so reaching further back may need more.
     pub(super) fn more_past_runs(&self) -> bool {
-        self.past
-            .value
-            .as_ref()
-            .is_some_and(|past| may_hold_more(past.len(), self.past_asked))
+        self.past.may_hold_more()
     }
 
     /// Keeps a read of the sessions, and notifies of what started to wait for the learner
@@ -361,6 +355,32 @@ impl Workspace {
     }
 }
 
+/// The last good read of past runs, and how many runs that read asked for.
+#[derive(Default)]
+pub(super) struct PastRuns {
+    pub(super) runs: Loaded<Vec<PastRun>>,
+    asked: usize,
+}
+
+impl PastRuns {
+    /// Keeps a read that began at `began` and asked for `asked` runs. A read that failed
+    /// leaves the runs held, so what they were asked with stays too.
+    fn keep(&mut self, began: Instant, asked: usize, read: anyhow::Result<Vec<PastRun>>) {
+        let gave = read.is_ok();
+        self.runs.set_read(began, read);
+        if gave && self.runs.read == Some(began) {
+            self.asked = asked;
+        }
+    }
+
+    fn may_hold_more(&self) -> bool {
+        self.runs
+            .value
+            .as_ref()
+            .is_some_and(|runs| may_hold_more(runs.len(), self.asked))
+    }
+}
+
 /// What a read on its own thread gave, or why it gave nothing.
 fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> anyhow::Result<T> {
     handle
@@ -381,7 +401,47 @@ fn may_hold_more(held: usize, asked: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_hold_more, past_runs_asked};
+    use super::{PastRuns, may_hold_more, past_runs_asked};
+    use crate::views::{PastRun, Role};
+    use chrono::DateTime;
+    use std::time::{Duration, Instant};
+
+    fn runs(count: usize) -> Vec<PastRun> {
+        let run = DateTime::parse_from_rfc3339("2026-11-24T09:00:00+00:00").unwrap();
+        (0..count)
+            .map(|n| PastRun {
+                id: format!("t{n}"),
+                role: Role::Examiner,
+                run,
+                closed: None,
+                results: None,
+                follows: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_read_of_past_runs_leaves_reaching_further_back_as_it_was() {
+        let mut past = PastRuns::default();
+        let first = Instant::now();
+        past.keep(first, past_runs_asked(0), Ok(runs(past_runs_asked(0))));
+        assert!(past.may_hold_more());
+        past.keep(
+            first + Duration::from_secs(1),
+            past_runs_asked(1),
+            Err(anyhow::anyhow!("opsi timed out")),
+        );
+        assert!(
+            past.may_hold_more(),
+            "a read that gave nothing says nothing about older runs"
+        );
+        past.keep(
+            first + Duration::from_secs(2),
+            past_runs_asked(1),
+            Ok(runs(past_runs_asked(0) + 3)),
+        );
+        assert!(!past.may_hold_more(), "a short read holds every run");
+    }
 
     #[test]
     fn past_runs_are_read_again_only_when_the_last_read_was_filled() {

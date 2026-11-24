@@ -459,7 +459,7 @@ fn progress(topic: &MapTopic) -> String {
 }
 
 /// A held subject in the learner's words. `until` is the day it comes back.
-pub fn hold_words(until: Option<NaiveDate>, now: DateTime<Local>) -> String {
+pub(super) fn hold_words(until: Option<NaiveDate>, now: DateTime<Local>) -> String {
     match until {
         None => "On hold until you resume it".to_string(),
         Some(day) if now.date_naive().succ_opt() == Some(day) => {

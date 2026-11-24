@@ -10,7 +10,7 @@ use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
 use crate::thread;
 
-use super::{OpenVault, Workspace};
+use super::{OpenVault, Workspace, remember};
 
 impl Workspace {
     /// Opens Settings in place of the home page, with its own reads of opsi.
@@ -118,18 +118,4 @@ impl Workspace {
         );
         cx.notify();
     }
-}
-
-/// Writes a setting for the next run, away from the window. `what` names it in the
-/// message that says it will not be remembered.
-pub(super) fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
-    // Taken now, so a later choice's write wins over this one if they cross.
-    let ticket = settings::ticket(name);
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = settings::write(name, &value, ticket) {
-                eprintln!("{what} will not be remembered: {error:#}");
-            }
-        })
-        .detach();
 }

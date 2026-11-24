@@ -1,5 +1,7 @@
-//! The window over an open vault. `Workspace` holds all of its state and is made here.
-//! Each module below adds what one concern needs, and says at its top what that is.
+//! The window over an open vault. `Workspace` holds all of its state and is made here,
+//! beside what several modules below share: the hints that name a box's keys, a page's
+//! frame, and writing a setting. Each module below adds what one concern needs, and says
+//! at its top what that is.
 
 mod attachments;
 mod home_page;
@@ -29,16 +31,15 @@ use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
 use crate::model::{self, Pick, Pin, Recipient, Room, Row, Show, Terminal, Views};
 use crate::opsi::Opsi;
-use crate::settings::Widths;
+use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
 use crate::theme::{self, Choice, Palette};
 use crate::thread::{Frame, MEASURE, WIDE};
-use crate::views::{
-    Limits, Loaded, MapTopic, Message, PastRun, Role, Session, Source, Time, Today,
-};
+use crate::views::{Limits, Loaded, MapTopic, Message, Role, Session, Source, Time, Today};
 use crate::{confine, send};
 
 use self::lab_drawer::{Checking, LabState};
+use self::loading::PastRuns;
 use self::starting::Holding;
 use self::subjects_sheet::SubjectsSheet;
 
@@ -53,6 +54,10 @@ impl Drop for Workspace {
     }
 }
 
+/// The keys of the boxes that send on Enter, and of the exam's answer field.
+const ENTER_SENDS: &str = "Enter sends. Shift+Enter starts a new line.";
+const CTRL_ENTER_SENDS: &str = "Enter starts a new line. Ctrl+Enter sends your answer.";
+
 /// Asks the window around the workspace to open the vault in another folder, readied
 /// for the app, or, with false, to set one up there.
 pub struct OpenVault(pub PathBuf, pub bool);
@@ -66,9 +71,7 @@ pub struct Workspace {
     sessions: Loaded<Vec<Session>>,
     messages: Loaded<Vec<Message>>,
     map: Loaded<Vec<MapTopic>>,
-    past: Loaded<Vec<PastRun>>,
-    /// How many past runs the read kept in `past` asked for.
-    past_asked: usize,
+    past: PastRuns,
     /// A read of every view is on its way, and a change since asks for one more.
     loading: bool,
     load_again: bool,
@@ -286,8 +289,7 @@ impl Workspace {
             sessions: Loaded::default(),
             messages: Loaded::default(),
             map: Loaded::default(),
-            past: Loaded::default(),
-            past_asked: 0,
+            past: PastRuns::default(),
             loading: false,
             load_again: false,
             polling: false,
@@ -406,7 +408,7 @@ impl Workspace {
             sessions: self.sessions(),
             today: self.today.value.as_ref(),
             map: self.map(),
-            past: self.past.value.as_deref().unwrap_or_default(),
+            past: self.past.runs.value.as_deref().unwrap_or_default(),
         }
     }
 
@@ -536,6 +538,20 @@ fn page_frame(now: DateTime<Local>, files: Option<Shelf>, cx: &App) -> Frame {
         continues: false,
         files,
     }
+}
+
+/// Writes a setting for the next run, away from the window. `what` names it in the
+/// message that says it will not be remembered.
+fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
+    // Taken now, so a later choice's write wins over this one if they cross.
+    let ticket = settings::ticket(name);
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(error) = settings::write(name, &value, ticket) {
+                eprintln!("{what} will not be remembered: {error:#}");
+            }
+        })
+        .detach();
 }
 
 /// Puts `rows` in place of `old`, changing only the rows that differ so the list keeps

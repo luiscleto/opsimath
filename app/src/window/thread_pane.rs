@@ -18,11 +18,7 @@ use crate::thread::{self, Card, Frame, OnAppeal};
 use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
 
-use super::Workspace;
-
-/// The keys of the boxes that send on Enter, and of the exam's answer field.
-pub(super) const ENTER_SENDS: &str = "Enter sends. Shift+Enter starts a new line.";
-pub(super) const CTRL_ENTER_SENDS: &str = "Enter starts a new line. Ctrl+Enter sends your answer.";
+use super::{ENTER_SENDS, Workspace};
 
 /// The keys a text field takes, shown under it while it has focus.
 fn enter_hint(text: &'static str, p: Palette) -> Div {
@@ -464,6 +460,24 @@ impl Workspace {
         }
     }
 
+    /// Reaches the thread back a day at a time until `found` holds of its rows or no
+    /// earlier day is left, and reads more past runs if the last read may not hold the
+    /// days it added.
+    pub(super) fn reach_back_until(
+        &mut self,
+        found: impl Fn(&[Row]) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let days = self.days_back;
+        while self.days_back < self.most_days_back && !found(&self.rows) {
+            self.days_back += 1;
+            self.rebuild(cx);
+        }
+        if self.days_back > days && self.more_past_runs() {
+            self.refresh(cx);
+        }
+    }
+
     /// Shows the thread and lands it: at the end, its newest message above the box, or
     /// at a done examined step's results card when `results_of` names its chapter.
     pub(super) fn land(&mut self, results_of: Option<&str>, cx: &mut Context<Self>) {
@@ -481,16 +495,10 @@ impl Workspace {
     pub(super) fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
         self.leave_home();
         self.rebuild(cx);
-        let days = self.days_back;
-        while self.days_back < self.most_days_back
-            && !self
-                .rows
-                .iter()
-                .any(|row| model::head_key(row) == Some(key))
-        {
-            self.days_back += 1;
-            self.rebuild(cx);
-        }
+        self.reach_back_until(
+            |rows| rows.iter().any(|row| model::head_key(row) == Some(key)),
+            cx,
+        );
         let shut = self
             .rows
             .iter()
@@ -499,9 +507,6 @@ impl Workspace {
             self.toggle(key, cx);
         }
         self.land(Some(key), cx);
-        if self.days_back > days && self.more_past_runs() {
-            self.refresh(cx);
-        }
         cx.notify();
     }
 }

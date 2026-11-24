@@ -32,12 +32,10 @@ fn send_with(program: &Path, summary: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::send_with;
-    use crate::opsi::tests::turn;
     use crate::terminal::tests::{recorded, recorder};
 
     #[test]
     fn a_notification_names_the_app_and_says_only_its_summary() {
-        let _turn = turn();
         let root = std::env::temp_dir().join(format!("opsimath-alert-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();

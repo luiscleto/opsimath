@@ -5,8 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -34,27 +33,63 @@ const INSTALL: &str = "opsi is not installed. Install it with: cargo install --g
 /// checker asked to stop first; a window or an app going away ends it at once.
 #[derive(Debug, Default)]
 pub struct Stop {
-    asked: AtomicBool,
+    // One lock over both, so a stop asked for while the check starts either finds its
+    // group or is found by the start.
+    state: Mutex<Stopping>,
+}
+
+#[derive(Debug, Default)]
+struct Stopping {
+    asked: bool,
+    at_once: bool,
     /// The check's process group while it runs; 0 before and after.
-    group: AtomicU32,
+    group: u32,
 }
 
 impl Stop {
     pub fn ask(&self) {
-        self.asked.store(true, Ordering::Relaxed);
+        self.state().asked = true;
     }
 
     pub fn asked(&self) -> bool {
-        self.asked.load(Ordering::Relaxed)
+        self.state().asked
     }
 
     /// Ends the check and everything it started now, without waiting for them.
     pub fn end_now(&self) {
-        self.ask();
-        let group = self.group.load(Ordering::Relaxed);
-        if group != 0 {
-            signal_group(group, "-KILL");
+        let mut state = self.state();
+        state.asked = true;
+        state.at_once = true;
+        if state.group != 0 {
+            signal_group(state.group, "-KILL");
         }
+    }
+
+    /// Keeps the group of the check just started, and ends it the way it was asked to
+    /// end if a stop came before its group was known.
+    fn begin(&self, child: &mut Child) -> Result<()> {
+        let (asked, at_once) = {
+            let mut state = self.state();
+            state.group = child.id();
+            (state.asked, state.at_once)
+        };
+        if !asked {
+            return Ok(());
+        }
+        if at_once {
+            signal_group(child.id(), "-KILL");
+        }
+        end(child, !at_once);
+        self.forget();
+        bail!(STOPPED);
+    }
+
+    fn forget(&self) {
+        self.state().group = 0;
+    }
+
+    fn state(&self) -> MutexGuard<'_, Stopping> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -199,13 +234,7 @@ impl Opsi {
                 _ => anyhow!("opsi could not be run: {error}"),
             })?;
         if let Some(stop) = stop {
-            stop.group.store(child.id(), Ordering::Relaxed);
-            // Asked between the look above and the start, the group was not known yet.
-            if stop.asked() {
-                end(&mut child, true);
-                stop.group.store(0, Ordering::Relaxed);
-                bail!(STOPPED);
-            }
+            stop.begin(&mut child)?;
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -227,7 +256,7 @@ impl Opsi {
         // it first.
         let forget = || {
             if let Some(stop) = stop {
-                stop.group.store(0, Ordering::Relaxed);
+                stop.forget();
             }
         };
         let status = loop {
@@ -562,44 +591,46 @@ fn first_line(text: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Held while a test writes a stand-in and runs it. A test that starts a program
-    /// while another has a script open for writing hands that file to its child for a
-    /// moment, and running the script then fails as "Text file busy".
-    pub type Turn = std::sync::MutexGuard<'static, ()>;
-
-    /// Takes the turn to write and run a stand-in program.
-    pub fn turn() -> Turn {
-        TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// Writes a program a test runs, through a child process, so this process never holds
+    /// it open for writing. A program another test starts meanwhile would inherit that
+    /// descriptor until it runs its own, and running this one then fails as "Text file
+    /// busy".
+    pub fn write_program(path: &Path, text: &str) {
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+                text,
+            ])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} was not written", path.display());
     }
 
     /// A folder of its own under the system's temporary one, with a stand-in opsi that
     /// keeps its arguments and its input and prints `answer`.
-    fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi, Turn) {
-        let turn = turn();
+    fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi) {
         let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("opsi");
-        std::fs::write(
+        write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}/args'\ncat > '{0}/input'\nprintf '%s' '{answer}'\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let opsi = Opsi::with_program(dir.clone(), script);
-        (dir, opsi, turn)
+        (dir, opsi)
     }
 
     #[test]
     fn a_message_goes_to_opsi_on_its_input_whatever_its_length() {
-        let (dir, opsi, _turn) = stand_in("send", r#"{"delivered": true}"#);
+        let (dir, opsi) = stand_in("send", r#"{"delivered": true}"#);
         let text = format!("--not-a-flag {}", "x".repeat(200 * 1024));
         let outcome = opsi.send(Some("q1"), "t1", &text, &[]).unwrap().unwrap();
         assert!(outcome.delivered);
@@ -618,7 +649,7 @@ pub mod tests {
     #[cfg(unix)]
     fn a_file_whose_name_is_not_utf8_reaches_opsi_as_it_is() {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "attach-bytes",
             "for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > \"$(dirname \"$0\")/args\"; \
              cat >/dev/null; echo '{\"delivered\": true}'",
@@ -639,7 +670,7 @@ pub mod tests {
 
     #[test]
     fn words_from_opsis_data_come_after_the_end_of_its_options() {
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "positional",
             "printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/args\"; echo '{}'",
         );
@@ -667,7 +698,7 @@ pub mod tests {
 
     #[test]
     fn files_go_to_opsi_as_attach_arguments_and_may_come_alone() {
-        let (dir, opsi, _turn) = stand_in("attach", r#"{"delivered": true}"#);
+        let (dir, opsi) = stand_in("attach", r#"{"delivered": true}"#);
         let files = [std::path::PathBuf::from("/tmp/a b.png")];
         assert!(
             opsi.send(None, "-t1", "", &files)
@@ -686,7 +717,7 @@ pub mod tests {
 
     #[test]
     fn outside_a_vault_opsi_gets_no_vault_and_a_working_folder_of_its_own() {
-        let (dir, _, _turn) = scripted(
+        let (dir, _) = scripted(
             "outside",
             "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; pwd > \"$(dirname \"$0\")/cwd\"; \
              echo '{\"existed\":false,\"settings\":{\"agents\":[],\"host\":{\"present\":true}}}'",
@@ -731,7 +762,7 @@ pub mod tests {
 
     #[test]
     fn config_changes_say_why_in_opsis_words() {
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "configure",
             "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
              case \"$2\" in config) echo 'error: no known agent \"x\"' >&2; exit 1 ;; esac",
@@ -748,8 +779,7 @@ pub mod tests {
 
     #[test]
     fn an_opsi_that_hangs_is_stopped_and_says_so() {
-        let (dir, opsi, _turn) = stand_in("hang", "");
-        std::fs::write(dir.join("opsi"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let (dir, opsi) = scripted("hang", "exec sleep 30");
         let started = std::time::Instant::now();
         let error = opsi
             .run_with(&["today"], None, Duration::from_millis(300))
@@ -766,7 +796,7 @@ pub mod tests {
         let error = missing.send(None, "t1", "hello", &[]).unwrap_err();
         assert!(format!("{error:#}").contains("not installed"), "{error:#}");
 
-        let (dir, silent, _turn) = stand_in("silent", "");
+        let (dir, silent) = stand_in("silent", "");
         assert_eq!(
             silent.send(None, "t1", "hello", &[]).unwrap(),
             None,
@@ -792,7 +822,7 @@ pub mod tests {
 
     #[test]
     fn a_check_reads_opsis_json_and_a_failed_check_is_no_error() {
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "check",
             &format!(
                 "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
@@ -810,8 +840,7 @@ pub mod tests {
         assert!(args.ends_with("check\n--json\n--\ngo\ng3.1\n"), "{args}");
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "check-not-run",
             "echo '{\"node\":\"go/g3.1\",\"ran\":false,\"passed\":false,\"recorded\":false,\
              \"unrecorded\":\"could_not_run\",\"error\":\"the checker could not run\"}'; \
@@ -821,9 +850,8 @@ pub mod tests {
         assert_eq!(format!("{error:#}"), "the checker could not run");
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
         // An opsi whose `check --json` printed no JSON for a refusal.
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "check-refused",
             "echo 'error: subject go has no lesson \"g9\"' >&2; exit 1",
         );
@@ -835,7 +863,7 @@ pub mod tests {
     #[test]
     fn only_opsis_json_says_how_a_check_went() {
         let stop = || Arc::new(Stop::default());
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "check-mimic",
             "echo 'check passed' >&2; echo 'go/g3.1: level 2' >&2; \
              echo '{\"node\":\"go/g3.1\",\"ran\":true,\"exit\":1,\"passed\":false,\
@@ -847,7 +875,6 @@ pub mod tests {
             "a checker printing opsi's words changes nothing"
         );
         std::fs::remove_dir_all(dir).unwrap();
-        drop(turn);
 
         for (name, json, reason) in [
             (
@@ -861,7 +888,7 @@ pub mod tests {
                 "the learner has not answered",
             ),
         ] {
-            let (dir, opsi, _turn) = scripted(name, &format!("echo '{json}'; exit 2"));
+            let (dir, opsi) = scripted(name, &format!("echo '{json}'; exit 2"));
             let error = opsi.check("go/g3.1", stop()).unwrap_err();
             assert_eq!(format!("{error:#}"), reason, "{name}");
             std::fs::remove_dir_all(dir).unwrap();
@@ -870,7 +897,7 @@ pub mod tests {
 
     #[test]
     fn showing_a_session_reads_opsis_answer_whether_or_not_it_showed() {
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "focus",
             "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
              echo '{\"shown\":false,\"id\":\"t1\",\"name\":\"opsi-tutor-rust\",\
@@ -887,13 +914,11 @@ pub mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
-        let (dir, opsi, turn) = scripted("focus-shown", "echo '{\"shown\":true,\"id\":\"t1\"}'");
+        let (dir, opsi) = scripted("focus-shown", "echo '{\"shown\":true,\"id\":\"t1\"}'");
         assert!(opsi.focus("t1").unwrap().shown);
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "focus-old",
             "echo \"error: unrecognized subcommand 'focus'\" >&2; exit 2",
         );
@@ -904,7 +929,7 @@ pub mod tests {
 
     #[test]
     fn an_opsi_without_check_json_is_read_from_its_text() {
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "check-text",
             "for arg in \"$@\"; do [ \"$arg\" = --json ] && { \
                echo \"error: unexpected argument '--json' found\" >&2; exit 2; }; done; \
@@ -964,12 +989,26 @@ pub mod tests {
         !state.trim().is_empty() && !state.trim().starts_with('Z')
     }
 
+    /// Whether `pid` ends within a little while: a signal to a group is delivered to each
+    /// process in its own time, after the call that sent it returns.
+    #[cfg(unix)]
+    fn ends(pid: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while runs(pid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     /// Runs a check whose stand-in starts `checker` and writes its pid, and has `stop`
     /// called on its Stop once the checker runs. Gives how long the check took to end,
     /// what it gave, and the checker's pid.
     #[cfg(unix)]
     fn stopped(name: &str, checker: &str, stop: fn(&Stop)) -> (Duration, String, String) {
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             name,
             &format!(
                 "{checker} & echo $! > \"$(dirname \"$0\")/checker.tmp\"; mv \"$(dirname \"$0\")/checker.tmp\" \"$(dirname \"$0\")/checker\"; wait"
@@ -979,7 +1018,7 @@ pub mod tests {
         let stopper = handle.clone();
         let pid_file = dir.join("checker");
         let waiter = pid_file.clone();
-        std::thread::spawn(move || {
+        let stopping = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !waiter.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -989,6 +1028,7 @@ pub mod tests {
         let started = Instant::now();
         let result = opsi.check("go/g3.1", handle);
         let took = started.elapsed();
+        stopping.join().unwrap();
         let pid = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
@@ -1003,7 +1043,7 @@ pub mod tests {
 
     #[test]
     fn a_check_stopped_before_it_starts_never_starts() {
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "stopped-early",
             "echo ran > \"$(dirname \"$0\")/ran\"; sleep 30",
         );
@@ -1022,7 +1062,7 @@ pub mod tests {
         let (took, said, checker) = stopped("stopped-check", "sleep 30", Stop::ask);
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert_eq!(said, STOPPED);
-        assert!(!runs(&checker), "the checker {checker} still runs");
+        assert!(ends(&checker), "the checker {checker} still runs");
     }
 
     #[test]
@@ -1032,7 +1072,7 @@ pub mod tests {
         assert!(took >= Duration::from_secs(2), "asked first: {took:?}");
         assert!(took < Duration::from_secs(6), "{took:?}");
         assert_eq!(said, STOPPED);
-        assert!(!runs(&checker), "the checker {checker} still runs");
+        assert!(ends(&checker), "the checker {checker} still runs");
     }
 
     #[test]
@@ -1040,11 +1080,31 @@ pub mod tests {
     fn a_check_ended_at_once_leaves_no_checker_behind() {
         let (took, _, checker) = stopped("ended-check", "trap '' TERM; sleep 30", Stop::end_now);
         assert!(took < Duration::from_secs(2), "not asked first: {took:?}");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while runs(&checker) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!runs(&checker), "the checker {checker} still runs");
+        assert!(ends(&checker), "the checker {checker} still runs");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_check_ended_before_its_group_is_known_is_ended_at_once() {
+        use std::io::BufRead as _;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "trap '' TERM; echo ready; exec sleep 30"])
+            .stdout(Stdio::piped());
+        own_group(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let stop = Stop::default();
+        stop.end_now();
+        let started = Instant::now();
+        let error = stop.begin(&mut child).unwrap_err();
+        assert_eq!(format!("{error:#}"), STOPPED);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "not asked first: {took:?}");
+        assert!(child.try_wait().unwrap().is_some(), "the check still runs");
     }
 
     #[test]
@@ -1054,15 +1114,19 @@ pub mod tests {
     }
 
     /// A stand-in opsi that runs `body` as its script.
-    pub fn scripted(name: &str, body: &str) -> (PathBuf, Opsi, Turn) {
-        let (dir, opsi, turn) = stand_in(name, "");
-        std::fs::write(dir.join("opsi"), format!("#!/bin/sh\n{body}\n")).unwrap();
-        (dir, opsi, turn)
+    pub fn scripted(name: &str, body: &str) -> (PathBuf, Opsi) {
+        let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("opsi");
+        write_program(&script, &format!("#!/bin/sh\n{body}\n"));
+        let opsi = Opsi::with_program(dir.clone(), script);
+        (dir, opsi)
     }
 
     #[test]
     fn a_refusal_reads_from_opsis_answer_or_else_its_error() {
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "refused",
             r#"cat >/dev/null; echo '{"delivered": false, "reason": "the tutor is still working"}'; exit 3"#,
         );
@@ -1074,8 +1138,7 @@ pub mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "failed",
             "cat >/dev/null; echo 'error: no question m9\n  hint: opsi messages' >&2; exit 2",
         );
@@ -1087,7 +1150,7 @@ pub mod tests {
 
     #[test]
     fn a_start_reads_what_opsi_answered_or_why_it_could_not() {
-        let (dir, opsi, turn) = scripted(
+        let (dir, opsi) = scripted(
             "start",
             r#"echo '{"id": "t5", "role": "dean", "started": true, "shown": false}'"#,
         );
@@ -1095,8 +1158,7 @@ pub mod tests {
         assert!(started.started);
         std::fs::remove_dir_all(dir).unwrap();
 
-        drop(turn);
-        let (dir, opsi, _turn) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
+        let (dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
         let error = opsi.start(&["dean".to_string()]).unwrap_err();
         assert_eq!(format!("{error:#}"), "no agent is set");
         std::fs::remove_dir_all(dir).unwrap();

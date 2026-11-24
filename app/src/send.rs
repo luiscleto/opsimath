@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
-        let (dir, opsi, _turn) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
+        let (dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
         let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", &[], None).unwrap();
         assert!(!refused.delivered);
         assert_eq!(
@@ -163,14 +163,14 @@ mod tests {
 
     #[test]
     fn a_send_opsi_did_not_answer_is_read_from_the_log() {
-        // Logged after the send began, however long the test waits for its turn: a line
-        // older than the send is another message.
+        // Stamped a minute ahead, so it reads as logged after the send began however slow
+        // the stand-in is to write: a line older than the send is another message.
         let now = (chrono::Utc::now() + chrono::Duration::minutes(1)).format("%Y-%m-%dT%H:%M:%SZ");
         let log = format!(
             r#"[{{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"}},
                 {{"id":"m2","ts":"{now}","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}}]"#
         );
-        let (dir, opsi, _turn) = scripted(
+        let (dir, opsi) = scripted(
             "unanswered",
             &format!("case \"$2\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
         );

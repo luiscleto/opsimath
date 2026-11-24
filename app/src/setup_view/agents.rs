@@ -42,7 +42,7 @@ struct RoleRow {
 
 /// The agents part of first open and Settings: one agent for every role, and, folded
 /// away, an agent or model of its own for any role. The agents come from opsi.
-pub struct AgentsForm {
+pub(super) struct AgentsForm {
     agents: Vec<KnownAgent>,
     every: Picked,
     model: Entity<InputState>,

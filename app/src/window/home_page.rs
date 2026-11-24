@@ -10,8 +10,7 @@ use crate::home;
 use crate::model::{self, Pick};
 use crate::views::Role;
 
-use super::thread_pane::ENTER_SENDS;
-use super::{Workspace, page_frame};
+use super::{ENTER_SENDS, Workspace, page_frame};
 
 impl Workspace {
     pub(super) fn home_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -154,15 +153,8 @@ impl Workspace {
     fn open_earlier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_home();
         self.rebuild(cx);
-        let days = self.days_back;
-        while self.days_back < self.most_days_back && !model::shows_past(&self.rows) {
-            self.days_back += 1;
-            self.rebuild(cx);
-        }
+        self.reach_back_until(model::shows_past, cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
-        if self.days_back > days && self.more_past_runs() {
-            self.refresh(cx);
-        }
     }
 }

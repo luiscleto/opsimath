@@ -50,7 +50,7 @@ impl Figure {
     }
 }
 
-pub const CODE_SIZE: f32 = 13.;
+const CODE_SIZE: f32 = 13.;
 
 pub const OUTPUT_SIZE: f32 = 12.5;
 
@@ -281,7 +281,7 @@ pub fn part_width(part: &Part, output: bool) -> f32 {
     longest as f32 * size * 0.6 + 2. * FIGURE_INSET
 }
 
-pub fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
+fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
     fenced_view(id, fenced(part), &part.label, ink, size, frame)
 }
 

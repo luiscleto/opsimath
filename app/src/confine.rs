@@ -19,7 +19,7 @@ pub fn lab_folder(vault: &Path, folder: &Path) -> Option<PathBuf> {
 /// The file of an attachment to the message `message`, as the system names it, when
 /// opsi's `path`, from the vault's root, is a plain file in
 /// `.opsimath/attachments/<message>/`. Nothing on the way may lead elsewhere.
-pub fn attachment(vault: &Path, message: &str, path: &str) -> Option<PathBuf> {
+fn attachment(vault: &Path, message: &str, path: &str) -> Option<PathBuf> {
     let plain = |text: &str| {
         let parts: Vec<Component> = Path::new(text).components().collect();
         !parts.is_empty() && parts.iter().all(|c| matches!(c, Component::Normal(_)))

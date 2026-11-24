@@ -1,7 +1,8 @@
 //! Draws the thread's rows: chapter heads, what sessions said, the learner's words, code
 //! figures, the quiet working row, the next step after a chapter's end and the results
 //! card; and the notice of a session waiting on its own terminal, wherever it shows. This
-//! file holds what every row needs and picks the module that draws each kind of row.
+//! file holds what every row needs, the plain button the whole app draws, and picks the
+//! module that draws each kind of row.
 
 mod blocked;
 mod cards;
@@ -11,7 +12,6 @@ mod messages;
 mod prose;
 
 pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked_row};
-pub use self::cards::quiet_button;
 pub use self::chapters::EARLIER;
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
@@ -65,6 +65,27 @@ pub struct Card<'a> {
     pub error: Option<&'a str>,
     pub on_start: OnClick,
     pub on_appeal: OnAppeal,
+}
+
+/// A plain bordered button, such as "Appeal this result".
+pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(p.rule2)
+        .bg(p.raised)
+        .text_size(px(13.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.ink)
+        .cursor_pointer()
+        .hover(|el| el.bg(p.hover))
+        .active(|el| el.bg(p.selected))
+        .child(label.to_string())
 }
 
 /// Draws one row. `on_toggle` opens or folds a chapter by its key.

@@ -19,8 +19,7 @@ use crate::views::{Lab, Loaded, Time};
 use crate::{confine, lab, watch};
 
 use super::layout::edge;
-use super::settings_page::remember;
-use super::{Workspace, page_frame};
+use super::{Workspace, page_frame, remember};
 
 /// The lab of the lesson the box writes to.
 pub(super) struct LabState {

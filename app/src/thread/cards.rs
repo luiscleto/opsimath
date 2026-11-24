@@ -9,7 +9,7 @@ use crate::model::{Appeal, DayStep, Next, Outcome, Results};
 use crate::theme::{Palette, SANS};
 
 use super::prose::{Voice, prose};
-use super::{Card, Frame, OnAppeal, OnClick};
+use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
 
 /// The step to take next, one compact row under a chapter's end line: its Start button
 /// and the step.
@@ -123,27 +123,6 @@ fn start_button(label: String, starting: bool, on_start: OnClick, p: Palette) ->
         } else {
             label
         })
-}
-
-/// A plain bordered button, such as "Appeal this result".
-pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(p.rule2)
-        .bg(p.raised)
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.ink)
-        .cursor_pointer()
-        .hover(|el| el.bg(p.hover))
-        .active(|el| el.bg(p.selected))
-        .child(label.to_string())
 }
 
 /// What the examiner's run graded: each lesson, passed or not, its level now and when it

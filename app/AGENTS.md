@@ -41,7 +41,8 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/syntax.rs        the colours of code and compiler output, as tokens
     src/terminal.rs      opens a terminal on a blocked session, through the system's
                          terminal emulator
-    src/window.rs        the window's state, `Workspace`, and where it is made
+    src/window.rs        the window's state, `Workspace`, where it is made, and what
+                         its modules share: key hints, a page's frame, writing a setting
     src/window/          what the window does, one concern to a file:
       loading.rs         reading opsi's views, and watching the vault
       sending.rs         what the boxes send, and the notice when a send did not arrive
@@ -50,19 +51,21 @@ code and holds no rules. Design: `../docs/APP.md`.
       terminals.rs       sessions blocked on a prompt in their own terminal
       lab_drawer.rs      the lab of the lesson the box writes to, and its check
       subjects_sheet.rs  the Subjects sheet
-      settings_page.rs   Settings, the theme and notifications
+      settings_page.rs   the Settings page, and switching the theme and notifications
       home_page.rs       the home page and the ways off it
-      thread_pane.rs     the thread's top bar, rows and reply box
-      layout.rs          what shows where as the width allows, and where focus goes
+      thread_pane.rs     the thread's top bar, rows and reply box, and reaching back
+                         to earlier days
+      layout.rs          what shows where as the width allows, where focus goes, the
+                         exam room's view, the day column and its resize edge
     src/send.rs          what a send does through opsi, and the words of a send that
                          did not arrive
     src/watch.rs         what the app watches in the vault, and which writes matter
-    src/thread.rs        draws the thread's rows: what every row needs, and which
-                         module below draws each kind
+    src/thread.rs        draws the thread's rows: what every row needs, the plain
+                         button the whole app uses, and which module below draws each kind
     src/thread/          one kind of row each:
       messages.rs        what sessions and the learner said
       chapters.rs        chapter heads, date lines, end lines, the writing row
-      cards.rs           the next step's card and the results card
+      cards.rs           the next step's row and the results card with its appeals
       blocked.rs         the notice of a session blocked on its own terminal
       prose.rs           Markdown in a voice, and links that open only web addresses
       figures.rs         code figures, with Copy and syntax colours

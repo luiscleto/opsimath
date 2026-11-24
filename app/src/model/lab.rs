@@ -96,7 +96,7 @@ impl Said {
 
 /// How the check stands in the record, in opsi's terms: recorded, recorded as assisted
 /// work, or why not.
-pub fn recorded_words(check: &LastCheck) -> &'static str {
+fn recorded_words(check: &LastCheck) -> &'static str {
     match (check.recorded, check.assisted, check.unrecorded) {
         (true, false, _) => "Recorded",
         (true, true, _) => "Recorded as assisted work",

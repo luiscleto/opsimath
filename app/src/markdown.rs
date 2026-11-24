@@ -68,7 +68,7 @@ pub fn blocks(body: &str) -> Vec<Block> {
 
 /// A line that opens a code block: three or more backticks or tildes, then the label.
 /// A backtick fence's label holds no backtick, as in CommonMark.
-pub fn opening(line: &str) -> Option<(char, usize, &str)> {
+fn opening(line: &str) -> Option<(char, usize, &str)> {
     let mark = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let count = line.chars().take_while(|c| *c == mark).count();
     let label = &line[count..];
@@ -77,7 +77,7 @@ pub fn opening(line: &str) -> Option<(char, usize, &str)> {
 
 /// A line that closes a block opened with `count` of `mark`: at least as many, and
 /// nothing after them; a line such as "```rust" inside the block is code.
-pub fn closes(line: &str, mark: char, count: usize) -> bool {
+fn closes(line: &str, mark: char, count: usize) -> bool {
     let run = line.chars().take_while(|c| *c == mark).count();
     run >= count && line[run..].trim().is_empty()
 }

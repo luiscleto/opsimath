@@ -110,7 +110,7 @@ pub fn clock_words(at: Time, now: DateTime<Local>) -> String {
 }
 
 /// A Markdown text's opening `# ` heading, and the rest.
-pub fn split_title(text: &str) -> (Option<String>, String) {
+pub(super) fn split_title(text: &str) -> (Option<String>, String) {
     let body = text.trim_start_matches(['\n', '\r']);
     let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
     match first.trim_end().strip_prefix("# ") {

@@ -31,7 +31,7 @@ impl Blocked {
 /// What started to wait for the learner between two reads of the sessions, as a
 /// notification's summary: a question that opened, or a session blocked on its own
 /// terminal. The first read gives none, since what waits then is already on screen.
-pub fn alerts(before: Option<&[Session]>, after: &[Session]) -> Vec<String> {
+fn alerts(before: Option<&[Session]>, after: &[Session]) -> Vec<String> {
     let Some(before) = before else {
         return Vec::new();
     };

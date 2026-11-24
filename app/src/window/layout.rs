@@ -18,9 +18,7 @@ use crate::theme::{Palette, SANS};
 use crate::thread::{MEASURE, OnClick, WIDE};
 use crate::{SwitchTheme, day, room};
 
-use super::settings_page::remember;
-use super::thread_pane::{CTRL_ENTER_SENDS, ENTER_SENDS};
-use super::{Workspace, page_frame};
+use super::{CTRL_ENTER_SENDS, ENTER_SENDS, Workspace, page_frame, remember};
 
 /// Below this width the day column folds into a button in the top bar, and the lab drawer
 /// opens over the thread.
