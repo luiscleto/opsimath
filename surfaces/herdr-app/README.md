@@ -65,8 +65,10 @@ open or a message arrived since the learner last looked. A start button or Ask
 the dean switches to Conversation.
 
 Conversation reads like a chat. The current session's messages fill the pane,
-newest at the bottom; each earlier session is one row (who, lesson, date,
-message count) that opens on click. The current session is the one the
+newest at the bottom. Another open session is one row above it (who, lesson,
+date, message count) that opens on click. Closed sessions sit together behind
+one row, "Earlier sessions", and each is a row of its own once that is opened.
+The current session is the one the
 learner picked, else the one that asked a question, else the last to speak.
 What a session the dean struck from the record said folds behind one quiet
 line, "A tutor session on Mon 16 Nov at 18:52 was struck from the record ·

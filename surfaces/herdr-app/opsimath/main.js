@@ -756,7 +756,8 @@ export default class Opsimath extends View {
     return [...groups.values()];
   }
 
-  // The session the box writes to, in full, under one collapsed row per earlier session.
+  // The session the box writes to, in full. Above it, one collapsed row per other open session,
+  // and the closed ones together behind one row.
   conversation(messages, t) {
     const { title } = this.index();
     const groups = this.sessionsOf(messages);
@@ -771,8 +772,24 @@ export default class Opsimath extends View {
     const { subject } = this.index();
     const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
     const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
+    const sessions = this.views.sessions.value ?? [];
+    const isOpen = (g) => !g.struck && !g.earlier
+      && sessions.some((s) => s.id === g.id && (!g.run || g.run === Date.parse(s.run ?? s.started)));
+    const others = groups.filter((g) => g !== current);
+    const closed = others.filter((g) => !isOpen(g));
+    const folded = closed.length > 1;
     const items = [];
-    for (const group of groups.filter((g) => g !== current)) {
+    if (folded) {
+      const open = this.open.has("sessions:closed");
+      items.push(h_flex().id("sessions:closed").min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle("sessions:closed", cx))
+        .child(chevron(open, t))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Earlier sessions"))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(plural(closed.length, "session", "sessions"))));
+    }
+    const hidden = folded && !this.open.has("sessions:closed");
+    for (const group of [...closed, ...others.filter(isOpen)]) {
+      if (hidden && !isOpen(group)) continue;
       const key = `session:${group.id}:${group.first.id}`;
       const open = this.open.has(key);
       if (group.struck) {
@@ -801,8 +818,7 @@ export default class Opsimath extends View {
           .child(`${who(current.first)} · ${day(current.first.ts)}`))
         .child(div().flex_1().h(1).bg(t.border)));
       items.push(this.thread(current, t, `current:${current.id}`));
-      const sessions = this.views.sessions.value;
-      const over = sessions && !this.speakers().some((s) => s.id === current.id || s.question);
+      const over = this.views.sessions.value && !this.speakers().some((s) => s.id === current.id || s.question);
       if (over) items.push(this.ended(current, t));
     } else if (target) {
       items.push(div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
