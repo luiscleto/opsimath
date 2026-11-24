@@ -2144,11 +2144,12 @@ impl Workspace {
             });
         let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
-        let send = div()
+        let send = h_flex()
             .id("send")
             .flex_none()
+            .h(px(files::CONTROL))
             .px(px(12.))
-            .py(px(8.))
+            .pt(px(files::LABEL_DROP))
             .rounded(px(7.))
             .text_size(px(13.))
             .line_height(px(13.))
@@ -2169,7 +2170,7 @@ impl Workspace {
             .items_end()
             .gap(px(10.))
             .min_h(px(52.))
-            .pl(px(16.))
+            .pl(px(if tray.is_some() { 12. } else { 16. }))
             .pr(px(12.))
             .py(px(10.))
             .rounded(px(12.))
@@ -2189,6 +2190,9 @@ impl Workspace {
                     inset: false,
                 }])
             })
+            .children(tray.as_ref().map(|tray| {
+                files::beside_line(files::attach_button(tray, files::Look::reply(p)), 1.)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -2198,8 +2202,7 @@ impl Workspace {
                     .text_color(p.ink)
                     .child(Textarea::new(&self.composer).appearance(false)),
             )
-            .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
-            .child(send);
+            .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
         let field = match &tray {
             Some(tray) => files::takes_drops(field, tray, p),

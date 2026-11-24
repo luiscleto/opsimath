@@ -8,6 +8,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use gpui_kit::component::tooltip::Tooltip;
+
 use crate::drafts::{self, Draft};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
@@ -114,24 +116,129 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
     )
 }
 
-/// The button that opens the system's file picker.
-pub fn attach_button(tray: &Tray, p: Palette) -> Stateful<Div> {
-    let on_pick = tray.on_pick.clone();
-    div()
-        .id(SharedString::from(format!("{}-attach", tray.id)))
+/// A one-line text field's height: the field's 20 px line with 8 px above and below.
+/// A control beside a field stands in a slot this tall, centred on the field's first
+/// line, and stays beside the last line as the field grows.
+pub const LINE_SLOT: f32 = 36.;
+/// How tall a box's controls are: the attach button and the send button.
+pub const CONTROL: f32 = 30.;
+/// How far a send button's 13 px label sits below the button's middle: centred, it
+/// falls on a half pixel, and its baseline one pixel above the field's text beside it.
+pub const LABEL_DROP: f32 = 1.;
+
+/// `control` in a slot beside a text field's last line. `under` is the room the field
+/// keeps below itself in its box.
+pub fn beside_line(control: impl IntoElement, under: f32) -> Div {
+    h_flex()
         .flex_none()
-        .px(px(9.))
-        .py(px(7.))
-        .rounded(px(7.))
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.muted)
-        .cursor_pointer()
-        .hover(|el| el.bg(p.hover).text_color(p.ink))
-        .active(|el| el.bg(p.selected))
-        .on_click(move |_, window, cx| on_pick(window, cx))
-        .child("Attach")
+        .h(px(LINE_SLOT + under))
+        .pb(px(under))
+        .items_center()
+        .child(control)
+}
+
+/// How the attach button looks on its box: its fill, its fill under the pointer, the
+/// plus sign, and the ring the keyboard's focus draws.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub fill: Hsla,
+    pub hover: Hsla,
+    pub ink: Hsla,
+    pub ring: Hsla,
+}
+
+impl Look {
+    /// On a reply box in the thread or on the home page.
+    pub fn reply(p: Palette) -> Look {
+        Look {
+            fill: p.sunk,
+            hover: p.hover,
+            ink: p.ink2,
+            ring: p.accent,
+        }
+    }
+}
+
+/// The round button that opens the system's file picker: a plus sign, named "Attach
+/// files" in a tooltip and to assistive technology. It takes the keyboard's focus with
+/// Tab, and Enter or Space opens the picker.
+#[derive(IntoElement)]
+pub struct AttachButton {
+    id: SharedString,
+    on_pick: OnNothing,
+    look: Look,
+}
+
+pub fn attach_button(tray: &Tray, look: Look) -> AttachButton {
+    AttachButton {
+        id: SharedString::from(format!("{}-attach", tray.id)),
+        on_pick: tray.on_pick.clone(),
+        look,
+    }
+}
+
+/// The plus sign's arms: how long, and how thick.
+const ARM: f32 = 12.;
+const STROKE: f32 = 2.;
+
+impl RenderOnce for AttachButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let look = self.look;
+        let arm = |wide: f32, high: f32| {
+            div()
+                .absolute()
+                .left(px((CONTROL - wide) / 2.))
+                .top(px((CONTROL - high) / 2.))
+                .w(px(wide))
+                .h(px(high))
+                .rounded(px(1.))
+                .bg(look.ink)
+        };
+        let on_click = self.on_pick.clone();
+        let on_key = self.on_pick;
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label("Attach files")
+            .tooltip(|window, cx| Tooltip::new("Attach files").build(window, cx))
+            .track_focus(&focus)
+            .relative()
+            .flex_none()
+            .size(px(CONTROL))
+            .rounded_full()
+            .bg(look.fill)
+            .cursor_pointer()
+            .hover(|el| el.bg(look.hover))
+            .focus_visible(move |el| {
+                el.shadow(vec![BoxShadow {
+                    color: look.ring,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: false,
+                }])
+            })
+            // A click leaves the keyboard's focus in the box, so typing goes on there.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| on_click(window, cx))
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    on_key(window, cx);
+                }
+            })
+            .child(arm(ARM, STROKE))
+            .child(arm(STROKE, ARM))
+    }
 }
 
 /// Lets files be dropped on `el`, which shows the accent while they are over it.

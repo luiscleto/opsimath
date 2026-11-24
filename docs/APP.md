@@ -157,7 +157,10 @@ Every box that sends to a session takes files: the thread's reply box, the
 home page's box to the dean, and the exam room's answer and its question
 about the question. A picture or a file on the clipboard pastes in with
 Ctrl+V, which is how a screenshot arrives; files can be dropped on the box;
-and Attach opens the system's file picker. Each file waits above the box as a
+and a round "+" button at the box's left edge, named "Attach files", opens
+the system's file picker. It sits on the box's first line, level with the
+text and the send button, and stays beside the last line as the box grows.
+Tab reaches it. Each file waits above the box as a
 chip with its name and size, a picture shown small, and a button that takes
 it off. A file over opsi's limits, or one too many, is refused at once in
 opsi's words, from the limits `opsi config show --json` gives; whatever opsi
@@ -166,7 +169,8 @@ may be files alone. A pasted picture is saved to a temporary file, which the
 app removes once it is sent or taken off. In the thread, a message's files
 show under its words: pictures small, which open larger on a click, and other
 files as a row with name, type and size, which open with the system's opener.
-With an opsi that gives no limits, no box offers to attach files.
+With an opsi that gives no limits, no box offers to attach files, and each box
+has no "+" and no room kept for one.
 
 Messages sit in a column of about 70 characters. Code and compiler output
 share one block, which grows past the text column when its lines are long.

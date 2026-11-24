@@ -235,9 +235,12 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
             })
             .child(if sending { "Sending…" } else { "Send answer" });
         let p = frame.palette;
-        let field = div()
+        let field = h_flex()
             .mt(px(16.))
-            .px(px(16.))
+            .items_start()
+            .gap(px(10.))
+            .pl(px(if tray.is_some() { 12. } else { 16. }))
+            .pr(px(16.))
             .py(px(14.))
             .min_h(px(132.))
             .rounded(px(12.))
@@ -246,7 +249,21 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
             .bg(x.card)
             .text_size(px(16.))
             .line_height(relative(1.6))
-            .child(Textarea::new(answer).appearance(false).text_color(x.ink));
+            .children(tray.as_ref().map(|tray| {
+                let look = files::Look {
+                    fill: x.soft,
+                    hover: x.rule,
+                    ink: x.ink,
+                    ring: x.action,
+                };
+                files::beside_line(files::attach_button(tray, look), 0.).self_end()
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
+            );
         let field = match &tray {
             Some(tray) => files::takes_drops(field, tray, p),
             None => field,
@@ -270,7 +287,6 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
                                 "You can edit this until you send it. Once sent, it is graded.",
                             ),
                         )
-                        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
                         .child(send),
                 )
                 .when_some(hint, |el, hint| {
@@ -469,11 +485,12 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
         return v_flex().mt(px(20.)).children(exchange);
     }
     let p = frame.palette;
-    let button = div()
+    let button = h_flex()
         .id("ask-examiner")
         .flex_none()
+        .h(px(files::CONTROL))
         .px(px(12.))
-        .py(px(7.))
+        .pt(px(files::LABEL_DROP))
         .rounded(px(7.))
         .border_1()
         .border_color(x.ground_rule)
@@ -494,13 +511,22 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
         .mt(px(2.))
         .gap(px(10.))
         .items_end()
-        .pl(px(14.))
+        .pl(px(if tray.is_some() { 8. } else { 14. }))
         .pr(px(8.))
         .py(px(8.))
         .rounded(px(10.))
         .border_1()
         .border_color(x.ground_rule)
         .bg(x.ground_field)
+        .children(tray.as_ref().map(|tray| {
+            let look = files::Look {
+                fill: x.ground_rule,
+                hover: x.ground_muted.opacity(0.45),
+                ink: x.ground_ink,
+                ring: x.ground_ink,
+            };
+            files::beside_line(files::attach_button(tray, look), 2.)
+        }))
         .child(
             div()
                 .flex_1()
@@ -513,8 +539,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                         .text_color(x.ground_ink),
                 ),
         )
-        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
-        .child(button);
+        .child(files::beside_line(button, 2.));
     let asking = match &tray {
         Some(tray) => files::takes_drops(asking, tray, p),
         None => asking,

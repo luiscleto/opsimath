@@ -26,8 +26,8 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/lab.rs           draws the lab drawer
     src/home.rs          draws the home page
     src/drafts.rs        files waiting in a box: opsi's limits and what a send keeps
-    src/files.rs         draws files: chips, attach button, a message's files, the
-                         picture viewer
+    src/files.rs         draws files: chips, the "+" attach button, a message's
+                         files, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
     src/setup.rs         what opens at launch, and what first open and Settings send
                          to opsi for the learner's choice of agents

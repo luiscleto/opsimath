@@ -494,11 +494,12 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         hint,
         on_send,
     } = dean;
-    let send = div()
+    let send = h_flex()
         .id("home-send")
         .flex_none()
+        .h(px(files::CONTROL))
         .px(px(12.))
-        .py(px(8.))
+        .pt(px(files::LABEL_DROP))
         .rounded(px(7.))
         .text_size(px(13.))
         .line_height(px(13.))
@@ -549,13 +550,17 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .items_end()
                         .gap(px(10.))
                         .min_h(px(48.))
-                        .pl(px(16.))
+                        .pl(px(if tray.is_some() { 10. } else { 16. }))
                         .pr(px(10.))
                         .py(px(9.))
                         .rounded(px(12.))
                         .border_1()
                         .border_color(if focused { p.accent } else { p.rule2 })
                         .bg(p.raised)
+                        .children(tray.as_ref().map(|tray| {
+                            let look = files::Look::reply(p);
+                            files::beside_line(files::attach_button(tray, look), 1.)
+                        }))
                         .child(
                             div()
                                 .flex_1()
@@ -565,8 +570,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                                 .text_color(p.ink)
                                 .child(Textarea::new(field).appearance(false)),
                         )
-                        .children(tray.as_ref().map(|tray| files::attach_button(tray, p)))
-                        .child(send);
+                        .child(files::beside_line(send, 1.));
                     match &tray {
                         Some(tray) => files::takes_drops(row, tray, p),
                         None => row,
