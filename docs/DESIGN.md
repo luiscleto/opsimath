@@ -345,7 +345,10 @@ registry with the host's live list and changes neither. `opsi start` and
 `opsi role claim` drop entries whose session has ended, and only those they read
 before asking the host, so a session registered meanwhile stays. A host answer
 opsi cannot trust, such as one that omits the session opsi runs in, is an error,
-never an empty list. A session that starts but cannot be registered is closed.
+never an empty list. The herdr-core host leaves out a terminal that sits at
+the prompt of its own shell: the agent started there has exited, or the
+terminal was restored without it, so the session has ended. A session that
+starts but cannot be registered is closed.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began

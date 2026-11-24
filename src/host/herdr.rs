@@ -99,8 +99,15 @@ impl Host for Herdr {
         {
             bail!("hc ls does not list this session ({current}), so its list cannot be trusted");
         }
+        let shells = login_shells();
         let mut live = Vec::new();
         for terminal in terminals {
+            // An agent that reports a status is plainly there, so only the others cost a look.
+            if terminal.status.is_none()
+                && hc_get(&terminal.address).is_some_and(|shown| shown.at_prompt(&shells))
+            {
+                continue;
+            }
             live.push(Live {
                 id: terminal.address,
                 name: terminal.name,
@@ -326,6 +333,10 @@ struct Terminal {
     place: Option<String>,
     /// The process hc started in the terminal, when it says.
     pid: Option<u32>,
+    /// The program that process runs.
+    program: Option<String>,
+    /// The process in the terminal's foreground.
+    foreground: Option<u32>,
 }
 
 impl Terminal {
@@ -337,6 +348,39 @@ impl Terminal {
         }
         Some(text)
     }
+
+    /// Whether the terminal sits at the prompt of the shell it was opened with. The agent a
+    /// learner started there by hand has exited, or the terminal was restored without it, so
+    /// it holds no session. An agent hc started itself is not a shell, and stays.
+    fn at_prompt(&self, shells: &[String]) -> bool {
+        let (Some(pid), Some(foreground), Some(program)) =
+            (self.pid, self.foreground, self.program.as_deref())
+        else {
+            return false;
+        };
+        pid == foreground && shells.iter().any(|shell| shell == file_name(program))
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The names of this machine's login shells. Empty when the list cannot be read, so that no
+/// terminal is taken for a bare shell on a guess.
+fn login_shells() -> Vec<String> {
+    std::fs::read_to_string("/etc/shells")
+        .map(|text| shell_names(&text))
+        .unwrap_or_default()
+}
+
+fn shell_names(shells: &str) -> Vec<String> {
+    shells
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('/'))
+        .map(|line| file_name(line).to_string())
+        .collect()
 }
 
 fn terminal_from(value: &serde_json::Value) -> Option<Terminal> {
@@ -370,17 +414,26 @@ fn terminal_from(value: &serde_json::Value) -> Option<Terminal> {
             .and_then(|place| place.as_str())
             .map(str::to_string),
     };
-    let pid = value
-        .get("pid")
-        .and_then(|pid| pid.as_u64())
-        .and_then(|pid| u32::try_from(pid).ok());
+    let process = |value: &serde_json::Value| {
+        value
+            .get("pid")
+            .and_then(|pid| pid.as_u64())
+            .and_then(|pid| u32::try_from(pid).ok())
+    };
+    let program = value
+        .get("argv")
+        .and_then(|argv| argv.get(0))
+        .and_then(|program| program.as_str())
+        .map(str::to_string);
     Some(Terminal {
         address,
         name,
         labels,
         status,
         place,
-        pid,
+        pid: process(value),
+        program,
+        foreground: value.get("foreground").and_then(process),
     })
 }
 
@@ -716,6 +769,36 @@ mod tests {
         let missing = r#"{"error":{"kind":"not_found","message":"no terminal \"x\""}}"#;
         assert_eq!(parse_get(missing), None);
         assert_eq!(parse_get("not json"), None);
+    }
+
+    #[test]
+    fn a_terminal_back_at_its_shell_prompt_holds_no_session() {
+        let shells = shell_names("# Pathnames of valid login shells.\n\n/bin/sh\n/usr/bin/bash\n");
+        assert_eq!(shells, ["sh", "bash"]);
+        let at_prompt = |shown: &str| parse_get(shown).unwrap().at_prompt(&shells);
+
+        assert!(at_prompt(
+            r#"{"address":"t2f","argv":["/usr/bin/bash"],"pid":7,"foreground":{"name":"bash","pid":7},"status":null}"#
+        ));
+        assert!(at_prompt(
+            r#"{"address":"t2f","argv":["bash"],"pid":7,"foreground":{"pid":7}}"#
+        ));
+        assert!(
+            !at_prompt(
+                r#"{"address":"t2f","argv":["/usr/bin/bash"],"pid":7,"foreground":{"name":"claude","pid":9}}"#
+            ),
+            "an agent runs in the shell"
+        );
+        assert!(
+            !at_prompt(r#"{"address":"t13","argv":["claude"],"pid":7,"foreground":{"pid":7}}"#),
+            "hc started the agent itself"
+        );
+        assert!(!at_prompt(r#"{"address":"t13","argv":["bash"],"pid":7}"#));
+        assert!(
+            !parse_get(r#"{"address":"t2f","argv":["bash"],"pid":7,"foreground":{"pid":7}}"#)
+                .unwrap()
+                .at_prompt(&[])
+        );
     }
 
     #[test]
