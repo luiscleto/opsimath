@@ -145,9 +145,11 @@ opsimath up when you ask.
                                           run the lesson's checker; run outside
                                           a session while the lesson's tutor is
                                           open, it records nothing and the tutor
-                                          records the check
-    opsi lab <topic> <node>               the lesson's lab: task, worked example,
-                                          folder and last check with its output
+                                          records the check. --json exits 0 on a
+                                          pass, 1 on a fail, 2 on an error
+    opsi lab <topic> <node> [--json]      the lesson's lab: task, worked example,
+                                          folder and last check with its output,
+                                          and what it waits for, if anything
     opsi override <topic> <node> <level> --note TEXT
     opsi appeal <topic> <node> [objection]
                                           contest the lesson's latest exam, review or

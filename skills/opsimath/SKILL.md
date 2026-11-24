@@ -131,12 +131,15 @@ counts once, so a rerun gives feedback but adds nothing.
 - The session that taught a node does not grade it. Reviews, gates and teach
   checks come from an examiner in a separate session.
 - Each role records only its own kinds: the dean diagnostics; a tutor lessons,
-  practice and labs; an examiner reviews, gates and teach checks. Builders and
-  scouts record nothing. Only `opsi check` records a `machine` grade.
-- A check the learner runs outside any session, while a tutor for that lesson
-  is open, records nothing: only the tutor knows whether it helped. The tutor
-  reads its verdict and output with `opsi lab <topic> <node>` and records the
-  lab by running `opsi check` itself, with `--assisted` if it helped.
+  practice and labs, only for the lesson opsi opened it for; an examiner
+  reviews, gates and teach checks. Builders and scouts record nothing. Only
+  `opsi check` records a `machine` grade.
+- While a tutor for a lesson is open, only it records unassisted practice and
+  labs there: only the tutor knows whether it helped. A check the learner runs
+  outside any session records nothing, and `opsi record` refuses such a record
+  by hand. The tutor reads the check's verdict and output with
+  `opsi lab <topic> <node>` and records the lab by running `opsi check`
+  itself, with `--assisted` if it helped.
 - `resume.md`, `misconceptions.md` and the notes in `sessions/` change only
   through `opsi note`, with the text on stdin. Never edit them directly: file
   edits clutter the learner's view, and `opsi` keeps the format `today` reads.
@@ -177,9 +180,11 @@ counts once, so a rerun gives feedback but adds nothing.
                                           run the node's checker; run outside
                                           a session while the node's tutor is
                                           open, it records nothing and the tutor
-                                          records the check
-    opsi lab <topic> <node>               the node's lab: task, worked example,
-                                          folder and last check with its output
+                                          records the check. --json exits 0 on a
+                                          pass, 1 on a fail, 2 on an error
+    opsi lab <topic> <node> [--json]      the node's lab: task, worked example,
+                                          folder and last check with its output,
+                                          and what it waits for, if anything
     opsi override <topic> <node> <level> --note TEXT
     opsi appeal <topic> <node> [objection]
                                           contest the lesson's latest exam, review or

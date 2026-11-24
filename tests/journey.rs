@@ -7887,6 +7887,61 @@ fn the_lab_view_of_a_lesson_without_a_lab_and_of_a_file_where_the_lab_goes() {
 }
 
 #[test]
+fn the_lab_view_says_whether_there_is_a_lab_whether_it_can_be_checked_and_what_it_waits_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault_checking(vault, r#""true""#);
+    let graph = vault.join("rust").join("graph.toml");
+    let mut text = read(&graph);
+    text.push_str(
+        "\n[[node]]\nid = \"r1.5\"\ntitle = \"Traits\"\nmodule = \"r1\"\ncheck = \"code\"\n",
+    );
+    std::fs::write(&graph, text).unwrap();
+    let labs = vault.join("rust").join("labs");
+    std::fs::create_dir_all(labs.join("r1.5")).unwrap();
+    std::fs::remove_dir_all(labs.join("r1.2")).unwrap();
+    let now = "2026-11-02T10:00:00+00:00";
+    let no_lab_yet = "No lab yet: the builder creates its folder.";
+    let no_checker_yet = "No checker yet: the builder sets its check_cmd in graph.toml.";
+    let fields = |node: &str| {
+        let view = lab_json(vault, now, node);
+        (
+            view["has_lab"].clone(),
+            view["can_check"].clone(),
+            view["waiting"].clone(),
+        )
+    };
+    let null = serde_json::Value::Null;
+
+    // Questions check r1.4, which has no lab.
+    assert_eq!(fields("r1.4"), (false.into(), false.into(), null.clone()));
+    assert_eq!(fields("r1.1"), (true.into(), true.into(), null.clone()));
+    assert_eq!(
+        fields("r1.2"),
+        (true.into(), false.into(), no_lab_yet.into())
+    );
+    assert_eq!(
+        fields("r1.5"),
+        (true.into(), false.into(), no_checker_yet.into())
+    );
+    // A folder for a lesson questions check is a lab worked without a checker.
+    std::fs::create_dir_all(labs.join("r1.4")).unwrap();
+    assert_eq!(fields("r1.4"), (true.into(), false.into(), null));
+
+    // The text form prints the same sentence.
+    let text = |node: &str| ok(vault, now, "lab", &["lab", "rust", node]);
+    assert!(text("r1.2").contains(&format!("\n{no_lab_yet}\n")));
+    assert!(text("r1.5").contains(&format!("\n{no_checker_yet}\n")));
+    for node in ["r1.1", "r1.4"] {
+        let text = text(node);
+        assert!(
+            !text.contains("No lab") && !text.contains("No checker"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn the_last_check_says_it_was_assisted_and_outlasts_a_check_that_could_not_run() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
@@ -7974,8 +8029,14 @@ fn lab_records(vault: &Path) -> usize {
         .count()
 }
 
-const HELD_BACK: &str = "not recorded: opsi-tutor-rust is teaching this lesson, and the tutor \
-     records the check, since it knows whether it helped. Tell it you ran the check\n";
+/// The line a check held back for the open tutor t1 ends with.
+fn held_back(node: &str) -> String {
+    format!(
+        "not recorded: opsi-tutor-rust is open for rust/{node} and records its practice and \
+         labs, since only it knows whether it helped. Tell it what you did, or add --assisted \
+         to record it as helped; `opsi sessions` shows where it is.\n"
+    )
+}
 
 #[test]
 fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor() {
@@ -7988,7 +8049,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     let stdout = fake_at_ok(vault, "t4", &at(10), &["check", "rust", "r1.1"]);
     assert_eq!(
         stdout,
-        format!("2 tests passed\ncheck passed\n{HELD_BACK}"),
+        format!("2 tests passed\ncheck passed\n{}", held_back("r1.1")),
         "{stdout}"
     );
     assert_eq!(lab_records(vault), 0);
@@ -8061,7 +8122,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
     assert_eq!(lab_records(vault), 3);
     let stdout = fake_at_ok(vault, "t4", &at(15), &["check", "rust", "r1.3"]);
-    assert!(stdout.ends_with(HELD_BACK), "{stdout}");
+    assert!(stdout.ends_with(&held_back("r1.3")), "{stdout}");
     assert_eq!(lab_records(vault), 3);
 
     // A tutor the host no longer lists has closed, and holds back nothing.
@@ -8151,9 +8212,10 @@ fn check_json_gives_the_outcome_as_fields_and_the_checkers_output_on_stderr() {
         serde_json::json!({"level": 2, "provisional": false, "next_review": null})
     );
 
-    // A checker that cannot run says so, records nothing, and opsi exits 1.
+    // A checker that cannot run is opsi's error, not a failing check: opsi exits 2, and the
+    // error is in the JSON only.
     let (code, view, stderr) = json("t1", "r1.2");
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2));
     assert_eq!(
         (
             view["ran"].clone(),
@@ -8172,8 +8234,393 @@ fn check_json_gives_the_outcome_as_fields_and_the_checkers_output_on_stderr() {
     );
     let error = view["error"].as_str().unwrap();
     assert!(error.contains("the checker could not run"), "{error}");
-    assert!(stderr.contains(&format!("error: {error}")), "{stderr}");
+    assert!(!stderr.contains("error:"), "{stderr}");
     assert_eq!(lab_records(vault), 1);
+}
+
+/// Runs opsi from terminal `caller` at `now` with no `hc` on PATH: only `sh`, for the
+/// checker.
+fn without_hc_at(vault: &Path, caller: &str, now: &str, args: &[&str]) -> Output {
+    let bin = vault.join("sh-only");
+    if !bin.exists() {
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+    }
+    fake_command(vault, caller, args)
+        .env("OPSI_NOW", now)
+        .env("PATH", &bin)
+        .output()
+        .unwrap()
+}
+
+/// Sets r1.1's checker in the lab world.
+fn check_r1_1_with(vault: &Path, check_cmd: &str) {
+    let path = vault.join("rust").join("graph.toml");
+    let text = read(&path).replace(
+        r#"check_cmd = "echo 2 tests passed""#,
+        &format!("check_cmd = {check_cmd:?}"),
+    );
+    assert!(text.contains(check_cmd), "{text}");
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_registered_tutor_counts_as_open_when_opsi_cannot_list_the_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    tutor_for(vault, "r1.1");
+    let at = "2026-11-14T19:10:00+00:00";
+    let unlisted = |reason: &str| {
+        held_back("r1.1").replace(
+            ".\n",
+            &format!(
+                ". opsi counts it as open because it cannot list the open sessions: {reason}.\n"
+            ),
+        )
+    };
+
+    let output = without_hc_at(vault, "t4", at, &["check", "rust", "r1.1"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "2 tests passed\ncheck passed\n{}",
+            unlisted("hc is not on PATH")
+        )
+    );
+    assert_eq!(lab_records(vault), 0);
+
+    // A terminal id hc does not list makes the whole list doubtful, and the line says so.
+    let stdout = fake_at_ok(vault, "dead99", at, &["check", "rust", "r1.1"]);
+    assert!(
+        stdout.ends_with(&unlisted(
+            "hc ls does not list this session (dead99), so its list cannot be trusted"
+        )),
+        "{stdout}"
+    );
+    assert_eq!(lab_records(vault), 0);
+}
+
+#[test]
+fn a_tutor_opened_while_the_checker_runs_holds_back_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    tutor_for(vault, "r1.3");
+    check_r1_1_with(
+        vault,
+        "touch started; while [ ! -f go ]; do sleep 0.05; done; echo done",
+    );
+    let lab = vault.join("rust").join("labs").join("r1.1");
+    let child = fake_command(vault, "t4", &["check", "rust", "r1.1"])
+        .env("OPSI_NOW", "2026-11-14T19:10:00+00:00")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !lab.join("started").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the checker never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The tutor turns to the lesson while its check runs.
+    let registry = vault.join(".opsimath").join("sessions.json");
+    std::fs::write(
+        &registry,
+        read(&registry).replace(r#""node": "r1.3""#, r#""node": "r1.1""#),
+    )
+    .unwrap();
+    std::fs::write(lab.join("go"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.ends_with(&held_back("r1.1")), "{stdout}");
+    assert_eq!(lab_records(vault), 0);
+}
+
+#[test]
+fn a_tutor_records_practice_and_labs_only_for_its_own_lesson() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    tutor_for(vault, "r1.1");
+    // t6 is a tutor the vault opened for r1.3.
+    let fake = vault.join("fake-hc");
+    let ls = read(&fake.join("ls")).replace(
+        r#"{"address":"t5""#,
+        r#"{"address":"t6","name":"opsi-tutor-rust-2"},{"address":"t5""#,
+    );
+    std::fs::write(fake.join("ls"), ls).unwrap();
+    let registry = vault.join(".opsimath").join("sessions.json");
+    let text = read(&registry).replace(
+        "\n]",
+        ",\n  {\"id\": \"t6\", \"name\": \"opsi-tutor-rust-2\", \"role\": \"tutor\", \"topic\": \"rust\", \"node\": \"r1.3\", \"started\": \"2026-11-14T18:30:00+00:00\"}\n]",
+    );
+    std::fs::write(&registry, text).unwrap();
+    let at = "2026-11-14T19:10:00+00:00";
+
+    let error = fake_at_refused(vault, "t6", at, &["check", "rust", "r1.1"]);
+    assert!(
+        error.contains(
+            "error: this tutor teaches rust/r1.3, so it records a lab only there; another \
+             lesson goes to its own tutor: `opsi start tutor rust r1.1`"
+        ),
+        "{error}"
+    );
+    // Refused before the checker ran, so nothing was kept.
+    assert_eq!(
+        lab_json(vault, at, "r1.1")["last_check"],
+        serde_json::Value::Null
+    );
+    let error = fake_at_refused(
+        vault,
+        "t6",
+        at,
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "practice",
+            "pass",
+            "--question",
+            "q",
+        ],
+    );
+    assert!(
+        error.contains("so it records a practice only there"),
+        "{error}"
+    );
+    assert_eq!(lab_records(vault), 0);
+
+    // A tutor by hand is not the one opsi opened for the lesson, so its check waits too.
+    let output = fake_command(vault, "t4", &["check", "rust", "r1.1"])
+        .env("OPSI_NOW", at)
+        .env("OPSI_ROLE", "tutor")
+        .env("OPSI_SESSION", "tutor-by-hand")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.ends_with(&held_back("r1.1")), "{stdout}");
+    assert_eq!(lab_records(vault), 0);
+
+    // The lesson's own tutor records it.
+    fake_at_ok(vault, "t1", at, &["check", "rust", "r1.1"]);
+    assert_eq!(lab_records(vault), 1);
+}
+
+#[test]
+fn practice_and_labs_recorded_by_hand_wait_for_the_lessons_open_tutor() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    tutor_for(vault, "r1.1");
+    let at = |minute: u32| format!("2026-11-14T19:{minute:02}:00+00:00");
+    let refusal = held_back("r1.1").replacen("not recorded: ", "error: ", 1);
+
+    let error = fake_at_refused(
+        vault,
+        "t4",
+        &at(10),
+        &["record", "rust", "r1.1", "lab", "pass"],
+    );
+    assert_eq!(error, refusal);
+    let practice = [
+        "record",
+        "rust",
+        "r1.1",
+        "practice",
+        "pass",
+        "--question",
+        "q",
+    ];
+    let error = fake_at_refused(vault, "t4", &at(11), &practice);
+    assert_eq!(error, refusal);
+    let log = vault.join("rust").join("log.jsonl");
+    assert!(!read(&log).contains(r#""kind":"practice""#));
+
+    // Called assisted, it cannot overstate, so it records; so does another lesson's lab.
+    let mut assisted = practice.to_vec();
+    assisted.push("--assisted");
+    fake_at_ok(vault, "t4", &at(12), &assisted);
+    fake_at_ok(
+        vault,
+        "t4",
+        &at(13),
+        &["record", "rust", "r1.3", "lab", "pass"],
+    );
+    // And the tutor's own.
+    fake_at_ok(
+        vault,
+        "t1",
+        &at(14),
+        &["record", "rust", "r1.1", "lab", "pass"],
+    );
+    assert_eq!(lab_records(vault), 2);
+    assert_eq!(read(&log).matches(r#""kind":"practice""#).count(), 1);
+}
+
+#[test]
+fn a_struck_tutor_that_was_gone_holds_back_nothing_when_the_host_cannot_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    let fake = vault.join("fake-hc");
+    fake_at_ok(
+        vault,
+        "t1",
+        "2026-11-14T19:10:00+00:00",
+        &["check", "rust", "r1.1"],
+    );
+    // The tutor goes before the dean strikes it.
+    let ls = read(&fake.join("ls")).replace(
+        r#"{"address":"t1","name":"opsi-tutor-rust","status":"idle","where":"learning / 1"},"#,
+        "",
+    );
+    std::fs::write(fake.join("ls"), ls).unwrap();
+    fake_at_ok(
+        vault,
+        "t5",
+        "2026-11-14T19:20:00+00:00",
+        &["strike", "t1", "--reason", "it wrote the solution"],
+    );
+    assert!(!registered(vault).iter().any(|line| line.starts_with("t1 ")));
+    // hc ls fails from now on.
+    std::fs::remove_file(fake.join("ls")).unwrap();
+    let stdout = fake_at_ok(
+        vault,
+        "t4",
+        "2026-11-14T19:30:00+00:00",
+        &["check", "rust", "r1.1"],
+    );
+    assert!(!stdout.contains("not recorded"), "{stdout}");
+    assert_eq!(lab_records(vault), 2);
+}
+
+#[test]
+fn check_json_prints_one_object_on_every_path_and_its_exit_code_tells_a_failure_from_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_world(vault);
+    let graph = vault.join("rust").join("graph.toml");
+    std::fs::write(
+        &graph,
+        read(&graph).replacen(
+            r#"check_cmd = "true""#,
+            r#"check_cmd = "echo nope; exit 3""#,
+            1,
+        ),
+    )
+    .unwrap();
+    let at = "2026-11-14T19:10:00+00:00";
+    let json = |command: &mut Command| {
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let view: serde_json::Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|err| panic!("{err}: {stdout}\n{stderr}"));
+        (output.status.code(), view, stderr)
+    };
+    let check = |caller: &str, now: &str, node: &str, more: &[&str]| {
+        let mut args = vec!["check", "rust", node, "--json"];
+        args.extend(more);
+        json(fake_command(vault, caller, &args).env("OPSI_NOW", now))
+    };
+    let fields = |view: &serde_json::Value| {
+        (
+            view["ran"].clone(),
+            view["passed"].clone(),
+            view["recorded"].clone(),
+            view["unrecorded"].clone(),
+        )
+    };
+    let null = serde_json::Value::Null;
+
+    // A failing check is no error: opsi exits 1, where the text mode gives the checker's code.
+    let (code, view, stderr) = check("t1", at, "r1.3", &[]);
+    assert_eq!(code, Some(1));
+    assert_eq!(stderr, "nope\n");
+    assert_eq!(view["exit"], 3);
+    assert_eq!(view["error"], null);
+    assert_eq!(
+        fields(&view),
+        (true.into(), false.into(), true.into(), null.clone())
+    );
+    let text = fake_at(vault, "t1", at, &["check", "rust", "r1.3"]);
+    assert_eq!(text.status.code(), Some(3));
+
+    // Errors before the checker runs: opsi exits 2 and says why in the JSON alone.
+    let (code, view, stderr) = check("t4", at, "r9", &[]);
+    assert_eq!((code, stderr.as_str()), (Some(2), ""));
+    assert_eq!(view["node"], "rust/r9");
+    assert_eq!(
+        fields(&view),
+        (
+            false.into(),
+            false.into(),
+            false.into(),
+            "could_not_run".into()
+        )
+    );
+    assert!(
+        view["error"].as_str().unwrap().contains("has no lesson"),
+        "{view}"
+    );
+
+    let nowhere = vault.join("not-a-vault");
+    std::fs::create_dir_all(&nowhere).unwrap();
+    let (code, view, _) = json(
+        fake_command(vault, "t4", &["check", "rust", "r1.1", "--json"])
+            .env("OPSI_NOW", at)
+            .env("OPSI_VAULT", &nowhere),
+    );
+    assert_eq!(code, Some(2));
+    assert_eq!(view["unrecorded"], "could_not_run");
+    assert!(view["error"].is_string(), "{view}");
+
+    // A bad clock stops the check before its checker runs, even one that records nothing.
+    let (code, view, _) = check("t4", "not a time", "r1.1", &["--no-record"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(view["ran"], false);
+    assert_eq!(lab_json(vault, at, "r1.1")["last_check"], null);
+
+    let (code, view, stderr) = check("t2", at, "r1.1", &[]);
+    assert_eq!((code, stderr.as_str()), (Some(2), ""));
+    assert_eq!(
+        fields(&view),
+        (false.into(), false.into(), false.into(), "refused".into())
+    );
+    assert!(
+        view["error"]
+            .as_str()
+            .unwrap()
+            .contains("a examiner records only"),
+        "{view}"
+    );
+
+    // A record that cannot be written failed; the rules did not refuse it.
+    check_r1_1_with(vault, "rm ../../log.jsonl && mkdir ../../log.jsonl");
+    let (code, view, _) = check("t1", at, "r1.1", &[]);
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        fields(&view),
+        (true.into(), true.into(), false.into(), "failed".into())
+    );
+    assert!(view["error"].is_string(), "{view}");
+    let kept = read(
+        &vault
+            .join(".opsimath")
+            .join("checks")
+            .join("rust")
+            .join("r1.1.json"),
+    );
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["unrecorded"], "failed");
 }
 
 /// Records who wrote a topic's resume note, as `opsi note resume` does.

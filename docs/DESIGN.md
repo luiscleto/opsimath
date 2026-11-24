@@ -101,16 +101,29 @@ streak, the node's lab counts once however often its check passes, and practice
 counts once per question text. Reruns are still logged and still give feedback.
 Practice in older logs without question text counts as a task of its own.
 
-A check run outside any session, as a surface or the learner's own terminal
-runs it, records nothing while a tutor session for that lesson is open. Only
-the tutor knows whether it helped, so the tutor records the check, and opsi
-tells the learner to say they ran it. The checker still runs and its output
-is kept. A tutor opened for a subject without a lesson counts as open for
-each of its lessons. With no tutor open for the lesson, such a check records,
-and so does one the learner calls `--assisted`, which cannot overstate. opsi
-sees the sessions its host lists; when the host cannot list them, a registered
-tutor counts as open, since a check held back can still be recorded and an
-unassisted pass recorded in error cannot.
+While a tutor session teaches a lesson, only that tutor records unassisted
+practice and labs for it, since only the tutor knows whether it helped. A
+check run anywhere else, as a surface or the learner's own terminal runs it,
+still runs the checker and keeps its output, but records nothing, and opsi
+names the tutor and tells the learner to tell it. `opsi record` refuses such a
+record by hand in the same words. A tutor opened for a subject without a lesson
+counts as open for each of its lessons, and a tutor opsi opened for one lesson
+records lessons, practice and labs only there. With no tutor open for the
+lesson, the record goes in, and so does one marked `--assisted`, which cannot
+overstate. opsi decides as it writes the record, under the lock that orders
+records, so a tutor that opens while a checker runs holds that check back.
+
+opsi sees the tutors it registered and the sessions its host lists. Without a
+host, or when the host cannot list its sessions, a registered tutor counts as
+open, and opsi says why it could not ask: a record held back can still be
+made, and an unassisted pass made in error cannot be taken back. A tutor whose
+terminal lives on after its tab is closed is still open as far as opsi can
+tell; `opsi sessions` lists it.
+
+The rule stops drift and leniency, not a learner set on getting round it. A
+tutor started by hand outside opsi is not registered, so opsi cannot see it.
+A learner who sets `OPSI_ROLE=tutor` while no registered tutor is open, or who
+closes the tutor and then runs the check, records as if no tutor had helped.
 
 A `diagnostic` places a node at 0 to 4. A placement above 0 shows as
 provisional until a review, a passing gate or an override settles it. A node
@@ -148,19 +161,28 @@ question-only teaching loses, and sets a problem first for one who has a model.
    which a process the checker left running can hold open, and goes on. Only
    `opsi check` writes the `machine` grader. opsi keeps each lesson's last
    check in the vault, in `.opsimath/checks/`, with the last 64 KiB of the
-   checker's output; bytes that are not UTF-8 are kept as replacement
-   characters, and whether the check was recorded and, if not, why. That file
-   is not evidence: a check that could not run leaves the one before it, a
-   strike leaves it, and a check whose file cannot be written still counts,
-   with a warning. `opsi lab <topic> <node>` shows it with the lab's folder,
-   its task in `README.md` and a worked example in `example.md`, if the lab
-   has one. A lesson whose `check` is `question` and that has no `check_cmd`
-   or folder has no lab, and `opsi lab` says so.
-   `opsi check --json` prints the outcome as fields: whether the checker ran,
-   its exit code, the verdict, whether a record was made or why not, and the
-   level after it. Its standard output holds only that, so the checker's
-   output goes to standard error, and a surface reads it, as kept, from
-   `opsi lab --json`.
+   checker's output and whether the check was recorded and, if not, why.
+   Bytes of output that are not UTF-8 are kept as replacement characters.
+   That file is not evidence: a check that could not run leaves the one before
+   it, a strike leaves it, and a check whose file cannot be written still
+   counts, with a warning. `opsi lab <topic> <node>` shows it with the lab's
+   folder, its task in `README.md` and a worked example in `example.md`, if
+   the lab has one. A lesson whose `check` is `question` and that has no
+   `check_cmd` or folder has no lab, and `opsi lab` says so. It also says
+   what a lab waits for: its folder, or, for a lesson not checked by
+   questions, its `check_cmd`. `opsi lab --json` gives these as `has_lab`,
+   `waiting` with the same sentence, and `can_check`, true when `opsi check`
+   would run the checker now.
+   `opsi check --json` prints one JSON object whatever happens once its
+   arguments parse: whether the checker ran, its exit code, the verdict,
+   whether a record was made or why not, the level after it, and the error
+   that stopped opsi, if one did. A record is not made with `--no-record`,
+   while a tutor is open for the lesson, when the rules refuse it, when it
+   cannot be written, or when the checker did not run. Standard output holds
+   only that object, so the checker's output goes to standard error, and a
+   surface reads it, as kept, from `opsi lab --json`. It exits 0 when the
+   check passed, 1 when it failed, and 2 when opsi stopped with an error. The
+   text form exits with the checker's own code, and 1 on an error.
 2. **A fresh examiner session otherwise.** It writes the rubric before it asks
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.
@@ -181,7 +203,10 @@ question-only teaching loses, and sets a problem first for one who has a model.
 - a `review`, `gate` or `teach` is `--assisted` (help means the grade is `again`)
 - a `gate` or `teach` comes from the run that taught, practised or ran the lab
   check for that node
-- a tutor opsi started records a `lesson` outside its own node
+- a tutor opsi started records a `lesson`, `practice` or `lab` outside its own
+  node
+- an unassisted `practice` or `lab` comes from anyone but the tutor open for
+  that node
 - inside a session opsi started, `OPSI_SESSION` or `OPSI_ROLE` differs from it,
   since those name sessions opsi did not start
 - a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
@@ -334,7 +359,8 @@ strikes are not study.
                                strikes put back with whose state each was
     .opsimath/struck/<topic>/  the notes of struck sessions
     .opsimath/checks/<topic>/  each lesson's last `opsi check`: when, the
-                               verdict, and the last 64 KiB of its output
+                               verdict, the last 64 KiB of its output, whether
+                               it was assisted and recorded, and why not
     <topic>/
       brief.md                 goal, background, constraints, time pattern
       graph.toml               title, hold, modules and nodes, in teaching order

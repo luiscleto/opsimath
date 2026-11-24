@@ -131,7 +131,7 @@ enum Command {
     },
     /// Append one evidence record
     Record(RecordArgs),
-    /// Run a node's check_cmd in its lab and record the result
+    /// Run a node's check_cmd in its lab and record the result, unless its open tutor records it
     Check {
         topic: String,
         node: String,
@@ -1402,13 +1402,35 @@ fn print_outcome(outcome: &Outcome) {
     println!("{line}");
 }
 
-fn check(
+fn check(topic: &str, node: &str, assisted: bool, no_record: bool, json: bool) -> Result<i32> {
+    let mut view = lab::CheckView::new(topic, node, assisted);
+    let checked = run_check(&mut view, topic, node, no_record, json);
+    if !json {
+        return checked;
+    }
+    let code = match checked {
+        Ok(_) if view.passed => 0,
+        Ok(_) => 1,
+        Err(err) => {
+            view.error = Some(format!("{err:#}"));
+            view.unrecorded.get_or_insert(lab::Unrecorded::CouldNotRun);
+            2
+        }
+    };
+    print_json(&view)?;
+    Ok(code)
+}
+
+/// Runs the check of `view`'s lesson and records it, filling `view` as it goes, and gives
+/// the checker's exit code. On an error, `view` holds how far the check got.
+fn run_check(
+    view: &mut lab::CheckView,
     topic_name: &str,
     node_id: &str,
-    assisted: bool,
     no_record: bool,
     json: bool,
 ) -> Result<i32> {
+    let assisted = view.assisted;
     let vault = Vault::find()?;
     let topics = vault.load_topics()?;
     let Some(topic) = topics.iter().find(|t| t.name == topic_name) else {
@@ -1435,18 +1457,8 @@ fn check(
         );
     }
 
+    let now = clock::now()?;
     let source = source(&vault)?;
-    // Outside any session, only a tutor teaching the lesson knows whether it helped, so the
-    // tutor records the check. One the learner calls assisted cannot overstate.
-    let tutor = match no_record || assisted || source.role.is_some() {
-        true => None,
-        false => tutor_teaching(&vault, topic_name, node_id)?,
-    };
-    let held = match (no_record, &tutor) {
-        (true, _) => Some(lab::Unrecorded::NoRecord),
-        (false, Some(_)) => Some(lab::Unrecorded::Tutor),
-        (false, None) => None,
-    };
     let draft = |grade: Grade, now: Time| {
         let request = Request {
             topic: topic_name.to_string(),
@@ -1461,41 +1473,37 @@ fn check(
         };
         record::build(request, &source, now)
     };
-    if held.is_none() {
-        let now = clock::now()?;
+    if !no_record {
         let state = state::derive(&topics, &vault.config, now);
-        record::validate(
+        let record = draft(Grade::Good, now);
+        let run_start = source.run.as_ref().map(|run| run.started);
+        let allowed = record::validate(
             &topics,
             &state,
             &vault.config,
             topic_name,
-            &draft(Grade::Good, now),
-            source.run.as_ref().map(|run| run.started),
-        )?;
+            &record,
+            run_start,
+        )
+        .and_then(|_| match &source.run {
+            Some(run) => record::check_own_lesson(run, topic_name, &record),
+            None => Ok(()),
+        });
+        if let Err(err) = allowed {
+            view.unrecorded = Some(lab::Unrecorded::Refused);
+            return Err(err);
+        }
     }
 
     let (status, output) = lab::run(&command, &folder, json)?;
-    let mut view = lab::CheckView {
-        node: graph::node_key(topic_name, node_id),
-        ran: false,
-        exit: status.code(),
-        passed: status.success(),
-        recorded: false,
-        unrecorded: held,
-        tutor: tutor.map(|tutor| tutor.name),
-        assisted,
-        outcome: None,
-        notes: Vec::new(),
-        warnings: Vec::new(),
-        error: None,
-    };
+    view.exit = status.code();
+    view.passed = status.success();
     let Some(code) = status.code() else {
-        let message = format!(
+        bail!(
             "the checker was stopped by a signal before it finished: `{command}` in {}. \
              Run the check again; nothing was recorded",
             folder.display()
         );
-        return check_not_run(view, message, json);
     };
     // sh exits 126 when the command is not executable and 127 when it is not found.
     if code == 126 || code == 127 {
@@ -1504,12 +1512,11 @@ fn check(
         } else {
             "not found"
         };
-        let message = format!(
+        bail!(
             "the checker could not run: `{command}` in {} exited {code} ({reason}). \
              Fix check_cmd or the lab; nothing was recorded",
             folder.display()
         );
-        return check_not_run(view, message, json);
     }
     view.ran = true;
     let grade = if status.success() {
@@ -1521,19 +1528,33 @@ fn check(
     };
 
     let now = clock::now()?;
-    let appended = match held {
-        Some(_) => None,
-        None => Some(record::append(
-            &vault,
-            topic_name,
-            &draft(grade, now),
-            now,
-            source.run.as_ref(),
-        )),
-    };
-    view.recorded = matches!(appended, Some(Ok(_)));
-    if let Some(Err(_)) = appended {
-        view.unrecorded = Some(lab::Unrecorded::Refused);
+    let mut outcome = None;
+    let mut held = None;
+    let mut failure = None;
+    if no_record {
+        view.unrecorded = Some(lab::Unrecorded::NoRecord);
+    } else {
+        let record = draft(grade, now);
+        match record::append(&vault, topic_name, &record, now, source.run.as_ref()) {
+            Ok(appended) => {
+                view.recorded = true;
+                outcome = Some(appended);
+            }
+            Err(err) => match err.downcast::<record::TutorOpen>() {
+                Ok(open) => {
+                    view.unrecorded = Some(lab::Unrecorded::Tutor);
+                    view.tutor = Some(open.tutor.clone());
+                    held = Some(open);
+                }
+                Err(err) => {
+                    view.unrecorded = Some(match err.is::<record::Refusal>() {
+                        true => lab::Unrecorded::Refused,
+                        false => lab::Unrecorded::Failed,
+                    });
+                    failure = Some(err);
+                }
+            },
+        }
     }
     let last = lab::LastCheck {
         at: now,
@@ -1552,8 +1573,11 @@ fn check(
             false => eprintln!("warning: {warning}"),
         }
     }
-    match appended {
-        Some(Ok(outcome)) if json => {
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    match outcome {
+        Some(outcome) if json => {
             view.outcome = Some(lab::LevelLine {
                 level: outcome.level,
                 provisional: outcome.provisional,
@@ -1562,56 +1586,15 @@ fn check(
             view.notes = outcome.notes;
             view.warnings.extend(outcome.warnings);
         }
-        Some(Ok(outcome)) => print_outcome(&outcome),
-        Some(Err(err)) => {
-            if json {
-                view.error = Some(format!("{err:#}"));
-                print_json(&view)?;
-            }
-            return Err(err);
-        }
+        Some(outcome) => print_outcome(&outcome),
         None => {}
     }
-    if !json && let Some(tutor) = &view.tutor {
-        println!(
-            "not recorded: {tutor} is teaching this lesson, and the tutor records the check, \
-             since it knows whether it helped. Tell it you ran the check"
-        );
-    }
-    if json {
-        print_json(&view)?;
+    if let Some(open) = held
+        && !json
+    {
+        println!("not recorded: {open}");
     }
     Ok(code)
-}
-
-/// Ends a check whose checker could not run, which records and keeps nothing.
-fn check_not_run(mut view: lab::CheckView, message: String, json: bool) -> Result<i32> {
-    view.unrecorded = Some(lab::Unrecorded::CouldNotRun);
-    view.tutor = None;
-    if json {
-        view.error = Some(message.clone());
-        print_json(&view)?;
-    }
-    bail!("{message}")
-}
-
-/// The open tutor session teaching the lesson, as far as opsi can see. Without a host it
-/// sees none. When the host cannot list its sessions, a registered tutor counts as open:
-/// a check held back can still be recorded, an unassisted pass recorded in error cannot be
-/// taken back.
-fn tutor_teaching(vault: &Vault, topic: &str, node: &str) -> Result<Option<Entry>> {
-    let registered = registry::read(&vault.root)?;
-    if session::teaching(&registered, topic, node).is_none() {
-        return Ok(None);
-    }
-    let Some(host) = host::find() else {
-        return Ok(None);
-    };
-    let open = match Sessions::load(&vault.root, host.as_ref()) {
-        Ok(sessions) => sessions.entries,
-        Err(_) => registered,
-    };
-    Ok(session::teaching(&open, topic, node).cloned())
 }
 
 fn lab(topic_name: &str, node_id: &str, json: bool) -> Result<i32> {
@@ -2628,6 +2611,17 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
             .with_context(|| format!("closing {} before striking it", entry.name))?;
         registry::close(&vault.root, host.name(), &entry.id, now)?;
         println!("closed {}, which was still open", entry.name);
+    }
+    // A struck run the host no longer lists has ended too, so its registration goes, and it
+    // holds back no check when the host cannot be asked.
+    let gone = match &target.run {
+        Some(run) if still_open.is_none() => registry::read(&vault.root)?
+            .into_iter()
+            .find(|entry| run.is(entry)),
+        _ => None,
+    };
+    if let Some(entry) = gone {
+        registry::close(&vault.root, &entry.host, &entry.id, now)?;
     }
 
     let lock = vault::lock(&vault.root, "log")?;

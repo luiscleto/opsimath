@@ -53,12 +53,15 @@ pub struct LastCheck {
 pub enum Unrecorded {
     /// It was run with `--no-record`.
     NoRecord,
-    /// It ran outside any session while a tutor for the lesson was open. Only the tutor
+    /// A tutor for the lesson was open, and the check came from elsewhere. Only the tutor
     /// knows whether it helped, so it records the check.
     Tutor,
-    /// The record was refused after the checker ran.
+    /// The rules refused the record.
     Refused,
-    /// The checker could not run. Such a check is never kept.
+    /// The record could not be written.
+    Failed,
+    /// The checker did not run: it was not found, not executable or stopped by a signal, or
+    /// opsi stopped before it. Such a check is never kept.
     CouldNotRun,
 }
 
@@ -84,8 +87,29 @@ pub struct CheckView {
     pub outcome: Option<LevelLine>,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
-    /// What stopped the check or its record, also printed as the error. opsi exits 1.
+    /// What stopped the check or its record. opsi then exits 2; otherwise 0 when the
+    /// check passed and 1 when it failed.
     pub error: Option<String>,
+}
+
+impl CheckView {
+    /// A check that has not run yet, of the lesson `topic/node`.
+    pub fn new(topic: &str, node: &str, assisted: bool) -> CheckView {
+        CheckView {
+            node: graph::node_key(topic, node),
+            ran: false,
+            exit: None,
+            passed: false,
+            recorded: false,
+            unrecorded: None,
+            tutor: None,
+            assisted,
+            outcome: None,
+            notes: Vec::new(),
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -106,6 +130,13 @@ pub struct LabView {
     pub folder: PathBuf,
     /// The builder has created the folder.
     pub exists: bool,
+    /// The lesson has a lab: a folder, a `check_cmd`, or a check other than `question`.
+    pub has_lab: bool,
+    /// `opsi check` would run the checker now: the lesson has a `check_cmd` and a folder.
+    pub can_check: bool,
+    /// Why the lab cannot be worked or checked yet, as `opsi lab` says it; none when
+    /// nothing is missing.
+    pub waiting: Option<String>,
     /// How the lesson is checked, from `graph.toml`: `question` for a lesson without a lab.
     pub check: Check,
     pub check_cmd: Option<String>,
@@ -257,10 +288,22 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
     if let Some(check) = &mut last_check {
         check.at = check.at.with_timezone(now.offset());
     }
+    let has_checker = node.check_cmd.is_some();
+    let has_lab = exists || has_checker || node.check != Check::Question;
+    let waiting = if has_lab && !exists {
+        Some("No lab yet: the builder creates its folder.")
+    } else if exists && !has_checker && node.check != Check::Question {
+        Some("No checker yet: the builder sets its check_cmd in graph.toml.")
+    } else {
+        None
+    };
     Ok(LabView {
         node: crate::graph::node_key(&topic.name, &node.id),
         title: node.title.clone(),
         exists,
+        has_lab,
+        can_check: exists && has_checker,
+        waiting: waiting.map(str::to_string),
         check: node.check,
         check_cmd: node.check_cmd.clone(),
         task: read(TASK)?,
@@ -290,6 +333,9 @@ pub fn text(view: &LabView) -> String {
                     ", not recorded: a tutor was open for the lesson and records it"
                 }
                 (false, Some(Unrecorded::Refused)) => ", not recorded: the record was refused",
+                (false, Some(Unrecorded::Failed)) => {
+                    ", not recorded: the record could not be written"
+                }
                 (false, _) => ", not recorded",
             };
             let assisted = match check.assisted {
@@ -303,13 +349,11 @@ pub fn text(view: &LabView) -> String {
         }
         None => out.push_str("  last    no check yet\n"),
     }
-    if !view.exists {
-        match (view.check, &view.check_cmd) {
-            (Check::Question, None) => {
-                out.push_str("\nThis lesson has no lab: questions check it.\n")
-            }
-            _ => out.push_str("\nNo lab yet: the builder creates its folder.\n"),
-        }
+    if !view.has_lab {
+        out.push_str("\nThis lesson has no lab: questions check it.\n");
+    }
+    if let Some(waiting) = &view.waiting {
+        out.push_str(&format!("\n{waiting}\n"));
     }
     let mut section = |heading: &str, body: &Option<String>| {
         if let Some(body) = body {

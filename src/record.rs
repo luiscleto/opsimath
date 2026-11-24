@@ -9,8 +9,10 @@ use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
 use crate::guard;
+use crate::host;
 use crate::note::LEARNER_ROLES;
-use crate::registry::Entry;
+use crate::registry::{self, Entry, Sessions};
+use crate::session;
 use crate::state::{self, State};
 use crate::vault::{self, Topic, Vault};
 
@@ -327,9 +329,11 @@ pub fn validate(
     Ok(notes)
 }
 
-/// A tutor opsi started teaches one lesson, so it records the lesson only there.
-fn check_own_lesson(run: &Entry, topic: &str, record: &Record) -> Result<()> {
-    if run.role != "tutor" || record.kind != Kind::Lesson {
+/// A tutor opsi started teaches one lesson, so it records the lesson, practice and labs
+/// only there.
+pub fn check_own_lesson(run: &Entry, topic: &str, record: &Record) -> Result<()> {
+    let taught = matches!(record.kind, Kind::Lesson | Kind::Practice | Kind::Lab);
+    if run.role != "tutor" || !taught {
         return Ok(());
     }
     let own_topic = run.topic.as_deref() == Some(topic);
@@ -343,10 +347,96 @@ fn check_own_lesson(run: &Entry, topic: &str, record: &Record) -> Result<()> {
         _ => "no subject".to_string(),
     };
     bail!(
-        "this tutor teaches {place}, so it records a lesson only there; another lesson goes \
-         to its own tutor: `opsi start tutor {topic} {}`",
+        "this tutor teaches {place}, so it records {} only there; another lesson goes to its \
+         own tutor: `opsi start tutor {topic} {}`",
+        article(record.kind.word()),
         record.node
     );
+}
+
+/// A record the rules turn away, as against one that could not be read or written.
+#[derive(Debug)]
+pub struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn refused(err: anyhow::Error) -> anyhow::Error {
+    Refusal(format!("{err:#}")).into()
+}
+
+/// An unassisted practice or lab from anyone but the tutor open for the lesson. Only that
+/// tutor knows whether it helped, so only it records them.
+#[derive(Debug)]
+pub struct TutorOpen {
+    /// The tutor's session name.
+    pub tutor: String,
+    /// The lesson, as a `topic/id` key.
+    pub key: String,
+    /// Why opsi could not ask the host whether the tutor is still open, when it could not.
+    pub unlisted: Option<String>,
+}
+
+impl std::fmt::Display for TutorOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is open for {} and records its practice and labs, since only it knows whether \
+             it helped. Tell it what you did, or add --assisted to record it as helped; \
+             `opsi sessions` shows where it is.",
+            self.tutor, self.key
+        )?;
+        if let Some(reason) = &self.unlisted {
+            write!(
+                f,
+                " opsi counts it as open because it cannot list the open sessions: {reason}."
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for TutorOpen {}
+
+/// The tutor that keeps `record` from the log, if one does. A registered tutor counts as
+/// open unless the host lists the open sessions without it: a record held back can still
+/// be made, an unassisted pass made in error cannot be taken back.
+fn tutor_open(
+    vault: &Vault,
+    topic: &str,
+    record: &Record,
+    run: Option<&Entry>,
+) -> Result<Option<TutorOpen>> {
+    if record.assisted || !matches!(record.kind, Kind::Practice | Kind::Lab) {
+        return Ok(None);
+    }
+    let mut others = registry::read(&vault.root)?;
+    others.retain(|entry| run != Some(entry));
+    let Some(registered) = session::teaching(&others, topic, &record.node) else {
+        return Ok(None);
+    };
+    let held = |entry: &Entry, unlisted: Option<String>| TutorOpen {
+        tutor: entry.name.clone(),
+        key: node_key(topic, &record.node),
+        unlisted,
+    };
+    let Some(host) = host::find() else {
+        return Ok(Some(held(registered, Some(host::MISSING.to_string()))));
+    };
+    match Sessions::load(&vault.root, host.as_ref()) {
+        Ok(sessions) => {
+            let mut open = sessions.entries;
+            open.retain(|entry| run != Some(entry));
+            let teaching = session::teaching(&open, topic, &record.node);
+            Ok(teaching.map(|entry| held(entry, None)))
+        }
+        Err(err) => Ok(Some(held(registered, Some(err.root_cause().to_string())))),
+    }
 }
 
 /// A record's time as the learner reads it, in the offset of `now`.
@@ -518,6 +608,7 @@ pub struct Outcome {
 /// to. Then rewrites the state file; failing that is only a warning, since the record is in.
 /// Checks and appends `record`, from the registered run `run` if it comes from one. With
 /// the learner channel on, a record that rests on the learner names the message it rests on.
+/// A record the rules turn away fails with a `Refusal`, or a `TutorOpen`.
 pub fn append(
     vault: &Vault,
     topic: &str,
@@ -531,13 +622,19 @@ pub fn append(
     let mut topics = vault.load_topics()?;
     let before = state::derive(&topics, &vault.config, now);
     let run_start = run.map(|run| run.started);
-    let notes = validate(&topics, &before, &vault.config, topic, &record, run_start)?;
+    let notes =
+        validate(&topics, &before, &vault.config, topic, &record, run_start).map_err(refused)?;
     if let Some(run) = run {
-        check_own_lesson(run, topic, &record)?;
+        check_own_lesson(run, topic, &record).map_err(refused)?;
         if vault.config.learner.channel {
             let messages = crate::channel::read(&vault.root)?;
-            record.message = guard::check_record(&messages, &topics, topic, &record, run)?;
+            record.message =
+                guard::check_record(&messages, &topics, topic, &record, run).map_err(refused)?;
         }
+    }
+    // Under the lock, so a tutor that opens after this record cannot have helped with it.
+    if let Some(open) = tutor_open(vault, topic, &record, run)? {
+        return Err(open.into());
     }
     let log = vault.root.join(topic).join("log.jsonl");
     if let Some(repaired) = evidence::append(&log, &record)? {

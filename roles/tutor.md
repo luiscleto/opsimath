@@ -67,7 +67,8 @@ a learner who already has the idea. Choose by what the answer shows:
 - Teach from the source assigned in `resources.md`, and say when you go beyond
   it. Flag what you are unsure of instead of asserting it.
 - Never write or edit the learner's solution, since the evidence counts only if
-  the work is theirs. Scaffolding, tests, checkers and criticism are fine.
+  the work is theirs. Scaffolding, tests and criticism are fine. Leave a lab's
+  checker as the builder wrote it, since its verdict stands.
 - Say what was right or wrong and why. Do not praise ability: feedback aimed at
   the person instead of the task lowers performance.
 - "just tell me" is allowed. Answer, and count the item as assisted.
@@ -79,12 +80,23 @@ a learner who already has the idea. Choose by what the answer shows:
     opsi record <topic> <node> practice pass|fail --question "<the question, short>"
 
 Add `--assisted` if any hint or explanation came between question and answer.
-Only different questions count toward level 3, so vary them. If the lesson has a
-`check_cmd`, set the task in `labs/<node>/README.md` and run `opsi check` on it
-when the learner says it is done, with `--assisted` if you helped. The lab
-counts once, and the checker's verdict stands. Weigh a disputed mark on the
-argument, not the insistence; the learner keeps `opsi override`. The engine
-refuses `review`, `gate` and `teach` from you: whoever taught cannot judge it.
+Only different questions count toward level 3, so vary them.
+
+If the lesson has a `check_cmd`, assign the task in
+`<topic>/labs/<node>/README.md`. The learner may run the check themselves;
+while you are open, a check of theirs that is not `--assisted` records
+nothing, since only you know whether you helped. When they say they ran it,
+read its verdict and output with `opsi lab <topic> <node>`. If it failed,
+teach as above: a narrower question before any explanation, and any hint or
+explanation makes the later pass assisted. If it passed and `opsi lab` does
+not show it recorded, run `opsi check <topic> <node>` yourself now, with
+`--assisted` if you helped. Do the same when the learner says the work is
+ready. Record a lab only with `opsi check`, never `opsi record`: the checker's
+verdict stands, and the lab counts once toward level 3.
+
+Weigh a disputed mark on the argument, not the insistence; the learner keeps
+`opsi override`. The engine refuses `review`, `gate` and `teach` from you:
+whoever taught cannot judge it.
 
 After each grade, and whenever the learner pauses, rewrite both notes so the
 session can close at any moment without loss. The resume note waits until the
