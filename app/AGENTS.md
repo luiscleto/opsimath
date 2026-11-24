@@ -12,9 +12,13 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/main.rs          arguments, fonts, theme and the window
     src/views.rs         the JSON views of opsi, as types
     src/opsi.rs          runs opsi, without the caller's session variables
-    src/model.rs         who the box writes to, the thread's rows, the day
+    src/model.rs         who the box writes to, the thread's rows, the exam room,
+                         results, History, Subjects and the day
+    src/syntax.rs        the colours of code and compiler output, as tokens
     src/window.rs        the window: loading, watching, sending, layout
-    src/thread.rs        draws the thread's rows and code figures
+    src/thread.rs        draws the thread's rows, cards and code figures
+    src/room.rs          draws the exam room
+    src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column
     src/theme.rs         the palette and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
@@ -42,8 +46,8 @@ Plain Rust, written to be read by people new to Rust.
   blocking calls such as running `opsi` inside `background_executor().spawn`.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
-- Logic that needs no window lives in `model.rs` and `views.rs` and is tested
-  there. Drawing code stays out of them.
+- Logic that needs no window lives in `model.rs`, `views.rs` and `syntax.rs`
+  and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

@@ -2,6 +2,9 @@
 //! elements read the palette.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
@@ -57,6 +60,37 @@ impl Choice {
         }
     }
 
+    fn word(self) -> &'static str {
+        match self {
+            Choice::System => "system",
+            Choice::Light => "light",
+            Choice::Dark => "dark",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Choice> {
+        [Choice::System, Choice::Light, Choice::Dark]
+            .into_iter()
+            .find(|choice| choice.word() == word.trim())
+    }
+
+    /// The choice saved by the last run, or the system's appearance.
+    pub fn remembered() -> Choice {
+        choice_file()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|word| Choice::from_word(&word))
+            .unwrap_or(Choice::System)
+    }
+
+    pub fn remember(self) -> Result<()> {
+        let path = choice_file().context("no folder for settings: HOME is not set")?;
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+        }
+        fs::write(&path, format!("{}\n", self.word()))
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
     fn dark(self, appearance: WindowAppearance) -> bool {
         match self {
             Choice::System => matches!(
@@ -67,6 +101,28 @@ impl Choice {
             Choice::Dark => true,
         }
     }
+}
+
+fn choice_file() -> Option<PathBuf> {
+    let folder = settings_folder(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("APPDATA"),
+    )?;
+    Some(folder.join("opsimath").join("theme"))
+}
+
+/// Where per-user settings live: XDG's config folder, else `~/.config`, else Windows'
+/// roaming application data.
+fn settings_folder(
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+    appdata: Option<OsString>,
+) -> Option<PathBuf> {
+    let set = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(xdg)
+        .or_else(|| set(home).map(|home| home.join(".config")))
+        .or_else(|| set(appdata))
 }
 
 pub fn apply(choice: Choice, window: &mut Window, cx: &mut App) {
@@ -108,6 +164,46 @@ pub struct Palette {
     pub output: Hsla,
     pub shadow: Hsla,
     pub scrim: Hsla,
+    pub selection: Hsla,
+    /// Only on a passed mark.
+    pub pass: Hsla,
+    pub syntax: Syntax,
+    pub room: Room,
+}
+
+/// Code colours.
+#[derive(Debug, Clone, Copy)]
+pub struct Syntax {
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub kind: Hsla,
+    pub number: Hsla,
+    pub comment: Hsla,
+    pub error: Hsla,
+    pub help: Hsla,
+}
+
+/// The exam room: an ink ground in both themes, the question on a card.
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    pub ground: Hsla,
+    pub band: Hsla,
+    pub band_ink: Hsla,
+    pub band_muted: Hsla,
+    /// Text, fields and rules on the ground.
+    pub ground_ink: Hsla,
+    pub ground_muted: Hsla,
+    pub ground_field: Hsla,
+    pub ground_rule: Hsla,
+    pub card: Hsla,
+    pub ink: Hsla,
+    pub muted: Hsla,
+    pub rule: Hsla,
+    pub code: Hsla,
+    /// The send button, and the soft fill behind code on the card.
+    pub action: Hsla,
+    pub action_ink: Hsla,
+    pub soft: Hsla,
 }
 
 impl Palette {
@@ -141,6 +237,35 @@ impl Palette {
         output: hex(0xE9E3D8),
         shadow: hex_alpha(0x281E0F14),
         scrim: hex_alpha(0x23201C52),
+        selection: hex(0xE8C9A8),
+        pass: hex(0x3D7650),
+        syntax: Syntax {
+            keyword: hex(0x2C5C8F),
+            string: hex(0x5B7A27),
+            kind: hex(0x8F5B17),
+            number: hex(0xA14B2A),
+            comment: hex(0x8C8578),
+            error: hex(0xA83A26),
+            help: hex(0x2C6E62),
+        },
+        room: Room {
+            ground: hex(0x1C2640),
+            band: hex(0x141B2E),
+            band_ink: hex(0xE4E9F3),
+            band_muted: hex(0x9DA9C2),
+            ground_ink: hex(0xE6EAF3),
+            ground_muted: hex(0xA3AEC6),
+            ground_field: hex(0x26304C),
+            ground_rule: hex(0x36415F),
+            card: hex(0xFBF9F4),
+            ink: hex(0x18223A),
+            muted: hex(0x5A6377),
+            rule: hex(0xD8D3C8),
+            code: hex(0xF1EDE5),
+            action: hex(0x22305A),
+            action_ink: hex(0xFFFFFF),
+            soft: hex(0xE4E8F2),
+        },
     };
 
     const DARK: Palette = Palette {
@@ -161,6 +286,35 @@ impl Palette {
         output: hex(0x0E0D0C),
         shadow: hex_alpha(0x00000059),
         scrim: hex_alpha(0x00000080),
+        selection: hex(0x6A4A30),
+        pass: hex(0x8CC29C),
+        syntax: Syntax {
+            keyword: hex(0x8FB4E3),
+            string: hex(0xA9C47A),
+            kind: hex(0xE2B373),
+            number: hex(0xE69C78),
+            comment: hex(0x7D776D),
+            error: hex(0xEE8673),
+            help: hex(0x7CC4B4),
+        },
+        room: Room {
+            ground: hex(0x0C1120),
+            band: hex(0x080C17),
+            band_ink: hex(0xDCE3F2),
+            band_muted: hex(0x8D9ABA),
+            ground_ink: hex(0xDCE3F2),
+            ground_muted: hex(0x8F9BB8),
+            ground_field: hex(0x121A2E),
+            ground_rule: hex(0x26304C),
+            card: hex(0x162039),
+            ink: hex(0xE2E8F4),
+            muted: hex(0x9AA5BF),
+            rule: hex(0x2C3756),
+            code: hex(0x0F1629),
+            action: hex(0xA9BEEA),
+            action_ink: hex(0x0C1120),
+            soft: hex(0x24315A),
+        },
     };
 }
 
@@ -216,5 +370,34 @@ mod tests {
         }
         let translucent: Hsla = rgba(0x23201C52).into();
         assert!((hex_alpha(0x23201C52).a - translucent.a).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_choice_reads_back_from_its_word() {
+        for choice in [Choice::System, Choice::Light, Choice::Dark] {
+            assert_eq!(
+                Choice::from_word(&format!("{}\n", choice.word())),
+                Some(choice)
+            );
+        }
+        assert_eq!(Choice::from_word("sepia"), None);
+    }
+
+    #[test]
+    fn settings_go_to_the_config_folder_the_system_names() {
+        let some = |text: &str| Some(OsString::from(text));
+        assert_eq!(
+            settings_folder(some("/x"), some("/home/a"), None),
+            Some(PathBuf::from("/x"))
+        );
+        assert_eq!(
+            settings_folder(some(""), some("/home/a"), None),
+            Some(PathBuf::from("/home/a/.config"))
+        );
+        assert_eq!(
+            settings_folder(None, None, some("C:\\AppData")),
+            Some(PathBuf::from("C:\\AppData"))
+        );
+        assert_eq!(settings_folder(None, None, None), None);
     }
 }

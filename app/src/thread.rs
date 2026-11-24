@@ -1,14 +1,17 @@
 //! Draws the thread's rows: what sessions said, the learner's words, code figures, the
-//! quiet working row and the "Where you left off" card.
+//! quiet working row, the "Where you left off" card and the results card.
+
+use std::rc::Rc;
 
 use chrono::{DateTime, Local};
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::model::{DayStep, LeftOff, Row};
-use crate::theme::{MONO, Palette, SANS, SERIF};
+use crate::model::{Appeal, DayStep, LeftOff, Outcome, Results, Row};
+use crate::syntax::{self, Token};
+use crate::theme::{MONO, Palette, SANS, SERIF, Syntax};
 use crate::views::{Kind, Message, Role, Time};
 
 /// The prose column, about 70 characters, and how far a code figure may run.
@@ -28,13 +31,15 @@ pub struct Frame {
 }
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// Puts an appeal's first words in the box.
+pub type OnAppeal = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
-/// The "Where you left off" card's state beside its row.
+/// What a card with a Start button needs beside its row.
 pub struct Card<'a> {
-    pub card: &'a LeftOff,
     pub starting: bool,
     pub error: Option<&'a str>,
     pub on_start: OnClick,
+    pub on_appeal: OnAppeal,
 }
 
 pub fn row(row: &Row, frame: &Frame, card: Option<Card>) -> AnyElement {
@@ -44,8 +49,9 @@ pub fn row(row: &Row, frame: &Frame, card: Option<Card>) -> AnyElement {
         (Row::Message(message), _) => session(message, frame),
         (Row::Handoff(role), _) => handoff(*role, frame),
         (Row::Writing(role), _) => writing(*role, frame),
-        (Row::LeftOff(_), Some(card)) => left_off(card, frame),
-        (Row::LeftOff(_), None) => div().into_any_element(),
+        (Row::LeftOff(left), Some(card)) => left_off(left, card, frame),
+        (Row::Results(results), Some(card)) => results_card(results, card, frame),
+        (Row::LeftOff(_) | Row::Results(_), None) => div().into_any_element(),
     };
     h_flex()
         .w_full()
@@ -107,8 +113,8 @@ fn session(message: &Message, frame: &Frame) -> AnyElement {
     for (index, block) in blocks(&message.text).into_iter().enumerate() {
         let id = format!("{}-{index}", message.id);
         match block {
-            Block::Prose(prose) => {
-                text = text.child(prose_view(&id, prose, frame, Voice::Session));
+            Block::Prose(prose_text) => {
+                text = text.child(prose(&id, prose_text, Voice::session(frame), frame));
             }
             Block::Code(parts) => {
                 column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
@@ -153,11 +159,11 @@ fn learner(message: &Message, frame: &Frame) -> AnyElement {
                 .rounded(px(12.))
                 .bg(p.sunk)
                 .when(message.delivered == Some(false), |el| el.opacity(0.7))
-                .child(prose_view(
+                .child(prose(
                     &message.id,
                     plain_as_markdown(&message.text),
+                    Voice::learner(frame),
                     frame,
-                    Voice::Learner,
                 )),
         )
         .when_some(note, |el, note| {
@@ -246,13 +252,13 @@ fn writing(role: Role, frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
-fn left_off(card: Card, frame: &Frame) -> AnyElement {
+fn left_off(card: &LeftOff, actions: Card, frame: &Frame) -> AnyElement {
     let Card {
-        card,
         starting,
         error,
         on_start,
-    } = card;
+        ..
+    } = actions;
     let p = frame.palette;
     let title = if card.notes.is_empty() {
         "Next"
@@ -272,51 +278,20 @@ fn left_off(card: Card, frame: &Frame) -> AnyElement {
                     .rounded_full()
                     .bg(p.faint),
             )
-            .child(div().flex_1().min_w_0().child(prose_view(
+            .child(div().flex_1().min_w_0().child(prose(
                 &format!("note-{index}"),
                 note.clone(),
+                Voice::card(frame),
                 frame,
-                Voice::Card,
             )))
     });
-    let button = card.next.as_ref().map(|next| {
-        let label = if starting {
-            "Starting…".to_string()
-        } else {
-            start_words(next).0
-        };
-        div()
-            .id("start-next")
-            .px(px(18.))
-            .py(px(12.))
-            .rounded(px(9.))
-            .bg(p.ink)
-            .text_color(p.paper)
-            .text_size(px(15.))
-            .line_height(px(18.))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!starting, |el| el.cursor_pointer().on_click(on_start))
-            .when(starting, |el| el.opacity(0.6))
-            .child(label)
-    });
-    let shadow = vec![BoxShadow {
-        color: p.shadow,
-        offset: point(px(0.), px(8.)),
-        blur_radius: px(24.),
-        spread_radius: px(0.),
-        inset: false,
-    }];
-    v_flex()
-        .w(frame.measure)
-        .mt(px(16.))
+    let button = card
+        .next
+        .as_ref()
+        .map(|next| start_button(start_words(next).0, starting, on_start, p));
+    raised_card(frame)
         .px(px(22.))
         .py(px(20.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(p.rule)
-        .bg(p.raised)
-        .shadow(shadow)
-        .font_family(SANS)
         .child(
             h_flex()
                 .justify_between()
@@ -351,27 +326,344 @@ fn left_off(card: Card, frame: &Frame) -> AnyElement {
                     ),
             )
         })
-        .when_some(error, |el, error| {
-            el.child(
-                div()
-                    .mt(px(10.))
-                    .text_size(px(13.))
-                    .text_color(p.ink2)
-                    .child(format!("Could not start it: {error}")),
-            )
-        })
+        .when_some(error, |el, error| el.child(start_error(error, p)))
         .into_any_element()
+}
+
+fn start_error(error: &str, p: Palette) -> Div {
+    div()
+        .mt(px(10.))
+        .text_size(px(13.))
+        .text_color(p.ink2)
+        .child(format!("Could not start it: {error}"))
+}
+
+/// A card of the tool's own in the thread: raised, ruled and shadowed.
+fn raised_card(frame: &Frame) -> Div {
+    let p = frame.palette;
+    v_flex()
+        .w(frame.measure)
+        .mt(px(16.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(p.rule)
+        .bg(p.raised)
+        .shadow(vec![BoxShadow {
+            color: p.shadow,
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .font_family(SANS)
+}
+
+fn start_button(label: String, starting: bool, on_start: OnClick, p: Palette) -> Stateful<Div> {
+    div()
+        .id("start-next")
+        .flex_none()
+        .px(px(18.))
+        .py(px(12.))
+        .rounded(px(9.))
+        .bg(p.ink)
+        .text_color(p.paper)
+        .text_size(px(15.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::MEDIUM)
+        .when(!starting, |el| el.cursor_pointer().on_click(on_start))
+        .when(starting, |el| el.opacity(0.6))
+        .child(if starting {
+            "Starting…".to_string()
+        } else {
+            label
+        })
+}
+
+/// A plain bordered button, such as "Appeal this result".
+pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(p.rule2)
+        .bg(p.raised)
+        .text_size(px(13.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.ink)
+        .cursor_pointer()
+        .child(label.to_string())
+}
+
+/// What the examiner's run graded: each lesson, passed or not, its level now and when it
+/// opens next; a result that did not pass with its reason and the appeal; then the next
+/// step and its Start button.
+fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
+    let Card {
+        starting,
+        error,
+        on_start,
+        on_appeal,
+    } = actions;
+    let p = frame.palette;
+    let last = results.outcomes.len().saturating_sub(1);
+    let outcomes = results
+        .outcomes
+        .iter()
+        .enumerate()
+        .map(|(index, outcome)| result_row(index, outcome, index == last, &on_appeal, frame));
+    let next = match &results.next {
+        Some(next) => {
+            let label = if is_lesson(next) {
+                "Start lesson"
+            } else {
+                "Start"
+            };
+            h_flex()
+                .gap(px(14.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .mb(px(3.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.muted)
+                                .child("Next"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.5))
+                                .line_height(relative(1.3))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(next.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(next.detail.clone()),
+                        ),
+                )
+                .child(start_button(label.to_string(), starting, on_start, p))
+        }
+        None => h_flex().child(
+            div()
+                .text_size(px(13.5))
+                .text_color(p.muted)
+                .child("Nothing more to do today."),
+        ),
+    };
+    raised_card(frame)
+        .pt(px(18.))
+        .child(
+            h_flex()
+                .px(px(22.))
+                .justify_between()
+                .items_baseline()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink)
+                        .child(results.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.muted)
+                        .child("graded by the examiner"),
+                ),
+        )
+        .child(v_flex().px(px(22.)).children(outcomes))
+        .child(
+            v_flex()
+                .mt(px(6.))
+                .px(px(22.))
+                .py(px(14.))
+                .border_t_1()
+                .border_color(p.rule)
+                .bg(p.column)
+                .rounded_b(px(14.))
+                .child(next)
+                .when_some(error, |el, error| el.child(start_error(error, p))),
+        )
+        .into_any_element()
+}
+
+fn result_row(
+    index: usize,
+    outcome: &Outcome,
+    last: bool,
+    on_appeal: &OnAppeal,
+    frame: &Frame,
+) -> Div {
+    let p = frame.palette;
+    let mark = if outcome.passed {
+        div()
+            .size(px(22.))
+            .flex_none()
+            .rounded_full()
+            .bg(p.pass)
+            .text_color(p.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("✓")
+    } else {
+        div()
+            .size(px(22.))
+            .flex_none()
+            .rounded_full()
+            .border(px(1.5))
+            .border_color(p.ink2)
+            .text_color(p.ink2)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("–")
+    };
+    let heading = h_flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap(px(5.))
+        .child(
+            div()
+                .text_size(px(15.5))
+                .line_height(relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(outcome.title.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(15.5))
+                .text_color(p.ink2)
+                .child(if outcome.passed {
+                    "· passed"
+                } else {
+                    "· did not pass"
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(13.5))
+                .text_color(p.muted)
+                .child(format!("· {}", outcome.detail)),
+        );
+    let reason = match (&outcome.reason, outcome.passed) {
+        (Some(reason), _) => Some(
+            div()
+                .mt(px(7.))
+                .child(prose(
+                    &format!("result-{index}"),
+                    reason.clone(),
+                    Voice::reason(frame),
+                    frame,
+                ))
+                .into_any_element(),
+        ),
+        (None, false) => Some(
+            div()
+                .mt(px(5.))
+                .text_size(px(13.5))
+                .line_height(relative(1.45))
+                .text_color(p.ink2)
+                .child("The examiner's feedback above says why.")
+                .into_any_element(),
+        ),
+        (None, true) => None,
+    };
+    let note = |text: String| {
+        div()
+            .mt(px(5.))
+            .text_size(px(13.5))
+            .line_height(relative(1.45))
+            .text_color(p.muted)
+            .child(text)
+    };
+    let appeal = match &outcome.appeal {
+        Appeal::None => None,
+        Appeal::Open { draft } => {
+            let draft = draft.clone();
+            let on_appeal = on_appeal.clone();
+            Some(
+                h_flex()
+                    .mt(px(10.))
+                    .gap(px(14.))
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(13.5))
+                    .line_height(relative(1.4))
+                    .text_color(p.ink2)
+                    .child("Think this grade is wrong? Appeal it and the dean will rule on it.")
+                    .child(
+                        quiet_button(("appeal", index), "Appeal this result", p)
+                            .on_click(move |_, window, cx| on_appeal(&draft, window, cx)),
+                    )
+                    .into_any_element(),
+            )
+        }
+        Appeal::Filed { status, reason } => Some(
+            v_flex()
+                .mt(px(8.))
+                .text_size(px(13.5))
+                .line_height(relative(1.45))
+                .text_color(p.ink2)
+                .child(status.clone())
+                .when_some(reason.clone(), |el, reason| {
+                    el.child(
+                        div()
+                            .text_color(p.muted)
+                            .child(format!("The dean: {reason}")),
+                    )
+                })
+                .into_any_element(),
+        ),
+    };
+    h_flex()
+        .items_start()
+        .gap(px(12.))
+        .py(px(13.))
+        .when(!last, |el| el.border_b_1().border_color(p.rule))
+        .when(last, |el| el.pb(px(6.)))
+        .child(mark)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(heading)
+                .children(reason)
+                .when(!outcome.standing.is_empty(), |el| {
+                    el.child(note(outcome.standing.clone()))
+                })
+                .children(appeal),
+        )
+}
+
+/// A step a tutor starts.
+fn is_lesson(next: &DayStep) -> bool {
+    next.start
+        .as_ref()
+        .and_then(|args| args.first())
+        .is_some_and(|role| role == "tutor")
 }
 
 /// The Start button's words and the line beside it. A lesson's title is too long for a
 /// button, so it moves beside it.
 fn start_words(next: &DayStep) -> (String, String) {
-    let lesson = next
-        .start
-        .as_ref()
-        .and_then(|args| args.first())
-        .is_some_and(|role| role == "tutor");
-    if lesson {
+    if is_lesson(next) {
         (
             "Start lesson".to_string(),
             format!("{} · {}", next.title, next.detail),
@@ -395,40 +687,82 @@ fn lower_first(text: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Voice {
-    /// A session: the serif at reading size.
-    Session,
-    Learner,
-    Card,
+/// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
+#[derive(Clone, Copy)]
+pub struct Voice {
+    pub family: &'static str,
+    pub size: f32,
+    pub line: f32,
+    pub ink: Hsla,
+    pub code: Hsla,
 }
 
-fn prose_view(id: &str, text: String, frame: &Frame, voice: Voice) -> AnyElement {
+impl Voice {
+    /// A session: the serif at reading size.
+    pub fn session(frame: &Frame) -> Voice {
+        Voice {
+            family: SERIF,
+            size: 17.5,
+            line: 1.55,
+            ink: frame.palette.ink,
+            code: frame.palette.sunk,
+        }
+    }
+
+    fn learner(frame: &Frame) -> Voice {
+        Voice {
+            family: SANS,
+            size: 15.5,
+            line: 1.55,
+            ink: frame.palette.ink,
+            code: frame.palette.raised,
+        }
+    }
+
+    fn card(frame: &Frame) -> Voice {
+        Voice {
+            family: SANS,
+            size: 15.,
+            line: 1.6,
+            ink: frame.palette.ink2,
+            code: frame.palette.sunk,
+        }
+    }
+
+    fn reason(frame: &Frame) -> Voice {
+        Voice {
+            size: 16.,
+            ..Voice::session(frame)
+        }
+    }
+}
+
+/// Markdown in a voice, selectable, with inline code in the mono face.
+pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement {
     let p = frame.palette;
     let inline = StyleRefinement::default()
-        .bg(if voice == Voice::Learner {
-            p.raised
-        } else {
-            p.sunk
-        })
+        .bg(voice.code)
         .rounded(px(4.))
         .px(px(5.))
         .font_family(MONO)
         .text_size(rems(0.84))
         .font_features(FontFeatures::disable_ligatures());
-    let mut style = TextViewStyle::default().paragraph_gap(rems(0.7));
-    style.is_dark = frame.dark;
-    let (family, size, line) = match voice {
-        Voice::Session => (SERIF, 17.5, 1.55),
-        Voice::Learner => (SANS, 15.5, 1.55),
-        Voice::Card => (SANS, 15., 1.6),
-    };
+    let style = TextViewStyle::default()
+        .with_foreground(voice.ink)
+        .with_muted_foreground(p.muted)
+        .with_link(p.accent)
+        .with_selection(p.selection)
+        .with_code_background(voice.code)
+        .with_border(p.rule)
+        .with_inline_code(HighlightStyle::default())
+        .with_paragraph_gap(rems(0.7))
+        .with_dark(frame.dark);
     div()
         .w_full()
-        .font_family(family)
-        .text_size(px(size))
-        .line_height(relative(line))
-        .text_color(if voice == Voice::Card { p.ink2 } else { p.ink })
+        .font_family(voice.family)
+        .text_size(px(voice.size))
+        .line_height(relative(voice.line))
+        .text_color(voice.ink)
         .child(
             TextView::markdown(SharedString::from(id.to_string()), text)
                 .selectable(true)
@@ -499,20 +833,72 @@ pub fn blocks(body: &str) -> Vec<Block> {
     out
 }
 
+/// A figure's code sizes and colours. The question card in the exam room has its own.
+#[derive(Clone, Copy)]
+pub struct Figure {
+    pub code: Hsla,
+    pub output: Hsla,
+    pub ink: Hsla,
+    pub output_ink: Hsla,
+    pub rule: Hsla,
+    pub label: Hsla,
+    /// From the column's width to how far a figure may run.
+    pub narrowest: Pixels,
+    pub widest: Pixels,
+}
+
+impl Figure {
+    fn thread(frame: &Frame) -> Figure {
+        let p = frame.palette;
+        Figure {
+            code: p.code,
+            output: p.output,
+            ink: p.ink,
+            output_ink: p.ink2,
+            rule: p.rule,
+            label: p.muted,
+            narrowest: frame.measure,
+            widest: frame.wide,
+        }
+    }
+}
+
+const CODE_SIZE: f32 = 13.;
+const OUTPUT_SIZE: f32 = 12.5;
+/// The figure's padding and border on each side.
+const FIGURE_INSET: f32 = 17.;
+
 fn figure(id: &str, parts: &[Part], frame: &Frame) -> AnyElement {
-    let p = frame.palette;
+    h_flex()
+        .w(frame.wide)
+        .justify_center()
+        .my(px(12.))
+        .child(code_figure(id, parts, Figure::thread(frame), frame))
+        .into_any_element()
+}
+
+/// Code and its output in one box, as wide as its longest line between the narrowest and
+/// the widest. Past the widest, each part scrolls sideways and fades at its right edge.
+pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> AnyElement {
+    let natural = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| part_width(part, index > 0))
+        .fold(0., f32::max);
+    let width = px(natural).max(look.narrowest).min(look.widest);
     let sections = parts.iter().enumerate().map(|(index, part)| {
         let output = index > 0;
-        let background = if output { p.output } else { p.code };
+        let background = if output { look.output } else { look.code };
         let label = match part.label.as_str() {
             "" | "text" | "txt" | "plain" => None,
             label => Some(label.to_string()),
         };
+        let clipped = px(part_width(part, output)) > look.widest;
         div()
             .relative()
             .w_full()
             .bg(background)
-            .when(output, |el| el.border_t_1().border_color(p.rule))
+            .when(output, |el| el.border_t_1().border_color(look.rule))
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-scroll-{index}")))
@@ -527,12 +913,27 @@ fn figure(id: &str, parts: &[Part], frame: &Frame) -> AnyElement {
                             .whitespace_nowrap()
                             .font_family(MONO)
                             .font_features(FontFeatures::disable_ligatures())
-                            .text_size(px(if output { 12.5 } else { 13. }))
+                            .text_size(px(if output { OUTPUT_SIZE } else { CODE_SIZE }))
                             .line_height(relative(1.5))
-                            .text_color(if output { p.ink2 } else { p.ink })
-                            .child(code_view(&format!("{id}-code-{index}"), part)),
+                            .text_color(if output { look.output_ink } else { look.ink })
+                            .child(code_view(
+                                &format!("{id}-code-{index}"),
+                                part,
+                                if output { look.output_ink } else { look.ink },
+                                if output { OUTPUT_SIZE } else { CODE_SIZE },
+                                frame,
+                            )),
                     ),
             )
+            .when(clipped, |el| {
+                el.child(div().absolute().top_0().right_0().bottom_0().w(px(48.)).bg(
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(background.opacity(0.), 0.),
+                        linear_color_stop(background, 1.),
+                    ),
+                ))
+            })
             .when_some(label, |el, label| {
                 el.child(
                     div()
@@ -546,32 +947,46 @@ fn figure(id: &str, parts: &[Part], frame: &Frame) -> AnyElement {
                         .font_family(SANS)
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.muted)
+                        .text_color(look.label)
                         .child(label),
                 )
             })
     });
-    h_flex()
-        .w(frame.wide)
-        .justify_center()
-        .my(px(12.))
-        .child(
-            v_flex()
-                .min_w(frame.measure)
-                .max_w(frame.wide)
-                .rounded(px(9.))
-                .border_1()
-                .border_color(p.rule)
-                .overflow_hidden()
-                .children(sections),
-        )
+    v_flex()
+        .w(width)
+        .flex_none()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(look.rule)
+        .overflow_hidden()
+        .children(sections)
         .into_any_element()
 }
 
-fn code_view(id: &str, part: &Part) -> TextView {
-    // The figure draws the label; a language here would make the view draw a second.
+/// How wide a part's longest line sets in the mono face, whose every character is 0.6 em
+/// wide, with the figure's padding and border.
+pub fn part_width(part: &Part, output: bool) -> f32 {
+    let size = if output { OUTPUT_SIZE } else { CODE_SIZE };
+    let longest = part
+        .code
+        .lines()
+        .map(|line| {
+            line.chars()
+                .map(|c| if c == '\t' { 4 } else { 1 })
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    longest as f32 * size * 0.6 + 2. * FIGURE_INSET
+}
+
+fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
+    // The figure draws the label; a language in the fence would make the view draw a second.
     let mut block = StyleRefinement::default();
     block.text.white_space = Some(WhiteSpace::Nowrap);
+    // The view sets code in a size of its own; the figure's width is worked out from this.
+    block.text.font_size = Some(px(size).into());
+    block.text.line_height = Some(relative(1.5));
     block.padding.left = Some(px(0.).into());
     block.padding.right = Some(px(0.).into());
     block.padding.top = Some(px(0.).into());
@@ -582,13 +997,51 @@ fn code_view(id: &str, part: &Part) -> TextView {
     block.border_widths.bottom = Some(px(0.).into());
     block.background = Some(transparent_black().into());
     block.text.font_features = Some(FontFeatures::disable_ligatures());
+    let style = TextViewStyle::default()
+        .with_foreground(ink)
+        .with_selection(frame.palette.selection)
+        .with_code_block(block)
+        .with_dark(frame.dark);
     let fence = "`".repeat(longest_backtick_run(&part.code).max(2) + 1);
+    let label = part.label.clone();
+    let colours = frame.palette.syntax;
     TextView::markdown(
         SharedString::from(id.to_string()),
         format!("{fence}\n{}\n{fence}", part.code),
     )
     .selectable(true)
-    .style(TextViewStyle::default().code_block(block))
+    .style(style)
+    .code_block_highlighter(move |block| highlights(&label, &block.code(), colours))
+}
+
+fn highlights(
+    label: &str,
+    code: &str,
+    colours: Syntax,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    syntax::tokens(label, code)
+        .into_iter()
+        .map(|(range, token)| {
+            let (color, weight, italic) = match token {
+                Token::Keyword => (colours.keyword, None, false),
+                Token::Type => (colours.kind, None, false),
+                Token::String => (colours.string, None, false),
+                Token::Number => (colours.number, None, false),
+                Token::Comment => (colours.comment, None, true),
+                Token::Error => (colours.error, Some(FontWeight::SEMIBOLD), false),
+                Token::Warning => (colours.kind, Some(FontWeight::SEMIBOLD), false),
+                Token::Help => (colours.help, Some(FontWeight::SEMIBOLD), false),
+                Token::Gutter => (colours.comment, None, false),
+            };
+            let style = HighlightStyle {
+                color: Some(color),
+                font_weight: weight,
+                font_style: italic.then_some(FontStyle::Italic),
+                ..Default::default()
+            };
+            (range, style)
+        })
+        .collect()
 }
 
 fn longest_backtick_run(text: &str) -> usize {

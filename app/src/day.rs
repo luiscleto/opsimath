@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model::{Day, DayStep, StepState};
+use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::OnClick;
 
@@ -29,6 +30,10 @@ pub struct Actions {
     pub on_minutes: OnMinutes,
     pub on_theme: OnClick,
     pub theme_label: &'static str,
+    /// Opens a subject on the Subjects sheet.
+    pub on_subject: OnKey,
+    /// The subject open on the sheet, if it is open.
+    pub open_subject: Option<String>,
 }
 
 pub fn column(
@@ -42,6 +47,8 @@ pub fn column(
         on_minutes,
         on_theme,
         theme_label,
+        on_subject,
+        open_subject,
     } = actions;
     let on_minutes = std::rc::Rc::new(on_minutes);
     let label = |text: &str| {
@@ -133,7 +140,12 @@ pub fn column(
     }
 
     let Some(day) = day else {
-        return col.child(footer(None, p, on_theme, theme_label, label("Subjects")));
+        let subjects = Subjects {
+            on_subject,
+            open: open_subject,
+            heading: label("Subjects"),
+        };
+        return col.child(footer(None, p, on_theme, theme_label, subjects));
     };
 
     if day.steps.is_empty() {
@@ -196,13 +208,12 @@ pub fn column(
                 ),
         );
     }
-    col.child(footer(
-        Some(day),
-        p,
-        on_theme,
-        theme_label,
-        label("Subjects"),
-    ))
+    let subjects = Subjects {
+        on_subject,
+        open: open_subject,
+        heading: label("Subjects"),
+    };
+    col.child(footer(Some(day), p, on_theme, theme_label, subjects))
 }
 
 fn step(number: Option<usize>, step: &DayStep, p: Palette) -> Div {
@@ -271,13 +282,16 @@ fn step(number: Option<usize>, step: &DayStep, p: Palette) -> Div {
                                     .child("now"),
                             )
                         })
-                        .child(if done {
-                            "done".to_string()
-                        } else {
-                            step.detail.clone()
-                        }),
+                        .child(step.detail.clone()),
                 ),
         )
+}
+
+/// The footer's subjects, each opening the Subjects sheet.
+struct Subjects {
+    on_subject: OnKey,
+    open: Option<String>,
+    heading: Div,
 }
 
 fn footer(
@@ -285,8 +299,13 @@ fn footer(
     p: Palette,
     on_theme: OnClick,
     theme_label: &'static str,
-    heading: Div,
+    subjects: Subjects,
 ) -> Div {
+    let Subjects {
+        on_subject,
+        open,
+        heading,
+    } = subjects;
     let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
     v_flex()
         .mt_auto()
@@ -296,10 +315,21 @@ fn footer(
         .gap(px(2.))
         .when(!subjects.is_empty(), |el| el.child(heading))
         .children(subjects.iter().map(|s| {
+            let topic = s.topic.clone();
+            let on_subject = on_subject.clone();
+            let on = open.as_deref() == Some(s.topic.as_str());
             v_flex()
+                .id(SharedString::from(format!("open-{}", s.topic)))
                 .py(px(6.))
+                .px(px(8.))
+                .mx(px(-8.))
+                .rounded(px(6.))
                 .text_size(px(13.5))
                 .line_height(relative(1.35))
+                .cursor_pointer()
+                .when(on, |el| el.bg(p.sunk))
+                .when(!on, |el| el.hover(|el| el.bg(p.sunk)))
+                .on_click(move |_, window, cx| on_subject(&topic, window, cx))
                 .child(div().font_weight(FontWeight::MEDIUM).child(s.title.clone()))
                 .child(
                     div()

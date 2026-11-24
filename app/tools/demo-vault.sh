@@ -2,11 +2,16 @@
 # Builds a vault for trying the app without agents: two subjects, a conversation and a
 # stand-in `hc` that serves the live sessions from files, as tests/journey.rs does.
 #
-#   demo-vault.sh DIR home|lesson|writing
+#   demo-vault.sh DIR home|lesson|writing|exam|results|subjects|history
 #
 # home: no session open, yesterday's resume note, the dean's words from today.
 # lesson: an idle tutor whose question waits for the learner.
 # writing: the tutor works on the learner's last message.
+# exam: an examiner has graded a review and asked its second question, which the learner
+#   asked about.
+# results: the examiner has graded the exam too, given its feedback and asked what next.
+# subjects: as results; the shot opens Rust on the Subjects sheet.
+# history: as home; the shot opens yesterday in History.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
 # real session. A session the app starts shows as working until DIR/fake-hc/ls changes.
@@ -68,6 +73,15 @@ cat >"$dir/rust/graph.toml" <<'EOF'
 title = "Rust"
 
 [[module]]
+id = "r4"
+title = "Ownership"
+
+[[node]]
+id = "r4.1"
+title = "Moves and copies"
+module = "r4"
+
+[[module]]
 id = "r9"
 title = "Errors"
 
@@ -95,10 +109,17 @@ title = "Errors as values"
 module = "g3"
 EOF
 OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
+OPSI_NOW=$(ago 43200) "$opsi" --vault "$dir" override rust r4.1 4 --note "placed by hand" >/dev/null
+cat >>"$dir/rust/resources.md" <<'EOF'
 
-# The lesson ran yesterday on the home scene, and runs now on the others.
+## r9.2
+
+- Book 9.2 · Recoverable errors with Result https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html
+EOF
+
+# The lesson ran yesterday on the home scene and the examiner's, and runs now on the others.
 back=0
-[ "$scene" = home ] && back=1440
+case $scene in home | history | exam | results | subjects) back=1440 ;; esac
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
 echo '{"address":"t5","name":"opsi-dean","labels":{}}' >"$fake/get-t5"
@@ -106,7 +127,7 @@ echo '{"address":"t1","name":"opsi-tutor-rust","labels":{}}' >"$fake/get-t1"
 register "$dean,$tutor"
 live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust idle)"
 
-[ "$scene" = home ] || as t5 38 say "Your plan for today: the exam on **Recoverable errors with Result**, then **Result and the ? operator**."
+[ "$back" = 0 ] && as t5 38 say "Your plan for today: the exam on **Recoverable errors with Result**, then **Result and the ? operator**."
 
 as t1 $((back + 20)) say "$(cat <<'EOF'
 On `Ok(v)`, `?` hands you `v`. On `Err(e)`, it returns `Err(e)` at once. So:
@@ -142,8 +163,33 @@ as "" $((back + 18)) reply "$first" "A Result<u16, ParseIntError>."
 as t1 $((back + 17)) say "Right. And \`?\` unwraps it, so \`n\` is a plain \`u16\`."
 as "" $((back + 15)) tell t1 "Oh. I thought ? only checked for an error and left the value wrapped."
 
+examiner() {
+  echo '{"address":"t2","name":"opsi-examiner","labels":{}}' >"$fake/get-t2"
+  register "$dean,$(entry t2 opsi-examiner examiner "" 30)"
+  live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+  as t2 28 say "Two questions, across your subjects. No hints, and feedback once at the end."
+  first=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 27) "$opsi" --vault "$dir" ask "Why does \`let b = a;\` leave \`a\` unusable when \`a\` is a \`Vec<i32>\`, but not when it is an \`i32\`?")
+  as "" 25 reply "$first" "A Vec owns its buffer on the heap, so the assignment moves it and a is left empty. An i32 is Copy, so b gets a copy."
+  as t2 24 record rust r4.1 review good --question "why a Vec moves | when a copy happens"
+  second=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 23) "$opsi" --vault "$dir" ask "$(cat <<'EOF'
+This function reads a port from a config line. Write its body with `?`, and say what the caller gets when the line is `port=x`.
+
+```rust
+use std::num::ParseIntError;
+
+fn parse_port(line: &str) -> Result<u16, ParseIntError> {
+    let value = line.strip_prefix("port=").unwrap_or(line);
+    todo!()
+}
+```
+EOF
+)")
+  as "" 21 tell t2 "Does \"the caller\" mean main, or any function?"
+  as t2 20 say "Any function that calls \`parse_port\`. Say what that function gets back."
+}
+
 case $scene in
-home)
+home | history)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
@@ -155,6 +201,19 @@ home)
   ;;
 writing)
   live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust working)"
+  ;;
+exam)
+  register "$dean"
+  examiner
+  ;;
+results | subjects)
+  register "$dean"
+  examiner
+  as "" 12 reply "$second" "let n = value.parse::<u16>()?; Ok(n). The caller gets 0 when the line is port=x."
+  as t2 11 record rust r9.1 gate fail --question "what ? returns | parse_port" \
+    --note "Recall was right. On the problem you said the caller gets 0 for \`port=x\`. \`?\` hands the \`Err\` from \`parse\` straight back, so the caller gets \`Err(ParseIntError)\`; nothing turns into 0."
+  as t2 9 say "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
+  as t2 8 ask "Next is the placement check for Go, about 15 minutes. Start it now, or stop for today?"
   ;;
 *)
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"

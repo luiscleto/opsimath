@@ -4,7 +4,10 @@ The opsimath app is a desktop window for studying with opsimath. The learner
 installs it, says what they want to learn, and studies. They never open a
 terminal of their own, type an `opsi` command or manage a session.
 
-*The app is planned and does not exist yet. This document is its design.*
+*The app is being built in [`app/`](../app/). The thread, the day column, the
+exam room for open questions, results, Subjects and History exist. The lab
+drawer, the terminal view, first setup, closed questions and installers do
+not. This document is the design of the whole.*
 
 It is for someone who wants to learn a subject properly without running agent
 CLIs by hand. `opsi` still owns the record and decides what it adds up to.

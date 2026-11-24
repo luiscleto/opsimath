@@ -7,6 +7,7 @@
 # vault's stand-in hc first on PATH. The window fills the 800 px high output, WIDTH
 # wide (default 1280). The app stays running until the next shot, so it can be driven
 # with in.sh, wtype and grim in between; KEEP=1 leaves it running after the shot too.
+# Each shot starts with no remembered theme.
 set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 scene=$1
@@ -31,6 +32,7 @@ inside swaymsg -q -- output HEADLESS-1 mode --custom "${width}x800@60Hz"
 bin=$run/bin
 mkdir -p "$bin"
 ln -sf "$opsi" "$bin/opsi"
+rm -f "$run/config/opsimath/theme"
 PATH="$vault/fake-bin:$bin:$PATH" "$app/tools/in.sh" "$app/target/debug/opsimath" "$vault" >"$run/app.log" 2>&1 &
 echo $! >"$run/pid"
 sleep "${WAIT:-6}"

@@ -8,7 +8,9 @@ use std::process::{Command, Output};
 use anyhow::{Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 
-use crate::views::{Delivery, Message, Session, Started, Today, parse};
+use crate::views::{
+    Delivery, LogEntry, MapTopic, Message, Reading, Session, Source, Started, Today, parse,
+};
 
 /// How long `opsi reply` and `opsi tell` wait for a working session to stop.
 const SEND_WAIT_SECONDS: &str = "30";
@@ -84,6 +86,27 @@ impl Opsi {
 
     pub fn messages(&self) -> Result<Vec<Message>> {
         self.view(&["messages"])
+    }
+
+    pub fn map(&self) -> Result<Vec<MapTopic>> {
+        self.view(&["map"])
+    }
+
+    /// The newest records, `count` of them, of one subject or all.
+    pub fn log(&self, topic: Option<&str>, count: usize) -> Result<Vec<LogEntry>> {
+        let count = count.to_string();
+        let mut args = vec!["log", "-n", &count];
+        args.extend(topic);
+        self.view(&args)
+    }
+
+    /// The sources listed for the lesson `topic/node`.
+    pub fn reading(&self, key: &str) -> Result<Vec<Source>> {
+        let Some((topic, node)) = key.split_once('/') else {
+            bail!("{key} names no lesson");
+        };
+        let sections: Vec<Reading> = self.view(&["resources", topic, node])?;
+        Ok(sections.into_iter().flat_map(|s| s.items).collect())
     }
 
     pub fn start(&self, args: &[String]) -> Result<Started> {

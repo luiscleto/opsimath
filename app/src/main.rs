@@ -5,6 +5,9 @@
 mod day;
 mod model;
 mod opsi;
+mod room;
+mod subjects;
+mod syntax;
 mod theme;
 mod thread;
 mod views;
@@ -68,9 +71,10 @@ fn main() -> ExitCode {
                 app_id: Some("opsimath".into()),
                 ..Default::default()
             };
+            let choice = theme::Choice::remembered();
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                theme::apply(theme::Choice::System, window, cx);
-                cx.new(|cx| Workspace::new(opsi, window, cx))
+                theme::apply(choice, window, cx);
+                cx.new(|cx| Workspace::new(opsi, choice, window, cx))
             });
             match opened {
                 Ok((window, view)) => {

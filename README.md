@@ -202,6 +202,7 @@ grade you, until you have answered it. It is off by default, and then `say`,
   for learners who never open a terminal. The app shows every conversation in
   one thread, gives exams a room of their own, and leaves running the agents
   to the session host.
+- Later: Rex as a second session host.
 
 ## Licence
 

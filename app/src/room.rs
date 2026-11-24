@@ -1,0 +1,490 @@
+//! Draws the exam room: the band, the question on its card with the answer field, and
+//! under the card the learner's questions about it to the examiner.
+
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::model::Room;
+use crate::theme::{SANS, SERIF};
+use crate::thread::{self, Block, Figure, Frame, OnClick, Voice};
+use crate::views::{Kind, Message};
+
+const COLUMN: f32 = 780.;
+
+/// The room's state beside the room itself.
+pub struct Parts<'a> {
+    pub room: &'a Room,
+    pub answer: &'a Entity<TextareaState>,
+    pub ask: &'a Entity<TextareaState>,
+    pub answer_empty: bool,
+    pub ask_empty: bool,
+    pub sending: bool,
+    /// Why the last send did not arrive.
+    pub notice: Option<String>,
+    pub on_stop: OnClick,
+    pub on_answer: OnClick,
+    pub on_ask: OnClick,
+}
+
+pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
+    let x = frame.palette.room;
+    let column = px(COLUMN).min(width - px(32.));
+    let Parts {
+        room,
+        answer,
+        ask,
+        answer_empty,
+        ask_empty,
+        sending,
+        notice,
+        on_stop,
+        on_answer,
+        on_ask,
+    } = parts;
+    let side = |el: Div| {
+        el.w(px(220.))
+            .flex_none()
+            .text_size(px(13.))
+            .text_color(x.band_muted)
+    };
+    let band = h_flex()
+        .h(px(48.))
+        .flex_none()
+        .px(px(22.))
+        .items_center()
+        .bg(x.band)
+        .border_b_1()
+        .border_color(x.ground_rule)
+        .font_family(SANS)
+        .child(
+            side(div()).child(
+                div()
+                    .id("stop-for-now")
+                    .cursor_pointer()
+                    .hover(|el| el.text_color(x.band_ink))
+                    .on_click(on_stop)
+                    .child("Stop for now"),
+            ),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .justify_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(x.band_ink)
+                .child("Exam")
+                .child(div().text_color(x.band_muted).child("·"))
+                .child("no hints")
+                .child(div().text_color(x.band_muted).child("·"))
+                .child("feedback at the end"),
+        )
+        .child(side(div().text_right()).child("The examiner"));
+
+    let answer = Field {
+        state: answer,
+        empty: answer_empty,
+        sending,
+        on_send: on_answer,
+    };
+    let ask = Field {
+        state: ask,
+        empty: ask_empty,
+        sending,
+        on_send: on_ask,
+    };
+    let card = card(room, answer, notice, frame, column);
+    let aside = aside(room, ask, frame);
+    v_flex()
+        .size_full()
+        .bg(x.ground)
+        .text_color(x.ground_ink)
+        .font_family(SANS)
+        .child(band)
+        .child(
+            div()
+                .id("room")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w(column)
+                        .mx_auto()
+                        .pt(px(22.))
+                        .pb(px(28.))
+                        .child(card)
+                        .child(aside),
+                ),
+        )
+}
+
+/// A text field with its send button.
+struct Field<'a> {
+    state: &'a Entity<TextareaState>,
+    empty: bool,
+    sending: bool,
+    on_send: OnClick,
+}
+
+fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column: Pixels) -> Div {
+    let x = frame.palette.room;
+    let Field {
+        state: answer,
+        empty,
+        sending,
+        on_send: on_answer,
+    } = field;
+    let inner = column - px(60.);
+    let heading = div()
+        .mb(px(8.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(x.muted)
+        .child(match room.number {
+            0 => "The exam is starting".to_string(),
+            n => format!("Question {n}"),
+        });
+    let mut body = v_flex().child(heading);
+    match &room.question {
+        Some(question) => {
+            let voice = Voice {
+                family: SERIF,
+                size: 20.,
+                line: 1.5,
+                ink: x.ink,
+                code: x.soft,
+            };
+            let look = Figure {
+                code: x.code,
+                output: x.code,
+                ink: x.ink,
+                output_ink: x.ink,
+                rule: x.rule,
+                label: x.muted,
+                narrowest: inner,
+                widest: inner,
+            };
+            for (index, block) in thread::blocks(&question.text).into_iter().enumerate() {
+                let id = format!("{}-{index}", question.id);
+                body = body.child(match block {
+                    Block::Prose(text) => thread::prose(&id, text, voice, frame),
+                    Block::Code(parts) => div()
+                        .my(px(14.))
+                        .child(thread::code_figure(&id, &parts, look, frame))
+                        .into_any_element(),
+                });
+            }
+        }
+        None => {
+            body = body.child(
+                div()
+                    .font_family(SERIF)
+                    .text_size(px(20.))
+                    .line_height(relative(1.5))
+                    .text_color(x.ink)
+                    .child("The examiner is writing the first question."),
+            );
+        }
+    }
+    let open = room
+        .question
+        .as_ref()
+        .is_some_and(Message::is_open_question);
+    if open {
+        let send = div()
+            .id("send-answer")
+            .flex_none()
+            .px(px(13.))
+            .py(px(9.))
+            .rounded(px(7.))
+            .text_size(px(13.))
+            .line_height(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .map(|el| {
+                if empty || sending {
+                    el.border_1().border_color(x.rule).text_color(x.muted)
+                } else {
+                    el.bg(x.action)
+                        .text_color(x.action_ink)
+                        .cursor_pointer()
+                        .on_click(on_answer)
+                }
+            })
+            .child(if sending { "Sending…" } else { "Send answer" });
+        body = body
+            .child(
+                div()
+                    .mt(px(16.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .min_h(px(132.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(x.rule)
+                    .bg(x.card)
+                    .text_size(px(16.))
+                    .line_height(relative(1.6))
+                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
+            )
+            .child(
+                h_flex()
+                    .mt(px(14.))
+                    .gap(px(14.))
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(13.5))
+                    .text_color(x.muted)
+                    .child("You can edit this until you send it. Once sent, it is graded.")
+                    .child(send),
+            );
+    } else if let Some(answer) = &room.answer {
+        body = body.child(
+            v_flex()
+                .mt(px(16.))
+                .px(px(16.))
+                .py(px(14.))
+                .rounded(px(12.))
+                .bg(x.soft)
+                .child(
+                    div()
+                        .mb(px(4.))
+                        .text_size(px(12.5))
+                        .text_color(x.muted)
+                        .child("Your answer, sent"),
+                )
+                .child(thread::prose(
+                    &answer.id,
+                    thread::plain_as_markdown(&answer.text),
+                    Voice {
+                        family: SANS,
+                        size: 16.,
+                        line: 1.6,
+                        ink: x.ink,
+                        code: x.card,
+                    },
+                    frame,
+                )),
+        );
+    }
+    let waiting = room.examiner.working() && !open;
+    if waiting {
+        body = body.child(writing(
+            if room.question.is_some() {
+                "The examiner is writing the next question"
+            } else {
+                "The examiner is preparing"
+            },
+            x.muted,
+        ));
+    }
+    if let Some(notice) = notice {
+        body = body.child(
+            div()
+                .mt(px(10.))
+                .text_size(px(13.))
+                .text_color(x.ink)
+                .child(notice),
+        );
+    }
+    v_flex()
+        .w_full()
+        .px(px(30.))
+        .pt(px(22.))
+        .pb(px(24.))
+        .rounded(px(16.))
+        .bg(x.card)
+        .text_color(x.ink)
+        .shadow(vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.1),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.28),
+                offset: point(px(0.), px(18.)),
+                blur_radius: px(44.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ])
+        .child(body)
+}
+
+fn writing(text: &str, color: Hsla) -> Div {
+    let dot = |opacity: f32| div().size(px(5.)).rounded_full().bg(color).opacity(opacity);
+    h_flex()
+        .mt(px(14.))
+        .gap(px(10.))
+        .items_center()
+        .text_size(px(13.))
+        .text_color(color)
+        .child(
+            h_flex()
+                .gap(px(4.))
+                .child(dot(0.45))
+                .child(dot(0.7))
+                .child(dot(0.95)),
+        )
+        .child(text.to_string())
+}
+
+/// Under the card: what the learner asked about the question and the examiner's answers,
+/// and, while the question is open, the box to ask. Otherwise only what was said.
+fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
+    let x = frame.palette.room;
+    let Field {
+        state: ask,
+        empty,
+        sending,
+        on_send: on_ask,
+    } = field;
+    let exchange = room.aside.iter().map(|message| {
+        let (who, voice) = if message.kind == Kind::Tell {
+            (
+                "You",
+                Voice {
+                    family: SANS,
+                    size: 14.,
+                    line: 1.5,
+                    ink: x.ground_ink,
+                    code: x.ground_field,
+                },
+            )
+        } else {
+            (
+                "Examiner",
+                Voice {
+                    family: SERIF,
+                    size: 15.5,
+                    line: 1.5,
+                    ink: x.ground_ink,
+                    code: x.ground_field,
+                },
+            )
+        };
+        let text = if message.kind == Kind::Tell {
+            thread::plain_as_markdown(&message.text)
+        } else {
+            message.text.clone()
+        };
+        let refused = message.delivered == Some(false);
+        h_flex()
+            .items_start()
+            .gap(px(10.))
+            .mb(px(10.))
+            .child(
+                div()
+                    .w(px(82.))
+                    .flex_none()
+                    .pt(px(2.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(x.ground_muted)
+                    .child(who),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .when(refused, |el| el.opacity(0.7))
+                    .child(thread::prose(&message.id, text, voice, frame))
+                    .when(refused, |el| {
+                        el.child(
+                            div()
+                                .mt(px(4.))
+                                .text_size(px(12.5))
+                                .text_color(x.ground_muted)
+                                .child(format!(
+                                    "Not delivered: {}",
+                                    message.reason.as_deref().unwrap_or("opsi gave no reason")
+                                )),
+                        )
+                    }),
+            )
+    });
+    let open = room
+        .question
+        .as_ref()
+        .is_some_and(Message::is_open_question);
+    if !open {
+        return v_flex().mt(px(20.)).children(exchange);
+    }
+    let button = div()
+        .id("ask-examiner")
+        .flex_none()
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(x.ground_rule)
+        .text_size(px(13.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .map(|el| {
+            if empty || sending {
+                el.text_color(x.ground_muted)
+            } else {
+                el.text_color(x.ground_ink)
+                    .cursor_pointer()
+                    .on_click(on_ask)
+            }
+        })
+        .child("Ask");
+    v_flex()
+        .mt(px(20.))
+        .child(
+            h_flex()
+                .mb(px(10.))
+                .justify_between()
+                .items_baseline()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(x.ground_ink)
+                        .child("Ask the examiner about this question"),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(x.ground_muted)
+                        .child("not an answer · the question stays open"),
+                ),
+        )
+        .children(exchange)
+        .child(
+            h_flex()
+                .mt(px(2.))
+                .gap(px(10.))
+                .items_end()
+                .pl(px(14.))
+                .pr(px(8.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(x.ground_rule)
+                .bg(x.ground_field)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(px(2.))
+                        .text_size(px(14.5))
+                        .child(
+                            Textarea::new(ask)
+                                .appearance(false)
+                                .text_color(x.ground_ink),
+                        ),
+                )
+                .child(button),
+        )
+        .font_family(SANS)
+        .text_color(x.ground_ink)
+}

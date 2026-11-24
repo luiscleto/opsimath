@@ -1,0 +1,343 @@
+//! Draws the Subjects sheet: one subject's lessons by part, and the open lesson's level,
+//! recall, reading and the evidence behind its level.
+
+use std::rc::Rc;
+
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::model::{self, Lesson, LessonDetail, Part};
+use crate::theme::{Palette, SANS};
+use crate::thread::{OnClick, quiet_button};
+use crate::views::{MapTopic, Source};
+
+/// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
+pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+pub struct Sheet<'a> {
+    pub topics: &'a [MapTopic],
+    pub topic: &'a str,
+    pub parts: Vec<Part>,
+    pub open: Option<&'a str>,
+    pub detail: Option<LessonDetail>,
+    pub reading: &'a [Source],
+    pub on_topic: OnKey,
+    pub on_lesson: OnKey,
+    pub on_link: OnKey,
+    pub on_close: OnClick,
+}
+
+pub fn draw(sheet: Sheet, p: Palette) -> Div {
+    let Sheet {
+        topics,
+        topic,
+        parts,
+        open,
+        detail,
+        reading,
+        on_topic,
+        on_lesson,
+        on_link,
+        on_close,
+    } = sheet;
+    let tabs = h_flex().gap(px(4.)).children(topics.iter().map(|t| {
+        let on = t.name == topic;
+        let name = t.name.clone();
+        let on_topic = on_topic.clone();
+        div()
+            .id(SharedString::from(format!("subject-{}", t.name)))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(7.))
+            .text_size(px(14.))
+            .line_height(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if on { p.ink } else { p.muted })
+            .when(on, |el| el.bg(p.sunk))
+            .when(!on, |el| {
+                el.cursor_pointer()
+                    .on_click(move |_, window, cx| on_topic(&name, window, cx))
+            })
+            .child(t.title.clone())
+    }));
+    let head = h_flex()
+        .gap(px(12.))
+        .items_center()
+        .px(px(26.))
+        .pt(px(18.))
+        .pb(px(14.))
+        .border_b_1()
+        .border_color(p.rule)
+        .child(tabs)
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("close-subjects")
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.rule2)
+                .text_size(px(16.))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .on_click(on_close)
+                .child("×"),
+        );
+    let list =
+        v_flex()
+            .id("lessons")
+            .w(px(470.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .pl(px(26.))
+            .pr(px(18.))
+            .pt(px(10.))
+            .pb(px(16.))
+            .border_r_1()
+            .border_color(p.rule)
+            .children(parts.iter().map(|part| {
+                v_flex()
+                    .child(
+                        div()
+                            .mt(px(16.))
+                            .mb(px(6.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.muted)
+                            .child(part.title.clone()),
+                    )
+                    .children(part.lessons.iter().map(|lesson| {
+                        row(lesson, open == Some(lesson.key.as_str()), &on_lesson, p)
+                    }))
+            }));
+    let right = v_flex()
+        .id("lesson")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_y_scroll()
+        .px(px(28.))
+        .py(px(22.))
+        .child(match detail {
+            Some(detail) => lesson_detail(detail, reading, &on_link, p).into_any_element(),
+            None => div()
+                .text_size(px(14.))
+                .text_color(p.muted)
+                .child("Open a lesson to see its level and what it rests on.")
+                .into_any_element(),
+        });
+    v_flex()
+        .size_full()
+        .rounded_t(px(14.))
+        .bg(p.paper)
+        .font_family(SANS)
+        .text_color(p.ink)
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.28),
+            offset: point(px(0.), px(20.)),
+            blur_radius: px(60.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(head)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(list)
+                .child(right),
+        )
+}
+
+fn pips(level: u8, fading: bool, p: Palette) -> Div {
+    h_flex()
+        .w(px(58.))
+        .flex_none()
+        .gap(px(3.))
+        .children((1..=5).map(|step| {
+            let filled = step <= level;
+            div()
+                .flex_1()
+                .h(px(6.))
+                .rounded(px(2.))
+                .bg(match (filled, fading) {
+                    (true, true) => p.faint,
+                    (true, false) => p.ink2,
+                    (false, _) => p.rule2,
+                })
+        }))
+}
+
+fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
+    let key = lesson.key.clone();
+    let on_lesson = on_lesson.clone();
+    h_flex()
+        .id(SharedString::from(format!("lesson-{}", lesson.key)))
+        .gap(px(10.))
+        .items_center()
+        .px(px(10.))
+        .py(px(8.))
+        .mx(px(-10.))
+        .rounded(px(8.))
+        .text_size(px(14.))
+        .cursor_pointer()
+        .when(open, |el| el.bg(p.raised).border_1().border_color(p.rule2))
+        .when(!open, |el| el.hover(|el| el.bg(p.sunk)))
+        .on_click(move |_, window, cx| on_lesson(&key, window, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(lesson.title.clone()),
+                )
+                .child(
+                    div()
+                        .mt(px(2.))
+                        .text_size(px(12.5))
+                        .text_color(p.muted)
+                        .when(lesson.fading, |el| el.italic())
+                        .child(lesson.standing.clone()),
+                ),
+        )
+        .child(pips(lesson.level, lesson.fading, p))
+        .child(
+            div()
+                .w(px(150.))
+                .flex_none()
+                .text_right()
+                .text_size(px(12.5))
+                .text_color(if lesson.now { p.ink } else { p.muted })
+                .when(lesson.now, |el| el.font_weight(FontWeight::MEDIUM))
+                .child(lesson.waits.clone()),
+        )
+}
+
+fn lesson_detail(detail: LessonDetail, reading: &[Source], on_link: &OnKey, p: Palette) -> Div {
+    let links = reading.iter().enumerate().filter_map(|(index, source)| {
+        let url = source.url.clone()?;
+        let on_link = on_link.clone();
+        Some(
+            quiet_button(("reading", index), &format!("{} ↗", source.text), p)
+                .max_w(px(320.))
+                .truncate()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.5))
+                .text_color(p.ink2)
+                .on_click(move |_, window, cx| on_link(&url, window, cx)),
+        )
+    });
+    let ladder = h_flex()
+        .gap(px(4.))
+        .mt(px(18.))
+        .mb(px(6.))
+        .children((1..=5).map(|step| {
+            let filled = step <= detail.level;
+            div()
+                .flex_1()
+                .pt(px(6.))
+                .border_t(px(4.))
+                .border_color(if filled { p.ink2 } else { p.rule2 })
+                .text_size(px(11.5))
+                .line_height(relative(1.25))
+                .text_color(if filled { p.ink } else { p.muted })
+                .when(step == detail.level, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(model::level_words(step))
+        }));
+    let evidence = detail.evidence.iter().map(|line| {
+        h_flex()
+            .items_start()
+            .gap(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.rule)
+            .text_size(px(13.5))
+            .line_height(relative(1.4))
+            .child(
+                div()
+                    .w(px(78.))
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(line.date.clone()),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_color(if line.counted { p.ink } else { p.muted })
+                            .child(line.what.clone()),
+                    )
+                    .when(!line.how.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mt(px(1.))
+                                .text_size(px(12.5))
+                                .text_color(p.muted)
+                                .child(line.how.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(if line.counted { p.ink2 } else { p.muted })
+                    .child(line.level.clone()),
+            )
+    });
+    v_flex()
+        .child(
+            div()
+                .text_size(px(20.))
+                .line_height(relative(1.25))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(detail.title.clone()),
+        )
+        .child(
+            div()
+                .mt(px(4.))
+                .text_size(px(14.))
+                .text_color(p.muted)
+                .child(detail.summary.clone()),
+        )
+        .child(h_flex().flex_wrap().gap(px(8.)).mt(px(12.)).children(links))
+        .child(ladder)
+        .child(
+            div()
+                .mt(px(16.))
+                .mb(px(8.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted)
+                .child("Where the level comes from"),
+        )
+        .child(
+            v_flex()
+                .border_t_1()
+                .border_color(p.rule)
+                .children(evidence)
+                .when(detail.evidence.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .py(px(8.))
+                            .text_size(px(13.5))
+                            .text_color(p.muted)
+                            .child("Nothing recorded yet."),
+                    )
+                }),
+        )
+}
