@@ -102,24 +102,42 @@ impl Vault {
     /// The vault `--vault` names, else `OPSI_VAULT`, else the nearest directory upward
     /// holding `opsimath.toml`.
     pub fn find() -> Result<Vault> {
+        match Vault::root()? {
+            Some(root) => Vault::open(&root),
+            None => bail!(
+                "no {CONFIG_FILE} in {} or above; run `opsi init`, pass --vault or set OPSI_VAULT",
+                std::env::current_dir()
+                    .context("reading the current directory")?
+                    .display()
+            ),
+        }
+    }
+
+    /// Like `find`, but None where there is no vault yet, so a caller can offer to make one.
+    pub fn find_if_any() -> Result<Option<Vault>> {
+        match Vault::root()? {
+            Some(root) if root.join(CONFIG_FILE).is_file() => Ok(Some(Vault::open(&root)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The directory `find` opens, or None when no directory upward holds `opsimath.toml`.
+    fn root() -> Result<Option<PathBuf>> {
         if let Some(root) = CHOSEN.get() {
-            return Vault::open(root);
+            return Ok(Some(root.clone()));
         }
         if let Ok(root) = std::env::var("OPSI_VAULT") {
-            return Vault::open(Path::new(&root));
+            return Ok(Some(PathBuf::from(root)));
         }
         let cwd = std::env::current_dir().context("reading the current directory")?;
         let mut dir = cwd.as_path();
         loop {
             if dir.join(CONFIG_FILE).is_file() {
-                return Vault::open(dir);
+                return Ok(Some(dir.to_path_buf()));
             }
             match dir.parent() {
                 Some(parent) => dir = parent,
-                None => bail!(
-                    "no {CONFIG_FILE} in {} or above; run `opsi init`, pass --vault or set OPSI_VAULT",
-                    cwd.display()
-                ),
+                None => return Ok(None),
             }
         }
     }

@@ -355,11 +355,25 @@ describes. `--json` prints the session and whether it was started or shown, or
 why not.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
-can also give a role its own command. opsimath names no model, so the CLI's
-default applies, and `opsi config show` prints each exact command line. Giving
-the examiner a different model from the tutor keeps grading independent: with
-one model, its gaps in the subject shape both what is taught and what is
-marked correct.
+can also give a role its own command. opsimath names no model unless asked, so
+the CLI's default applies, and `opsi config show` prints each exact command
+line. Giving the examiner a different model from the tutor keeps grading
+independent: with one model, its gaps in the subject shape both what is taught
+and what is marked correct. `--model` on `opsi config agent` and `opsi config
+role --agent` names one: opsi knows each known CLI's model flag, as its
+`--help` gives it, and refuses a model for a CLI whose flag it does not know
+rather than guess one.
+
+Setup is the same from a terminal or a surface. A person at a terminal answers
+`opsi init`'s questions. A surface asks its own and passes the answers as
+flags: `opsi init <dir> --agent <name> [--model <m>] [--channel] --json` asks
+nothing and prints what it created and the settings that result. A folder that
+is a vault already is reported as one, with its files kept, so the surface can
+open it. Before any vault exists, `opsi config show --json` lists the known
+agents, which are on PATH, which take a model, and whether `hc` is present, so
+the surface holds no list of agents of its own. `opsi config channel on|off`
+sets `[learner] channel`. Every change to `opsimath.toml` keeps its other keys
+and its comments.
 
 ## Layers
 

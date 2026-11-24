@@ -42,10 +42,15 @@ instead of working around it.
 1. Ask the person where the vault should live, such as `~/learning`, and
    which agent CLI should run the sessions: `claude`, `codex`, `gemini`, `pi`,
    `opencode`, `cursor-agent`, or a command.
-   Then run `opsi init <dir> --agent <name>`. It writes `opsimath.toml`,
-   `AGENTS.md`, `CLAUDE.md` and `.gitignore`, and does not prompt when an
-   agent runs it. `opsi config show` prints the command each role starts
-   with. No model is named, so the CLI's default applies.
+   `opsi config show` run outside a vault lists the known agents and which
+   are on PATH. Then run `opsi init <dir> --agent <name>`. It writes
+   `opsimath.toml`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`, and asks
+   nothing. A folder that is a vault already keeps its files. `opsi config
+   show` prints the command each role starts with. No model is named, so the
+   CLI's default applies; `--model <model>` names one for every agent but
+   OpenCode, whose interactive session takes no model flag. `--channel` turns
+   the learner channel on, for a person who will use a surface instead of the
+   sessions' terminals.
 2. Then do one of these:
    - Become the dean in place: `cd <dir>`, run `opsi role claim dean`, then
      `opsi role show dean`, and follow that prompt exactly. Outside hc,
@@ -130,13 +135,18 @@ counts once, so a rerun gives feedback but adds nothing.
 ## Commands
 
     opsi --skill                          print this manual
-    opsi init [dir] [--start] [--agent A]
-                                          create a vault, offer to open the dean
+    opsi init [dir] [--start] [--agent A [--model M]] [--channel] [--json]
+                                          create a vault, offer to open the dean;
+                                          an existing vault is kept and reported
     opsi config                           choose the agent CLIs, step by step
-    opsi config show [--json]             the command each role starts with
-    opsi config agent <name-or-command>   set the agent for every role
-    opsi config role <role> <command> | --default
+    opsi config show [--json]             the command each role starts with, the
+                                          channel and hc; outside a vault, the agents
+    opsi config agent <name-or-command> [--model M]
+                                          set the agent for every role
+    opsi config role <role> <command> | --agent A [--model M] | --default
                                           a role's own command, or remove it
+    opsi config channel [on|off] [--json] turn the learner channel on or off, or say
+                                          which it is
     opsi topic new <name> [--title T]     create a topic folder, or retitle one
     opsi topic hold <name> [--today | --until DATE]
                                           keep a topic out of the day until DATE, or until resumed
@@ -203,8 +213,8 @@ counts once, so a rerun gives feedback but adds nothing.
                                           N goes further back
     opsi poke <id-or-name>                remind an idle session to say or ask
 
-`map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`
-(with `--past` too),
+`init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
+`lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.

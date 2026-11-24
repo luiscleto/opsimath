@@ -70,11 +70,20 @@ enum Command {
     Init {
         dir: Option<PathBuf>,
         /// Start the dean session without asking
-        #[arg(long)]
+        #[arg(long, conflicts_with = "json")]
         start: bool,
-        /// The agent CLI that starts sessions: a known name or a command
+        /// The agent CLI that starts sessions: a known name or a command. Nothing is asked
         #[arg(long)]
         agent: Option<String>,
+        /// The model, for a known agent whose model flag opsi knows
+        #[arg(long, requires = "agent")]
+        model: Option<String>,
+        /// Turn the learner channel on
+        #[arg(long)]
+        channel: bool,
+        /// Print what was created and the settings, and ask nothing
+        #[arg(long)]
+        json: bool,
     },
     /// Manage topics
     #[command(subcommand)]
@@ -318,20 +327,44 @@ enum SessionsCommand {
 
 #[derive(Subcommand)]
 enum ConfigCommand {
-    /// Print the command line each role starts with
+    /// Print the command line each role starts with, the learner channel and the host;
+    /// outside a vault, the known agents
     Show {
         #[arg(long)]
         json: bool,
     },
     /// Set the agent CLI for every role: a known name or a command
-    Agent { agent: String },
-    /// Set one role's own command, or remove it with --default
+    Agent {
+        agent: String,
+        /// The model, for a known agent whose model flag opsi knows
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Set one role's own command or agent, or remove it with --default
     Role {
         role: String,
         command: Option<String>,
+        /// A known agent, whose command opsi builds
+        #[arg(long, conflicts_with_all = ["command", "default"])]
+        agent: Option<String>,
+        /// The model, with --agent
+        #[arg(long, requires = "agent")]
+        model: Option<String>,
         #[arg(long, conflicts_with = "command")]
         default: bool,
     },
+    /// Turn the learner channel on or off; without either, say what it is
+    Channel {
+        state: Option<Switch>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -454,7 +487,23 @@ pub fn run() -> Result<i32> {
         return Ok(2);
     };
     match command {
-        Command::Init { dir, start, agent } => init(dir, start, agent.as_deref()),
+        Command::Init {
+            dir,
+            start,
+            agent,
+            model,
+            channel,
+            json,
+        } => init(
+            dir,
+            start,
+            Choice {
+                agent: agent.as_deref(),
+                model: model.as_deref(),
+                channel,
+            },
+            json,
+        ),
         Command::Topic(TopicCommand::New { name, title }) => topic_new(&name, title.as_deref()),
         Command::Topic(TopicCommand::Hold {
             name,
@@ -567,13 +616,23 @@ pub fn run() -> Result<i32> {
         }
         Command::Settings { command } => match command {
             None => config_wizard(),
-            Some(ConfigCommand::Show { json }) => config_show(&Vault::find()?.config, json),
-            Some(ConfigCommand::Agent { agent }) => config_agent(&agent),
+            Some(ConfigCommand::Show { json }) => config_show(Vault::find_if_any()?.as_ref(), json),
+            Some(ConfigCommand::Agent { agent, model }) => config_agent(&agent, model.as_deref()),
             Some(ConfigCommand::Role {
                 role,
                 command,
+                agent,
+                model,
                 default,
-            }) => config_role(&role, command.as_deref(), default),
+            }) => {
+                let command = match agent {
+                    Some(name) => RoleSetting::Agent(name, model),
+                    None if default => RoleSetting::Default,
+                    None => RoleSetting::Own(command),
+                };
+                config_role(&role, command)
+            }
+            Some(ConfigCommand::Channel { state, json }) => config_channel(state, json),
         },
         Command::End => end_session(),
         Command::Strike {
@@ -609,7 +668,26 @@ fn print_scaffold(scaffold: &Scaffold) {
     }
 }
 
-fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> Result<i32> {
+/// What `opsi init` is told to set, so that it need not ask.
+struct Choice<'a> {
+    agent: Option<&'a str>,
+    model: Option<&'a str>,
+    channel: bool,
+}
+
+/// What `opsi init --json` prints.
+#[derive(Serialize)]
+struct InitView {
+    /// The folder held `opsimath.toml` before: init kept every file in it.
+    existed: bool,
+    created: Vec<PathBuf>,
+    kept: Vec<PathBuf>,
+    /// A known agent picked because it is the only one on PATH, when no agent was given.
+    picked: Option<String>,
+    settings: setup::View,
+}
+
+fn init(dir: Option<PathBuf>, start_dean: bool, choice: Choice, json: bool) -> Result<i32> {
     let dir = match (dir, vault::chosen()) {
         (Some(dir), Some(chosen)) if !same_dir(&dir, chosen) => bail!(
             "--vault names {} but init was given {}; give one of them",
@@ -620,32 +698,87 @@ fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> R
         (None, Some(chosen)) => chosen.to_path_buf(),
         (None, None) => PathBuf::from("."),
     };
-    print_scaffold(&vault::init(&dir)?);
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let config = Vault::open(&dir)?.config;
     let path = dir.join(vault::CONFIG_FILE);
-    if let Some(choice) = agent_choice {
-        let (command, unattended) = agent::choice(choice)?;
-        save_and_show(
-            &path,
-            &[Change::Agent {
+    let existed = path.is_file();
+    // Checked before anything is written, so a refused model leaves no half-made vault.
+    let agent_change = match choice.agent {
+        Some(name) => {
+            let (command, unattended) = agent::choice_with_model(name, choice.model)?;
+            Some(Change::Agent {
                 command,
                 unattended,
-            }],
-        )?;
+            })
+        }
+        None => None,
+    };
+    let scaffold = vault::init(&dir)?;
+    if !json {
+        print_scaffold(&scaffold);
+        if existed {
+            println!("{} is a vault already; init kept its files.", dir.display());
+        }
+    }
+    // Asking needs a person at a terminal, and one who has not given the agent already.
+    let interactive = !json
+        && choice.agent.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    let config = Vault::open(&dir)?.config;
+    let mut changes = Vec::new();
+    if choice.channel {
+        changes.push(Change::Channel(true));
+    }
+    let mut picked = None;
+    if let Some(change) = agent_change {
+        changes.push(change);
     } else if config.agent.command.is_none() {
         if interactive {
             println!();
-            let changes = setup::wizard(
+            changes.extend(setup::wizard(
                 &mut std::io::stdin().lock(),
                 &mut std::io::stdout(),
                 &config,
                 session::on_path,
-            )?;
-            config::save(&path, &changes)?;
-        } else {
-            pick_installed_agent(&path)?;
+            )?);
+        } else if let Some(known) = only_installed_agent() {
+            changes.push(Change::Agent {
+                command: known.command.to_string(),
+                unattended: known.unattended.to_string(),
+            });
+            picked = Some(known);
         }
+    }
+    config::save(&path, &changes)?;
+    let vault = Vault::open(&dir)?;
+
+    if json {
+        print_json(&InitView {
+            existed,
+            created: scaffold.created,
+            kept: scaffold.kept,
+            picked: picked.map(|known| known.name.to_string()),
+            settings: setup::view(Some(&vault), session::on_path),
+        })?;
+        return Ok(0);
+    }
+    if choice.agent.is_some() {
+        print!(
+            "{}",
+            setup::show_text(&setup::role_lines(&vault.config, session::on_path))
+        );
+    } else if let Some(known) = picked {
+        println!(
+            "\nSessions start with {} (`{}`), the only known agent CLI on PATH. `opsi config` changes it.",
+            known.label, known.name
+        );
+    } else if vault.config.agent.command.is_none() && !interactive {
+        println!(
+            "\nNo agent CLI is set. Run `opsi config agent <name>` with one of {} (or a command) before sessions can start.",
+            agent::known_names()
+        );
+    }
+    if choice.channel {
+        println!("The learner channel is {}.", setup::channel_text(true));
     }
     let start_now = if start_dean {
         true
@@ -655,15 +788,7 @@ fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> R
         false
     };
     if start_now {
-        return start(
-            &Vault::open(&dir)?,
-            session::DEAN,
-            None,
-            None,
-            false,
-            None,
-            false,
-        );
+        return start(&vault, session::DEAN, None, None, false, None, false);
     }
     println!(
         "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.",
@@ -672,8 +797,8 @@ fn init(dir: Option<PathBuf>, start_dean: bool, agent_choice: Option<&str>) -> R
     Ok(0)
 }
 
-/// Without a terminal to ask in, the one known agent on PATH is used, if there is one.
-fn pick_installed_agent(path: &Path) -> Result<()> {
+/// The one known agent on PATH, if there is exactly one.
+fn only_installed_agent() -> Option<&'static agent::Known> {
     let mut installed = Vec::new();
     for known in &agent::KNOWN {
         if let Some(program) = agent::program(known.command)
@@ -682,30 +807,17 @@ fn pick_installed_agent(path: &Path) -> Result<()> {
             installed.push(known);
         }
     }
-    if let [known] = installed.as_slice() {
-        let change = Change::Agent {
-            command: known.command.to_string(),
-            unattended: known.unattended.to_string(),
-        };
-        config::save(path, &[change])?;
-        println!(
-            "\nSessions start with {} (`{}`), the only known agent CLI on PATH. `opsi config` changes it.",
-            known.label, known.name
-        );
-    } else {
-        println!(
-            "\nNo agent CLI is set. Run `opsi config agent <name>` with one of {} (or a command) before sessions can start.",
-            agent::known_names()
-        );
+    match installed.as_slice() {
+        [known] => Some(known),
+        _ => None,
     }
-    Ok(())
 }
 
 fn config_wizard() -> Result<i32> {
     let vault = Vault::find()?;
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if !interactive {
-        return config_show(&vault.config, false);
+        return config_show(Some(&vault), false);
     }
     let changes = setup::wizard(
         &mut std::io::stdin().lock(),
@@ -723,19 +835,19 @@ fn config_wizard() -> Result<i32> {
     Ok(0)
 }
 
-fn config_show(config: &Config, json: bool) -> Result<i32> {
-    let lines = setup::role_lines(config, session::on_path);
+fn config_show(vault: Option<&Vault>, json: bool) -> Result<i32> {
+    let view = setup::view(vault, session::on_path);
     if json {
-        print_json(&lines)?;
+        print_json(&view)?;
     } else {
-        print!("{}", setup::show_text(&lines));
+        print!("{}", setup::view_text(&view));
     }
     Ok(0)
 }
 
-fn config_agent(choice: &str) -> Result<i32> {
+fn config_agent(choice: &str, model: Option<&str>) -> Result<i32> {
     let vault = Vault::find()?;
-    let (command, unattended) = agent::choice(choice)?;
+    let (command, unattended) = agent::choice_with_model(choice, model)?;
     save_and_show(
         &vault.root.join(vault::CONFIG_FILE),
         &[Change::Agent {
@@ -746,7 +858,17 @@ fn config_agent(choice: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn config_role(role: &str, command: Option<&str>, default: bool) -> Result<i32> {
+/// What `opsi config role` sets a role to.
+enum RoleSetting {
+    /// A command as typed, or None when none was given.
+    Own(Option<String>),
+    /// A known agent, with a model or without.
+    Agent(String, Option<String>),
+    /// Back to the vault's default.
+    Default,
+}
+
+fn config_role(role: &str, choice: RoleSetting) -> Result<i32> {
     let vault = Vault::find()?;
     if !config::ROLE_NAMES.contains(&role) {
         bail!(
@@ -754,21 +876,50 @@ fn config_role(role: &str, command: Option<&str>, default: bool) -> Result<i32> 
             config::ROLE_NAMES.join(", ")
         );
     }
-    let command = match (command, default) {
-        (_, true) => None,
-        (Some(command), false) => {
-            if agent::split(command)?.is_empty() {
+    let command = match choice {
+        RoleSetting::Default => None,
+        RoleSetting::Own(Some(command)) => {
+            if agent::split(&command)?.is_empty() {
                 bail!("the command is empty");
             }
-            Some(command.to_string())
+            Some(command)
         }
-        (None, false) => bail!("give the command, quoted, or --default to remove the role's own"),
+        RoleSetting::Own(None) => bail!(
+            "give the command, quoted, or --agent <name>, or --default to remove the role's own"
+        ),
+        RoleSetting::Agent(name, model) => {
+            let (command, unattended) = agent::commands(name.trim(), model.as_deref())?;
+            if config::UNATTENDED_ROLES.contains(&role) {
+                Some(unattended)
+            } else {
+                Some(command)
+            }
+        }
     };
     let change = Change::Role {
         role: role.to_string(),
         command,
     };
     save_and_show(&vault.root.join(vault::CONFIG_FILE), &[change])?;
+    Ok(0)
+}
+
+fn config_channel(state: Option<Switch>, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let path = vault.root.join(vault::CONFIG_FILE);
+    let on = match state {
+        Some(state) => {
+            let on = matches!(state, Switch::On);
+            config::save(&path, &[Change::Channel(on)])?;
+            Config::load(&path)?.learner.channel
+        }
+        None => vault.config.learner.channel,
+    };
+    if json {
+        print_json(&serde_json::json!({ "channel": on }))?;
+    } else {
+        println!("The learner channel is {}.", setup::channel_text(on));
+    }
     Ok(0)
 }
 

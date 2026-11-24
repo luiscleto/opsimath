@@ -1186,9 +1186,18 @@ fn config_show_and_start_with_another_agent() {
     std::fs::write(&path, &text).unwrap();
 
     let shown = without_hc(vault, &[], &["config", "show", "--json"]);
-    let lines: serde_json::Value = serde_json::from_str(&shown).unwrap();
-    let lines = lines.as_array().unwrap();
+    let view: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(view["channel"], false);
+    assert_eq!(
+        view["host"],
+        serde_json::json!({"present": false, "missing": "hc"})
+    );
+    let lines = view["roles"].as_array().unwrap();
     assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["agent"], "claude");
+    assert_eq!(lines[0]["own"], false);
+    assert_eq!(lines[2]["agent"], "opencode");
+    assert_eq!(lines[2]["own"], true);
     assert_eq!(lines[0]["role"], "dean");
     assert_eq!(lines[0]["from"], "agent.command");
     assert_eq!(
@@ -1284,6 +1293,270 @@ fn config_agent_and_role_write_the_vault_settings() {
     );
 }
 
+/// A directory holding stand-ins for these programs, to put on PATH.
+fn fake_programs(dir: &Path, programs: &[&str]) -> std::path::PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for program in programs {
+        let path = bin.join(program);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    bin
+}
+
+#[test]
+fn config_show_outside_a_vault_lists_the_known_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_programs(dir.path(), &["codex"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["config", "show", "--json"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("PATH", &bin)
+        .env_remove("OPSI_VAULT")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(view["vault"], serde_json::Value::Null);
+    assert_eq!(view["roles"], serde_json::Value::Null);
+    assert_eq!(view["channel"], serde_json::Value::Null);
+    assert_eq!(view["host"]["missing"], "hc");
+    let agents = view["agents"].as_array().unwrap();
+    let names: Vec<&str> = agents.iter().map(|a| a["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "claude",
+            "codex",
+            "gemini",
+            "pi",
+            "opencode",
+            "cursor-agent"
+        ]
+    );
+    assert_eq!(
+        agents[1],
+        serde_json::json!({
+            "name": "codex",
+            "label": "Codex",
+            "program": "codex",
+            "installed": true,
+            "names_model": true,
+            "model_flag": "--model",
+        })
+    );
+    assert_eq!(agents[0]["installed"], false);
+    assert_eq!(agents[4]["names_model"], false);
+
+    let text = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(["--vault", "not-yet", "config", "show"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("\n  codex         Codex  installed\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_role_takes_an_agent_and_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    let path = vault.join("opsimath.toml");
+
+    let all = without_hc(
+        vault,
+        &[],
+        &["config", "agent", "claude", "--model", "sonnet"],
+    );
+    assert!(
+        all.starts_with("dean      claude --model sonnet '<first message>'\n"),
+        "{all}"
+    );
+    assert!(
+        all.contains(
+            "\nscout     claude --permission-mode auto --model sonnet '<first message>'\n"
+        ),
+        "{all}"
+    );
+    let examiner = without_hc(
+        vault,
+        &[],
+        &[
+            "config", "role", "examiner", "--agent", "codex", "--model", "gpt-5",
+        ],
+    );
+    assert!(
+        examiner.contains("\nexaminer  codex --no-daemon --model gpt-5 '<first message>'\n"),
+        "{examiner}"
+    );
+    without_hc(
+        vault,
+        &[],
+        &["config", "role", "builder", "--agent", "claude"],
+    );
+
+    let shown = without_hc(vault, &[], &["config", "show", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    let roles = view["roles"].as_array().unwrap();
+    let summary: Vec<String> = roles
+        .iter()
+        .map(|line| {
+            format!(
+                "{} {} {} {}",
+                line["role"], line["agent"], line["model"], line["own"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            "\"dean\" \"claude\" \"sonnet\" false",
+            "\"tutor\" \"claude\" \"sonnet\" false",
+            "\"examiner\" \"codex\" \"gpt-5\" true",
+            "\"builder\" \"claude\" null true",
+            "\"scout\" \"claude\" \"sonnet\" false",
+        ]
+    );
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("[roles.builder]\ncommand = \"claude --permission-mode auto\"\n")
+    );
+
+    let before = std::fs::read_to_string(&path).unwrap();
+    let refused = refused(
+        vault,
+        "2026-11-14T19:02:11+00:00",
+        "manual",
+        &[
+            "config", "role", "tutor", "--agent", "opencode", "--model", "x",
+        ],
+    );
+    assert!(
+        refused.contains("opsi does not know how OpenCode takes a model"),
+        "{refused}"
+    );
+    let custom = refused_with(vault, &["config", "agent", "my-agent", "--model", "x"]);
+    assert!(custom.contains("no known agent \"my-agent\""), "{custom}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+fn refused_with(vault: &Path, args: &[&str]) -> String {
+    refused(vault, "2026-11-14T19:02:11+00:00", "manual", args)
+}
+
+#[test]
+fn the_channel_turns_on_and_off_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    without_hc(vault, &[], &["init", vault.to_str().unwrap()]);
+    let path = vault.join("opsimath.toml");
+    let template = std::fs::read_to_string(&path).unwrap();
+
+    let now = without_hc(vault, &[], &["config", "channel"]);
+    assert_eq!(
+        now,
+        "The learner channel is off: sessions talk to you in their own terminals.\n"
+    );
+    let on = without_hc(vault, &[], &["config", "channel", "on"]);
+    assert!(on.starts_with("The learner channel is on:"), "{on}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, format!("{template}\n[learner]\nchannel = true\n"));
+    let json = without_hc(vault, &[], &["config", "channel", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+        serde_json::json!({"channel": true})
+    );
+    without_hc(vault, &[], &["config", "channel", "off"]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, format!("{template}\n[learner]\nchannel = false\n"));
+}
+
+#[test]
+fn init_with_json_asks_nothing_and_reports_an_existing_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let made = without_hc(
+        dir.path(),
+        &[],
+        &[
+            "init",
+            vault.to_str().unwrap(),
+            "--agent",
+            "claude",
+            "--model",
+            "opus",
+            "--channel",
+            "--json",
+        ],
+    );
+    let view: serde_json::Value = serde_json::from_str(&made).unwrap();
+    assert_eq!(view["existed"], false);
+    assert_eq!(view["created"].as_array().unwrap().len(), 4);
+    assert_eq!(view["kept"], serde_json::json!([]));
+    assert_eq!(view["picked"], serde_json::Value::Null);
+    assert_eq!(view["settings"]["channel"], true);
+    assert_eq!(view["settings"]["roles"][0]["agent"], "claude");
+    assert_eq!(view["settings"]["roles"][0]["model"], "opus");
+    let text = std::fs::read_to_string(vault.join("opsimath.toml")).unwrap();
+    assert!(text.contains("\n[learner]\nchannel = true\n"), "{text}");
+    assert!(
+        text.contains("\n[agent]\ncommand = \"claude --model opus\"\n"),
+        "{text}"
+    );
+
+    let again = without_hc(
+        dir.path(),
+        &[],
+        &["init", vault.to_str().unwrap(), "--json"],
+    );
+    let view: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(view["existed"], true);
+    assert_eq!(view["created"], serde_json::json!([]));
+    assert_eq!(view["kept"].as_array().unwrap().len(), 4);
+    assert_eq!(view["settings"]["roles"][0]["model"], "opus");
+    assert_eq!(
+        std::fs::read_to_string(vault.join("opsimath.toml")).unwrap(),
+        text
+    );
+
+    let said = without_hc(dir.path(), &[], &["init", vault.to_str().unwrap()]);
+    assert!(
+        said.contains(&format!(
+            "\n{} is a vault already; init kept its files.\n",
+            vault.display()
+        )),
+        "{said}"
+    );
+
+    let other = dir.path().join("other");
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args([
+            "init",
+            other.to_str().unwrap(),
+            "--agent",
+            "opencode",
+            "--model",
+            "x",
+        ])
+        .env("HOME", dir.path())
+        .env_remove("OPSI_VAULT")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!other.exists(), "a refused model makes no vault");
+}
+
 #[test]
 fn init_with_an_agent_sets_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -1307,11 +1580,7 @@ fn init_with_an_agent_sets_it() {
 #[test]
 fn init_without_a_terminal_uses_the_only_installed_agent() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let pi = bin.join("pi");
-    std::fs::write(&pi, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let bin = fake_programs(dir.path(), &["pi"]);
     let vault = dir.path().join("vault");
     let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
         .args(["init", vault.to_str().unwrap()])

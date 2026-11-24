@@ -78,14 +78,28 @@ which herdr-core implements today. The surfaces today are the terminal, where
 it later. opsi knows Claude Code (`claude`), Codex (`codex`), Gemini CLI
 (`gemini`), pi (`pi`), OpenCode (`opencode`) and Cursor Agent (`cursor-agent`).
 For any other CLI, give its command, with `{message}` where the first message
-goes if the CLI takes it through a flag.
+goes if the CLI takes it through a flag. `opsi init <dir> --agent <name>` asks
+nothing.
 
-No model is named, so each CLI uses its own default. To pin one, give a role
-its own command. A different model for the examiner keeps grading independent.
+No model is named, so each CLI uses its own default. To pin one, give the
+agent with `--model`, for every role or for one. A different model for the
+examiner keeps grading independent.
 
-    opsi config role examiner "claude --model opus"
+    opsi config agent claude --model sonnet
+    opsi config role examiner --agent codex --model gpt-5
+    opsi config role examiner "claude --model opus"   # a command of your own
     opsi config role examiner --default     # back to the shared command
     opsi config show                        # the exact command per role
+
+opsi adds `--model <model>` for Claude Code, Codex, Gemini CLI, pi and Cursor
+Agent. OpenCode's interactive session takes no model flag, so opsi refuses
+`--model` for it: choose the model in OpenCode's own settings.
+
+`opsi config show --json` gives each role's command, the agent and model it
+names, and whether the role has a command of its own. It also lists the known
+agents, which are on PATH, and which take a model, and says whether the
+learner channel is on and whether `hc` is present. Outside a vault it gives
+the agents and `hc` alone, for a surface setting a vault up.
 
 Builder and scout work without you. With Claude Code they start with
 `--permission-mode auto`. With other CLIs they may stop at a permission prompt,
@@ -99,13 +113,18 @@ opsimath up when you ask.
 ## Commands
 
     opsi --skill                          print the manual for agents
-    opsi init [dir] [--start] [--agent A]
-                                          create a vault, offer to open the dean
+    opsi init [dir] [--start] [--agent A [--model M]] [--channel] [--json]
+                                          create a vault, offer to open the dean;
+                                          an existing vault is kept and reported
     opsi config                           choose the agent CLIs, step by step
-    opsi config show [--json]             the command each role starts with
-    opsi config agent <name-or-command>   set the agent for every role
-    opsi config role <role> <command> | --default
+    opsi config show [--json]             the command each role starts with, the
+                                          channel and hc; outside a vault, the agents
+    opsi config agent <name-or-command> [--model M]
+                                          set the agent for every role
+    opsi config role <role> <command> | --agent A [--model M] | --default
                                           a role's own command, or remove it
+    opsi config channel [on|off] [--json] turn the learner channel on or off, or say
+                                          which it is
     opsi topic new <name> [--title T]     create a subject, or retitle one
     opsi topic hold <name> [--today | --until DATE]
                                           keep a subject out of your days
@@ -174,8 +193,8 @@ opsimath up when you ask.
 In the arguments, a topic is a subject, a node is a lesson and a module is a
 part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
-`map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`,
-`start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
+`init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
+`lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks
@@ -188,6 +207,8 @@ with `opsi reply`, and anything you say first with `opsi tell`. New sessions
 then open their tabs in the background. A session then cannot post again, or
 grade you, until you have answered it. It is off by default, and then `say`,
 `ask`, `reply`, `tell` and `poke` refuse. Builders and scouts never use it.
+`opsi config channel on` turns it on, and `opsi init --channel` does so for a
+new vault.
 
 ## Environment variables
 

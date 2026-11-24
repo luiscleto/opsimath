@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 pub const ROLE_NAMES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
 
@@ -212,6 +212,7 @@ impl Config {
                 } => {
                     self.roles.remove(role);
                 }
+                Change::Channel(on) => self.learner.channel = *on,
             }
         }
     }
@@ -252,6 +253,8 @@ pub enum Change {
         role: String,
         command: Option<String>,
     },
+    /// Sets `[learner] channel`. Off adds nothing when there is no `[learner]` table.
+    Channel(bool),
 }
 
 /// Applies changes to `opsimath.toml`, keeping its comments and layout. The result
@@ -283,11 +286,11 @@ pub fn edit(text: &str, changes: &[Change]) -> Result<String> {
                     first_new = Some(vec!["agent".to_string()]);
                 }
                 let agent = table(root, "agent", false)?;
-                agent.insert("command", value(command.as_str()));
+                set(agent, "command", command.as_str());
                 if unattended == command {
                     agent.remove("unattended");
                 } else {
-                    agent.insert("unattended", value(unattended.as_str()));
+                    set(agent, "unattended", unattended.as_str());
                 }
             }
             Change::Role {
@@ -298,7 +301,7 @@ pub fn edit(text: &str, changes: &[Change]) -> Result<String> {
                 if first_new.is_none() && !roles.contains_key(role) {
                     first_new = Some(vec!["roles".to_string(), role.clone()]);
                 }
-                table(roles, role, false)?.insert("command", value(command.as_str()));
+                set(table(roles, role, false)?, "command", command.as_str());
             }
             Change::Role {
                 role,
@@ -317,6 +320,17 @@ pub fn edit(text: &str, changes: &[Change]) -> Result<String> {
                     root.remove("roles");
                 }
             }
+            Change::Channel(on) => {
+                if !root.contains_key("learner") {
+                    if !on {
+                        continue;
+                    }
+                    if first_new.is_none() {
+                        first_new = Some(vec!["learner".to_string()]);
+                    }
+                }
+                set(table(root, "learner", false)?, "channel", *on);
+            }
         }
     }
     // Comments after the last table belong where they were, but toml_edit prints new
@@ -334,6 +348,15 @@ pub fn edit(text: &str, changes: &[Change]) -> Result<String> {
     let edited = document.to_string();
     Config::parse(&edited)?;
     Ok(edited)
+}
+
+/// Sets `key`, keeping the comments around a value it replaces.
+fn set(table: &mut Table, key: &str, new: impl Into<Value>) {
+    let mut new = new.into();
+    if let Some(old) = table.get(key).and_then(Item::as_value) {
+        *new.decor_mut() = old.decor().clone();
+    }
+    table.insert(key, Item::Value(new));
 }
 
 /// The table at `key`, made if missing. An implicit table prints no header of its own.
@@ -555,6 +578,23 @@ command = \"claude --model opus\"
         assert!(edit("agent = 3\n", &[agent("pi", "pi")]).is_err());
         assert!(edit("", &[role("lead", Some("pi"))]).is_err());
         assert!(edit("target_level = [", &[agent("pi", "pi")]).is_err());
+    }
+
+    #[test]
+    fn the_channel_is_set_in_place_or_added_at_the_end() {
+        let on = edit(TEMPLATE, &[Change::Channel(true)]).unwrap();
+        assert_eq!(on, format!("{TEMPLATE}\n[learner]\nchannel = true\n"));
+        assert!(Config::parse(&on).unwrap().learner.channel);
+        let off = edit(&on, &[Change::Channel(false)]).unwrap();
+        assert_eq!(off, format!("{TEMPLATE}\n[learner]\nchannel = false\n"));
+        assert_eq!(edit(TEMPLATE, &[Change::Channel(false)]).unwrap(), TEMPLATE);
+
+        let mine = "# mine\n[learner]\nchannel = false # for now\n\n[schedule]\nnew_per_day = 2\n";
+        assert_eq!(
+            edit(mine, &[Change::Channel(true)]).unwrap(),
+            "# mine\n[learner]\nchannel = true # for now\n\n[schedule]\nnew_per_day = 2\n"
+        );
+        assert!(edit("learner = 3\n", &[Change::Channel(true)]).is_err());
     }
 
     #[test]

@@ -1,13 +1,16 @@
 //! Choosing the agent CLIs that start sessions: `opsi config show` and the wizard.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::agent;
 use crate::config::{Change, Config, ROLE_NAMES, UNATTENDED_ROLES};
+use crate::host::herdr;
 use crate::session::shell_line;
+use crate::vault::Vault;
 
 /// Stands for the first message in the command lines `config show` prints.
 pub const PLACEHOLDER: &str = "<first message>";
@@ -24,6 +27,71 @@ pub struct RoleLine {
     pub program: Option<String>,
     pub on_path: bool,
     pub problem: Option<String>,
+    /// The known agent the command starts, or None for a command opsi did not build.
+    pub agent: Option<String>,
+    /// The model the command names, when it is a known agent's command with a model.
+    pub model: Option<String>,
+    /// The role has a command of its own, not the vault's default.
+    pub own: bool,
+}
+
+/// What `opsi config show --json` prints: the vault's settings for sessions, and what
+/// this machine has to run them.
+#[derive(Debug, Serialize)]
+pub struct View {
+    /// The vault's directory, or None where there is no vault yet.
+    pub vault: Option<PathBuf>,
+    /// None without a vault.
+    pub roles: Option<Vec<RoleLine>>,
+    pub agents: Vec<AgentLine>,
+    /// `[learner] channel`, or None without a vault.
+    pub channel: Option<bool>,
+    pub host: HostLine,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentLine {
+    pub name: String,
+    pub label: String,
+    pub program: String,
+    pub installed: bool,
+    /// opsi can name a model for it: `--model` on `opsi config agent` and `role`.
+    pub names_model: bool,
+    pub model_flag: Option<String>,
+}
+
+/// The terminal multiplexer that runs sessions in tabs of their own.
+#[derive(Debug, Serialize)]
+pub struct HostLine {
+    pub present: bool,
+    /// The program that is not on PATH, when the host is missing.
+    pub missing: Option<String>,
+}
+
+pub fn view(vault: Option<&Vault>, on_path: fn(&str) -> bool) -> View {
+    let mut agents = Vec::new();
+    for known in &agent::KNOWN {
+        let program = agent::program(known.command).unwrap_or_default();
+        agents.push(AgentLine {
+            name: known.name.to_string(),
+            label: known.label.to_string(),
+            installed: on_path(&program),
+            program,
+            names_model: known.model_flag.is_some(),
+            model_flag: known.model_flag.map(str::to_string),
+        });
+    }
+    let present = on_path(herdr::PROGRAM);
+    View {
+        vault: vault.map(|vault| vault.root.clone()),
+        roles: vault.map(|vault| role_lines(&vault.config, on_path)),
+        agents,
+        channel: vault.map(|vault| vault.config.learner.channel),
+        host: HostLine {
+            present,
+            missing: (!present).then(|| herdr::PROGRAM.to_string()),
+        },
+    }
 }
 
 pub fn role_lines(config: &Config, on_path: fn(&str) -> bool) -> Vec<RoleLine> {
@@ -37,10 +105,18 @@ pub fn role_lines(config: &Config, on_path: fn(&str) -> bool) -> Vec<RoleLine> {
             program: None,
             on_path: false,
             problem: None,
+            agent: None,
+            model: None,
+            own: false,
         };
         if let Some((command, from)) = config.role_source(role) {
             line.command = Some(command.to_string());
             line.from = Some(from.to_string());
+            line.own = from == "role";
+            if let Some((known, model)) = agent::recognise(command) {
+                line.agent = Some(known.name.to_string());
+                line.model = model;
+            }
             match agent::argv(command, PLACEHOLDER) {
                 Ok(argv) => {
                     line.on_path = on_path(&argv[0]);
@@ -71,6 +147,44 @@ pub fn show_text(lines: &[RoleLine]) -> String {
         }
     }
     text
+}
+
+/// What `opsi config show` prints: each role's command, the channel and the host, or
+/// outside a vault the known agents.
+pub fn view_text(view: &View) -> String {
+    let mut text = String::new();
+    match &view.roles {
+        Some(lines) => text.push_str(&show_text(lines)),
+        None => {
+            text.push_str(
+                "No vault here. `opsi init <dir> --agent <name>` makes one, with one of:\n",
+            );
+            for agent in &view.agents {
+                let mark = if agent.installed { "  installed" } else { "" };
+                text.push_str(&format!("  {:<13} {}{mark}\n", agent.name, agent.label));
+            }
+        }
+    }
+    if let Some(on) = view.channel {
+        text.push_str(&format!("{:<9} {}\n", "channel", channel_text(on)));
+    }
+    let host = match &view.host.missing {
+        Some(program) => {
+            format!("{program} is not on PATH, so `opsi start` prints a first message to paste")
+        }
+        None => format!("{}: sessions open in tabs of their own", herdr::PROGRAM),
+    };
+    text.push_str(&format!("{:<9} {host}\n", "host"));
+    text
+}
+
+/// What `[learner] channel` means for the learner.
+pub fn channel_text(on: bool) -> &'static str {
+    if on {
+        "on: sessions talk to you through `opsi say` and `opsi ask`"
+    } else {
+        "off: sessions talk to you in their own terminals"
+    }
 }
 
 /// One agent the person picked in the wizard.
@@ -392,6 +506,69 @@ mod tests {
         assert!(
             show_text(&lines).starts_with("dean      not set: run `opsi config agent <name>`\n")
         );
+    }
+
+    #[test]
+    fn the_view_names_each_role_s_agent_and_model() {
+        let mut config = set_up();
+        config.apply(&[
+            Change::Role {
+                role: "tutor".to_string(),
+                command: Some("my-agent".to_string()),
+            },
+            Change::Channel(true),
+        ]);
+        let vault = Vault {
+            root: PathBuf::from("v"),
+            config,
+        };
+        let shown = view(Some(&vault), only_claude);
+        let roles = shown.roles.as_ref().unwrap();
+        let summary: Vec<(&str, Option<&str>, Option<&str>, bool)> = roles
+            .iter()
+            .map(|line| {
+                (
+                    line.role.as_str(),
+                    line.agent.as_deref(),
+                    line.model.as_deref(),
+                    line.own,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("dean", Some("claude"), None, false),
+                ("tutor", None, None, true),
+                ("examiner", Some("claude"), Some("opus"), true),
+                ("builder", Some("claude"), None, false),
+                ("scout", Some("claude"), None, false),
+            ]
+        );
+        assert_eq!(shown.channel, Some(true));
+        assert_eq!(shown.agents.len(), agent::KNOWN.len());
+        assert!(shown.agents[0].installed && shown.agents[0].names_model);
+        let opencode = shown.agents.iter().find(|a| a.name == "opencode").unwrap();
+        assert!(!opencode.installed && !opencode.names_model);
+        assert!(!shown.host.present);
+        assert_eq!(shown.host.missing.as_deref(), Some("hc"));
+        let text = view_text(&shown);
+        assert!(
+            text.contains("\nchannel   on: sessions talk to you through"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\nhost      hc is not on PATH, so `opsi start` prints a first message to paste\n"
+            ),
+            "{text}"
+        );
+
+        let outside = view(None, only_claude);
+        assert!(outside.roles.is_none() && outside.channel.is_none());
+        assert!(view_text(&outside).starts_with(
+            "No vault here. `opsi init <dir> --agent <name>` makes one, with one of:\n  claude        Claude Code  installed\n  codex         Codex\n"
+        ));
     }
 
     #[test]

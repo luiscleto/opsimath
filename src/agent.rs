@@ -2,6 +2,8 @@
 
 use anyhow::{Result, bail};
 
+use crate::session::shell_line;
+
 /// An agent CLI whose `--help` shows how to start an interactive session with a first
 /// prompt. No entry names a model, so each CLI's own default applies.
 pub struct Known {
@@ -11,6 +13,8 @@ pub struct Known {
     pub command: &'static str,
     /// Starts builder and scout, which work without the learner watching.
     pub unattended: &'static str,
+    /// The flag its interactive session takes a model with, as its `--help` gives it.
+    pub model_flag: Option<&'static str>,
 }
 
 pub const KNOWN: [Known; 6] = [
@@ -19,36 +23,42 @@ pub const KNOWN: [Known; 6] = [
         label: "Claude Code",
         command: "claude",
         unattended: "claude --permission-mode auto",
+        model_flag: Some("--model"),
     },
     Known {
         name: "codex",
         label: "Codex",
         command: "codex --no-daemon",
         unattended: "codex --no-daemon",
+        model_flag: Some("--model"),
     },
     Known {
         name: "gemini",
         label: "Gemini CLI",
         command: "gemini",
         unattended: "gemini",
+        model_flag: Some("--model"),
     },
     Known {
         name: "pi",
         label: "pi",
         command: "pi",
         unattended: "pi",
+        model_flag: Some("--model"),
     },
     Known {
         name: "opencode",
         label: "OpenCode",
         command: "opencode --prompt {message}",
         unattended: "opencode --prompt {message}",
+        model_flag: None,
     },
     Known {
         name: "cursor-agent",
         label: "Cursor Agent",
         command: "cursor-agent",
         unattended: "cursor-agent",
+        model_flag: Some("--model"),
     },
 ];
 
@@ -69,6 +79,82 @@ pub fn choice(name_or_command: &str) -> Result<(String, String)> {
         bail!("give an agent name ({}) or a command", known_names());
     }
     Ok((command.to_string(), command.to_string()))
+}
+
+/// Like `choice`, but a model, when given, needs a known name: opsi builds that
+/// agent's two commands with the model in them.
+pub fn choice_with_model(name_or_command: &str, model: Option<&str>) -> Result<(String, String)> {
+    match model {
+        None => choice(name_or_command),
+        Some(model) => commands(name_or_command.trim(), Some(model)),
+    }
+}
+
+/// A known agent's two commands, naming the model when one is given.
+pub fn commands(name: &str, model: Option<&str>) -> Result<(String, String)> {
+    let Some(known) = find(name) else {
+        bail!(
+            "no known agent {name:?}; the known ones are {}. For another CLI, give its whole command, with the model in it",
+            known_names()
+        );
+    };
+    let Some(model) = model else {
+        return Ok((known.command.to_string(), known.unattended.to_string()));
+    };
+    let Some(flag) = known.model_flag else {
+        bail!(
+            "opsi does not know how {} takes a model, so it cannot name one: choose the model in {}'s own settings, or give a role the whole command",
+            known.label,
+            known.label
+        );
+    };
+    let model = model.trim();
+    if model.is_empty() {
+        bail!("the model is empty");
+    }
+    let model = shell_line(&[model.to_string()]);
+    Ok((
+        format!("{} {flag} {model}", known.command),
+        format!("{} {flag} {model}", known.unattended),
+    ))
+}
+
+/// The known agent a command starts and the model it names, when the command is one
+/// `commands` builds: a known command, alone or with its model flag and a model.
+pub fn recognise(command: &str) -> Option<(&'static Known, Option<String>)> {
+    let words = split(command).ok()?;
+    for known in &KNOWN {
+        let (rest, model) = without_model(&words, known.model_flag);
+        for base in [known.command, known.unattended] {
+            if split(base).ok()? == rest {
+                return Some((known, model));
+            }
+        }
+    }
+    None
+}
+
+/// The words with the model flag and its value taken out, and that value.
+fn without_model(words: &[String], flag: Option<&str>) -> (Vec<String>, Option<String>) {
+    let mut rest = words.to_vec();
+    let Some(flag) = flag else {
+        return (rest, None);
+    };
+    let with_value = format!("{flag}=");
+    let found = rest
+        .iter()
+        .skip(1)
+        .position(|word| word == flag || word.starts_with(&with_value));
+    let Some(index) = found.map(|position| position + 1) else {
+        return (rest, None);
+    };
+    let word = rest.remove(index);
+    let model = match word.strip_prefix(&with_value) {
+        Some(value) => value.to_string(),
+        None if index < rest.len() => rest.remove(index),
+        None => return (words.to_vec(), None),
+    };
+    (rest, Some(model))
 }
 
 pub fn known_names() -> String {
@@ -210,6 +296,52 @@ mod tests {
     }
 
     #[test]
+    fn a_command_opsi_builds_is_recognised() {
+        let name_and_model =
+            |command: &str| recognise(command).map(|(known, model)| (known.name, model));
+        assert_eq!(name_and_model("claude"), Some(("claude", None)));
+        assert_eq!(
+            name_and_model("claude --permission-mode auto --model opus"),
+            Some(("claude", Some("opus".to_string())))
+        );
+        assert_eq!(
+            name_and_model("claude --model=opus"),
+            Some(("claude", Some("opus".to_string())))
+        );
+        assert_eq!(
+            name_and_model("codex --no-daemon --model 'gpt 5'"),
+            Some(("codex", Some("gpt 5".to_string())))
+        );
+        assert_eq!(
+            name_and_model("opencode --prompt {message}"),
+            Some(("opencode", None))
+        );
+        for custom in [
+            "claude --model",
+            "claude --verbose",
+            "codex",
+            "/usr/bin/claude",
+            "opencode --prompt {message} --model x",
+            "my-agent",
+            "claude 'open",
+        ] {
+            assert_eq!(name_and_model(custom), None, "{custom}");
+        }
+        for known in &KNOWN {
+            let (command, unattended) = commands(known.name, None).unwrap();
+            assert_eq!(name_and_model(&command), Some((known.name, None)));
+            assert_eq!(name_and_model(&unattended), Some((known.name, None)));
+            if known.model_flag.is_some() {
+                let (command, _) = commands(known.name, Some("m 1")).unwrap();
+                assert_eq!(
+                    name_and_model(&command),
+                    Some((known.name, Some("m 1".to_string())))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn known_names_and_raw_commands() {
         assert_eq!(
             choice("claude").unwrap(),
@@ -233,6 +365,24 @@ mod tests {
             )
         );
         assert!(choice(" ").is_err());
+        assert_eq!(
+            choice_with_model("claude", Some("opus")).unwrap(),
+            (
+                "claude --model opus".to_string(),
+                "claude --permission-mode auto --model opus".to_string()
+            )
+        );
+        assert_eq!(
+            commands("cursor-agent", Some("claude-opus[effort=high]")).unwrap(),
+            (
+                "cursor-agent --model 'claude-opus[effort=high]'".to_string(),
+                "cursor-agent --model 'claude-opus[effort=high]'".to_string()
+            )
+        );
+        let refused = commands("opencode", Some("x")).unwrap_err().to_string();
+        assert!(refused.contains("does not know how OpenCode takes a model"));
+        assert!(choice_with_model("my-agent --x", Some("x")).is_err());
+        assert!(commands("claude", Some(" ")).is_err());
         assert_eq!(program("codex --no-daemon").as_deref(), Some("codex"));
         for known in &KNOWN {
             assert!(!known.command.contains("--model"), "{}", known.name);
