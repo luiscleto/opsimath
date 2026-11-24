@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
@@ -19,6 +18,7 @@ use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::guard;
 use crate::host::{self, Host, NewSession, Opened, herdr};
+use crate::lab;
 use crate::note;
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
@@ -130,6 +130,13 @@ enum Command {
         /// Print the verdict and append nothing
         #[arg(long)]
         no_record: bool,
+    },
+    /// Show a lesson's lab: its task, worked example, folder and last check
+    Lab {
+        topic: String,
+        node: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Set a node's level by hand
     Override {
@@ -458,6 +465,7 @@ pub fn run() -> Result<i32> {
             assisted,
             no_record,
         } => check(&topic, &node, assisted, no_record),
+        Command::Lab { topic, node, json } => lab(&topic, &node, json),
         Command::Override {
             topic,
             node,
@@ -1221,11 +1229,11 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
     let Some(command) = node.check_cmd.clone() else {
         bail!("{topic_name}/{node_id} has no check_cmd in graph.toml");
     };
-    let lab = topic.dir.join("labs").join(node_id);
-    if !lab.is_dir() {
+    let folder = topic.dir.join("labs").join(node_id);
+    if !folder.is_dir() {
         bail!(
             "{} does not exist; the builder creates the lab",
-            lab.display()
+            folder.display()
         );
     }
 
@@ -1257,17 +1265,12 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         )?;
     }
 
-    let status = Process::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .current_dir(&lab)
-        .status()
-        .with_context(|| format!("running `{command}` in {}", lab.display()))?;
+    let (status, output) = lab::run(&command, &folder)?;
     let Some(code) = status.code() else {
         bail!(
             "the checker was stopped by a signal before it finished: `{command}` in {}. \
              Run the check again; nothing was recorded",
-            lab.display()
+            folder.display()
         );
     };
     // sh exits 126 when the command is not executable and 127 when it is not found.
@@ -1280,7 +1283,7 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         bail!(
             "the checker could not run: `{command}` in {} exited {code} ({reason}). \
              Fix check_cmd or the lab; nothing was recorded",
-            lab.display()
+            folder.display()
         );
     }
     let grade = if status.success() {
@@ -1291,13 +1294,52 @@ fn check(topic_name: &str, node_id: &str, assisted: bool, no_record: bool) -> Re
         Grade::Again
     };
 
-    if !no_record {
-        let now = clock::now()?;
-        let record: Record = draft(grade, now);
-        let outcome = record::append(&vault, topic_name, &record, now, source.run.as_ref())?;
-        print_outcome(&outcome);
+    let now = clock::now()?;
+    let appended = match no_record {
+        true => None,
+        false => Some(record::append(
+            &vault,
+            topic_name,
+            &draft(grade, now),
+            now,
+            source.run.as_ref(),
+        )),
+    };
+    let last = lab::LastCheck {
+        at: now,
+        passed: status.success(),
+        exit: code,
+        output,
+        recorded: matches!(appended, Some(Ok(_))),
+        assisted,
+    };
+    lab::keep(&vault.root, topic_name, node_id, &last)?;
+    if let Some(appended) = appended {
+        print_outcome(&appended?);
     }
     Ok(code)
+}
+
+fn lab(topic_name: &str, node_id: &str, json: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let topic = vault.load_topic(topic_name)?;
+    let Some(node) = topic.graph.node(node_id) else {
+        bail!("subject {topic_name} has no lesson {node_id:?}");
+    };
+    if !graph::is_slug(node_id) {
+        bail!(
+            "lesson id {node_id:?} cannot name a lab folder: {}. Fix it in graph.toml; \
+             `opsi graph lint {topic_name}` lists what else needs fixing",
+            graph::SLUG_RULE
+        );
+    }
+    let view = lab::view(&vault.root, &topic, node, clock::now()?)?;
+    if json {
+        print_json(&view)?;
+    } else {
+        print!("{}", lab::text(&view));
+    }
+    Ok(0)
 }
 
 fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
@@ -1345,6 +1387,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             // file does not hold, which a strike reports, never a note nobody recorded.
             let mut written = note::Written::new(now, &who.session, &topic.name, "resume.md");
             written.run = who.run.as_ref().map(|run| run.started);
+            written.role = who.role.clone();
             written.replaced = Some(replaced);
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
@@ -1367,6 +1410,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let tracked = format!("{}{file}", note::SESSIONS);
             let mut written = note::Written::new(now, &who.session, &topic.name, &tracked);
             written.run = who.run.as_ref().map(|run| run.started);
+            written.role = who.role.clone();
             written.hash = Some(note::hash(&text));
             note::track(&vault.root, &written)?;
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
@@ -1393,6 +1437,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             let mut written =
                 note::Written::new(now, &who.session, &topic.name, "misconceptions.md");
             written.run = who.run.as_ref().map(|run| run.started);
+            written.role = who.role.clone();
             written.line = Some(line.trim_end().to_string());
             note::track(&vault.root, &written)?;
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
@@ -2237,6 +2282,9 @@ struct PastRun {
     /// Records it left that a strike took out, by subject.
     struck: BTreeMap<String, usize>,
     messages: usize,
+    /// The exams, reviews and teach-backs it graded that still count, oldest first, as
+    /// `opsi today` gives the day's results.
+    results: Vec<plan::GradedResult>,
 }
 
 fn past_sessions(count: usize, json: bool) -> Result<i32> {
@@ -2244,6 +2292,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
     let now = clock::now()?;
     let runs = runs::all(&vault.root)?;
     let topics = vault.load_topics()?;
+    let state = state::derive(&topics, &vault.config, now);
     let log = channel::read(&vault.root)?;
     // A run opsi did not see end is open only while the host lists it; without a host,
     // opsi cannot tell, and says open.
@@ -2270,6 +2319,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
             records: BTreeMap::new(),
             struck: BTreeMap::new(),
             messages: 0,
+            results: Vec::new(),
         };
         for topic in &topics {
             for record in topic
@@ -2288,7 +2338,18 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
                 };
                 *tally.entry(topic.name.clone()).or_default() += 1;
             }
+            // A lesson gone from the graph is gone from every view, as derivation ignores it.
+            for record in &topic.records {
+                if record.kind.is_exam()
+                    && topic.graph.node(&record.node).is_some()
+                    && ours(&record.session, record.run, record.ts)
+                {
+                    let result = plan::graded_result(topic, record, &state, &vault.config, now);
+                    view.results.push(result);
+                }
+            }
         }
+        view.results.sort_by_key(|result| result.at);
         let mut seen = Vec::new();
         for message in &log {
             if ours(&message.session, message.run, message.ts) && !seen.contains(&&message.id) {

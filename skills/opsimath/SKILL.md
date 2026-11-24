@@ -154,6 +154,8 @@ counts once, so a rerun gives feedback but adds nothing.
                 [--grader G] [--question TEXT] [--note TEXT]
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the node's checker
+    opsi lab <topic> <node>               the node's lab: task, worked example,
+                                          folder and last check with its output
     opsi override <topic> <node> <level> --note TEXT
     opsi appeal <topic> <node> [objection]
                                           contest the lesson's latest exam, review or
@@ -197,7 +199,7 @@ counts once, so a rerun gives feedback but adds nothing.
                                           what sessions said and asked, and replies
     opsi poke <id-or-name>                remind an idle session to say or ask
 
-`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`
+`map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`
 (with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages` take `--json`.

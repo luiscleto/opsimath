@@ -11,6 +11,7 @@ pub mod graph;
 pub mod guard;
 pub mod host;
 pub mod jsonl;
+pub mod lab;
 pub mod note;
 pub mod plan;
 pub mod record;

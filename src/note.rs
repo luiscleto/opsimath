@@ -169,6 +169,10 @@ pub struct Written {
     /// whatever the clock said. None for a session opsi did not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Time>,
+    /// The role of the session that wrote it, when it had one. None in lines written before
+    /// opsi kept it, where the run names the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub topic: String,
     /// `resume.md`, `misconceptions.md` or `sessions/<file>`, in the topic's folder.
     pub file: String,
@@ -226,6 +230,7 @@ impl Written {
             ts,
             session: session.to_string(),
             run: None,
+            role: None,
             topic: topic.to_string(),
             file: file.to_string(),
             line: None,
@@ -234,6 +239,32 @@ impl Written {
             put_back: false,
             restores: None,
         }
+    }
+}
+
+/// The write whose text a topic's resume note holds: the latest recorded write of `text`,
+/// or for a put-back, the write whose state it put back. None when opsi has no record of
+/// who wrote the text, as for the template or a hand edit.
+pub fn resume_author<'a>(written: &'a [Written], topic: &str, text: &str) -> Option<&'a Written> {
+    let writes: Vec<&Written> = written
+        .iter()
+        .filter(|entry| entry.topic == topic && entry.file == "resume.md")
+        .collect();
+    let now = hash(text);
+    let place = writes
+        .iter()
+        .rposition(|write| write.hash.as_deref() == Some(now.as_str()))?;
+    let write = writes[place];
+    if !write.put_back {
+        return Some(write);
+    }
+    match write.restores {
+        Some(Restores::Write(made) | Restores::Maybe(made))
+            if made < place && !writes[made].put_back =>
+        {
+            Some(writes[made])
+        }
+        _ => None,
     }
 }
 
@@ -395,5 +426,30 @@ mod tests {
         );
         assert_eq!(session_text("Asked q1.\n\n\n").unwrap(), "Asked q1.\n");
         assert!(session_text(" \n").is_err());
+    }
+
+    #[test]
+    fn the_resume_notes_author_is_the_write_whose_text_it_holds() {
+        let write = |session: &str, text: &str, minute: u32| {
+            let ts = at(&format!("2026-11-16T10:{minute:02}:00+00:00"));
+            let mut written = Written::new(ts, session, "rust", "resume.md");
+            written.hash = Some(hash(text));
+            written
+        };
+        let mut back = write("dean", "# Resume\n\nA\n", 2);
+        back.put_back = true;
+        back.restores = Some(Restores::Write(0));
+        let mut elsewhere = write("t9", "# Resume\n\nA\n", 3);
+        elsewhere.topic = "go".to_string();
+        let writes = [
+            write("t1", "# Resume\n\nA\n", 0),
+            write("t2", "# Resume\n\nB\n", 1),
+            back,
+            elsewhere,
+        ];
+        let author = |text: &str| resume_author(&writes, "rust", text).map(|w| w.session.as_str());
+        assert_eq!(author("# Resume\n\nA\n"), Some("t1"), "put back to t1's");
+        assert_eq!(author("# Resume\n\nB\n"), Some("t2"));
+        assert_eq!(author("# Resume\n\nC\n"), None, "a hand edit");
     }
 }

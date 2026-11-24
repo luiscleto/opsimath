@@ -45,6 +45,8 @@ pub struct TopicView {
     /// The hold that keeps the topic out of the day now, if any.
     pub hold: Option<Hold>,
     pub percent: u32,
+    /// The vault's target level, which every lesson works toward.
+    pub target_level: u8,
     pub modules: Vec<ModuleView>,
 }
 
@@ -74,6 +76,10 @@ pub struct NodeView {
     /// Its latest exam, review or teach-back is under appeal.
     pub appeal_open: bool,
     pub annotation: Option<Annotation>,
+    /// The lessons it requires, as `topic/id` keys.
+    pub requires: Vec<String>,
+    /// Those of them below level 3, which keep it locked until they reach it.
+    pub waits_for: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -93,6 +99,16 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
         for node in topic.graph.module_nodes(&module.id) {
             let key = node_key(&topic.name, &node.id);
             let node_state = state.node(&key).cloned().unwrap_or_default();
+            let requires: Vec<String> = node
+                .requires
+                .iter()
+                .map(|required| node_key(&topic.name, required))
+                .collect();
+            let waits_for = requires
+                .iter()
+                .filter(|required| state.level(required) < 3)
+                .cloned()
+                .collect();
             let due = node_state
                 .card
                 .as_ref()
@@ -114,6 +130,8 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                 focus: focus_key.as_deref() == Some(key.as_str()),
                 appeal_open: node_state.appeal_open,
                 annotation: None,
+                requires,
+                waits_for,
             };
             view.annotation = annotation(&view);
             nodes.push(view);
@@ -130,6 +148,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
         title: topic.title().to_string(),
         hold: topic.hold(now).cloned(),
         percent: percent(topic, state),
+        target_level: config.target_level,
         modules,
     }
 }
@@ -945,6 +964,8 @@ mod tests {
             focus: false,
             appeal_open: false,
             annotation: None,
+            requires: Vec::new(),
+            waits_for: Vec::new(),
         }
     }
 
@@ -1056,6 +1077,7 @@ mod tests {
             title: "rust".to_string(),
             hold: None,
             percent: 28,
+            target_level: 4,
             modules: vec![ModuleView {
                 id: "r1".to_string(),
                 title: "Ownership".to_string(),
@@ -1096,6 +1118,7 @@ mod tests {
             title: "go".to_string(),
             hold: None,
             percent: 0,
+            target_level: 4,
             modules: Vec::new(),
         };
         assert!(map_text(&view).contains("not planned yet"));

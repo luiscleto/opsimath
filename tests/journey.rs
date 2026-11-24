@@ -1380,6 +1380,22 @@ fn agents_write_notes_through_opsi_note() {
         ),
         "{today}"
     );
+    let author = |vault: &Path| {
+        let today: serde_json::Value =
+            serde_json::from_str(&without_hc(vault, &[], &["today", "--json"])).unwrap();
+        let resume = &today["resumes"][0];
+        (resume["role"].clone(), resume["written"].clone())
+    };
+    let by_tutor = (
+        serde_json::json!("tutor"),
+        serde_json::json!("2026-11-16T10:00:00Z"),
+    );
+    assert_eq!(author(vault), by_tutor);
+    // A line from before opsi kept the role still names it, through the run.
+    let written = vault.join(".opsimath").join("written.jsonl");
+    std::fs::write(&written, read(&written).replace(r#""role":"tutor","#, "")).unwrap();
+    assert!(!read(&written).contains("\"role\""));
+    assert_eq!(author(vault), by_tutor);
     let error = not_noted(note(
         vault,
         Some("t1"),
@@ -1395,6 +1411,18 @@ fn agents_write_notes_through_opsi_note() {
         read(&topic.join("resume.md")),
         format!("# Resume\n\n{resume}")
     );
+    let vars = [("OPSI_ROLE", "examiner"), ("OPSI_SESSION", "exam-9")];
+    noted(note(
+        vault,
+        None,
+        &vars,
+        &["resume", "rust"],
+        "Exam done.\n",
+    ));
+    assert_eq!(author(vault).0, "examiner", "a session opsi did not start");
+    std::fs::write(topic.join("resume.md"), "# Resume\n\nBy hand.\n").unwrap();
+    assert_eq!(author(vault).0, serde_json::Value::Null, "a hand edit");
+    noted(note(vault, Some("t1"), &[], &["resume", "rust"], resume));
 
     // t1 is the registered tutor for rust, started on 2026-11-14 with no node.
     let error = not_noted(note(
@@ -1761,6 +1789,106 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
     assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
     practice("is [i32; 3] Copy?");
     assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+}
+
+#[test]
+fn the_lab_view_shows_the_task_the_example_and_the_last_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let checker = r#"if [ -f done ]; then echo "2 tests passed"; echo "warning: slow" >&2; else echo "missing done"; exit 1; fi"#;
+    std::fs::write(
+        vault.join("rust").join("graph.toml"),
+        LAB_GRAPH.replace(r#"check_cmd = "true""#, &format!("check_cmd = '{checker}'")),
+    )
+    .unwrap();
+    let folder = vault.join("rust").join("labs").join("r1.1");
+    let now = "2026-11-02T10:00:00+00:00";
+    let lab = |args: &[&str]| -> serde_json::Value {
+        let mut all = vec!["lab", "rust", "r1.1", "--json"];
+        all.extend(args);
+        serde_json::from_str(&ok(vault, now, "lab", &all)).unwrap()
+    };
+
+    let view = lab(&[]);
+    assert_eq!(view["node"], "rust/r1.1");
+    assert_eq!(view["title"], "Moves and copies");
+    assert_eq!(view["exists"], true);
+    assert_eq!(view["check_cmd"], checker);
+    assert!(view["folder"].as_str().unwrap().ends_with("rust/labs/r1.1"));
+    for field in ["task", "example", "last_check"] {
+        assert_eq!(view[field], serde_json::Value::Null, "{field}");
+    }
+
+    std::fs::write(folder.join("README.md"), "Make `done` exist.\n").unwrap();
+    std::fs::write(folder.join("example.md"), "touch other\n").unwrap();
+    let output = as_role(
+        vault,
+        now,
+        "tutor-1",
+        Some("tutor"),
+        &["check", "rust", "r1.1", "--no-record"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let view = lab(&[]);
+    assert_eq!(view["task"], "Make `done` exist.\n");
+    assert_eq!(view["example"], "touch other\n");
+    assert_eq!(
+        view["last_check"],
+        serde_json::json!({
+            "at": "2026-11-02T10:00:00Z", "passed": false, "exit": 1,
+            "output": "missing done\n", "recorded": false, "assisted": false
+        })
+    );
+    let text = ok(vault, now, "lab", &["lab", "rust", "r1.1"]);
+    assert!(
+        text.contains("  last    failed (exit 1) Mon 2026-11-02 10:00, not recorded\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nTask\n\nMake `done` exist.\n"), "{text}");
+    assert!(text.contains("\nWorked example\n\ntouch other\n"), "{text}");
+    assert!(
+        text.contains("\nLast check output\n\nmissing done\n"),
+        "{text}"
+    );
+
+    std::fs::write(folder.join("done"), "").unwrap();
+    let output = as_role(
+        vault,
+        now,
+        "tutor-1",
+        Some("tutor"),
+        &["check", "rust", "r1.1"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.starts_with("2 tests passed\ncheck passed\n"),
+        "still printed as it runs: {stdout}"
+    );
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("warning: slow\n")
+    );
+    let check = &lab(&[])["last_check"];
+    assert_eq!(
+        (check["passed"].clone(), check["recorded"].clone()),
+        (true.into(), true.into())
+    );
+    let kept = check["output"].as_str().unwrap();
+    assert!(
+        kept.contains("2 tests passed\n") && kept.contains("warning: slow\n"),
+        "{kept}"
+    );
+    assert_eq!(log_lines(vault), 1, "only the recorded check is evidence");
+
+    std::fs::remove_dir_all(vault.join("rust").join("labs").join("r1.2")).unwrap();
+    let text = ok(vault, now, "lab", &["lab", "rust", "r1.2"]);
+    assert!(
+        text.contains("No lab yet: the builder creates its folder."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2688,9 +2816,19 @@ fn a_topic_shows_under_its_title_and_commands_take_its_name() {
         today["topic_titles"],
         serde_json::json!({"go": "go", "rust": "Rust programming"})
     );
+    let mut resumes = today["resumes"].clone();
+    let written = resumes[0]["written"].take();
+    assert!(
+        written.is_string(),
+        "a hand edit has the file's time: {written}"
+    );
     assert_eq!(
-        today["resumes"],
-        serde_json::json!([{"topic": "rust", "title": "Rust programming", "lines": ["Stopped at r1.2."]}])
+        resumes,
+        serde_json::json!([{
+            "topic": "rust", "title": "Rust programming", "lines": ["Stopped at r1.2."],
+            "role": null, "written": null
+        }]),
+        "opsi has no record of who wrote it by hand"
     );
     assert_eq!(today.get("resume"), None);
     let text = without_hc(vault, &[], &["today"]);
@@ -3530,7 +3668,11 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
             "reason": null,
             "ruled": null,
             "ruled_by": null,
-            "appealable": true
+            "appealable": true,
+            "note": null,
+            "level_before": 3,
+            "level_after": 2,
+            "next": {"after": "level", "kind": "gate", "level": 3}
         }])
     );
     let text = ok(vault, filed_at, "today", &["today"]);
@@ -3798,6 +3940,156 @@ fn a_set_aside_exam_counts_for_nothing_and_a_new_one_can_be_taken() {
         node_json(vault, "2026-11-04T12:00:00+00:00", "r1.1")["level"],
         4
     );
+}
+
+/// Runs opsi at `now` with no session host on the path.
+fn hostless(vault: &Path, now: &str, args: &[&str]) -> serde_json::Value {
+    let empty = vault.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", now)
+        .env("HOME", vault)
+        .env("PATH", &empty)
+        .env_remove("OPSI_ROLE")
+        .env_remove("OPSI_SESSION")
+        .env_remove("HC_TERMINAL_ID")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn a_result_says_why_what_it_did_to_the_level_and_what_brings_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    examined_vault(vault, "pass");
+    let after_exam = "2026-11-03T10:00:00+00:00";
+
+    let map = hostless(vault, after_exam, &["map", "rust", "--json"]);
+    assert_eq!(map[0]["target_level"], 4);
+    let r12 = node_json(vault, after_exam, "r1.2");
+    assert_eq!(r12["requires"], serde_json::json!(["rust/r1.1"]));
+    assert_eq!(r12["waits_for"], serde_json::json!([]), "r1.1 is past 3");
+    let r13 = node_json(vault, after_exam, "r1.3");
+    assert_eq!(r13["requires"], serde_json::json!(["rust/r1.2"]));
+    assert_eq!(r13["waits_for"], serde_json::json!(["rust/r1.2"]));
+    assert_eq!(r13["annotation"], "locked");
+
+    let plan = hostless(vault, after_exam, &["today", "--json"]);
+    let passed = &plan["results"][0];
+    assert_eq!(
+        (passed["kind"].clone(), passed["passed"].clone()),
+        ("gate".into(), true.into())
+    );
+    assert_eq!(
+        (
+            passed["level_before"].clone(),
+            passed["level_after"].clone()
+        ),
+        (3.into(), 4.into())
+    );
+    let due = node_json(vault, after_exam, "r1.1")["due"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        passed["next"],
+        serde_json::json!({"after": "date", "kind": "review", "opens": format!("{due}T00:00:00Z")}),
+        "a pass gives the next review"
+    );
+
+    // The review fails on the day it opens, with the examiner's reason.
+    let graded = format!("{due}T09:00:00+00:00");
+    role_ok(
+        vault,
+        &graded,
+        "exam-2",
+        "examiner",
+        &[
+            "record",
+            "rust",
+            "r1.1",
+            "review",
+            "again",
+            "--question",
+            "c | d",
+            "--note",
+            "said a move copies the heap",
+        ],
+    );
+    let later = format!("{due}T10:00:00+00:00");
+    let plan = hostless(vault, &later, &["today", "--json"]);
+    let failed = plan["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["kind"] == "review")
+        .unwrap()
+        .clone();
+    assert_eq!(failed["note"], "said a move copies the heap");
+    assert_eq!(
+        (
+            failed["level_before"].clone(),
+            failed["level_after"].clone()
+        ),
+        (4.into(), 3.into())
+    );
+    let next = &failed["next"];
+    assert_eq!(
+        (next["after"].clone(), next["kind"].clone()),
+        ("date".into(), "review".into())
+    );
+    assert!(
+        next["opens"].as_str().unwrap() > later.as_str(),
+        "the review comes back on a later day: {next}"
+    );
+
+    role_ok(
+        vault,
+        &later,
+        "exam-2",
+        "examiner",
+        &[
+            "appeal",
+            "rust",
+            "r1.1",
+            "the second part asked for borrowing",
+        ],
+    );
+    let plan = hostless(vault, &later, &["today", "--json"]);
+    assert_eq!(
+        plan["results"].as_array().unwrap().len(),
+        1,
+        "the exam was another day"
+    );
+    assert_eq!(
+        plan["results"][0]["next"],
+        serde_json::json!({"after": "ruling"})
+    );
+
+    // An earlier day's run keeps its results.
+    write_runs(
+        vault,
+        &[(
+            "exam-2",
+            "examiner",
+            "r1.1",
+            &format!("{due}T08:00:00Z"),
+            Some(&format!("{due}T11:00:00Z")),
+        )],
+    );
+    let days_later = "2026-12-20T09:00:00+00:00";
+    let past = hostless(vault, days_later, &["sessions", "--past", "--json"]);
+    let run = &past[0];
+    assert_eq!(run["id"], "exam-2");
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["at"], format!("{due}T09:00:00Z"));
+    assert_eq!(results[0]["note"], "said a move copies the heap");
+    assert_eq!(results[0]["appeal"], "open");
 }
 
 #[test]

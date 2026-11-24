@@ -257,6 +257,33 @@ pub fn counting(log: &[Record]) -> Vec<Record> {
     kept
 }
 
+/// The level of `record`'s node just before it and just after it, as it counts now, with
+/// rulings applied. `records` are the topic's records that count. Levels depend only on the
+/// node's own records, so its records alone replay it.
+pub fn levels_around(records: &[Record], record: &Record) -> (u8, u8) {
+    let rulings = appeal::rulings(records);
+    let mut node: Vec<&Record> = records
+        .iter()
+        .filter(|logged| logged.node == record.node)
+        .collect();
+    node.sort_by_key(|logged| logged.ts);
+    let mut progress = Progress::default();
+    for logged in node {
+        if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
+            continue;
+        }
+        let before = progress.level();
+        if let Some(counted) = appeal::as_counted(logged, &rulings) {
+            progress.apply(&counted);
+        }
+        if logged == record {
+            return (before, progress.level());
+        }
+    }
+    let level = progress.level();
+    (level, level)
+}
+
 /// Replays every topic's log in time order. Topics replay together because a pass in one
 /// topic can credit a card in another.
 pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
@@ -931,5 +958,27 @@ covers = { "a" = 0.5 }
             let fresh = Scheduler::new(config.retention).start(at(3, 9));
             assert_eq!(card.due(), fresh.due(), "a new card starts at 3 again");
         }
+    }
+
+    #[test]
+    fn a_result_knows_the_level_before_and_after_it_as_it_counts_now() {
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(1, 12), "b", Kind::Lesson, None));
+        let failed = rec(at(4, 9), "a", Kind::Gate, Some(Grade::Again));
+        records.push(failed.clone());
+        assert_eq!(levels_around(&records, &failed), (3, 2));
+
+        let mut appeal = rec(at(4, 10), "a", Kind::Appeal, None);
+        appeal.of = Some(failed.ts);
+        let mut ruling = rec(at(5, 9), "a", Kind::Ruling, None);
+        ruling.of = Some(failed.ts);
+        ruling.ruling = Some(crate::evidence::Ruling::Regraded);
+        records.extend([appeal, ruling.clone()]);
+        assert_eq!(levels_around(&records, &failed), (3, 4), "regraded");
+
+        ruling.ruling = Some(crate::evidence::Ruling::SetAside);
+        let last = records.len() - 1;
+        records[last] = ruling;
+        assert_eq!(levels_around(&records, &failed), (3, 3), "set aside");
     }
 }

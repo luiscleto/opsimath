@@ -3,16 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
 use crate::appeal;
 use crate::clock::Time;
 use crate::config::{Config, Profile, Slot};
-use crate::evidence::{Grade, Kind, Ruling};
+use crate::evidence::{Grade, Kind, Record, Ruling};
 use crate::graph::{Node, node_key};
 use crate::note;
-use crate::state::{NodeState, State};
+use crate::runs;
+use crate::state::{NodeState, State, levels_around};
 use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,6 +115,30 @@ pub struct GradedResult {
     pub ruled_by: Option<String>,
     /// It can be appealed now: the lesson's latest result, not passed, not appealed.
     pub appealable: bool,
+    /// The grader's note on the grade, its reason, when it left one.
+    pub note: Option<String>,
+    /// The lesson's level just before this result and just after it, as the result counts
+    /// now: a regraded one as a pass, one set aside as nothing.
+    pub level_before: u8,
+    pub level_after: u8,
+    /// What examines the lesson next, and when. For a result that did not pass, the same
+    /// kind of work coming back; otherwise its next review, or its exam where the exam
+    /// stands in for that review. None when a later result of the lesson came after this
+    /// one, or nothing of the kind lies ahead.
+    pub next: Option<Next>,
+}
+
+/// What examines a lesson next.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "after", rename_all = "lowercase")]
+pub enum Next {
+    /// It opens at `opens`, in the offset of now; at or before now, it is open.
+    Date { kind: Kind, opens: Time },
+    /// It opens once teaching brings the lesson back to `level`. An exam then waits
+    /// `gate_min_gap_hours` more.
+    Level { kind: Kind, level: u8 },
+    /// It waits for the dean's ruling on the lesson's appeal.
+    Ruling,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -133,6 +158,12 @@ pub struct Resume {
     pub topic: String,
     pub title: String,
     pub lines: Vec<String>,
+    /// The role of the session that wrote the note. None when opsi has no record of who
+    /// wrote it, as for a hand edit.
+    pub role: Option<String>,
+    /// When it was written, in the offset of now: by the record of the write, else by the
+    /// file's time.
+    pub written: Time,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -171,6 +202,19 @@ pub struct Step {
     /// A lesson not begun yet on a day that has begun `new_per_day` new lessons, so it
     /// waits for tomorrow.
     pub daily_limit: bool,
+    /// On the first open examined step of each status, today's and the one beyond the
+    /// day's minutes: how many reviews, exams and teach-backs of that status the one
+    /// examiner session takes together, this step's among them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes: Option<Takes>,
+}
+
+/// The examined work one examiner session takes together, counted without naming it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Takes {
+    pub reviews: usize,
+    pub gates: usize,
+    pub teach_checks: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -433,7 +477,7 @@ pub fn today(
     }
     let unheld = vault::unheld(all, now);
     let topics = unheld.as_slice();
-    let resumes = resumes(topics)?;
+    let resumes = resumes(topics, now)?;
     let nodes = || in_topics(topics, state);
 
     let mut due: Vec<String> = Vec::new();
@@ -617,7 +661,7 @@ pub fn today(
     open.extend(lessons);
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
     let agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
-    let (appeals, results) = appeals_and_results(topics, now);
+    let (appeals, results) = appeals_and_results(topics, state, config, now);
     let mut titles = BTreeMap::new();
     let named = kept
         .iter()
@@ -667,7 +711,12 @@ pub fn today(
 }
 
 /// The open appeals of `topics`, and the grades given today with where each stands.
-fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<GradedResult>) {
+fn appeals_and_results(
+    topics: &[Topic],
+    state: &State,
+    config: &Config,
+    now: Time,
+) -> (Vec<OpenAppeal>, Vec<GradedResult>) {
     let mut open = Vec::new();
     let mut results = Vec::new();
     let today = |ts: Time| ts.with_timezone(now.offset()).date_naive() == now.date_naive();
@@ -690,30 +739,121 @@ fn appeals_and_results(topics: &[Topic], now: Time) -> (Vec<OpenAppeal>, Vec<Gra
             if !record.kind.is_exam() || topic.graph.node(&record.node).is_none() {
                 continue;
             }
-            let appealed = appeals.iter().find(|item| item.of == record);
-            let ruling = appealed.and_then(|item| item.ruling);
+            let ruling = appeals
+                .iter()
+                .find(|item| item.of == record)
+                .and_then(|item| item.ruling);
             let appealable = appeal::bar(&topic.records, record).is_none();
             if !today(record.ts) && !ruling.is_some_and(|ruling| today(ruling.ts)) && !appealable {
                 continue;
             }
-            results.push(GradedResult {
-                node: node_key(&topic.name, &record.node),
-                kind: record.kind,
-                grade: record.grade,
-                passed: record.passed(),
-                at: record.ts.with_timezone(now.offset()),
-                session: record.session.clone(),
-                appeal: appealed.map(|item| item.outcome().map_or("open", Ruling::name)),
-                reason: ruling.and_then(|ruling| ruling.note.clone()),
-                ruled: ruling.map(|ruling| ruling.ts.with_timezone(now.offset())),
-                ruled_by: ruling.map(|ruling| ruling.session.clone()),
-                appealable,
-            });
+            results.push(graded_result(topic, record, state, config, now));
         }
     }
     open.sort_by_key(|item| item.filed);
     results.sort_by_key(|item| item.at);
     (open, results)
+}
+
+/// An exam, review or teach-back record of `topic` that counts, as a result the learner
+/// reads: where it stands on appeal, what it did to the lesson's level, and what comes next.
+pub fn graded_result(
+    topic: &Topic,
+    record: &Record,
+    state: &State,
+    config: &Config,
+    now: Time,
+) -> GradedResult {
+    let appealed = appeal::of_record(&topic.records, record);
+    let ruling = appealed.and_then(|item| item.ruling);
+    let outcome = appealed.and_then(|item| item.outcome());
+    let (level_before, level_after) = levels_around(&topic.records, record);
+    let key = node_key(&topic.name, &record.node);
+    let latest = appeal::latest_exam(&topic.records, &record.node) == Some(record);
+    let next = match state.node(&key) {
+        Some(node) if latest => {
+            let passed = record.passed() || outcome == Some(Ruling::Regraded);
+            next_exam(record, passed, node, config, now)
+        }
+        _ => None,
+    };
+    GradedResult {
+        node: key,
+        kind: record.kind,
+        grade: record.grade,
+        passed: record.passed(),
+        at: record.ts.with_timezone(now.offset()),
+        session: record.session.clone(),
+        appeal: appealed.map(|item| item.outcome().map_or("open", Ruling::name)),
+        reason: ruling.and_then(|ruling| ruling.note.clone()),
+        ruled: ruling.map(|ruling| ruling.ts.with_timezone(now.offset())),
+        ruled_by: ruling.map(|ruling| ruling.session.clone()),
+        appealable: appeal::bar(&topic.records, record).is_none(),
+        note: record.note.clone(),
+        level_before,
+        level_after,
+        next,
+    }
+}
+
+/// What examines the node of `record`, its latest result, next. `passed` is whether the
+/// result counts as a pass now. The rules are those that put work in the day: an exam at
+/// level 3 once its wait is over, a review when its card opens unless the exam opens first,
+/// a teach-back at level 4 when the target is 5.
+fn next_exam(
+    record: &Record,
+    passed: bool,
+    node: &NodeState,
+    config: &Config,
+    now: Time,
+) -> Option<Next> {
+    if node.appeal_open {
+        return Some(Next::Ruling);
+    }
+    let offset = *now.offset();
+    let gate = match (node.level, node.gate_opens) {
+        (3, Some(opens)) => Some(opens.with_timezone(&offset)),
+        _ => None,
+    };
+    let review = node.card.as_ref().map(|card| card.opens(offset));
+    let kind = if passed { Kind::Review } else { record.kind };
+    match kind {
+        Kind::Gate => match gate {
+            Some(opens) => Some(Next::Date {
+                kind: Kind::Gate,
+                opens,
+            }),
+            None if node.level < 3 => Some(Next::Level {
+                kind: Kind::Gate,
+                level: 3,
+            }),
+            None => None,
+        },
+        Kind::Teach if config.target_level < 5 || node.progress.taught => None,
+        Kind::Teach if node.level < 4 => Some(Next::Level {
+            kind: Kind::Teach,
+            level: 4,
+        }),
+        Kind::Teach => Some(Next::Date {
+            kind: Kind::Teach,
+            opens: record.ts.with_timezone(&offset),
+        }),
+        _ => match (gate, review) {
+            (Some(gate), Some(review)) if review < gate => Some(Next::Date {
+                kind: Kind::Review,
+                opens: review,
+            }),
+            (Some(opens), _) => Some(Next::Date {
+                kind: Kind::Gate,
+                opens,
+            }),
+            (None, Some(opens)) => Some(Next::Date {
+                kind: Kind::Review,
+                opens,
+            }),
+            (None, None) => None,
+        },
+    }
 }
 
 /// Whether a step of `step` kind takes records of `kind`.
@@ -741,6 +881,7 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         start: None,
         started: false,
         daily_limit: false,
+        takes: None,
     }
 }
 
@@ -862,6 +1003,24 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
         };
         steps.push(step);
     }
+    for status in [StepStatus::Today, StepStatus::Beyond] {
+        let mut takes = Takes::default();
+        let mut first = None;
+        for (index, step) in steps.iter().enumerate() {
+            if !step.kind.examined() || step.status != status {
+                continue;
+            }
+            first.get_or_insert(index);
+            match step.kind {
+                StepKind::Reviews => takes.reviews += step.nodes.len(),
+                StepKind::Gate => takes.gates += 1,
+                _ => takes.teach_checks += 1,
+            }
+        }
+        if let Some(index) = first {
+            steps[index].takes = Some(takes);
+        }
+    }
     steps.extend(waiting);
     steps
 }
@@ -937,9 +1096,9 @@ fn sort_in_graph_order(topics: &[Topic], keys: &mut [String]) {
     keys.sort_by_key(|key| order.iter().position(|k| k == key));
 }
 
-/// The resume note of each topic that has one, the most recently written first. An
-/// untouched template or a note with no lines is none.
-fn resumes(topics: &[Topic]) -> Result<Vec<Resume>> {
+/// The resume note of each topic that has one, the most recently written first, with who
+/// wrote it. An untouched template or a note with no lines is none.
+fn resumes(topics: &[Topic], now: Time) -> Result<Vec<Resume>> {
     let mut found = Vec::new();
     for topic in topics {
         let path = topic.dir.join("resume.md");
@@ -959,10 +1118,29 @@ fn resumes(topics: &[Topic]) -> Result<Vec<Resume>> {
             .take(note::RESUME_LINES)
             .map(str::to_string)
             .collect();
+        // A topic's folder sits in the vault's root, which keeps who wrote each note.
+        let root = topic.dir.parent().unwrap_or(&topic.dir);
+        let writes = note::written(root)?;
+        let author = note::resume_author(&writes, &topic.name, &text);
+        let role = match author {
+            Some(write) if write.role.is_some() => write.role.clone(),
+            Some(write) => runs::of_line(&runs::all(root)?, &write.session, write.run, write.ts)
+                .map(|run| run.entry.role.clone()),
+            None => None,
+        };
+        let when = match author {
+            Some(write) => write.ts,
+            None => chrono::DateTime::<chrono::Local>::from(modified)
+                .fixed_offset()
+                .with_nanosecond(0)
+                .unwrap_or(now),
+        };
         let resume = Resume {
             topic: topic.name.clone(),
             title: topic.title().to_string(),
             lines,
+            role,
+            written: when.with_timezone(now.offset()),
         };
         found.push((modified, resume));
     }
@@ -1894,6 +2072,45 @@ requires = ["a"]
     }
 
     #[test]
+    fn the_first_examined_step_of_each_status_counts_what_the_examiner_takes_with_it() {
+        let text = graph(&[("m", &["a", "b", "g", "h", "n"])]);
+        let mut records = vec![placed_at_4("a", "01"), placed_at_4("b", "01")];
+        records.extend(level_3("g", "08"));
+        records.extend(level_3("h", "08"));
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        // The review share of 20 minutes holds one review of 4, then one exam of 10 fits and
+        // the second does not.
+        let today = today(&topics, &state, &config, now, 20).unwrap();
+        assert_eq!(
+            steps(&today),
+            vec![
+                "reviews today 4 t/a examiner",
+                "gate today 10 t/g -",
+                "gate beyond 10 t/h -",
+                "lesson beyond 30 t/n tutor t n",
+            ]
+        );
+        let takes: Vec<Option<Takes>> = today.agenda.iter().map(|step| step.takes).collect();
+        let counted = |reviews, gates| {
+            Some(Takes {
+                reviews,
+                gates,
+                teach_checks: 0,
+            })
+        };
+        assert_eq!(takes, [counted(1, 1), None, counted(0, 1), None]);
+        let json = serde_json::to_value(&today.agenda).unwrap();
+        assert_eq!(
+            json[0]["takes"],
+            serde_json::json!({"reviews": 1, "gates": 1, "teach_checks": 0})
+        );
+        assert_eq!(json[1].get("takes"), None);
+    }
+
+    #[test]
     fn the_text_follows_the_agenda_and_sets_apart_what_does_not_fit() {
         let text = graph(&[("m", &["a", "g", "n"])]);
         let mut records = vec![placed_at_4("a", "01")];
@@ -2223,13 +2440,17 @@ requires = ["a"]
                     "node": "t/a", "kind": "gate", "grade": "again", "passed": false,
                     "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": "regraded",
                     "reason": "right", "ruled": "2026-11-03T09:00:00Z",
-                    "ruled_by": "d1", "appealable": false
+                    "ruled_by": "d1", "appealable": false, "note": null,
+                    "level_before": 3, "level_after": 4,
+                    "next": {"after": "date", "kind": "review", "opens": "2026-11-06T00:00:00Z"}
                 },
                 {
                     "node": "t/b", "kind": "gate", "grade": "again", "passed": false,
                     "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": null,
                     "reason": null, "ruled": null,
-                    "ruled_by": null, "appealable": true
+                    "ruled_by": null, "appealable": true, "note": null,
+                    "level_before": 3, "level_after": 2,
+                    "next": {"after": "level", "kind": "gate", "level": 3}
                 }
             ])
         );

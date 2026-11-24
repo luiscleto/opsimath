@@ -179,23 +179,36 @@ drawer. Then come the terminal view for blocked sessions and the first run.
 Then closed questions and asking the examiner about a question. Installers,
 signing and updates come last.
 
+## What the engine gives it
+
+- `opsi today --json` gives each result the grader's note, the lesson's level
+  before and after it, and what brings it back or opens next (`next`). The
+  agenda counts what one examiner session takes (`takes`), so the day can
+  list "Exam and two reviews" without reading lesson names. Each resume note
+  says which role wrote it and when.
+- `opsi map --json` gives the target level, and for each lesson the lessons
+  it requires and those it still waits for.
+- `opsi lab <topic> <node> --json` gives a lesson's task, worked example,
+  folder and last check with the checker's output. `opsi check` runs it.
+- `opsi sessions --past --json` gives each run's results, for History.
+
 ## What the engine will provide
 
 None of these exists yet. Each serves the panel too.
 
-1. A plan, and notes for the "Where you left off" card, that do not name what
-   an exam covers. The names come with the results.
-2. A way to ask the examiner about a question without answering it, which
+1. Notes for the "Where you left off" card that do not name what an exam
+   covers. The notes are the sessions' own words.
+2. A mark in the record of the moment an examiner moves from asking to its
+   results, so the exam room closes on it rather than on the plan.
+3. A way to ask the examiner about a question without answering it, which
    leaves the question open.
-3. Closed questions: a question with options, and a reply that names one.
-4. For each result, the reason and the next opening, as fields a surface can
-   show.
+4. Closed questions: a question with options, and a reply that names one.
 5. Whether a passing practice or lab record was assisted, and so did not
    count toward level 3, shown to the learner.
 6. A way for a surface to show a session's terminal inside itself: the host
    interface says how to attach to it.
-7. A lab view: the lesson's task, its worked example and the checker's last
-   output for each test, and a way for a surface to run `opsi check`.
+7. The checker's verdict for each test, where the lab's checker reports
+   tests one by one.
 
 ## What it leaves out
 

@@ -122,6 +122,8 @@ opsimath up when you ask.
                 [--grader G] [--question TEXT] [--note TEXT]
     opsi check <topic> <node> [--assisted] [--no-record]
                                           run the lesson's checker
+    opsi lab <topic> <node>               the lesson's lab: task, worked example,
+                                          folder and last check with its output
     opsi override <topic> <node> <level> --note TEXT
     opsi appeal <topic> <node> [objection]
                                           contest the lesson's latest exam, review or
@@ -168,7 +170,7 @@ opsimath up when you ask.
 In the arguments, a topic is a subject, a node is a lesson and a module is a
 part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
-`map`, `today`, `due`, `resources`, `week`, `log`, `state`, `sessions`,
+`map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`,
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages` take `--json`.
 `--with` starts one session with another agent and changes no settings.

@@ -131,7 +131,11 @@ question-only teaching loses, and sets a problem first for one who has a model.
 1. **A machine, where the node allows it.** `opsi check` runs the node's
    `check_cmd` in `labs/<node>/`. Exit 0 is a pass, and no agent can argue.
    Exit 126 or 127 means the checker itself could not run, so nothing is
-   recorded. Only `opsi check` writes the `machine` grader.
+   recorded. Only `opsi check` writes the `machine` grader. opsi keeps each
+   lesson's last check, with the end of the checker's output, in
+   `.opsimath/checks/`, which is not evidence. `opsi lab <topic> <node>`
+   shows it with the lab's folder, its task in `README.md` and a worked
+   example in `example.md`, if the lab has one.
 2. **A fresh examiner session otherwise.** It writes the rubric before it asks
    and never saw the lesson. LLM graders mark partly correct answers as
    correct, so it takes the lower of two grades.
@@ -202,7 +206,9 @@ the work can be done, not a deadline. Two weeks keep the list short as the
 graph grows, and a pass that credits a node can still push later dates out.
 `opsi map --json` gives each level 3 node's `gate_opens`, and `review_due` only
 to a node with a review of its own; a node whose gate stands in for its review
-has `gate_ready` instead.
+has `gate_ready` instead. It gives each topic the vault's `target_level`, and
+each node the nodes it `requires`, as `topic/id` keys, with those still below
+level 3 as `waits_for`, the nodes that keep it locked.
 
 ## The day's agenda
 
@@ -219,6 +225,17 @@ lesson's latest result that did not pass and can still be appealed; the text
 lists the rulings under "Rulings today" and marks a result that can still be
 appealed.
 
+Each result in the JSON carries the grader's note (`note`), the node's level
+just before and after it as it counts now (`level_before`, `level_after`), and
+what examines the node next (`next`), when the result is the node's latest. A
+result that did not pass brings back its own kind: a review when the card opens,
+unless the gate opens first and stands in for it; a gate once its wait is over at
+level 3, or, below 3, once teaching brings the node back to level 3; a teach
+check at once at level 4. After a pass, `next` is the node's next review, or its
+gate where the gate stands in for it. `next` is a date (`"after": "date"`, with
+`kind` and `opens`), a level to reach again (`"after": "level"`, with `kind` and
+`level`), or the ruling on the node's open appeal (`"after": "ruling"`).
+
 Each step has an estimate in minutes: `review_minutes_each` per review,
 `gate_minutes`, `teach_minutes`, `diagnostic_minutes`, and `lesson_minutes`,
 which a node's own `minutes` in `graph.toml` overrides. Today's records count as
@@ -229,7 +246,10 @@ be started. The open steps then fill what is left in order: a step that fits is
 for today, one that does not is beyond today's time and uses nothing, so a
 shorter step after it can still fit. The agenda lists done steps, then today's,
 then the rest. Only the first open examiner step carries the `opsi start`
-arguments, since the same session takes the others.
+arguments, since the same session takes the others. The first open examiner
+step for today, and the first beyond today's time, count what the session takes
+with it in `takes`: the reviews, gates and teach checks of that status, which a
+surface can show without naming the nodes.
 
 The minutes the learner gives with `--minutes`, `--hours` or `--more` hold for
 the rest of that day, for every session and surface; they are kept in
@@ -271,11 +291,13 @@ strikes are not study.
                                replies, each naming its run
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes
-    .opsimath/written.jsonl    who wrote each note and misconception and in
-                               which run, a fingerprint of each note, the text
-                               each resume note replaced, and what strikes put
-                               back with whose state each was
+    .opsimath/written.jsonl    who wrote each note and misconception, in
+                               which run and role, a fingerprint of each note,
+                               the text each resume note replaced, and what
+                               strikes put back with whose state each was
     .opsimath/struck/<topic>/  the notes of struck sessions
+    .opsimath/checks/<topic>/  each lesson's last `opsi check`: when, the
+                               verdict, and the last 64 KiB of its output
     <topic>/
       brief.md                 goal, background, constraints, time pattern
       graph.toml               title, hold, modules and nodes, in teaching order
@@ -284,7 +306,8 @@ strikes are not study.
                                session's run
       misconceptions.md        wrong models, in the learner's words
       resume.md                where the learner left off
-      labs/<node>/             task, scaffold, checker, the learner's work
+      labs/<node>/             task (README.md), worked example (example.md)
+                               if any, scaffold, checker, the learner's work
       sessions/                one note per session, named as in Layers
 
 ## Roles
@@ -367,9 +390,14 @@ theirs in their session note, then close their own session with `opsi end`,
 which refuses until that note is written. A session opsi started names its note
 `date-HHMMSS-role-node-session.md`, by the run's start, so each run keeps a note
 of its own; any other session writes `date-role-node-session.md`.
+`opsi today --json` gives each resume note with the role of the session that
+wrote it and when (`role`, `written`); a note opsi has no record of, such as a
+hand edit, has no role and the file's time.
 `opsi sessions --past` lists recent runs, closed ones too, with what each
 recorded. A run opsi did not see end shows as ended once the host no longer
-lists it, and `open` in its JSON says which. The run's start is `run` in
+lists it, and `open` in its JSON says which. Its JSON gives each run's
+`results`: the reviews, gates and teach checks it graded that still count, in
+the form `opsi today` gives the day's. The run's start is `run` in
 `sessions` and `messages` JSON too, and `opsi log --json` gives each record's
 `session`.
 
