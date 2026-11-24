@@ -198,12 +198,15 @@ counts once, so a rerun gives feedback but adds nothing.
                                           deliver what the learner says unasked
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies
+    opsi messages --previous [N] [--all]  from a dean or tutor: the last 30 messages
+                                          of the earlier session it takes over from;
+                                          N goes further back
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 `map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`
 (with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
-`messages` take `--json`.
+`messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `say`, `ask`, `reply`, `tell` and `poke` work only with `[learner] channel = true`,
 and only for the dean, tutors and examiners.

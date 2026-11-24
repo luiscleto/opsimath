@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
 use crate::host::{Host, Live, herdr};
-use crate::runs;
+use crate::runs::{self, Follows};
 use crate::vault;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,8 +62,8 @@ fn lock(root: &Path) -> Result<File> {
     vault::lock(root, "sessions")
 }
 
-/// Adds an entry, replacing any with the same host and id, keeps it as a new run and the
-/// one it replaces as closed, and returns the registry as written. A run's start names it on
+/// Adds an entry, replacing any with the same host and id, keeps it as a new run that
+/// `follows` an earlier one, if given, and the run it replaces as closed, and returns the registry as written. A run's start names it on
 /// every line it writes, so no two runs of one host and id share a start: a registration in
 /// a second another run of the id began in begins in the next free second. The very same
 /// registration again changes nothing.
@@ -80,7 +80,7 @@ fn lock(root: &Path) -> Result<File> {
 /// If step 2 or 3 fails, the files the steps before it changed go back to what they held,
 /// so a replaced session that stays open stays registered, and a start that fails leaves no
 /// registration behind. A file that cannot be put back is named in the error.
-pub fn add(root: &Path, mut entry: Entry) -> Result<Vec<Entry>> {
+pub fn add(root: &Path, mut entry: Entry, follows: Option<Follows>) -> Result<Vec<Entry>> {
     let _lock = lock(root)?;
     let registered = read(root)?;
     if registered.contains(&entry) {
@@ -111,7 +111,7 @@ pub fn add(root: &Path, mut entry: Entry) -> Result<Vec<Entry>> {
     let written = match write(root, &entries) {
         Ok(()) => {
             changed.push(path(root));
-            runs::opened(root, &entry)
+            runs::opened(root, &entry, follows)
         }
         Err(err) => Err(err),
     };
@@ -337,7 +337,7 @@ mod tests {
         .unwrap();
         let host = FakeHost::new(&["t1"], None);
         let sessions = Sessions::load(dir.path(), &host).unwrap();
-        add(dir.path(), entry("t7", "dean", None)).unwrap();
+        add(dir.path(), entry("t7", "dean", None), None).unwrap();
         sessions
             .drop_gone(dir.path(), entry("x", "dean", None).started)
             .unwrap();
@@ -364,7 +364,7 @@ mod tests {
         other.host = "other".to_string();
         write(dir.path(), &[other]).unwrap();
         assert_eq!(super::entry(dir.path(), "fake", "t4").unwrap(), None);
-        add(dir.path(), entry("t4", "tutor", None)).unwrap();
+        add(dir.path(), entry("t4", "tutor", None), None).unwrap();
         let found = super::entry(dir.path(), "fake", "t4").unwrap().unwrap();
         assert_eq!(found.role, "tutor");
         assert_eq!(read(dir.path()).unwrap().len(), 2);
@@ -373,9 +373,9 @@ mod tests {
     #[test]
     fn adding_replaces_an_entry_with_the_same_id() {
         let dir = tempfile::tempdir().unwrap();
-        add(dir.path(), entry("t1", "tutor", Some("rust"))).unwrap();
-        add(dir.path(), entry("t4", "tutor", None)).unwrap();
-        let entries = add(dir.path(), entry("t4", "dean", None)).unwrap();
+        add(dir.path(), entry("t1", "tutor", Some("rust")), None).unwrap();
+        add(dir.path(), entry("t4", "tutor", None), None).unwrap();
+        let entries = add(dir.path(), entry("t4", "dean", None), None).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].role, "dean");
         assert_eq!(read(dir.path()).unwrap(), entries);
@@ -385,9 +385,9 @@ mod tests {
     fn a_run_that_cannot_be_kept_leaves_the_registry_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
         block(root, "runs.json");
-        let error = add(root, entry("t2", "tutor", Some("go"))).unwrap_err();
+        let error = add(root, entry("t2", "tutor", Some("go")), None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         let raw = std::fs::read_to_string(path(root)).unwrap();
@@ -405,10 +405,10 @@ mod tests {
     fn a_registry_that_cannot_be_written_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
         let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
         block(root, "sessions.json");
-        let error = add(root, entry("t2", "tutor", Some("go"))).unwrap_err();
+        let error = add(root, entry("t2", "tutor", Some("go")), None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         assert_eq!(
@@ -421,12 +421,12 @@ mod tests {
     fn a_replaced_run_that_cannot_be_closed_leaves_both_files_as_they_were() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
         let sessions_before = std::fs::read_to_string(path(root)).unwrap();
         block(root, "runs.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        let error = add(root, dean).unwrap_err();
+        let error = add(root, dean, None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(path(root)).unwrap(),
@@ -439,13 +439,13 @@ mod tests {
     fn a_replacement_whose_registry_cannot_be_written_leaves_both_files_as_they_were() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust"))).unwrap();
+        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
         let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
         let sessions_before = std::fs::read_to_string(path(root)).unwrap();
         block(root, "sessions.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        let error = add(root, dean).unwrap_err();
+        let error = add(root, dean, None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(runs_path(root)).unwrap(),
@@ -470,7 +470,12 @@ mod tests {
             for thread in 0..8 {
                 scope.spawn(move || {
                     for n in 0..25 {
-                        add(root, entry(&format!("t{thread}-{n}"), "builder", None)).unwrap();
+                        add(
+                            root,
+                            entry(&format!("t{thread}-{n}"), "builder", None),
+                            None,
+                        )
+                        .unwrap();
                     }
                 });
             }

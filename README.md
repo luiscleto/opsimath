@@ -166,6 +166,9 @@ opsimath up when you ask.
                                           deliver what the learner says unasked
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies
+    opsi messages --previous [N] [--all]  from a dean or tutor: the last 30 messages
+                                          of the earlier session it takes over from;
+                                          N goes further back
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 In the arguments, a topic is a subject, a node is a lesson and a module is a
@@ -173,7 +176,7 @@ part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
 `map`, `today`, `due`, `resources`, `lab`, `week`, `log`, `state`, `sessions`,
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
-`messages` take `--json`.
+`messages`, except with `--previous`, take `--json`.
 `--with` starts one session with another agent and changes no settings.
 `--vault <dir>`, before or after any command, names the vault and outranks
 `OPSI_VAULT`.

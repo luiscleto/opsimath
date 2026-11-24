@@ -211,6 +211,20 @@ enum Command {
         /// newer line since, such as a send's outcome; replace messages by id
         #[arg(long)]
         after: Option<String>,
+        /// From a dean or tutor: the last 30 messages of the earlier session this one takes
+        /// over from; 2 goes back to the session before that, and so on
+        #[arg(
+            long,
+            value_name = "N",
+            num_args = 0..=1,
+            default_missing_value = "1",
+            value_parser = clap::value_parser!(u32).range(1..),
+            conflicts_with_all = ["session", "after", "json"]
+        )]
+        previous: Option<u32>,
+        /// With --previous, every message of that session
+        #[arg(long, requires = "previous")]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -496,9 +510,15 @@ pub fn run() -> Result<i32> {
             json,
         } => reply(&ask, text, wait, json),
         Command::Messages {
+            previous: Some(back),
+            all,
+            ..
+        } => previous_messages(back, all),
+        Command::Messages {
             session,
             after,
             json,
+            ..
         } => messages(session.as_deref(), after.as_deref(), json),
         Command::Poke { session } => poke(&session),
         Command::Tell {
@@ -1563,6 +1583,104 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
     Ok(0)
 }
 
+/// How many of an earlier session's messages `opsi messages --previous` shows without `--all`.
+const PREVIOUS_SHOWN: usize = 30;
+
+/// Prints the conversation of the run `back` steps up the chain of runs the calling session
+/// follows, and whether that one follows another.
+fn previous_messages(back: u32, all: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let Some(entry) = here(&vault)?.1 else {
+        bail!(
+            "this is not a session opsi started or that claimed the dean, so it takes over \
+             from no earlier session"
+        );
+    };
+    let runs = runs::all(&vault.root)?;
+    let Some(mut run) = runs.iter().rfind(|run| run.is(&entry)) else {
+        bail!("opsi has no run of this session");
+    };
+    for step in 1..=back {
+        let Some(follows) = &run.follows else {
+            match step {
+                1 => println!("This session takes over from no earlier session."),
+                _ => println!(
+                    "This session goes back only {}; the earliest takes over from no earlier \
+                     session.",
+                    render::count(step as usize - 1, "session")
+                ),
+            }
+            return Ok(0);
+        };
+        let Some(earlier) = runs::named(&runs, follows) else {
+            println!(
+                "The session before takes over from session {} of {}, which opsi has no \
+                 record of.",
+                follows.id,
+                record::when(follows.run, now)
+            );
+            return Ok(0);
+        };
+        run = earlier;
+    }
+
+    let log = channel::read(&vault.root)?;
+    let host = host::find();
+    let reachable = channel::reachable(&vault.root, host.as_deref())?;
+    let session = run.entry.id.as_str();
+    let mut views = channel::select(&log, Some(session), None, &[], reachable.as_deref())?;
+    views.retain(|view| runs::of_line(&runs, session, view.run, view.message.ts) == Some(run));
+    for view in &mut views {
+        view.run = Some(run.entry.started);
+    }
+    let strikes = strike::struck_in_logs(&vault)?;
+    channel::mark_struck(&mut views, &strikes);
+
+    let entry = &run.entry;
+    let place = match (&entry.topic, &entry.node) {
+        (Some(topic), Some(node)) => format!(" of {topic}/{node}"),
+        _ => String::new(),
+    };
+    let ended = match runs::end(&runs, run) {
+        Some(end) => format!("to {}", record::when(end, now)),
+        None => "still open".to_string(),
+    };
+    println!(
+        "The earlier {} session {}{place}, from {} {ended}.",
+        entry.role,
+        entry.id,
+        record::when(entry.started, now)
+    );
+    if strikes.iter().any(|strike| strike.takes_run(entry)) {
+        println!("The dean struck it, so what it recorded counts for nothing.");
+    }
+    let total = views.len();
+    if !all && total > PREVIOUS_SHOWN {
+        views.drain(..total - PREVIOUS_SHOWN);
+        let again = match back {
+            1 => "opsi messages --previous --all".to_string(),
+            _ => format!("opsi messages --previous {back} --all"),
+        };
+        println!("Its last {PREVIOUS_SHOWN} of {total} messages; `{again}` shows every one.");
+    }
+    print!("{}", channel::messages_text(&views, now));
+    if let Some(follows) = &run.follows {
+        let ended = match runs::named(&runs, follows).and_then(|earlier| runs::end(&runs, earlier))
+        {
+            Some(end) => format!(", which ended {}", record::when(end, now)),
+            None => String::new(),
+        };
+        println!(
+            "It took over from an earlier {} session itself{ended}; `opsi messages --previous \
+             {}` shows that one.",
+            entry.role,
+            back + 1
+        );
+    }
+    Ok(0)
+}
+
 fn poke(target: &str) -> Result<i32> {
     let vault = Vault::find()?;
     if !vault.config.learner.channel {
@@ -1711,13 +1829,19 @@ fn role_claim(role: &str) -> Result<i32> {
         node: None,
         started: now,
     };
-    registry::add(&vault.root, entry)?;
+    let runs = runs::all(&vault.root)?;
+    let followed = followed(&vault, &runs, session::DEAN, None, None);
+    registry::add(&vault.root, entry, followed.map(runs::Run::named))?;
     if host.name() == herdr::NAME {
         herdr::remember_space_of(&vault.root, &id);
     }
     println!("this session is now the dean");
     for dean in session::other_deans(&sessions.entries, &id) {
         println!("another dean session is open: {}", dean.name);
+    }
+    if let Some(run) = followed {
+        let ended = runs::end(&runs, run);
+        println!("{}", session::takeover_line(session::DEAN, ended, now));
     }
     Ok(0)
 }
@@ -1858,18 +1982,19 @@ fn start(
         }
     }
     let root = absolute(&vault.root)?;
-    let argv = session::argv(&config, role, topic, node)?;
+    let mut message = session::first_message(role, topic, node);
     let lesson = session::lesson(role, node);
 
     let Some(host) = host::find() else {
         if json {
             bail!("{}, so opsi cannot start sessions", host::MISSING);
         }
+        let argv = session::argv(&config, role, &message)?;
         println!(
             "{}. Start the agent by hand with this first message:\n",
             host::MISSING
         );
-        println!("{}\n", session::first_message(role, topic, node));
+        println!("{message}\n");
         println!(
             "cd {} && {}",
             session::shell_line(&[root.display().to_string()]),
@@ -1896,6 +2021,24 @@ fn start(
             return show_open(&vault.root, host, &open, caller.as_ref(), shown, now);
         }
     };
+    let runs = runs::all(&vault.root)?;
+    let followed = followed(vault, &runs, role, topic, lesson);
+    if let Some(run) = followed {
+        // The earlier session closes as this one starts, when it is the caller or replaced.
+        let closing = retire
+            .replaced
+            .iter()
+            .chain(retire.caller.iter())
+            .any(|entry| run.is(entry));
+        let ended = if closing {
+            Some(now)
+        } else {
+            runs::end(&runs, run)
+        };
+        message.push(' ');
+        message.push_str(&session::takeover_line(role, ended, now));
+    }
+    let argv = session::argv(&config, role, &message)?;
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
     let title = session::tab_title(role, topic, lesson);
     let mut newest = sessions.entries.clone();
@@ -1928,7 +2071,7 @@ fn start(
         node: lesson.map(str::to_string),
         started: now,
     };
-    if let Err(err) = registry::add(&vault.root, entry) {
+    if let Err(err) = registry::add(&vault.root, entry, followed.map(runs::Run::named)) {
         if let Err(close) = host.close(&started.id) {
             eprintln!("could not close {name}: {close:#}");
         }
@@ -1969,6 +2112,30 @@ fn start(
         close_caller(&vault.root, host, retire.caller.as_ref(), json, now)?;
     }
     Ok(0)
+}
+
+/// The run a new dean or tutor takes over from. Strikes that cannot be read leave it
+/// following none, since a struck run is never followed.
+fn followed<'a>(
+    vault: &Vault,
+    runs: &'a [runs::Run],
+    role: &str,
+    topic: Option<&str>,
+    node: Option<&str>,
+) -> Option<&'a runs::Run> {
+    if !session::continues(role) {
+        return None;
+    }
+    match strike::struck_in_logs(vault) {
+        Ok(strikes) => runs::followed(runs, &strikes, role, topic, node),
+        Err(err) => {
+            eprintln!(
+                "warning: the strikes cannot be read, so this session takes over from no \
+                 earlier one: {err:#}"
+            );
+            None
+        }
+    }
 }
 
 /// Prints a line of plain output, which `--json` replaces.
@@ -2087,6 +2254,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
             let run = runs::Run {
                 entry: entry.clone(),
                 closed: None,
+                follows: None,
             };
             strike::Target::of_run(&runs, &run)
         }
@@ -2283,8 +2451,11 @@ fn sessions(json: bool) -> Result<i32> {
     let sessions = Sessions::load(&vault.root, host.as_ref())?;
     let mut views = session::session_views(&sessions.entries, &sessions.live);
     let log = channel::read(&vault.root)?;
+    let runs = runs::all(&vault.root)?;
     for (view, entry) in views.iter_mut().zip(session::sorted(&sessions.entries)) {
         view.question = channel::open_question(&log, &entry);
+        let run = runs.iter().rfind(|run| run.is(&entry));
+        view.follows = run.and_then(|run| run.follows.clone());
     }
     if json {
         print_json(&views)?;
@@ -2308,6 +2479,9 @@ struct PastRun {
     closed: Option<Time>,
     /// The host lists it as live now.
     open: bool,
+    /// The earlier run it took over from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follows: Option<runs::Follows>,
     /// Records it left that still count, by subject.
     records: BTreeMap<String, usize>,
     /// Records it left that a strike took out, by subject.
@@ -2347,6 +2521,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
                 && live
                     .as_ref()
                     .is_none_or(|live| live.iter().any(|session| session.id == entry.id)),
+            follows: run.follows.clone(),
             records: BTreeMap::new(),
             struck: BTreeMap::new(),
             messages: 0,

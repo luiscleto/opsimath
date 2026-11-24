@@ -10,7 +10,9 @@ use crate::agent;
 use crate::clock::Time;
 use crate::config::Config;
 use crate::host::{Live, Opened};
+use crate::record;
 use crate::registry::Entry;
+use crate::runs::Follows;
 
 const ROLES: [(&str, &str); 5] = [
     ("dean", include_str!("../roles/dean.md")),
@@ -57,7 +59,13 @@ pub fn role_description(role: &str) -> Result<String> {
 }
 
 pub const DEAN: &str = "dean";
+pub const TUTOR: &str = "tutor";
 pub const EXAMINER: &str = "examiner";
+
+/// The roles whose new session takes over the conversation of an earlier one.
+pub fn continues(role: &str) -> bool {
+    role == DEAN || role == TUTOR
+}
 
 pub fn first_message(role: &str, topic: Option<&str>, node: Option<&str>) -> String {
     let follow =
@@ -142,15 +150,24 @@ pub fn talks_to_learner(role: &str) -> bool {
     role == DEAN || role == "tutor" || role == "examiner"
 }
 
+/// What a dean or tutor whose run follows an earlier one is told after its first message:
+/// that it takes over, when the earlier session ended, and to read that conversation before
+/// it writes to the learner, who refers to it as the same dean or the same lesson.
+pub fn takeover_line(role: &str, ended: Option<Time>, now: Time) -> String {
+    let ended = match ended {
+        Some(ended) => format!("that ended {}", record::when(ended, now)),
+        None => "that is still open".to_string(),
+    };
+    format!(
+        "You take over from an earlier {role} session {ended}. Before you first write to the \
+         learner, read what it and the learner said with `opsi messages --previous`."
+    )
+}
+
 /// The agent's argv: the role's command with the first message.
-pub fn argv(
-    config: &Config,
-    role: &str,
-    topic: Option<&str>,
-    node: Option<&str>,
-) -> Result<Vec<String>> {
+pub fn argv(config: &Config, role: &str, message: &str) -> Result<Vec<String>> {
     role_text(role)?;
-    agent::argv(config.command_for(role)?, &first_message(role, topic, node))
+    agent::argv(config.command_for(role)?, message)
 }
 
 /// The agent's argv behind `env` setting its role and session, for running by hand.
@@ -284,6 +301,9 @@ pub struct SessionView {
     pub question: Option<String>,
     /// Which run of its id this is: its start, as `opsi messages` gives each message's run.
     pub run: Time,
+    /// The earlier run it takes over from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Follows>,
 }
 
 /// The entries in the order `session_views` lists them: dean first, then by role, topic and
@@ -317,6 +337,7 @@ pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
             place: live.and_then(|live| live.place.clone()),
             question: None,
             run: entry.started,
+            follows: None,
         });
     }
     views
@@ -430,7 +451,8 @@ mod tests {
     #[test]
     fn the_argv_carries_the_first_message() {
         let config = configured("claude --model opus");
-        let argv = argv(&config, "tutor", Some("rust"), Some("r1.3")).unwrap();
+        let message = first_message("tutor", Some("rust"), Some("r1.3"));
+        let argv = argv(&config, "tutor", &message).unwrap();
         assert_eq!(
             shell_line(&argv),
             "claude --model opus 'You are the tutor for the subject `rust`, lesson `r1.3` in this opsimath vault. Run `opsi role show tutor` and follow it exactly before doing anything else.'"
@@ -440,12 +462,13 @@ mod tests {
                 "env OPSI_ROLE=tutor OPSI_SESSION=tutor-rust-20261114-190211 claude --model opus 'You are"
             )
         );
-        assert!(super::argv(&config, "nobody", Some("rust"), None).is_err());
+        assert!(super::argv(&config, "nobody", &message).is_err());
     }
 
     #[test]
     fn the_dean_has_no_topic() {
-        let argv = argv(&configured("claude --model opus"), DEAN, None, None).unwrap();
+        let message = first_message(DEAN, None, None);
+        let argv = argv(&configured("claude --model opus"), DEAN, &message).unwrap();
         assert_eq!(
             shell_line(&argv),
             "claude --model opus 'You are the dean of this opsimath vault. Run `opsi role show dean` and follow it exactly before doing anything else.'"
@@ -459,13 +482,14 @@ mod tests {
 
     #[test]
     fn a_session_needs_an_agent_and_may_take_its_message_by_flag() {
-        let none = argv(&Config::default(), DEAN, None, None);
+        let message = first_message(DEAN, None, None);
+        let none = argv(&Config::default(), DEAN, &message);
         let err = format!("{:#}", none.err().unwrap());
         assert!(err.contains("run `opsi config`"), "{err}");
 
         let config = configured("opencode --prompt {message}");
         assert_eq!(
-            shell_line(&argv(&config, DEAN, None, None).unwrap()),
+            shell_line(&argv(&config, DEAN, &message).unwrap()),
             "opencode --prompt 'You are the dean of this opsimath vault. Run `opsi role show dean` and follow it exactly before doing anything else.'"
         );
     }

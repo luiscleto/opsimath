@@ -303,7 +303,8 @@ strikes are not study.
     .opsimath/messages.jsonl   what sessions told and asked the learner, and
                                replies, each naming its run
     .opsimath/day.json         the minutes the learner gave for today
-    .opsimath/runs.json        every run opsi registered, kept after it closes
+    .opsimath/runs.json        every run opsi registered, kept after it closes,
+                               and the earlier run a dean or tutor run follows
     .opsimath/herdr-core.json  the herdr-core host's own bookkeeping: the
                                herdr-app space the learner's sessions were
                                last in
@@ -433,6 +434,22 @@ struck nor void, set-aside ones included with their ruling, in the form
 `opsi today` gives the day's. The run's start is `run` in
 `sessions` and `messages` JSON too, and `opsi log --json` gives each record's
 `session`.
+
+A dean or tutor run takes over from an earlier one, because the learner sees
+one dean and one tutor per lesson and refers to what they said before. A dean's
+run, started or claimed, follows the vault's latest dean run. A tutor's follows
+the latest run that taught the same lesson. A struck run is never followed; the
+run before it is. An examiner follows nothing, since it must judge without the
+lesson's conversation, and neither do builders, scouts or a tutor started
+without a lesson. `runs.json` keeps the earlier run as `follows`, its id and
+start (`run`), and `sessions --json` and `sessions --past --json` give it for
+each run that has one. The first message `opsi start` gives such a session says
+when the earlier one ended and to read it before writing to the learner;
+`opsi role claim` prints the same line. `opsi messages --previous`, from the
+session, prints the earlier run's last 30 messages, `--all` every one, and
+`--previous 2` the run before that. It says plainly when the session follows
+none, and in one line when the earlier run follows another. A message still
+reaches only the run it was sent to; what passes on is the record of it.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with

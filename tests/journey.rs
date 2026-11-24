@@ -1046,7 +1046,10 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
     let claimed = with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
     assert_eq!(
         claimed,
-        "this session is now the dean\nanother dean session is open: opsi-dean\n"
+        "this session is now the dean\nanother dean session is open: opsi-dean\n\
+         You take over from an earlier dean session that is still open. Before you first \
+         write to the learner, read what it and the learner said with \
+         `opsi messages --previous`.\n"
     );
     assert_eq!(
         registered(vault).last().unwrap(),
@@ -7879,5 +7882,225 @@ fn a_resume_note_by_one_of_two_runs_of_an_id_takes_that_runs_role() {
             "examiner".into(),
             "2026-11-04T10:10:00Z".to_string()
         )]
+    );
+}
+
+/// The runs in `runs.json`, as `id run follows-id follows-run` lines.
+fn followed_runs(vault: &Path) -> Vec<String> {
+    let text = read(&vault.join(".opsimath").join("runs.json"));
+    let runs: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut lines = Vec::new();
+    for run in runs.as_array().unwrap() {
+        let mut line = format!("{} {}", run["id"].as_str().unwrap(), run["started"]);
+        if let Some(follows) = run.get("follows") {
+            line.push_str(&format!(" after {} {}", follows["id"], follows["run"]));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+#[test]
+fn a_new_dean_takes_over_the_conversation_of_the_last_dean_not_struck() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let later = ("t13z", "opsi-dean", Some("idle"));
+    let t = at_minute;
+
+    // The first dean plans with the learner.
+    fake_at_ok(vault, "t5", &t(1), &["say", "Let us plan rust."]);
+    let hours = asked(vault, "t5", &t(2), "How many hours a week?");
+    fake_at_ok(vault, "t4", &t(3), &["reply", &hours, "five"]);
+    let nothing = fake_at_ok(vault, "t5", &t(4), &["messages", "--previous"]);
+    assert_eq!(
+        nothing,
+        "This session takes over from no earlier session.\n"
+    );
+
+    // It hands off. The new dean is told to read the old conversation first.
+    fake_at_ok(vault, "t5", &t(5), &["start", "dean"]);
+    let told = read(&fake.join("run-args"));
+    assert!(
+        told.contains(
+            "You take over from an earlier dean session that ended Sat 2026-11-14 19:05. \
+             Before you first write to the learner, read what it and the learner said with \
+             `opsi messages --previous`."
+        ),
+        "{told}"
+    );
+    set_live(&fake, &[learner, later]);
+    let previous = fake_at_ok(vault, "t13z", &t(6), &["messages", "--previous"]);
+    assert!(
+        previous.starts_with(
+            "The earlier dean session t5, from Sat 2026-11-14 17:00 to Sat 2026-11-14 19:05.\n"
+        ),
+        "{previous}"
+    );
+    assert!(
+        previous.contains("    How many hours a week?\n"),
+        "{previous}"
+    );
+    assert!(previous.contains("    five\n"), "{previous}");
+    assert!(!previous.contains("took over"), "{previous}");
+    let sessions: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["sessions", "--json"])).unwrap();
+    assert_eq!(
+        sessions[0]["follows"],
+        serde_json::json!({"id": "t5", "run": "2026-11-14T17:00:00Z"})
+    );
+
+    // The second dean answers for the learner, and a dean working by hand strikes it.
+    fake_at_ok(vault, "t13z", &t(7), &["say", "You said ten hours."]);
+    fake_at_ok(vault, "t4", &t(7), &["tell", "t13z", "I know moves."]);
+    fake_at_ok(
+        vault,
+        "t13z",
+        &t(8),
+        &["record", "rust", "r1.1", "diagnostic", "--level", "1"],
+    );
+    let strike = fake_command(
+        vault,
+        "t4",
+        &["strike", "t13z", "--reason", "it answered for you"],
+    )
+    .env("OPSI_NOW", t(9))
+    .env("OPSI_ROLE", "dean")
+    .env("OPSI_SESSION", "dean-by-hand")
+    .output()
+    .unwrap();
+    assert!(strike.status.success(), "{strike:?}");
+    set_live(&fake, &[learner]);
+
+    // The host gives the next dean the struck one's id. It takes over from the first dean.
+    fake_at_ok(vault, "", &t(10), &["start", "dean"]);
+    set_live(&fake, &[learner, later]);
+    fake_at_ok(vault, "t13z", &t(11), &["say", "Back to the plan."]);
+    let previous = fake_at_ok(vault, "t13z", &t(12), &["messages", "--previous"]);
+    assert!(
+        previous.starts_with("The earlier dean session t5,"),
+        "{previous}"
+    );
+    assert!(previous.contains("    five\n"), "{previous}");
+    assert!(!previous.contains("ten hours"), "{previous}");
+    assert!(!previous.contains("Back to the plan"), "{previous}");
+
+    // A dean after that one reads it, and learns there is one more before it.
+    set_live(&fake, &[learner]);
+    fake_at_ok(vault, "", &t(20), &["start", "dean"]);
+    set_live(&fake, &[learner, later]);
+    let previous = fake_at_ok(vault, "t13z", &t(21), &["messages", "--previous"]);
+    assert!(
+        previous.starts_with(
+            "The earlier dean session t13z, from Sat 2026-11-14 19:10 to Sat 2026-11-14 19:19.\n"
+        ),
+        "{previous}"
+    );
+    assert!(previous.contains("    Back to the plan.\n"), "{previous}");
+    assert!(!previous.contains("five"), "{previous}");
+    assert!(
+        previous.ends_with(
+            "It took over from an earlier dean session itself, which ended Sat 2026-11-14 \
+             19:05; `opsi messages --previous 2` shows that one.\n"
+        ),
+        "{previous}"
+    );
+    let further = fake_at_ok(vault, "t13z", &t(21), &["messages", "--previous", "2"]);
+    assert!(further.contains("    five\n"), "{further}");
+    let end = fake_at_ok(vault, "t13z", &t(21), &["messages", "--previous", "3"]);
+    assert_eq!(
+        end,
+        "This session goes back only 2 sessions; the earliest takes over from no earlier \
+         session.\n"
+    );
+    let refused = fake_at_refused(vault, "t13z", &t(21), &["messages", "--all"]);
+    assert!(refused.contains("--previous"), "{refused}");
+
+    let mut deans = followed_runs(vault);
+    deans.retain(|run| run.starts_with("t5 ") || run.starts_with("t13z "));
+    deans.sort();
+    assert_eq!(
+        deans,
+        [
+            r#"t13z "2026-11-14T19:05:00Z" after "t5" "2026-11-14T17:00:00Z""#,
+            r#"t13z "2026-11-14T19:10:00Z" after "t5" "2026-11-14T17:00:00Z""#,
+            r#"t13z "2026-11-14T19:20:00Z" after "t13z" "2026-11-14T19:10:00Z""#,
+            r#"t5 "2026-11-14T17:00:00Z""#,
+        ]
+    );
+    let past: serde_json::Value = serde_json::from_str(&fake_at_ok(
+        vault,
+        "t13z",
+        &t(22),
+        &["sessions", "--past", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(past[0]["follows"]["run"], "2026-11-14T19:10:00Z");
+    assert_eq!(past[3].get("follows"), None, "{past}");
+}
+
+#[test]
+fn a_restarted_lesson_takes_over_from_its_last_tutor_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let t = at_minute;
+
+    fake_at_ok(vault, "", &t(0), &["start", "tutor", "rust", "r1.1"]);
+    assert!(!read(&fake.join("run-args")).contains("take over"));
+    set_live(&fake, &[learner, tutor]);
+    fake_at_ok(vault, "t13z", &t(1), &["say", "Moves first."]);
+    for n in 1..=30 {
+        fake_at_ok(vault, "t13z", &t(2), &["say", &format!("Step {n}.")]);
+    }
+
+    // Another lesson under the same id follows nothing.
+    fake_at_ok(vault, "", &t(10), &["start", "tutor", "rust", "r1.2"]);
+    assert!(!read(&fake.join("run-args")).contains("take over"));
+    fake_at_ok(vault, "t13z", &t(11), &["say", "Borrowing now."]);
+    let nothing = fake_at_ok(vault, "t13z", &t(12), &["messages", "--previous"]);
+    assert_eq!(
+        nothing,
+        "This session takes over from no earlier session.\n"
+    );
+
+    // The first lesson again: its tutor ended when the second began.
+    fake_at_ok(vault, "", &t(20), &["start", "tutor", "rust", "r1.1"]);
+    let told = read(&fake.join("run-args"));
+    assert!(
+        told.contains(
+            "You take over from an earlier tutor session that ended Sat 2026-11-14 19:09."
+        ),
+        "{told}"
+    );
+    let previous = fake_at_ok(vault, "t13z", &t(21), &["messages", "--previous"]);
+    assert!(
+        previous.starts_with(
+            "The earlier tutor session t13z of rust/r1.1, from Sat 2026-11-14 19:00 to Sat \
+             2026-11-14 19:09.\n"
+        ),
+        "{previous}"
+    );
+    assert!(
+        previous.contains(
+            "\nIts last 30 of 31 messages; `opsi messages --previous --all` shows every one.\n"
+        ),
+        "{previous}"
+    );
+    assert!(previous.contains("    Step 1.\n"), "{previous}");
+    assert!(!previous.contains("Moves first"), "{previous}");
+    assert!(!previous.contains("Borrowing"), "{previous}");
+    let all = fake_at_ok(vault, "t13z", &t(21), &["messages", "--previous", "--all"]);
+    assert!(all.contains("    Moves first.\n"), "{all}");
+    assert!(!all.contains("Its last"), "{all}");
+    let runs = followed_runs(vault);
+    assert_eq!(
+        runs.last().unwrap(),
+        r#"t13z "2026-11-14T19:20:00Z" after "t13z" "2026-11-14T19:00:00Z""#
     );
 }

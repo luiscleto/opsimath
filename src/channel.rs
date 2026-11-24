@@ -708,6 +708,11 @@ impl Struck {
         }
     }
 
+    /// Whether the strike takes the whole run registered as `entry`.
+    pub fn takes_run(&self, entry: &Entry) -> bool {
+        self.takes_write(&entry.id, Some(entry.started), entry.started)
+    }
+
     /// Whether what `session` did at `ts` falls in the struck run.
     pub fn takes(&self, session: &str, ts: Time) -> bool {
         session == self.session && self.since.is_none_or(|since| since <= ts) && ts <= self.until
@@ -883,8 +888,8 @@ mod tests {
     fn an_ask_is_open_until_a_delivered_reply_or_the_next_ask_of_its_session() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
-        registry::add(root, entry("t2", "examiner")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(root, entry("t2", "examiner"), None).unwrap();
         let host = host_with(&["t1", "t2"], Some("done"));
         let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
         assert_eq!(first.id, "m1");
@@ -955,7 +960,7 @@ mod tests {
     fn a_reply_reaches_only_the_session_that_asked_while_it_waits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
 
@@ -989,7 +994,7 @@ mod tests {
         // Another session with the same id, started after the ask, is not the one that asked.
         let mut later = entry("t1", "tutor");
         later.started = at(4);
-        registry::add(root, later).unwrap();
+        registry::add(root, later, None).unwrap();
         host.live.borrow_mut().push(Live {
             id: "t1".to_string(),
             name: None,
@@ -1029,7 +1034,7 @@ mod tests {
                 .starts_with("this process does not run in a session"),
             "{error}"
         );
-        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
         assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
         assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
         assert!(read(root).unwrap().is_empty());
@@ -1040,7 +1045,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for (id, role) in [("t1", "builder"), ("t2", "scout")] {
-            registry::add(root, entry(id, role)).unwrap();
+            registry::add(root, entry(id, role), None).unwrap();
             let host = FakeHost::new(&[id], Some(id));
             for kind in [Kind::Say, Kind::Ask] {
                 let error = post(root, Some(&host), kind, "hi", at(1)).unwrap_err();
@@ -1066,7 +1071,7 @@ mod tests {
     fn a_poke_waits_its_turn_behind_another_send() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         let sending = vault::lock(root, "reply").unwrap();
         let error = poke(root, Some(&host), "t1", at(1)).unwrap_err();
@@ -1084,8 +1089,8 @@ mod tests {
     fn the_learner_can_speak_first_and_the_open_question_stays_open() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
-        registry::add(root, entry("t2", "builder")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(root, entry("t2", "builder"), None).unwrap();
         let host = host_with(&["t1", "t2"], Some("idle"));
         post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
 
@@ -1143,7 +1148,7 @@ mod tests {
     fn a_held_send_is_called_off_at_the_deadline_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
         let mut host = host_with(&["t1"], Some("idle"));
         host.holds = true;
         post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
@@ -1224,7 +1229,7 @@ mod tests {
     fn the_view_names_ask_states_and_closes_asks_whose_session_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor")).unwrap();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
         post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();

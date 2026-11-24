@@ -317,15 +317,32 @@ pub fn find(topics: &[Topic], target: &Target, at: Time) -> Vec<Found> {
 pub fn struck_runs(topics: &[Topic]) -> Vec<Struck> {
     let mut found = Vec::new();
     for topic in topics {
-        for line in topic.log.iter().filter(|line| line.kind == Kind::Strike) {
-            if let Some(session) = &line.struck {
-                found.push(Struck {
-                    session: session.clone(),
-                    since: line.since,
-                    until: line.until.map_or(line.ts, |until| until.min(line.ts)),
-                    at: line.ts,
-                });
-            }
+        found.extend(struck_in(&topic.log));
+    }
+    found
+}
+
+/// The struck runs, read from each topic's log alone, so a graph that does not load hides
+/// none of them.
+pub fn struck_in_logs(vault: &Vault) -> Result<Vec<Struck>> {
+    let mut found = Vec::new();
+    for name in vault.topic_names()? {
+        let log = evidence::read_log(&vault.root.join(&name).join("log.jsonl"))?;
+        found.extend(struck_in(&log));
+    }
+    Ok(found)
+}
+
+fn struck_in(log: &[Record]) -> Vec<Struck> {
+    let mut found = Vec::new();
+    for line in log.iter().filter(|line| line.kind == Kind::Strike) {
+        if let Some(session) = &line.struck {
+            found.push(Struck {
+                session: session.clone(),
+                since: line.since,
+                until: line.until.map_or(line.ts, |until| until.min(line.ts)),
+                at: line.ts,
+            });
         }
     }
     found
