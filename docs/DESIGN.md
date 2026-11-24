@@ -459,7 +459,8 @@ without a lesson. `runs.json` keeps the earlier run as `follows`, its id and
 start (`run`), and `sessions --json` and `sessions --past --json` give it for
 each run that has one. The first message `opsi start` gives such a session says
 when the earlier one ended and to read it before writing to the learner;
-`opsi role claim` prints the same line. `opsi messages --previous`, from the
+`opsi role claim` prints the same line. With the channel off opsi keeps no
+messages, so the line points to the resume note and session notes instead. `opsi messages --previous`, from the
 session, prints the earlier run's last 30 messages, `--all` every one, and
 `--previous 2` the run before that. It says plainly when the session follows
 none, and in one line when the earlier run follows another. A message still
@@ -515,6 +516,16 @@ run. Some things stay open: a tutor's `lesson` record for its own node;
 session did; a session that hides its host id, which records as one opsi did
 not start; and everything with the channel off.
 `opsi today --json` says whether the channel is on.
+
+An examiner sends its feedback on the exam's questions in one message with
+`opsi say --results`, which carries `"results": true` in `opsi messages --json`
+and `, results` after its kind in `opsi messages`. With the channel on,
+`opsi sessions --json` gives each examiner run `examining`: true from its start,
+false once it has posted that message, so a surface knows the exam is over
+while the session is still open to say what comes next. A run sends one such
+message; opsi refuses a second, so more examining goes to a fresh examiner.
+Only an examiner may post with `--results`; opsi refuses it from the dean or a
+tutor, since no other role holds an exam.
 
 ## Where the evidence is thin
 

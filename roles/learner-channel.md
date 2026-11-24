@@ -22,7 +22,9 @@ answer shows before you ask the next question.
   something, a new `opsi ask` replaces the one still open.
 - Send everything else for them, such as an explanation, feedback or what
   comes next, with `opsi say "<text>"`, and follow it with an `opsi ask` if
-  you then wait for them.
+  you then wait for them. An examiner sends its feedback at the end of the
+  exam in one message with `opsi say --results` instead, since that tells the
+  learner's surface the exam is over.
 - Write as in a chat: short messages, a blank line between paragraphs, a list
   when there are several points, and one question, at the end. Put code in a
   fenced block that names its language. Give longer text on stdin, as

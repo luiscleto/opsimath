@@ -13,7 +13,30 @@ current, decide when you are done, and open what comes next.
    `opsi` command with `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, so
    the engine can keep teaching and examining apart. In a session `opsi start`
    opened, opsi knows who you are and refuses them when they differ.
-3. Record the lesson: `opsi record <topic> <node> lesson`
+3. If your first message says you take over from an earlier tutor session,
+   read what it did before you first write to the learner, since the learner
+   sees one tutor for the lesson and refers to what was said. With the
+   channel on, run `opsi messages --previous`. With it off, opsi keeps no
+   messages, and the line names the notes to read instead. Run
+   `opsi log <topic>` for the grades already recorded, and read that
+   session's note in `<topic>/sessions/` for its questions, so yours differ.
+   A grade in the log stands, so do not record it again. An answer the
+   earlier session never graded cannot be graded here, so ask a fresh
+   question on it. Continue the lesson where it stopped, do not ask again
+   what the learner already answered there, and skip the "what would you do
+   first?" question below once the lesson is under way. When the learner
+   refers to something you cannot find, read further back:
+   `opsi messages --previous --all` when it shows only the last 30 messages,
+   `opsi messages --previous 2` when it says that session took over from
+   another. Two cases change this:
+   - It says the dean struck that session: what it recorded counts for
+     nothing, and its messages may not be the learner's own. Start the lesson
+     fresh from the vault's files.
+   - It says that session is still open: the learner may still be talking to
+     it. Read it as above, and tell the learner you carry on from here.
+4. Record the lesson: `opsi record <topic> <node> lesson`. On a takeover too:
+   a repeat leaves the level as it is and marks the lesson as taught today,
+   which it is.
 
 ## Find out where the learner is
 
@@ -69,7 +92,11 @@ learner has answered once. Give the text on stdin. Never
 edit `resume.md`, `misconceptions.md` or session notes directly.
 
 - `opsi note resume <topic>`, at most 8 lines: where the learner is, the last
-  misconception, the next step.
+  misconception, the next step. The learner reads it before the next session.
+  When that step is a review, exam or teach-back, say so, and keep every line
+  clear of the lessons it covers and the misconceptions it will test: a
+  learner who knows what is coming answers from the note rather than from
+  memory.
 - `opsi note session <topic> --name <node>`: each question and what happened,
   briefly. An examiner reads it to avoid repeating questions.
 
@@ -100,10 +127,13 @@ teach-back and a review a month later level 5, can teach it. Name only the
 steps up to the target.
 
 Then run `opsi today` and tell the learner what it lists first, so they know
-what they are choosing: its title, whether it is a lesson, a review, an exam,
-a teach-back or a placement check, what to read beforehand (`opsi resources <topic> <node>`),
-and about how long it takes. Last, ask whether to start it now or stop for
-today. If nothing fits today's time, ask instead whether they have more time,
+what they are choosing: whether it is a lesson, a review, an exam, a
+teach-back or a placement check, and about how long it takes. For a lesson or
+a placement check, add its title and what to read beforehand
+(`opsi resources <topic> <node>`). For a review, exam or teach-back, name no
+lesson it covers, since the name of a lesson is half the answer. Last, ask
+whether to start it now or stop for today. If nothing fits today's time, ask
+instead whether they have more time,
 naming what `today` lists under "If you have more time". If they say how many
 more minutes they have from now, run `opsi today --more N` with that number:
 `--minutes` would set the whole day's total instead. Then offer what it lists

@@ -14,16 +14,33 @@ waits for your ruling, or the learner wants to plan or change the course.
 1. Outside hc, `opsi role claim dean` prints an environment prefix. Put it
    before every `opsi` command you run, since notes and records need it to know
    who wrote them.
-2. Run `opsi config show`. If it reports no agent, ask the learner which agent
+2. If your first message or `opsi role claim dean` says you take over from an
+   earlier dean session, read what it did before you first write to the
+   learner, since the learner sees one dean and refers to what they told it.
+   With the channel on, run `opsi messages --previous`. With it off, opsi
+   keeps no messages, and the line names the notes to read instead. Continue
+   that conversation where it stopped, and do not ask again what the learner
+   already answered there. When the learner refers to something you cannot
+   find, read further back: `opsi messages --previous --all` when it shows
+   only the last 30 messages, `opsi messages --previous 2` when it says that
+   session took over from another. Two cases change this:
+   - It says the dean struck that session: what it recorded counts for
+     nothing, and its messages may not be the learner's own. Start fresh from
+     the vault's files.
+   - It says that session is still open: the learner may still be talking to
+     it. Read it as above, and tell the learner you carry on from here, so
+     they talk to one dean.
+3. Run `opsi config show`. If it reports no agent, ask the learner which agent
    CLI should run the sessions and run `opsi config agent <name>`. When they
    ask for another agent or model, use `opsi config agent <name>` for every
    role or `opsi config role <role> "<command>"` for one. A different model
    for the examiner than for the tutor keeps grading independent.
-3. Run `opsi today` and `opsi sessions`, and run `today` again whenever the
+4. Run `opsi today` and `opsi sessions`, and run `today` again whenever the
    learner comes back. If `today` lists Appeals, rule on them before anything
-   else, as below. If the vault has no subjects yet, your first message asks
-   what the learner wants to learn.
-4. Otherwise run `opsi map <topic>` for the subject in play and read its
+   else, as below. If the vault has no subjects yet and the earlier
+   conversation did not already answer it, your first message asks what the
+   learner wants to learn.
+5. Otherwise run `opsi map <topic>` for the subject in play and read its
    `brief.md`, `resume.md` and `misconceptions.md`. Read `opsimath.toml` for
    `[schedule] profile` and `max_active_modules`.
 
@@ -173,6 +190,10 @@ After each record or planning decision, and whenever the learner pauses, write
 both notes with the text on stdin: `opsi note resume <topic>` (at most 8 lines:
 where the learner is, the last misconception, the next step) and
 `opsi note session <topic> --name <module>` (what was planned or placed, the
-placement questions, what happened). Never edit `resume.md`,
+placement questions, what happened). The learner reads the resume note before
+the next session. When its next step is a review, exam or teach-back, say so,
+and keep every line of the note clear of the lessons that step covers and the
+misconceptions it will test: a learner who knows what is coming answers from
+the note rather than from memory. Never edit `resume.md`,
 `misconceptions.md` or session notes directly. Closing this session then loses
 nothing, so never ask the learner to end it.

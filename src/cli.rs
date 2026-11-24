@@ -190,6 +190,9 @@ enum Command {
         /// The text; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
+        /// The examiner's feedback on its questions, which ends the exam
+        #[arg(long)]
+        results: bool,
     },
     /// Ask the learner a question, from an agent session; prints the question's id
     Ask {
@@ -550,8 +553,8 @@ pub fn run() -> Result<i32> {
         } => rule_command(&topic, &node, &ruling, reason),
         Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
         Command::Note(command) => note_command(command),
-        Command::Say { text } => post(channel::Kind::Say, text),
-        Command::Ask { text } => post(channel::Kind::Ask, text),
+        Command::Say { text, results } => post(channel::Kind::Say, results, text),
+        Command::Ask { text } => post(channel::Kind::Ask, false, text),
         Command::Reply {
             ask,
             text,
@@ -1636,7 +1639,7 @@ fn text_or_stdin(text: Option<String>, what: &str) -> Result<String> {
 const CHANNEL_OFF: &str = "the learner channel is off, so sessions talk to you in their own \
      terminals; `[learner] channel = true` in opsimath.toml turns it on";
 
-fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
+fn post(kind: channel::Kind, results: bool, text: Option<String>) -> Result<i32> {
     let vault = Vault::find()?;
     if !vault.config.learner.channel {
         bail!(
@@ -1647,7 +1650,11 @@ fn post(kind: channel::Kind, text: Option<String>) -> Result<i32> {
     }
     let text = text_or_stdin(text, "message")?;
     let host = host::find();
-    let message = channel::post(&vault.root, host.as_deref(), kind, &text, clock::now()?)?;
+    let now = clock::now()?;
+    let message = match results {
+        true => channel::post_results(&vault.root, host.as_deref(), &text, now)?,
+        false => channel::post(&vault.root, host.as_deref(), kind, &text, now)?,
+    };
     println!("{}", message.id);
     Ok(0)
 }
@@ -1992,7 +1999,9 @@ fn role_claim(role: &str) -> Result<i32> {
     }
     if let Some(run) = followed {
         let ended = runs::end(&runs, run);
-        println!("{}", session::takeover_line(session::DEAN, ended, now));
+        let channel = vault.config.learner.channel;
+        let line = session::takeover_line(session::DEAN, None, channel, ended, now);
+        println!("{line}");
     }
     Ok(0)
 }
@@ -2187,7 +2196,8 @@ fn start(
             runs::end(&runs, run)
         };
         message.push(' ');
-        message.push_str(&session::takeover_line(role, ended, now));
+        let channel = vault.config.learner.channel;
+        message.push_str(&session::takeover_line(role, topic, channel, ended, now));
     }
     let argv = session::argv(&config, role, &message)?;
     let name = session::free_name(&session::base_name(role, topic), &sessions.taken_names());
@@ -2607,6 +2617,10 @@ fn sessions(json: bool) -> Result<i32> {
         view.question = channel::open_question(&log, &entry);
         let run = runs.iter().rfind(|run| run.is(&entry));
         view.follows = run.and_then(|run| run.follows.clone());
+        // With the channel off no results can be sent, so no surface follows the exam.
+        if entry.role == "examiner" && vault.config.learner.channel {
+            view.examining = Some(!channel::posted_results(&log, &entry));
+        }
     }
     if json {
         print_json(&views)?;

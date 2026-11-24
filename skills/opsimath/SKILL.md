@@ -201,7 +201,9 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi end                              a builder or scout ends its own session,
                                           once its session note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
-    opsi say [text]                       tell the learner something, from a session
+    opsi say [text] [--results]           tell the learner something, from a session;
+                                          --results: an examiner's feedback, which
+                                          ends its exam
     opsi ask [text]                       ask the learner, from a session
     opsi reply <ask> [text] [--wait S]    deliver the learner's answer to the asker
     opsi tell <id-or-name> [text] [--wait S]

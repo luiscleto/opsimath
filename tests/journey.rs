@@ -1047,9 +1047,9 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
     assert_eq!(
         claimed,
         "this session is now the dean\nanother dean session is open: opsi-dean\n\
-         You take over from an earlier dean session that is still open. Before you first \
-         write to the learner, read what it and the learner said with \
-         `opsi messages --previous`.\n"
+         You take over from an earlier dean session that is still open. The learner channel \
+         is off, so opsi kept no messages of it; before you first write to the learner, read \
+         each subject's `resume.md` and the latest notes in its `sessions/`.\n"
     );
     assert_eq!(
         registered(vault).last().unwrap(),
@@ -4950,6 +4950,85 @@ fn an_examiners_queue_and_a_placement_check_need_only_the_answers_they_grade() {
     }
 }
 
+#[test]
+fn an_examiner_marks_the_end_of_its_exam_with_its_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    let examining = |minute: u32| {
+        let listed = fake_at_ok(vault, "", &t(minute), &["sessions", "--json"]);
+        let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+        let mut by_id = Vec::new();
+        for session in listed.as_array().unwrap() {
+            let id = session["id"].as_str().unwrap().to_string();
+            by_id.push((id, session.get("examining").cloned()));
+        }
+        by_id
+    };
+    let from_start = examining(1);
+    assert!(
+        from_start.contains(&("t2".to_string(), Some(serde_json::json!(true)))),
+        "{from_start:?}"
+    );
+    assert!(
+        from_start.contains(&("t1".to_string(), None)),
+        "only an examiner says whether it is examining: {from_start:?}"
+    );
+
+    let refused = fake_at_refused(vault, "t1", &t(2), &["say", "--results", "Well done."]);
+    assert!(
+        refused.contains("only an examiner posts with --results"),
+        "{refused}"
+    );
+    fake_at_ok(vault, "t2", &t(3), &["ask", "Recall question"]);
+    fake_at_ok(vault, "t4", &t(4), &["reply", "m1", "recall answer"]);
+    assert!(examining(5).contains(&("t2".to_string(), Some(serde_json::json!(true)))));
+    assert_eq!(
+        fake_at_ok(vault, "t2", &t(6), &["say", "--results", "Right, and why."]),
+        "m3\n"
+    );
+    assert!(examining(7).contains(&("t2".to_string(), Some(serde_json::json!(false)))));
+
+    let messages = fake_at_ok(vault, "", &t(8), &["messages", "--json"]);
+    let messages: serde_json::Value = serde_json::from_str(&messages).unwrap();
+    assert_eq!(messages[2]["id"], "m3");
+    assert_eq!(messages[2]["kind"], "say");
+    assert_eq!(messages[2]["results"], true);
+    assert_eq!(messages[0].get("results"), None);
+    let text = fake_at_ok(vault, "", &t(8), &["messages"]);
+    assert!(
+        text.contains("\nm3 2026-11-14 19:06 t2 examiner rust say, results\n"),
+        "{text}"
+    );
+
+    // An exam has one results message; what comes next goes as a plain message.
+    let again = fake_at_refused(vault, "t2", &t(9), &["say", "--results", "Also this."]);
+    assert!(again.contains("has sent its results already"), "{again}");
+    assert_eq!(
+        fake_at_ok(vault, "t2", &t(10), &["say", "Next is a lesson."]),
+        "m4\n"
+    );
+    let text = fake_at_ok(vault, "", &t(11), &["messages"]);
+    assert_eq!(text.matches(", results").count(), 1, "{text}");
+}
+
+#[test]
+fn with_the_channel_off_no_examiner_says_whether_it_is_examining() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let listed = with_fake_hc(vault, "t4", &["sessions", "--json"]);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let examiner = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["role"] == "examiner")
+        .unwrap();
+    assert_eq!(examiner.get("examining"), None, "{listed}");
+}
+
 /// Runs opsi from terminal `caller` at `now` with `stdin` as its input.
 fn fake_at_stdin(vault: &Path, caller: &str, now: &str, args: &[&str], stdin: &str) -> Output {
     let mut child = fake_command(vault, caller, args)
@@ -8308,6 +8387,32 @@ fn a_new_dean_takes_over_the_conversation_of_the_last_dean_not_struck() {
     .unwrap();
     assert_eq!(past[0]["follows"]["run"], "2026-11-14T19:10:00Z");
     assert_eq!(past[3].get("follows"), None, "{past}");
+}
+
+#[test]
+fn with_the_channel_off_a_restarted_lesson_reads_the_notes_it_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    let learner = ("t4", "opsi-examiner-rust-3", None);
+    let tutor = ("t13z", "opsi-tutor-rust", Some("idle"));
+    let t = at_minute;
+
+    fake_at_ok(vault, "", &t(0), &["start", "tutor", "rust", "r1.1"]);
+    set_live(&fake, &[learner, tutor]);
+    fake_at_ok(vault, "", &t(10), &["start", "tutor", "rust", "r1.2"]);
+    fake_at_ok(vault, "", &t(20), &["start", "tutor", "rust", "r1.1"]);
+    let told = read(&fake.join("run-args"));
+    assert!(
+        told.contains(
+            "You take over from an earlier tutor session that ended Sat 2026-11-14 19:09. The \
+             learner channel is off, so opsi kept no messages of it; before you first write to \
+             the learner, read `rust/resume.md` and the latest notes in `rust/sessions/`."
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("messages --previous"), "{told}");
 }
 
 #[test]

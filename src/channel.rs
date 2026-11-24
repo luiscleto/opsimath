@@ -89,6 +89,9 @@ pub struct Message {
     /// named their run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Time>,
+    /// An examiner's feedback on its questions, which ends its exam: `opsi say --results`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub results: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -111,6 +114,7 @@ impl Message {
             reason: None,
             pending: false,
             run: Some(entry.started),
+            results: false,
         }
     }
 }
@@ -147,6 +151,12 @@ fn append_checked(root: &Path, mut message: Message, poster: Option<&Entry>) -> 
     let log: Vec<Message> = jsonl::read(&path)?;
     if let Some(run) = poster {
         crate::guard::check_post(&log, run)?;
+        if message.results && posted_results(&log, run) {
+            bail!(
+                "this examiner has sent its results already, and an exam has one results \
+                 message; send anything further with plain `opsi say`"
+            );
+        }
     }
     if message.id.is_empty() {
         message.id = next_id(&log);
@@ -239,6 +249,34 @@ pub fn post(
     text: &str,
     now: Time,
 ) -> Result<Message> {
+    post_message(root, host, kind, false, text, now)
+}
+
+/// Records the examiner's feedback on its questions, which tells the learner's surface that
+/// the exam is over.
+pub fn post_results(
+    root: &Path,
+    host: Option<&dyn Host>,
+    text: &str,
+    now: Time,
+) -> Result<Message> {
+    post_message(root, host, Kind::Say, true, text, now)
+}
+
+/// Whether the run has posted its results, which ends its exam.
+pub fn posted_results(log: &[Message], run: &Entry) -> bool {
+    log.iter()
+        .any(|message| message.results && in_run(message, run))
+}
+
+fn post_message(
+    root: &Path,
+    host: Option<&dyn Host>,
+    kind: Kind,
+    results: bool,
+    text: &str,
+    now: Time,
+) -> Result<Message> {
     let text = check_text(text)?;
     let Some(host) = host else {
         bail!(
@@ -272,7 +310,16 @@ pub fn post(
             kind.name()
         );
     }
-    append_checked(root, Message::new(entry, kind, text, now), Some(entry))
+    if results && entry.role != "examiner" {
+        bail!(
+            "only an examiner posts with --results, which tells the learner's surface that \
+             the exam is over; a {} sends its message with plain `opsi say`",
+            entry.role
+        );
+    }
+    let mut message = Message::new(entry, kind, text, now);
+    message.results = results;
+    append_checked(root, message, Some(entry))
 }
 
 /// What `opsi reply` did.
@@ -511,6 +558,7 @@ fn reply_message(ask: &Message, text: &str, now: Time) -> Message {
         reason: None,
         pending: false,
         run: ask.run,
+        results: false,
     }
 }
 
@@ -814,6 +862,9 @@ pub fn messages_text(views: &[MessageView], now: Time) -> String {
             place,
             message.kind.name()
         );
+        if message.results {
+            head.push_str(", results");
+        }
         match view.state {
             Some(_) if view.struck => head.push_str(" (struck)"),
             Some(state) => head.push_str(&format!(" ({state})")),
@@ -1038,6 +1089,51 @@ mod tests {
         assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
         assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
         assert!(read(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_an_examiner_posts_results_and_they_end_its_exam() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        let tutor = FakeHost::new(&["t1"], Some("t1"));
+        let error = post_results(root, Some(&tutor), "All passed.", at(1)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("only an examiner posts with --results"),
+            "{error}"
+        );
+        assert!(read(root).unwrap().is_empty());
+
+        let examiner = entry("t2", "examiner");
+        registry::add(root, examiner.clone(), None).unwrap();
+        let host = FakeHost::new(&["t2"], Some("t2"));
+        post(root, Some(&host), Kind::Say, "First question.", at(2)).unwrap();
+        assert!(!posted_results(&read(root).unwrap(), &examiner));
+        let results = post_results(root, Some(&host), "Both right.", at(3)).unwrap();
+        assert_eq!((results.kind, results.results), (Kind::Say, true));
+        let log = read(root).unwrap();
+        assert!(posted_results(&log, &examiner));
+        assert!(!log[0].results);
+
+        let again = post_results(root, Some(&host), "And one more.", at(4)).unwrap_err();
+        assert!(
+            again.to_string().contains("has sent its results already"),
+            "{again}"
+        );
+        let text = std::fs::read_to_string(path(root)).unwrap();
+        assert_eq!(text.matches("\"results\":true").count(), 1, "{text}");
+        let views = select(&read(root).unwrap(), None, None, &[], None).unwrap();
+        let shown = messages_text(&views, at(5));
+        assert!(
+            shown.contains("m2 2026-11-14 19:03 t2 examiner rust/r1.2 say, results\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("m1 2026-11-14 19:02 t2 examiner rust/r1.2 say\n"),
+            "{shown}"
+        );
     }
 
     #[test]

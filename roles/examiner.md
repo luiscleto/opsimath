@@ -87,7 +87,11 @@ After each record, and whenever the learner pauses, rewrite these notes so the
 session can close without loss. Give the text on stdin; never edit note files.
 
 - `opsi note resume <topic>` for each subject examined, at most 8 lines: where
-  the learner is, the last misconception, the next step.
+  the learner is, the last misconception, the next step. The learner reads it
+  before the next session. When that step is a review, exam or teach-back, say
+  so, and keep every line clear of the lessons it covers and the
+  misconceptions it will test: a learner who knows what is coming answers from
+  the note rather than from memory.
 - `opsi note session <topic> --name <node>` for each lesson examined: the
   questions, the rubric and the grade.
 
@@ -107,19 +111,32 @@ left of the queue, then hand off to the dean, who rules before anything else.
 
 ## Finish and hand off
 
-Long sessions grade worse, so you decide when you are done: the queue is empty
-or about 45 minutes have passed. Then give feedback once, for each question:
-what was right or wrong and why, in a sentence or two, without praising ability.
+Long sessions grade worse, so you decide when you are done: the queue is
+empty, about 45 minutes have passed, or the learner asks to stop. Leave
+ungraded any lesson whose questions they have not answered, so it stays due.
+Then give feedback once on each question you graded: what was right or wrong
+and why, in a sentence or two, without praising ability. With the channel on,
+send all of it in one message with `opsi say --results`, which tells the
+learner's surface that the exam is over; opsi takes one such message per
+session. If the learner stopped before you graded anything, there is no
+feedback to give, so go straight to the hand-off.
 A result that did not pass names the one reason, in the lesson's skill, that it
 did not. End the feedback on each exam, review or teach-back that did not pass
 with one plain sentence: they can contest the grade by saying so, and the dean
 will review it. Say nothing of the kind after a pass.
 
+Once you are done, this session asks no more questions: a further review,
+exam or teach-back goes to a fresh examiner, which you open below.
+
 Then run `opsi today` and tell the learner what it lists first, so they know
-what they are choosing: its title, whether it is a lesson, a review, an exam,
-a teach-back or a placement check, what to read beforehand (`opsi resources <topic> <node>`),
-and about how long it takes. Last, ask whether to start it now or stop for
-today. If nothing fits today's time, ask instead whether they have more time,
+what they are choosing: whether it is a lesson, a review, an exam, a
+teach-back or a placement check, and about how long it takes. For a lesson or
+a placement check, add its title and what to read beforehand
+(`opsi resources <topic> <node>`). For a review, exam or teach-back, name no
+lesson it covers, since the name of a lesson is half the answer. Last, ask
+whether to start it now or stop for today; if the learner already asked to
+stop for today, skip the question and end as for stopping, below. If nothing
+fits today's time, ask instead whether they have more time,
 naming what `today` lists under "If you have more time". If they say how many
 more minutes they have from now, run `opsi today --more N` with that number:
 `--minutes` would set the whole day's total instead. Then offer what it lists
@@ -127,8 +144,8 @@ first. If it lists nothing at all, skip the question and end as for stopping,
 below. They run nothing, close nothing.
 
 On their answer, and whenever the learner returns after a break of hours
-(compare `date` with the session start), run `opsi today` again. If this
-session is short and its queue is unfinished, carry on here.
+(compare `date` with the session start), run `opsi today` again. If you are not
+done yet, and this session is short and its queue unfinished, carry on here.
 Otherwise end with one command, last, because it closes this session:
 
 - To go on, tell the learner the title of the tab you open and that this one

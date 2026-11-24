@@ -151,16 +151,34 @@ pub fn talks_to_learner(role: &str) -> bool {
 }
 
 /// What a dean or tutor whose run follows an earlier one is told after its first message:
-/// that it takes over, when the earlier session ended, and to read that conversation before
-/// it writes to the learner, who refers to it as the same dean or the same lesson.
-pub fn takeover_line(role: &str, ended: Option<Time>, now: Time) -> String {
+/// that it takes over, when the earlier session ended, and what to read before it writes to
+/// the learner, who refers to it as the same dean or the same lesson. That is the
+/// conversation, or with the channel off, when opsi keeps none, the notes of `topic`, or of
+/// every subject for a dean.
+pub fn takeover_line(
+    role: &str,
+    topic: Option<&str>,
+    channel: bool,
+    ended: Option<Time>,
+    now: Time,
+) -> String {
     let ended = match ended {
         Some(ended) => format!("that ended {}", record::when(ended, now)),
         None => "that is still open".to_string(),
     };
+    if channel {
+        return format!(
+            "You take over from an earlier {role} session {ended}. Before you first write to \
+             the learner, read what it and the learner said with `opsi messages --previous`."
+        );
+    }
+    let notes = match topic {
+        Some(topic) => format!("`{topic}/resume.md` and the latest notes in `{topic}/sessions/`"),
+        None => "each subject's `resume.md` and the latest notes in its `sessions/`".to_string(),
+    };
     format!(
-        "You take over from an earlier {role} session {ended}. Before you first write to the \
-         learner, read what it and the learner said with `opsi messages --previous`."
+        "You take over from an earlier {role} session {ended}. The learner channel is off, so \
+         opsi kept no messages of it; before you first write to the learner, read {notes}."
     )
 }
 
@@ -304,6 +322,10 @@ pub struct SessionView {
     /// The earlier run it takes over from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follows: Option<Follows>,
+    /// For an examiner with the channel on: true until it posts its results, which end its
+    /// exam.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub examining: Option<bool>,
 }
 
 /// The entries in the order `session_views` lists them: dean first, then by role, topic and
@@ -338,6 +360,7 @@ pub fn session_views(entries: &[Entry], live: &[Live]) -> Vec<SessionView> {
             question: None,
             run: entry.started,
             follows: None,
+            examining: None,
         });
     }
     views

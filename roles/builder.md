@@ -25,6 +25,9 @@ In `<topic>/labs/<node>/`:
   that solves the task.
 - A checker: tests or a script that exits 0 on a correct solution and non-zero
   otherwise. Its messages say what failed, not how to fix it.
+- `example.md`, when a worked example helps: a similar solved problem with
+  each step labelled. `opsi lab` shows it beside `README.md`, so it must not
+  solve the task itself.
 
 Some kinds need more:
 
