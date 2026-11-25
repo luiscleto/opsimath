@@ -461,7 +461,7 @@ impl Reader {
             self.paragraph &= !after_blank && !item;
             return;
         }
-        if let Some((mark, count, _)) = opening(inner) {
+        if let Some((mark, count)) = contained_fence(inner) {
             self.fenced = Some(Fenced {
                 first: index,
                 mark,
@@ -492,8 +492,8 @@ impl Reader {
             }
             self.paragraph = false;
         } else if indent(inner) < 4 {
-            match opening(words) {
-                Some((mark, count, _)) => {
+            match contained_fence(words) {
+                Some((mark, count)) => {
                     self.quote_fence = Some((mark, count));
                     self.paragraph = false;
                 }
@@ -581,6 +581,17 @@ fn opening(line: &str) -> Option<(char, usize, &str)> {
     let count = line.chars().take_while(|c| *c == mark).count();
     let info = &line[count..];
     (count >= 3 && !(mark == '`' && info.contains('`'))).then_some((mark, count, info))
+}
+
+/// A line that opens a fence in a quote or a list item, its character and how many of it:
+/// a code fence, or two or more dollars and words without one, which open a formula that
+/// runs to a line of at least as many dollars or to the end of the quote or item.
+fn contained_fence(line: &str) -> Option<(char, usize)> {
+    if let Some((mark, count, _)) = opening(line) {
+        return Some((mark, count));
+    }
+    let count = line.chars().take_while(|c| *c == '$').count();
+    (count >= 2 && !line[count..].contains('$')).then_some(('$', count))
 }
 
 /// A line that closes a block opened with `count` of `mark`: at least as many, and
@@ -1231,6 +1242,37 @@ mod tests {
             [prose("> ```"), file(0, "a")],
             "a fence in a quote is no paragraph to continue"
         );
+    }
+
+    #[test]
+    fn a_formula_in_a_quote_or_a_list_item_is_no_paragraph_to_continue() {
+        let files = ["a.png"];
+        for inside in [
+            "> $$\n> x\n> $$",
+            "- item\n  $$\n  x\n  $$",
+            "> $$\n> x",
+            "- item\n  $$\n  x",
+            "> words\n> $$\n> x\n> $$",
+            "- $$\n  x\n  $$",
+            "> $$$\n> x\n> $$",
+            "> $$ meta\n> x\n> $$$",
+            "> $$\n> x\n> $$ not a close",
+        ] {
+            let body = format!("{inside}\n![a](a.png)");
+            assert_eq!(
+                parts(&body, &files),
+                [prose(inside), file(0, "a")],
+                "{body:?}"
+            );
+        }
+        for paragraph in ["> $$x$$", "> $$ a $ b", "- item\n  $$x$$"] {
+            let body = format!("{paragraph}\n![a](a.png)");
+            assert_eq!(
+                parts(&body, &files),
+                [prose(&body), file(0, "")],
+                "{body:?}"
+            );
+        }
     }
 
     #[test]
