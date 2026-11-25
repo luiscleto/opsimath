@@ -9,6 +9,7 @@ use std::fs::File;
 use std::hash::Hash;
 use std::io::Read;
 use std::path::Path;
+use std::time::SystemTime;
 
 /// What the window may do with a picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,22 +44,54 @@ pub enum Kind {
 }
 
 /// A picture's file read once: what the window may do with it, and, when it may draw it,
-/// the very bytes that were judged, for the window to draw.
+/// the very bytes that were judged, for the window to draw, with the file's stamp as it
+/// was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub verdict: Verdict,
     pub picture: Option<(Kind, Vec<u8>)>,
+    pub stamp: Option<Stamp>,
+}
+
+/// A file's length and when it was last written: once its bytes change, so does this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    length: u64,
+    written: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(metadata: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            length: metadata.len(),
+            written: metadata.modified().ok(),
+        }
+    }
+}
+
+/// The stamp of the file at `path`; none when it cannot be read. Reads the disk, so it
+/// runs away from the window.
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| Stamp::of(&metadata))
 }
 
 /// Reads the file at `path` once and judges what it read: see `judge`. A file that does not
 /// start as a picture is not read further. Reads the disk, so it runs away from the window.
 pub fn read(path: &Path) -> Checked {
+    let Ok(file) = File::open(path) else {
+        return Checked {
+            verdict: Verdict::Unreadable,
+            picture: None,
+            stamp: None,
+        };
+    };
+    let stamp = file.metadata().ok().map(|metadata| Stamp::of(&metadata));
     let refused = |verdict| Checked {
         verdict,
         picture: None,
-    };
-    let Ok(file) = File::open(path) else {
-        return refused(Verdict::Unreadable);
+        stamp,
     };
     let mut bytes = Vec::new();
     let mut file = file.take(MOST_BYTES + 1);
@@ -75,6 +108,7 @@ pub fn read(path: &Path) -> Checked {
         (Verdict::Draw, Some(kind)) => Checked {
             verdict: Verdict::Draw,
             picture: Some((kind, bytes)),
+            stamp,
         },
         (verdict, _) => refused(verdict),
     }
@@ -527,7 +561,8 @@ fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Pictures the window keeps drawn, by what drew them, each with its weight, such as the
 /// bytes it holds. Past `most` of them or `most_weight` in all, `end_frame` lets go of
 /// those used longest ago, never one used in the frame just drawn: that frame still needs
-/// it, and a frame that uses more than fit keeps all it uses.
+/// it, and a frame that uses more than fit keeps all it uses. A frame that uses none of
+/// them lets go of them all.
 pub struct Kept<K, V> {
     all: HashMap<K, Entry<V>>,
     most: usize,
@@ -575,6 +610,13 @@ impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
         }
     }
 
+    /// Lets go of the picture kept by `key`, and hands it back to be freed.
+    pub fn forget(&mut self, key: &K) -> Option<V> {
+        let entry = self.all.remove(key)?;
+        self.weight -= entry.weight;
+        Some(entry.value)
+    }
+
     /// Whether the caller should see that `end_frame` runs once this frame is drawn: true
     /// the first time it is asked in a frame.
     pub fn frame_needs_ending(&mut self) -> bool {
@@ -582,11 +624,16 @@ impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
     }
 
     /// Ends the frame: lets go of the pictures used longest ago while too many are kept,
-    /// none used in this frame, and hands them back to be freed.
+    /// none used in this frame, or of all when it used none, and hands them back to be
+    /// freed.
     pub fn end_frame(&mut self) -> Vec<V> {
         let frame = self.frame;
         self.frame += 1;
         self.ending = false;
+        if self.all.values().all(|entry| entry.used < frame) {
+            self.weight = 0;
+            return self.all.drain().map(|(_, entry)| entry.value).collect();
+        }
         let over = |kept: &Self| kept.all.len() > kept.most || kept.weight > kept.most_weight;
         if !over(self) {
             return Vec::new();
@@ -617,7 +664,7 @@ mod moving;
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, MOST_BYTES, Verdict, read};
+    use super::{Kept, MOST_BYTES, Verdict, read, stamp};
     use std::path::{Path, PathBuf};
 
     fn verdict(path: &Path) -> Verdict {
@@ -716,6 +763,25 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_that_draws_none_of_the_pictures_lets_go_of_them_all() {
+        let mut kept: Kept<u32, u32> = Kept::new(100, u64::MAX);
+        kept.keep(0, 0, 1);
+        kept.keep(1, 1, 1);
+        assert!(kept.end_frame().is_empty());
+        kept.get(&1);
+        assert!(
+            kept.end_frame().is_empty(),
+            "a frame that draws one keeps both"
+        );
+        let mut gone = kept.end_frame();
+        gone.sort();
+        assert_eq!(gone, [0, 1], "a frame that draws none");
+        assert_eq!(kept.get(&1), None);
+        kept.keep(2, 2, 6);
+        assert!(kept.end_frame().is_empty());
+    }
+
+    #[test]
     fn pictures_go_when_they_weigh_too_much_together() {
         let mut kept: Kept<u32, u32> = Kept::new(100, 10);
         kept.keep(0, 0, 6);
@@ -727,6 +793,33 @@ mod tests {
         assert!(
             kept.end_frame().is_empty(),
             "a picture kept again weighs once"
+        );
+    }
+
+    #[test]
+    fn a_pictures_stamp_follows_its_bytes() {
+        let path = file("stamped.png", &png(10, 10));
+        let read = read(&path).stamp;
+        assert!(read.is_some());
+        assert_eq!(stamp(&path), read, "unchanged");
+        std::fs::write(&path, png(20, 10)).unwrap();
+        let earlier = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(earlier).unwrap();
+        assert_ne!(stamp(&path), read, "the same length, written again");
+        assert_eq!(stamp(Path::new("/nowhere/at/all.png")), None);
+    }
+
+    #[test]
+    fn a_picture_kept_can_be_forgotten() {
+        let mut kept: Kept<u32, u32> = Kept::new(1, 10);
+        kept.keep(0, 0, 8);
+        assert_eq!(kept.forget(&0), Some(0));
+        assert_eq!(kept.forget(&0), None);
+        kept.keep(1, 1, 8);
+        assert!(
+            kept.end_frame().is_empty(),
+            "the one forgotten weighs nothing"
         );
     }
 

@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
+use crate::files;
 use crate::markdown::plain_as_markdown;
 use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
@@ -18,7 +19,7 @@ use crate::viewed;
 use super::Frame;
 use super::asides::with_callouts;
 use super::figures::{code_in_prose, prose_highlighter};
-use super::formulas::{DisplayFormula, InlineFormula};
+use super::formulas::{self, DisplayFormula, InlineFormula};
 
 /// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
 #[derive(Clone, Copy)]
@@ -127,13 +128,17 @@ fn start_check(cx: &mut App) {
 }
 
 impl RenderOnce for Prose {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Prose {
             id,
             text,
             voice,
             frame,
         } = self;
+        // Prose is drawn on nearly every frame, and a frame that draws no picture or
+        // formula lets go of those kept.
+        files::end_frame_once_drawn(window, cx);
+        formulas::end_frame_once_drawn(window, cx);
         let text = given(&text, cx);
         let p = frame.palette;
         let inline = StyleRefinement::default()

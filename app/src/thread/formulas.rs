@@ -385,9 +385,11 @@ fn drawn(
 }
 
 /// Once the frame being drawn is done, lets go of the layouts and pictures no recent frame
-/// used, and takes each picture let go out of GPUI's store and the window's textures:
-/// GPUI keeps each picture an `img` has drawn, and its texture, until told to let it go.
-fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
+/// used, or of all when it used none, and takes each picture let go out of GPUI's store
+/// and the window's textures: GPUI keeps each picture an `img` has drawn, and its texture,
+/// until told to let it go. Prose calls this as it draws, so a frame of prose with no
+/// formula is seen too.
+pub fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
     if !DRAWN.with(|all| all.borrow_mut().frame_needs_ending()) {
         return;
     }

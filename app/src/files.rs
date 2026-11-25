@@ -3,10 +3,11 @@
 //! picture opened larger. Every picture is drawn from the bytes `picture::read` judged.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,7 +18,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use crate::confine::{self, FoundFile};
 use crate::drafts::{self, Attached, Draft};
 use crate::model;
-use crate::picture::{self, Kept, Kind, Verdict};
+use crate::picture::{self, Kept, Kind, Stamp, Verdict};
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
 
@@ -94,7 +95,7 @@ impl RenderOnce for DraftChip {
             on_remove,
             p,
         } = self;
-        let picture = match shown(&file.path, window, cx) {
+        let picture = match current(&file.path, window, cx) {
             Shown::Drawn(image) => Some(image),
             Shown::Reading | Shown::Refused(_) => None,
         };
@@ -179,9 +180,10 @@ const KEPT_PICTURES: usize = 32;
 const KEPT_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
 
 thread_local! {
-    static PICTURES: RefCell<Kept<PathBuf, Read>> =
+    static PICTURES: RefCell<Kept<PathBuf, (Read, Option<Stamp>)>> =
         RefCell::new(Kept::new(KEPT_PICTURES, KEPT_PICTURE_BYTES));
     static READING: RefCell<HashSet<PathBuf>> = RefCell::default();
+    static LOOKED: RefCell<HashMap<PathBuf, Instant>> = RefCell::default();
 }
 
 /// The picture at `path` as the window draws it. Its file is read once, away from the
@@ -191,7 +193,7 @@ thread_local! {
 fn shown(path: &Path, window: &mut Window, cx: &mut App) -> Shown {
     end_frame_once_drawn(window, cx);
     let key = path.to_path_buf();
-    if let Some(read) = PICTURES.with(|all| all.borrow_mut().get(&key)) {
+    if let Some((read, _)) = PICTURES.with(|all| all.borrow_mut().get(&key)) {
         return match read {
             Ok(image) => Shown::Drawn(image),
             Err(verdict) => Shown::Refused(verdict),
@@ -206,7 +208,7 @@ fn shown(path: &Path, window: &mut Window, cx: &mut App) -> Shown {
         window
             .spawn(cx, async move |cx| {
                 let read = read.await;
-                let weight = read.as_ref().map_or(0, |image| decoded_bytes(image));
+                let weight = read.0.as_ref().map_or(0, |image| decoded_bytes(image));
                 READING.with(|reading| reading.borrow_mut().remove(&key));
                 PICTURES.with(|all| all.borrow_mut().keep(key, read, weight));
                 let _ = cx.update(|window, _| window.refresh());
@@ -216,9 +218,67 @@ fn shown(path: &Path, window: &mut Window, cx: &mut App) -> Shown {
     Shown::Reading
 }
 
-/// The picture at `path` read and judged, and decoded from the bytes judged.
-fn decoded(path: &Path, renderer: SvgRenderer) -> Read {
+/// How long a file in a box is drawn before its stamp is read again.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The picture at `path` as `shown` gives it, for a file in a box, which the learner may
+/// change before it is sent: at most once every `LOOK_AGAIN`, the file's stamp is read
+/// again away from the window, and a picture whose file changed is read again.
+fn current(path: &Path, window: &mut Window, cx: &mut App) -> Shown {
+    let shown = shown(path, window, cx);
+    let now = Instant::now();
+    let due = LOOKED.with(|looked| {
+        let mut looked = looked.borrow_mut();
+        if looked
+            .get(path)
+            .is_some_and(|at| now.duration_since(*at) < LOOK_AGAIN)
+        {
+            return false;
+        }
+        looked.retain(|_, at| now.duration_since(*at) < LOOK_AGAIN);
+        looked.insert(path.to_path_buf(), now);
+        true
+    });
+    if !due || matches!(shown, Shown::Reading) {
+        return shown;
+    }
+    let key = path.to_path_buf();
+    let path = key.clone();
+    let stamp = cx
+        .background_executor()
+        .spawn(async move { picture::stamp(&path) });
+    window
+        .spawn(cx, async move |cx| {
+            let stamp = stamp.await;
+            let _ = cx.update(|window, cx| {
+                let stale = PICTURES.with(|all| {
+                    let mut all = all.borrow_mut();
+                    match all.get(&key) {
+                        Some((_, kept)) if kept != stamp => all.forget(&key),
+                        _ => None,
+                    }
+                });
+                if let Some((read, _)) = stale {
+                    if let Ok(image) = read {
+                        cx.drop_image(image, Some(window));
+                    }
+                    window.refresh();
+                }
+            });
+        })
+        .detach();
+    shown
+}
+
+/// The picture at `path` read and judged, and decoded from the bytes judged, with the
+/// file's stamp as it was read.
+fn decoded(path: &Path, renderer: SvgRenderer) -> (Read, Option<Stamp>) {
     let checked = picture::read(path);
+    let stamp = checked.stamp;
+    (decode(checked, renderer), stamp)
+}
+
+fn decode(checked: picture::Checked, renderer: SvgRenderer) -> Read {
     let (kind, bytes) = checked.picture.ok_or(checked.verdict)?;
     let format = match kind {
         Kind::Png => ImageFormat::Png,
@@ -244,15 +304,17 @@ fn decoded_bytes(image: &RenderImage) -> u64 {
         .sum()
 }
 
-/// Once the frame being drawn is done, lets go of the pictures no recent frame drew, and
-/// takes each out of the window's textures, where GPUI keeps it until told.
-fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
+/// Once the frame being drawn is done, lets go of the pictures no recent frame drew, or of
+/// all when it drew none, and takes each out of the window's textures, where GPUI keeps it
+/// until told. Whatever draws on nearly every frame calls this, so a frame that draws no
+/// picture is seen too.
+pub fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
     if !PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {
         return;
     }
     window.defer(cx, |window, cx| {
         let gone = PICTURES.with(|all| all.borrow_mut().end_frame());
-        for image in gone.into_iter().flatten() {
+        for image in gone.into_iter().filter_map(|(read, _)| read.ok()) {
             cx.drop_image(image, Some(window));
         }
     });

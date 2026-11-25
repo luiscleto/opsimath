@@ -1117,11 +1117,12 @@ mod tests {
                     row.repeat(marks / 31 - 2)
                 )
             }
-            "rising `" => {
+            "rising `" | "rising $" => {
+                let mark = &shape[shape.len() - 1..];
                 let mut text = String::new();
                 let mut run = 1;
-                while text.matches('`').count() + run <= marks {
-                    text += &"`".repeat(run);
+                while text.matches(mark).count() + run <= marks {
+                    text += &mark.repeat(run);
                     text += "a ";
                     run += 1;
                 }
@@ -1157,7 +1158,7 @@ mod tests {
         "$x $y",
         "[*a$b",
         "nested lists",
-        "rising `",
+        "rising $",
     ];
 
     #[test]
