@@ -22,8 +22,8 @@
 #   asked about.
 # results: the examiner has graded the exam too, given its feedback and asked what next.
 # subjects: as results; the shot opens Rust on the Subjects sheet.
-# beyond: as results, but the examiner has closed and the day is 20 minutes, so nothing
-#   is left within it.
+# graded: as results, but the examiner has closed, so the card ends with the next step.
+# beyond: as graded, with a day of 20 minutes, so nothing is left within it.
 # empty: as home, with a third subject, Chemistry, that has no lessons yet and a note
 #   from the dean. empty-held: the same, with Chemistry on hold.
 # placements: as home, with two more subjects, AI models and training and Electronics and
@@ -271,7 +271,7 @@ esac
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | exam-math | results | subjects | beyond) back=1440 ;; esac
+case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | exam-math | results | subjects | graded | beyond) back=1440 ;; esac
 mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
@@ -628,7 +628,7 @@ EOF
   keep "$dean"
   keep "$exam"
   ;;
-results | subjects | beyond)
+results | subjects | graded | beyond)
   register "$dean"
   examiner
   as "" 12 reply "$second" "let n = value.parse::<u16>()?; Ok(n). The caller gets 0 when the line is port=x."
@@ -637,11 +637,11 @@ results | subjects | beyond)
   as t2 9 say --results "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
   as t2 8 ask "Next is the placement check for Go, about 15 minutes. Start it now, or stop for today?"
   keep "$dean"
-  if [ "$scene" = beyond ]; then
+  if [ "$scene" = graded ] || [ "$scene" = beyond ]; then
     register "$dean"
     live "$(term t5 opsi-dean idle)"
     keep "$exam" 5
-    "$opsi" --vault "$dir" today --minutes 20 >/dev/null
+    [ "$scene" = beyond ] && "$opsi" --vault "$dir" today --minutes 20 >/dev/null
   else
     keep "$exam"
   fi

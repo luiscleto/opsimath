@@ -117,10 +117,10 @@ When an exam ends, the room closes onto the thread with the results card in
 view. That is the one time the app moves the learner by itself. A session that
 ends while the learner reads it moves nothing: see the hand-off below.
 
-![A lesson: the day column on the left, the thread with the tutor's code, the compiler output and an open question, and the reply box addressed to the tutor](img/app/lesson.png)
+![A lesson: the day column on the left with the day's steps and the subjects, the thread with the tutor's code, the compiler output, a short exchange and the tutor's question waiting for an answer, and the reply box addressed to the tutor, answering the question above](img/app/lesson.png)
 
-*Design drawing: a lesson in a wide window. The day column lists the steps,
-the thread carries the lesson, and the reply box sends to the tutor.*
+*A lesson in a wide window. The day column lists the steps, the thread
+carries the lesson, and the reply box answers the tutor's question.*
 
 **One thread, in chapters.** Every conversation runs in one thread: the dean,
 the tutor, the examiner's handoff and results, and rulings on appeals. Each
@@ -341,10 +341,10 @@ Under the card the learner can ask the examiner what the question means. That
 is not an answer, and the question stays open. "Stop for now" returns to the
 thread, and what has not been examined stays due. There is no timer.
 
-![The results card in the thread: two reviews passed, one exam did not pass with the examiner's reason and an appeal button, a Next row with Start lesson, and the reply box addressed to the examiner under it](img/app/results.png)
+![The results card in the thread after the exam has ended: a review that passed, still at 4, can do alone, with the date it opens next; an exam that did not pass, with the examiner's reason, the line "Down a level: from 3, can do with help, to 2, can follow along.", what brings the exam back and an appeal button; and a Next row with the placement check and its Start button](img/app/results.png)
 
-*Design drawing: results as a card in the thread, with the reply box to the
-examiner open under it.*
+*Results as a card in the thread, after the examiner has closed: each
+lesson's outcome, how its level moved, and the next step.*
 
 **Results.** When the exam ends, the window returns to the thread with the
 examiner's results in view, as a card. The card stands right after the

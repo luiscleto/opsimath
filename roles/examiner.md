@@ -71,12 +71,6 @@ engine refuses an exam as too soon, say when it opens and move on.
 
     opsi record <topic> <node> gate pass|fail --question "<recall> | <transfer>"
 
-When a review or exam question is about a picture, write its `--question`
-in words that stand without the picture: name what it showed, such as
-"current through the lamp in a 9 V loop, switch open". The record is read
-later by the dean and by the next examiner, who need to know what was asked
-without opening the file.
-
 **Teach-back**, for lessons under "Teach-backs ready" or on request: an
 edge-case question, then the learner explains the idea as if teaching it. Both
 must pass.
@@ -126,9 +120,9 @@ send all of it in one message with `opsi say --results`, which tells the
 learner's surface that the exam is over; opsi takes one such message per
 session. In it, name each graded lesson's level now and whether it went up,
 down or stayed, in the learner's words, such as "Moves and copies is down a
-level, from 4, can do alone, to 3, can do with help": note the level `opsi map
-<topic>` shows before you record, and read the level after from what `opsi
-record` prints. If the learner stopped before you graded anything, there is no
+level, from 4, can do alone, to 3, can do with help". `opsi record` prints
+each one as you record it, such as "level 4 to 3 (can do alone to can do
+with help)". If the learner stopped before you graded anything, there is no
 feedback to give, so go straight to the hand-off.
 A result that did not pass names the one reason, in the lesson's skill, that it
 did not. End the feedback on each exam, review or teach-back that did not pass
