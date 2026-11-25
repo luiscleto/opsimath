@@ -175,7 +175,8 @@ question-only teaching loses, and sets a problem first for one who has a model.
    would run the checker now.
    `opsi check --json` prints one JSON object whatever happens once its
    arguments parse: whether the checker ran, its exit code, the verdict,
-   whether a record was made or why not, the level after it, and the error
+   whether a record was made or why not, the lesson's level before and after
+   the record as `level_before` and `level_after` under `outcome`, and the error
    that stopped opsi, if one did. A record is not made with `--no-record`,
    while a tutor is open for the lesson, when the rules refuse it, when it
    cannot be written, or when the checker did not run. Standard output holds
@@ -193,6 +194,19 @@ question-only teaching loses, and sets a problem first for one who has a model.
    rules with `opsi rule`, with a reason the learner is told: upheld, the grade
    stands; regraded, it counts as a pass; set aside, it counts for nothing.
    Until the ruling, the node takes no new review, gate or teach check.
+
+Once a record is in, `opsi record`, `opsi check`, `opsi override` and
+`opsi rule` print one line for the lesson. It says how the level moved, in
+numbers and in the learner's words, then whether the level is a placement not
+yet confirmed, then the lesson's next review:
+
+    rust/r9.1: level 4 to 3 (can do alone to can do with help), next review 2026-12-04
+    rust/r9.1: stays at level 4 (can do alone), next review 2026-12-04
+    beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next review 2026-11-05
+    rust/r1.1: level 0 to 1 (not started to heard of it), no review scheduled yet
+
+The words are those of the learner's panel: 0 not started, 1 heard of it,
+2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.
 
 `opsi record` refuses, and says why, when:
 
@@ -722,7 +736,11 @@ header without decoding the picture, and its `scale`: 2 or 3 when the copy's
 name ends its stem in `@2x` or `@3x`, 1 otherwise. A surface draws the picture
 at `width` and `height` divided by `scale`, so a picture rendered at twice its
 size is sharp on a dense screen and the right size on any. A header that gives
-a side of 0 pixels gives no size. `opsi messages --json` gives these three as
+a side of 0 pixels gives no size. For an animated GIF or WebP the line also
+holds `frames`, how many frames it has, counted by walking the GIF's blocks or
+the WebP's chunks without decoding a frame. A WebP is animated when its `VP8X`
+chunk says so, and a frame cut short by the end of the file counts. A picture
+of one frame has no `frames`. `opsi messages --json` gives these as
 logged; a line written before opsi kept them has none of them, and a surface
 reads the picture's size from the file. opsi gives a path from the log, in `opsi messages` and
 what it types, only in the form it writes, the message's own folder and a name
@@ -760,7 +778,8 @@ receives can run as a program.
   what to do instead, such as putting text in a code block or converting a
   picture.
 - An SVG is refused whatever it holds, with the reason to render it as a PNG
-  at twice its size named `<name>@2x.png`. An SVG is a program for whatever
+  at twice its size named `<name>@2x.png`, where `<name>` is the SVG's stem
+  without any `@2x` or `@3x`, so `diagram@2x.svg` becomes `diagram@2x.png`. An SVG is a program for whatever
   opens it: it can name other files to read and scripts to run, and no scan
   of its text settles what a renderer or a browser will do with it.
 - Its extension must belong to its type, so a PNG named `plot.desktop` is
@@ -769,13 +788,20 @@ receives can run as a program.
   is what a renderer that failed leaves behind.
 - A picture must give its size in its header, or it is refused the same way.
   It is refused when a side is over 4096 pixels, since some GPUs hold no
-  larger picture.
+  larger picture. An animated GIF or WebP is refused when its frames hold over
+  16,000,000 pixels together, its frame count times its width times its
+  height, since a surface decodes every frame into memory at once. The reason
+  gives the count and the size, and says to make it shorter or smaller.
 - Its name may hold only ASCII letters, digits, `.`, `-` and `_`, and may end
   its stem in `@2x` or `@3x`, as in `circuit@2x.png`; `@` goes nowhere else.
   Otherwise the reason gives the name to use ("rename my plot.png to
   my_plot.png"). The copy keeps that name, so the name in the text is always
   the copy's, and no two of a session's names differ only in how an accent is
-  written. A learner's copy follows the learner's rules, in which `@` becomes
+  written. A name made for a session stays within 100 bytes with its `@2x` or
+  `@3x`, cutting its stem.
+- No two of its files may have names that differ at most in case, since the
+  text could not tell them apart. opsi refuses them before it copies any, and
+  the reason names the file. A learner's copy follows the learner's rules, in which `@` becomes
   `_`, so its scale is 1.
 - Its message needs words. Files alone are refused with a reason that says to
   say what each file shows.
@@ -790,9 +816,8 @@ the file of that name there, with the caption under it. Any other line, such
 as two pictures on one line or a picture followed by a link, is prose, and
 `say` and `ask` do not refuse it. A file the text does not place shows after
 the words, in the order attached. opsi refuses a `say` or `ask` whose text
-places a file it does not attach or places one file twice, and one with two
-attached files whose names differ at most in case, since the text could not
-tell them apart. Each reason names the file. A line that places nothing, in
+places a file it does not attach or places one file twice. Each reason names
+the file. A line that places nothing, in
 an older message or the learner's, reads as prose, and nothing in the
 learner's words places a file. `opsi messages` shows a session's files as it
 shows the learner's, with the path of each copy, so another session, such as
@@ -829,7 +854,12 @@ items nest, and a line of words that continues an item's or a quote's
 paragraph stays in it. A line less indented that continues no paragraph ends
 it, and so does a quote, fence, heading, rule or formula line. A fence in an
 item ends with the item, so a fence at the margin after it opens a block of
-its own. Only a bulleted item or one numbered 1 starts in the middle of a
+its own. In a quote or an item, a line of two or more dollars, then words
+without a dollar, opens a formula as a fence does, as the app's Markdown
+parser reads it. The formula runs to a line of at least as many dollars, or to
+the end of the quote or item. A fence or formula there is no paragraph, so a
+line after it that is neither quoted nor indented to the item ends the quote
+or item, and a placing line there places its file. Only a bulleted item or one numbered 1 starts in the middle of a
 paragraph. Messages that nest lists or quotes inside a quote are read less
 exactly than CommonMark reads them.
 
