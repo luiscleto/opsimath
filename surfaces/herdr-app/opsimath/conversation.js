@@ -445,11 +445,12 @@ export const beginRead = () => ++reads;
 export const newest = (view, began) => (view.began ?? 0) <= began;
 
 // Keeps the last good value of a view, so a failed refresh still shows what was there.
+// `read` is when the read that gave it began, which a failed read leaves as it was.
 export async function settle(view, load, now = Date.now) {
   const began = beginRead();
   try {
     const value = await load();
-    if (newest(view, began)) Object.assign(view, { value, at: now(), error: null, began });
+    if (newest(view, began)) Object.assign(view, { value, at: now(), error: null, began, read: began });
   } catch (e) {
     if (newest(view, began)) Object.assign(view, { error: plainError(e), began });
   }

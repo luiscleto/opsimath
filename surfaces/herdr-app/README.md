@@ -58,7 +58,11 @@ From the top:
   a lesson of the day ("Not today…"): not today, next week, until a day
   picked on a month, or on hold until resumed, with `opsi topic hold`. A
   held subject is dimmed, says until when, sorts last, and has Resume, which
-  runs `opsi topic resume`. It leaves the day's agenda and Coming up.
+  runs `opsi topic resume`. It leaves the day's agenda and Coming up. A
+  pause that fails says why under the choices until they are opened again
+  or a later pause works; a resume that fails says why under the subject's
+  row until Resume is pressed again; a change of the day's time that fails
+  says so until a later one works.
 - **Who is here** lists the open dean, tutor and examiner sessions with a Show
   button each. Sessions preparing material are counted in one line.
 - **Lost, or want to change the plan?** stays at the bottom with Ask the
@@ -66,9 +70,12 @@ From the top:
 
 The buttons run `opsi start`, which shows work that is already open instead of
 starting it again. If it fails, or answers with a reason though it named a
-session, opsi's reason shows under the button. A start that worked may come
-with warnings, such as a session it replaced that could not be closed; they
-show under the button too, and the start goes on. Rows
+session, opsi's reason shows under the button, until the button is pressed
+again or the session it was for is open; an opsi too old stays so. A start that
+worked may come with warnings, such as a session it replaced that could not be
+closed; they show under the button too, and the start goes on. They stay until
+the button is pressed again, its session is reached another way, or that run
+has closed. Rows
 start collapsed, and the panel remembers which ones the learner opened.
 
 When the vault has `[learner] channel = true`, the panel has two tabs.
@@ -190,7 +197,9 @@ read again. If opsi cannot be run, the box says so. If
 opsi gives no answer, the panel reads the conversation for a message after the
 send began that can only be this one: the same session and run, kind,
 question and text. A message the log names no run for is not it. Otherwise it
-says it could not confirm it. Editing the box clears these notes.
+says it could not confirm it, until the log shows what came of it; then it does
+what opsi's answer would have done, though the note stays while the sent text
+sits in the box for someone else. Editing the box clears these notes.
 
 When `opsi sessions`, `opsi messages` or `opsi sessions --past` fails, the
 Conversation tab says so above the messages. An item of an opsi view the panel
@@ -204,7 +213,10 @@ box waits for it: Send does nothing until `opsi sessions` lists a dean under
 the id and run that `opsi start` gave. If the dean does not start, or opsi has
 not listed it after 30 seconds, the box stops waiting, keeps the text, and says
 "To the dean · did not open". Clearing the box ends the wait, and the dean that
-opens later takes nothing typed afterwards. While a dean starts for an appeal,
+opens later takes nothing typed afterwards. A start that stops before opsi
+answers ends the wait too, as if the dean did not open. What came of starting the dean, a failure or warnings, shows
+under the result appealed only, and a failure goes once a dean is open. While a
+dean starts for an appeal,
 Appeal this result reads "Starting the dean…". A second appeal joins the one in
 the box and goes where it goes; the text stays an appeal while the first words
 of any of them are still there. When the box holds a message to

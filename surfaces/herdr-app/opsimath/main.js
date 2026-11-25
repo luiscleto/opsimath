@@ -112,6 +112,8 @@ const subjectOf = (key) => String(key ?? "").split("/")[0];
 const list = records;
 // What opsi named, as text: the first of `names` that is text, else nothing.
 const firstText = (...names) => names.find((name) => typeof name === "string") ?? "";
+// A graded result, for what was said about appealing it.
+const resultKey = (result) => `${result.kind}:${result.node}:${result.at}`;
 // The conversation the box writes to, for sizes measured for it.
 const boxKey = (to) => (to?.session ? `${to.session.id}@${startOf(to.session)}` : null);
 // The lessons a step of the day covers, by "subject/id".
@@ -474,7 +476,8 @@ function links(items, t, { notes = true, key = "" } = {}) {
 
 export default class Opsimath extends View {
   init(_props, cx) {
-    this.vault = props()?.vault?.replace(/^~(?=$|[\\/])/, home()) ?? null;
+    // A folder given with a trailing slash is the same folder; paths built on it must match.
+    this.vault = props()?.vault?.replace(/^~(?=$|[\\/])/, home()).replace(/(.)[\\/]+$/, "$1") ?? null;
     this.views = { today: {}, map: {}, sessions: {}, messages: {}, past: {} };
     // One view per lesson whose reading is shown, by node.
     this.reading = {};
@@ -482,8 +485,13 @@ export default class Opsimath extends View {
     this.starting = {};
     this.failed = {};
     // What went wrong around a start that worked, by its button: a session it replaced that
-    // could not be closed, say.
+    // could not be closed, say; with the run it started and the read it came after.
     this.warned = {};
+    // What each button's start was for: a role, and for a lesson its subject and lesson; for
+    // an appeal, the result appealed. And when its note was made, so that only a read of who
+    // is open that began later, and worked, can find it moot.
+    this.about = {};
+    this.notedAt = {};
     this.open = this.vault ? remembered(this.vault) : new Set();
     this.scroll = ScrollHandle.new();
     this.chat = ScrollHandle.new();
@@ -592,12 +600,14 @@ export default class Opsimath extends View {
 
   // A terminal of this vault's that is gone means its session ended: opsi is read again,
   // once for each such state. One that changed status is drawn again. Both count from the
-  // first look after who is open was read. Other terminals do not concern the panel.
+  // first look after who is open was read. Other terminals do not concern the panel. Once
+  // none is gone, the next that goes is read again, though its id went once before.
   look(cx) {
     const ids = list(this.views.sessions.value).map((s) => s.id).filter((id) => typeof id === "string").sort();
     const status = new Map(terminals().map((term) => [term.address, term.status]));
     const gone = `${ids.join(" ")}|${ids.filter((id) => !status.has(id)).join(" ")}`;
-    if (!gone.endsWith("|") && gone !== this.reloadedFor) {
+    if (gone.endsWith("|")) this.reloadedFor = null;
+    else if (gone !== this.reloadedFor) {
       this.reloadedFor = gone;
       this.refresh(cx);
     }
@@ -684,6 +694,7 @@ export default class Opsimath extends View {
   }
 
   catchUp() {
+    this.settleNotes();
     if (this.views.today.value?.channel) {
       const basis = this.basis();
       if (this.chosen && this.chosen.basis !== basis) this.chosen = null;
@@ -799,12 +810,14 @@ export default class Opsimath extends View {
       const reason = failed ?? answer.reason ?? "opsi did not say why";
       this.refused = { role: session.role, reason, text };
       if (saysClosed(reason, session.role)) this.forget(session);
-    } else this.unconfirmed = session.role;
+    } else this.unconfirmed = { role: session.role, sent };
   }
 
-  // Drops a run opsi said has closed from who is open, until opsi lists who is open again.
+  // Drops a run opsi said has closed from who is open, until opsi lists who is open again. It
+  // counts as a read, so one that began before the refusal cannot bring the run back.
   forget(session) {
     const view = this.views.sessions;
+    view.began = beginRead();
     if (Array.isArray(view.value)) view.value = view.value.filter((s) => !(s?.id === session.id && startOf(s) === startOf(session)));
   }
 
@@ -837,10 +850,11 @@ export default class Opsimath extends View {
   // appeal stays one.
   write(id, cx, { repin = false } = {}) {
     const session = this.speakers().find((s) => s.id === id);
+    this.reached(session);
     this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
     if (repin && session && this.box.value().trim()) this.pin = pinOf({ session }, { appeal: this.pin?.appeal ?? null });
     this.refused = null;
-    this.unconfirmed = null;
+    this.dropUnconfirmed();
     this.occupied = null;
     this.choose("conversation");
     this.toEnd();
@@ -856,13 +870,14 @@ export default class Opsimath extends View {
     const to = this.to();
     const holding = Boolean(this.box.value().trim()) && to?.session?.id !== id;
     const session = this.speakers().find((s) => s.id === id);
+    this.reached(session);
     if (!holding) {
       this.write(id, cx);
       return;
     }
     this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
     this.refused = null;
-    this.unconfirmed = null;
+    this.dropUnconfirmed();
     this.occupied = this.holding(to, `write to the ${session?.role ?? "session"}`);
     const group = session && chapterOf(this.pane().groups, session);
     if (group && !this.open.has(rowKey(group))) {
@@ -889,10 +904,11 @@ export default class Opsimath extends View {
     const stranded = Boolean(this.box.value().trim()) && Boolean(to?.closed || to?.failed);
     const appeal = this.pin?.appeal ?? null;
     if (dean && stranded) {
+      this.reached(dean);
       this.pick = { id: dean.id, run: startOf(dean), after: list(this.views.messages.value).length };
       this.pin = pinOf({ session: dean }, { appeal });
       this.refused = null;
-      this.unconfirmed = null;
+      this.dropUnconfirmed();
       this.occupied = null;
       this.show(cx);
     } else if (dean) this.reach(dean.id, cx);
@@ -1223,7 +1239,7 @@ export default class Opsimath extends View {
       .when(Boolean(this.refused) && !closed, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
         .child(this.refusal())))
       .when(Boolean(this.unconfirmed) && !this.sending, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
-        .child(`Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`)))
+        .child(`Could not confirm that the ${this.unconfirmed?.role} got this. Check the conversation above before sending it again.`)))
       .when(Boolean(this.occupied), (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
         .child(this.occupiedWords())));
   }
@@ -1375,7 +1391,7 @@ export default class Opsimath extends View {
     const session = this.live(role, topic, node);
     const channel = Boolean(this.views.today.value?.channel);
     const failed = (!session || this.failed[key] === TOO_OLD) && this.failed[key];
-    const warnings = (this.warned[key] ?? []).map((warning) => line(warning, t.blocked));
+    const warnings = (this.warned[key]?.lines ?? []).map((warning) => line(warning, t.blocked));
     if (session && !always && channel && this.to()?.session?.id === session.id) {
       return v_flex().gap(6).items_start()
         .child(line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted))
@@ -1400,7 +1416,7 @@ export default class Opsimath extends View {
   // box waits, for a bounded time, for `sessions` to list the run `opsi start` gave, with
   // the role asked for. Text written for someone else stays theirs. An opsi whose start
   // gives no run cannot name it in a tell, so it is too old for the panel.
-  start(key, args, cx, { hold = null } = {}) {
+  start(key, args, cx, { hold = null, about = null } = {}) {
     if (this.starting[key]) {
       if (hold) this.pin = { waiting: true, ...hold, start: this.starting[key] };
       return;
@@ -1410,11 +1426,18 @@ export default class Opsimath extends View {
     if (hold) this.pin = { waiting: true, ...hold, start: token };
     delete this.failed[key];
     delete this.warned[key];
+    const [role, topic, node] = args;
+    // A vault has one dean and one examiner, whatever subject they were started for.
+    this.about[key] = about ?? { role, topic: role === "tutor" ? topic : undefined, node: role === "tutor" ? node : undefined };
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         await this.launch(key, args, token, cx);
       } finally {
+        // A start that stopped before the box's wait was given its time ends the wait.
+        if (this.pin?.waiting && this.pin.start === token && !token.timed && !this.pin.failed) {
+          this.pin = { ...this.pin, failed: this.failed[key] ?? "the panel could not finish starting it" };
+        }
         delete this.starting[key];
         this.sync();
         cx.notify();
@@ -1428,6 +1451,7 @@ export default class Opsimath extends View {
   // button. Warnings come with a start that worked, and show there too.
   async launch(key, args, token, cx) {
     let started = null;
+    let warnings = [];
     try {
       const result = await call(this.vault, ["start", "--json", "--", ...args], START_TIMEOUT_MS);
       let answer = { reason: firstLine(result.stderr) || "opsi did not say why." };
@@ -1440,8 +1464,7 @@ export default class Opsimath extends View {
         this.failed[key] = answer?.reason ?? firstLine(result.stderr);
       } else started = answer;
       if (started && Number.isNaN(ms(started.run))) this.failed[key] = TOO_OLD;
-      const warnings = (Array.isArray(started?.warnings) ? started.warnings : []).filter((w) => typeof w === "string" && w.trim());
-      if (warnings.length) this.warned[key] = warnings;
+      warnings = (Array.isArray(started?.warnings) ? started.warnings : []).filter((w) => typeof w === "string" && w.trim());
     } catch (e) {
       this.failed[key] = plainError(e);
     }
@@ -1450,11 +1473,79 @@ export default class Opsimath extends View {
     if (waiting && opened) {
       this.pin = { ...waiting, id: started.id, run: ms(started.run) };
       cx.timer.after(OPEN_WAIT_MS, (cx) => this.gaveUp(token, cx));
+      token.timed = true;
     } else if (waiting) this.pin = { ...waiting, failed: this.failed[key] };
     if (opened && this.views.today.value?.channel) {
       await settle(this.views.sessions, () => opsi(this.vault, ["sessions"]));
       if (this.pin?.waiting && this.pin.start === token) this.show(cx);
       else if (!waiting) this.reach(started.id, cx);
+    }
+    if (opened && warnings.length) this.warned[key] = { id: started.id, run: ms(started.run), lines: warnings };
+    this.notedAt[key] = beginRead();
+  }
+
+  // Notes under buttons and under the box that what they were about has made moot: a start
+  // that failed whose session is open now, warnings about a start whose session has closed
+  // since, and a send that could not be confirmed whose outcome the log now holds. An opsi
+  // too old stays too old, whatever is open.
+  settleNotes() {
+    const speakers = this.speakers();
+    const read = this.views.sessions.read ?? 0;
+    for (const key of Object.keys(this.failed)) {
+      if (this.failed[key] === TOO_OLD || read <= (this.notedAt[key] ?? 0)) continue;
+      if (speakers.some((s) => this.isAbout(key, s))) delete this.failed[key];
+    }
+    for (const [key, warned] of Object.entries(this.warned)) {
+      if (read <= (this.notedAt[key] ?? 0)) continue;
+      if (!speakers.some((s) => s.id === warned.id && startOf(s) === warned.run)) delete this.warned[key];
+    }
+    const found = this.unconfirmed && logged(list(this.views.messages.value), this.unconfirmed.sent);
+    if (found) this.confirmed(found);
+  }
+
+  // Could-not-confirm goes when the learner turns elsewhere, unless the box still holds what
+  // was sent, looking unsent.
+  dropUnconfirmed() {
+    if (this.unconfirmed && afterSend(this.box.value(), this.unconfirmed.sent.text) !== null) return;
+    this.unconfirmed = null;
+  }
+
+  // What the log holds of a send opsi gave no answer to, taken in as its answer would have
+  // been. Could-not-confirm stays while the sent text is in the box looking unsent.
+  confirmed(found) {
+    const { role, sent } = this.unconfirmed;
+    const session = { id: sent.session, run: sent.run };
+    if (found.delivered) {
+      const rest = afterSend(this.box.value(), sent.text);
+      if (rest !== null && !heldTo(this.pin, session)) return;
+      if (rest !== null) {
+        this.box.set_value(rest);
+        this.pin = pinAfterSend(rest, this.pin);
+      }
+    } else {
+      const reason = found.reason ?? "opsi did not say why";
+      this.refused = { role, reason, text: sent.text };
+      if (saysClosed(reason, role)) this.forget(session);
+    }
+    this.unconfirmed = null;
+  }
+
+  // Whether `session` is what the start of button `key` was for.
+  isAbout(key, session) {
+    const about = this.about[key];
+    return Boolean(about) && session.role === about.role && (!about.topic || session.topic === about.topic)
+      && (!about.node || session.node === about.node);
+  }
+
+  // A session reached another way than by a button's start: notes under the buttons it was
+  // for are moot.
+  reached(session) {
+    if (!session) return;
+    for (const key of Object.keys(this.about)) {
+      if (!this.isAbout(key, session)) continue;
+      if (this.failed[key] !== TOO_OLD) delete this.failed[key];
+      delete this.warned[key];
+      delete this.notedAt[key];
     }
   }
 
@@ -1634,7 +1725,10 @@ export default class Opsimath extends View {
   result(result, t, label, where) {
     const said = result.appeal ? ruling(result.appeal) : "not passed";
     const open = !result.appeal && !result.passed && result.appealable;
-    const failed = open && this.failed.appeal;
+    // What came of starting a dean for an appeal shows under the result appealed only.
+    const appealed = this.about.appeal?.result === resultKey(result);
+    const failed = open && appealed && this.failed.appeal;
+    const warnings = appealed ? this.warned.appeal?.lines ?? [] : [];
     return v_flex().gap(4)
       .child(h_flex().flex_wrap().gap(8).items_center()
         .child(div().text_size(12).text_color(t.dim).whitespace_normal().child(label ? `${label} · ${said}` : capital(said)))
@@ -1642,7 +1736,8 @@ export default class Opsimath extends View {
           ? div().text_size(12).text_color(t.muted).child("Starting the dean…")
           : action(`appeal-${where}-${result.node}-${result.at}`, "Appeal this result", t, (cx) => this.appeal(result, cx)))))
       .when(Boolean(result.reason), (el) => el.child(line(`The dean: ${result.reason}`, t.dim)))
-      .when(Boolean(failed), (el) => el.child(line(`Could not start the dean: ${failed}`, t.blocked)));
+      .when(Boolean(failed), (el) => el.child(line(`Could not start the dean: ${failed}`, t.blocked)))
+      .children(warnings.map((warning) => line(warning, t.blocked)));
   }
 
   // An appeal is the learner's to write: the box gets a draft addressed to the examiner, or
@@ -1653,7 +1748,7 @@ export default class Opsimath extends View {
     const session = this.live("examiner") ?? this.live("dean");
     if (!this.views.today.value?.channel) {
       if (session) showSession(this.vault, session.id);
-      else this.start("appeal", ["dean"], cx);
+      else this.start("appeal", ["dean"], cx, { about: { role: "dean", result: resultKey(result) } });
       return;
     }
     const draft = `I want to appeal the result of the ${graded(result.kind)} on ${this.index().title(result.node)}: `;
@@ -1670,7 +1765,7 @@ export default class Opsimath extends View {
     this.box.set_value(text);
     this.box.set_selected_range({ start: text.length, end: text.length });
     this.refused = null;
-    this.unconfirmed = null;
+    this.dropUnconfirmed();
     this.occupied = null;
     // An appeal joins the one in the box, and goes where that one goes.
     if (already) {
@@ -1679,12 +1774,13 @@ export default class Opsimath extends View {
       return;
     }
     if (session) {
+      this.reached(session);
       this.pick = { id: session.id, run: startOf(session), after: list(this.views.messages.value).length };
       this.pin = pinOf({ session }, { appeal: [draft] });
       this.show(cx);
       return;
     }
-    this.start("appeal", ["dean"], cx, { hold: { role: "dean", appeal: [draft] } });
+    this.start("appeal", ["dean"], cx, { hold: { role: "dean", appeal: [draft] }, about: { role: "dean", result: resultKey(result) } });
     this.show(cx);
   }
 
@@ -1739,11 +1835,12 @@ export default class Opsimath extends View {
         if (newest(this.views.today, began)) Object.assign(this.views.today, { value, at: Date.now(), error: null, began });
       } catch (e) {
         this.dayFailed = plainError(e);
+      } finally {
+        this.choosing = null;
+        this.sync();
+        cx.notify();
+        this.refresh(cx);
       }
-      this.choosing = null;
-      this.sync();
-      cx.notify();
-      this.refresh(cx);
     });
   }
 
@@ -1872,10 +1969,11 @@ export default class Opsimath extends View {
         this.pausing = null;
       } catch (e) {
         this.holdFailed[topic] = plainError(e);
+      } finally {
+        delete this.holdBusy[topic];
+        cx.notify();
+        this.refresh(cx);
       }
-      delete this.holdBusy[topic];
-      cx.notify();
-      this.refresh(cx);
     });
   }
 
@@ -1888,6 +1986,7 @@ export default class Opsimath extends View {
       .on_click((_e, cx) => {
         cx.stop_propagation();
         this.pausing = open ? null : { key, topic, picking: false };
+        if (!open) delete this.holdFailed[topic];
         cx.notify();
       })
       .child(label);

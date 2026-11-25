@@ -346,7 +346,7 @@ globalThis.stand = {
     CalendarState: { new: () => calendar() },
   },
   herdr: {
-    props: () => ({ vault: "/vault" }),
+    props: () => ({ vault: herdr.vault ?? "/vault" }),
     exec: (program, args, options) => {
       assert.equal(typeof program, "string");
       assert.ok(Array.isArray(args) && args.every((a) => typeof a === "string"), `exec arguments are text: ${args}`);
@@ -418,11 +418,12 @@ const box2 = (x, y, width, height) => ({ x, y, width, height });
 // A panel on a fake vault. `opsi` holds what each view answers, and `answer` what start,
 // tell and reply do, by command. `folders` are the folders that exist.
 async function open({ sessions = [], messages = [], past = [], plan = today(), map = rustMap, answer = {},
-  folders = ["/vault", "/vault/.opsimath"], active = true, theme = null } = {}) {
+  folders = ["/vault", "/vault/.opsimath"], active = true, theme = null, vault = null } = {}) {
   stored.clear();
   now = START;
   herdr = {
     theme,
+    vault,
     calls: [], options: [], watches: {}, folders: new Set(folders), terminals: [], window: { active }, notes: [], scrolled: 0,
     timers: [], notified: 0, errors: [],
     opsi: { today: plan, map, sessions, messages, past },
@@ -594,14 +595,96 @@ afterEach(() => {
   assert.deepEqual(hiding, [], "properties hide methods");
 });
 
+// The names a class's source sets on `this`: by assignment, by Object.assign of an object
+// written there, and by Object.assign of a method's parameter, from the objects written at
+// that method's calls. Spread objects are followed when they are written in the same method.
+// A name it cannot work out is "?", so a new way of setting one cannot slip by.
+function propertiesSet(source) {
+  const set = new Set([...source.matchAll(/\bthis\.(\w+)\s*(?:=(?!=)|\?\?=|\|\|=|&&=|\+=|-=|\+\+|--)/g)].map((m) => m[1]));
+  // The keys of the object written at the start of `text`, at its own level only; null when
+  // no object is written there. A spread adds nothing; an entry it cannot read is "?".
+  const keys = (text) => {
+    const start = text.search(/\S/);
+    if (text[start] !== "{") return null;
+    const found = [];
+    const entry = (token) => {
+      const written = token.trim();
+      if (!written || written.startsWith("...")) return;
+      found.push(/^(\w+)\s*(:|$)/.exec(written)?.[1] ?? "?");
+    };
+    let depth = 0;
+    let token = "";
+    for (const ch of text.slice(start)) {
+      if ("{[(".includes(ch)) {
+        depth += 1;
+        if (depth === 1) continue;
+      }
+      if ("}])".includes(ch)) {
+        depth -= 1;
+        if (depth === 0) {
+          entry(token);
+          return found;
+        }
+      }
+      if (depth !== 1) continue;
+      if (ch === ",") {
+        entry(token);
+        token = "";
+      } else token += ch;
+    }
+    return null;
+  };
+  const methodAt = (index) => [...source.slice(0, index).matchAll(/^ {2}(?:async )?(\w+)\(([^)]*)\)\s*\{/gm)].at(-1);
+  for (const match of source.matchAll(/Object\.assign\(this,\s*([^;]*)\);/g)) {
+    const given = match[1].trim();
+    if (given.startsWith("{")) {
+      (keys(given) ?? ["?"]).forEach((key) => set.add(key));
+      continue;
+    }
+    const method = methodAt(match.index);
+    const params = method?.[2].split(",").map((p) => p.trim().split(/\s*=/)[0]) ?? [];
+    if (!method || !params.includes(given)) {
+      set.add("?");
+      continue;
+    }
+    const position = params.indexOf(given);
+    const calls = [...source.matchAll(new RegExp(`this\\.${method[1]}\\(([^;]*)`, "g"))];
+    if (!calls.length) set.add("?");
+    for (const [, args] of calls) {
+      const literal = position === 0 ? keys(args) : null;
+      (literal ?? ["?"]).forEach((key) => set.add(key));
+    }
+  }
+  return set;
+}
+
+test("the scan for properties finds them however they are set", () => {
+  const source = `class A {
+  m(sizes, cx) {
+    Object.assign(this, sizes);
+  }
+  n(cx) {
+    this.m({ away: 1, viewport }, cx);
+    this.plain = 1;
+    this.left ??= 2;
+    Object.assign(this, { below: 3, shown });
+    this.m({ ...rest, view: 4 }, cx);
+    this.m({ below: { key, height: { px: 1 } }, after: 5 }, cx);
+  }
+  o(other) {
+    Object.assign(this, made);
+  }
+}`;
+  assert.deepEqual([...propertiesSet(source)].sort(), ["?", "after", "away", "below", "left", "plain", "shown", "view", "viewport"]);
+});
+
 test("no name is both a method of the panel and a property it sets", () => {
   const source = readFileSync(new URL("./opsimath/main.js", import.meta.url), "utf8");
   const methods = new Set(Object.getOwnPropertyNames(Opsimath.prototype));
-  const set = new Set([...source.matchAll(/\bthis\.(\w+)\s*(?:=(?!=)|\?\?=|\|\|=|&&=|\+=|-=|\+\+|--)/g)].map((m) => m[1]));
-  for (const [, fields] of source.matchAll(/Object\.assign\(this,\s*\{([^}]*)\}/g)) {
-    for (const [, key] of fields.matchAll(/(\w+)\s*[:,}]/g)) set.add(key);
-  }
+  const set = propertiesSet(source);
   assert.ok(set.size > 20, "the scan finds the panel's properties");
+  assert.ok(["away", "viewport", "below"].every((name) => set.has(name)), "including those set through Object.assign");
+  assert.ok(!set.has("?"), "every property set can be named");
   assert.deepEqual([...set].filter((name) => methods.has(name)), []);
 });
 
@@ -1409,4 +1492,230 @@ test("a send opsi turns away while busy with another session keeps the text, and
   assert.match(p.text(), /Not delivered to the tutor: opsi is busy with another session; send your message again shortly\. Your message is still in the box\./);
   assert.doesNotMatch(p.text(), /closed/);
   assert.equal(p.view.box.value(), "hello");
+});
+
+// What a handler sets goes once what it was about is over.
+
+const lessonPlan = () => today({ agenda: [{ kind: "lesson", nodes: ["rust/r2"], topic: "rust", status: "today", minutes: 30, start: ["tutor", "rust", "r2"] }] });
+
+test("a terminal that goes away is noticed again when a later session under its id goes away", async () => {
+  const p = await open({ sessions: [tutor] });
+  p.herdr.terminals = [{ address: "t2", status: "idle" }];
+  await p.pass(1000);
+  p.herdr.terminals = [];
+  p.herdr.opsi.sessions = [];
+  await p.pass(1000);
+  await p.pass(1000);
+  p.herdr.opsi.sessions = [session("t2", "tutor", at("15:00"), { topic: "rust", node: "r2" })];
+  p.herdr.terminals = [{ address: "t2", status: "idle" }];
+  p.view.refresh(p.cx);
+  await flush();
+  await p.pass(1000);
+  const before = p.herdr.calls.length;
+  p.herdr.terminals = [];
+  await p.pass(1000);
+  assert.ok(p.herdr.calls.slice(before).some(([command]) => command === "sessions"), "the second one going away is read");
+});
+
+test("a run dropped on a closed refusal is not brought back by a read that began before it, while a later one is out", async () => {
+  const early = deferred();
+  const p = await open({ sessions: [tutor], messages: [say("m1", tutor, at("14:20"))],
+    answer: {
+      sessions: (rest) => (rest.includes("--past") ? json([]) : herdr.late ? herdr.late.promise : herdr.down ? new Promise(() => {}) : json([tutor])),
+      tell: () => ({ code: 1, stdout: JSON.stringify({ delivered: false, reason: "the tutor has closed" }), stderr: "" }),
+    } });
+  p.herdr.late = early;
+  p.view.who(p.cx);
+  await flush();
+  p.herdr.late = null;
+  p.herdr.down = true;
+  await p.type("still there?");
+  await p.enter();
+  assert.match(p.text(), /To the tutor · closed/);
+  early.give(json([tutor]));
+  await flush();
+  assert.match(p.text(), /To the tutor · closed/, "the older read does not reopen it");
+});
+
+test("a start's failure under its button goes once that session is open", async () => {
+  const p = await open({ answer: { start: () => refused("error: no agent is installed") } });
+  await p.click("start-ask-dean");
+  assert.match(p.text(), /Could not start: no agent is installed/);
+  await p.change({ sessions: [dean] });
+  assert.doesNotMatch(p.text(), /Could not start/);
+});
+
+test("a start's warnings go once its session is reached another way, or has closed", async () => {
+  const warning = "the dean in t9 could not be closed";
+  const p = await open({ answer: { start: () => {
+    herdr.opsi.sessions = [dean];
+    return json({ id: "t1", role: "dean", started: true, run: dean.run, warnings: [warning] });
+  } } });
+  await p.click("start-ask-dean");
+  assert.match(p.text(), new RegExp(warning));
+  await p.click("go-ask-dean");
+  assert.doesNotMatch(p.text(), new RegExp(warning), "reached again");
+  const q = await open({ answer: { start: () => {
+    herdr.opsi.sessions = [dean];
+    return json({ id: "t1", role: "dean", started: true, run: dean.run, warnings: [warning] });
+  } } });
+  await q.click("start-ask-dean");
+  await q.change({ sessions: [] });
+  assert.doesNotMatch(q.text(), new RegExp(warning), "closed");
+});
+
+test("a failed appeal start shows only under the result appealed, and goes once a dean is open", async () => {
+  const p = await open({ plan: lessonDay(["rust/r1", "rust/r2"]), answer: { start: () => refused("error: no agent is installed") } });
+  await p.click(/^appeal-done-rust\/r1-/);
+  await p.show("plan");
+  const lines = p.text().match(/Could not start the dean/g) ?? [];
+  assert.equal(lines.length, 1);
+  await p.change({ sessions: [dean] });
+  await p.show("plan");
+  assert.doesNotMatch(p.text(), /Could not start the dean/);
+});
+
+test("an appeal's start warnings are shown under the result appealed", async () => {
+  const warning = "the dean in t9 could not be closed";
+  const p = await open({ plan: lessonDay(), answer: { start: () => {
+    herdr.opsi.sessions = [dean];
+    return json({ id: "t1", role: "dean", started: true, run: dean.run, warnings: [warning] });
+  } } });
+  await p.click(/^appeal-done-/);
+  await p.show("plan");
+  assert.match(p.text(), new RegExp(warning));
+});
+
+test("a start that throws while the box waits for it stops the wait and keeps the text", async () => {
+  const p = await open({ plan: lessonDay(), answer: { start: () => opened("t1", "dean", "15:00") } });
+  replace(p.view, "launch", async () => { throw new Error("thrown inside the start"); });
+  await p.click(/^appeal-done-/);
+  assert.deepEqual(p.herdr.errors.splice(0).map((e) => e.message), ["thrown inside the start"]);
+  assert.match(p.text(), /To the dean · did not open/);
+  assert.match(p.view.box.value(), /^I want to appeal/);
+  assert.doesNotMatch(p.text(), /Starting/);
+});
+
+test("a failed hold clears when its choices are opened again, or a later one works", async () => {
+  const p = await open({ answer: { topic: (rest) => (herdr.holds ? json({}) : refused("error: the vault is read-only")) } });
+  await p.show("plan");
+  await p.press("subject:rust");
+  await p.press("hold-rust:subject");
+  await p.press("hold-rust:subject-today");
+  assert.match(p.text(), /Could not pause it: the vault is read-only/);
+  await p.press("hold-rust:subject");
+  await p.press("hold-rust:subject");
+  assert.doesNotMatch(p.text(), /Could not pause it/, "opened again");
+});
+
+test("a failed change of the day's time clears when a later change works", async () => {
+  const p = await open({ answer: { today: (rest) => (rest.includes("--minutes") && !herdr.works ? refused("error: the vault is read-only") : json(herdr.opsi.today)) } });
+  await p.show("plan");
+  await p.press("day-30");
+  assert.match(p.text(), /Could not change today's time: the vault is read-only/);
+  p.herdr.works = true;
+  await p.press("day-45");
+  assert.doesNotMatch(p.text(), /Could not change today's time/);
+});
+
+test("the note that the box holds text for someone else goes once that text is sent", async () => {
+  const p = await open({ sessions: [dean, tutor], messages: [say("m1", tutor, at("14:20"))], answer: { tell: () => json({ delivered: true }) } });
+  await p.type("for the tutor");
+  await p.click("go-ask-dean");
+  assert.match(p.text(), /still in the box/);
+  await p.enter();
+  assert.equal(p.view.box.value(), "");
+  assert.doesNotMatch(p.text(), /still in the box/);
+});
+
+test("could-not-confirm goes once the log shows what came of the send", async () => {
+  const p = await open({ sessions: [tutor], messages: [say("m1", tutor, at("14:20"))], answer: { tell: () => json({}) } });
+  await p.type("hello");
+  await p.enter();
+  assert.match(p.text(), /Could not confirm that the tutor got this/);
+  const arrived = { id: "m2", ts: at("15:00"), session: "t2", role: "tutor", kind: "tell", text: "hello", run: tutor.run, delivered: true };
+  await p.change({ messages: [say("m1", tutor, at("14:20")), arrived] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+  assert.equal(p.view.box.value(), "", "what was sent leaves the box, as after any send");
+  assert.equal(p.view.pin, null);
+});
+
+test("could-not-confirm stays while the sent text is still in the box for someone else", async () => {
+  const p = await open({ sessions: [dean, tutor], messages: [say("m1", tutor, at("14:20"))], answer: { tell: () => json({}) } });
+  await p.type("hello");
+  await p.enter();
+  await p.click("to-t1");
+  const arrived = { id: "m2", ts: at("15:00"), session: "t2", role: "tutor", kind: "tell", text: "hello", run: tutor.run, delivered: true };
+  await p.change({ messages: [say("m1", tutor, at("14:20")), arrived] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.equal(p.view.box.value(), "hello");
+  assert.match(p.text(), /Could not confirm that the tutor got this/);
+});
+
+test("a closed refusal found in the log closes the box at once", async () => {
+  const p = await open({ sessions: [tutor], messages: [say("m1", tutor, at("14:20"))],
+    answer: { tell: () => json({}), sessions: (rest) => (rest.includes("--past") ? json([]) : herdr.down ? refused("error: hc did not answer") : json([tutor])) } });
+  await p.type("hello");
+  await p.enter();
+  herdr.down = true;
+  const refusal = { id: "m2", ts: at("15:00"), session: "t2", role: "tutor", kind: "tell", text: "hello", run: tutor.run, delivered: false, reason: "the tutor has closed" };
+  await p.change({ messages: [say("m1", tutor, at("14:20")), refusal] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.match(p.text(), /Not delivered to the tutor: the tutor has closed/);
+  assert.match(p.text(), /To the tutor · closed/);
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+});
+
+test("a vault given with a trailing slash is watched like any other", async () => {
+  const p = await open({ sessions: [dean], vault: "/vault/" });
+  assert.ok(p.herdr.watches["/vault/.opsimath"], "its .opsimath folder is watched");
+  const before = p.herdr.calls.length;
+  await p.change({}, ["/vault/.opsimath"]);
+  assert.ok(p.herdr.calls.slice(before).some(([command]) => command === "today"), "a batch naming the folder reads everything");
+});
+
+test("an appeal's start failure shows under the result appealed with the channel off too", async () => {
+  const plan = { ...lessonDay(["rust/r1", "rust/r2"]), channel: false };
+  const p = await open({ plan, answer: { start: () => refused("error: no agent is installed") } });
+  await p.click(/^appeal-done-rust\/r1-/);
+  assert.equal((p.text().match(/Could not start the dean: no agent is installed/g) ?? []).length, 1);
+});
+
+test("a start's warnings stay through a read of who is open that failed", async () => {
+  const warning = "the dean in t9 could not be closed";
+  const p = await open({ answer: {
+    start: () => json({ id: "t1", role: "dean", started: true, run: dean.run, warnings: [warning] }),
+    sessions: (rest) => (rest.includes("--past") ? json([]) : herdr.down ? refused("error: hc did not answer") : json(herdr.opsi.sessions)),
+  } });
+  herdr.down = true;
+  await p.click("start-ask-dean");
+  p.view.refresh(p.cx);
+  await flush();
+  assert.match(p.text(), new RegExp(warning));
+});
+
+test("a start's failure is not cleared by a read of who is open that began before it, while a later one is out", async () => {
+  const early = deferred();
+  const p = await open({ answer: {
+    start: () => refused("error: the dean has just closed; start it again"),
+    sessions: (rest) => (rest.includes("--past") ? json([]) : herdr.late ? herdr.late.promise : herdr.hang ? new Promise(() => {}) : json([])),
+  } });
+  herdr.late = early;
+  p.view.who(p.cx);
+  await flush();
+  herdr.late = null;
+  herdr.hang = true;
+  await p.click("start-ask-dean");
+  assert.match(p.text(), /Could not start: the dean has just closed/);
+  early.give(json([dean]));
+  await flush();
+  herdr.opsi.sessions = [];
+  assert.equal(p.view.failed["ask-dean"], "the dean has just closed; start it again");
+});
+
+test("an examiner's start failure goes once an examiner is open, whatever its subject", async () => {
+  const plan = today({ agenda: [{ kind: "review", nodes: ["rust/r3"], topic: "rust", status: "today", minutes: 10, start: ["examiner", "rust"] }] });
+  const p = await open({ plan, answer: { start: () => refused("error: no agent is installed") } });
+  await p.click("start-step:examiner");
+  assert.ok(p.view.failed["step:examiner"]);
+  await p.change({ sessions: [session("t3", "examiner", at("15:00"))] });
+  assert.equal(p.view.failed["step:examiner"], undefined);
 });
