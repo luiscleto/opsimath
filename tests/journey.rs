@@ -11823,7 +11823,7 @@ fn a_sessions_picture_is_a_raster_that_fits_a_texture() {
     channel_world(vault);
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
-    let files: [(&str, Vec<u8>); 6] = [
+    let files: [(&str, Vec<u8>); 7] = [
         (
             "circuit.svg",
             br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h4"/></svg>"#.to_vec(),
@@ -11836,6 +11836,10 @@ fn a_sessions_picture_is_a_raster_that_fits_a_texture() {
         ("header.png", b"\x89PNG\r\n\x1a\nno header".to_vec()),
         ("flat.png", png(640, 0)),
         ("plot@2x.png", png(4096, 4096)),
+        (
+            "diagram@2x.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec(),
+        ),
     ];
     for (name, bytes) in &files {
         std::fs::write(mine.join(name), bytes).unwrap();
@@ -11846,6 +11850,11 @@ fn a_sessions_picture_is_a_raster_that_fits_a_texture() {
             "circuit.svg",
             "circuit.svg is an SVG, which no surface draws; render it as a PNG at twice the \
              size, named circuit@2x.png, and attach that",
+        ),
+        (
+            "diagram@2x.svg",
+            "diagram@2x.svg is an SVG, which no surface draws; render it as a PNG at twice \
+             the size, named diagram@2x.png, and attach that",
         ),
         ("named.png", "named.png is not a PNG: it reads as text"),
         (
@@ -11886,6 +11895,112 @@ fn a_sessions_picture_is_a_raster_that_fits_a_texture() {
     let sent = messages_json(vault);
     let plot = &message(&sent, "m1")["attachments"][0];
     assert_eq!(plot["scale"], 2, "{plot}");
+}
+
+/// A GIF of `frames` frames of this size, each a 2 by 2 block of one colour drawn after a
+/// graphic control extension.
+fn gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
+    let mut bytes = b"GIF89a".to_vec();
+    bytes.extend_from_slice(&width.to_le_bytes());
+    bytes.extend_from_slice(&height.to_le_bytes());
+    bytes.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    bytes.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
+    for _ in 0..frames {
+        bytes.extend_from_slice(&[0x21, 0xf9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00]);
+        bytes.extend_from_slice(&[0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0]);
+        bytes.extend_from_slice(&[0x02, 0x02, 0x84, 0x51, 0x00]);
+    }
+    bytes.push(0x3b);
+    bytes
+}
+
+/// An animated WebP of `frames` frames on a canvas of this size.
+fn animated_webp(width: u32, height: u32, frames: usize) -> Vec<u8> {
+    let mut chunks = b"VP8X\x0a\x00\x00\x00\x02\x00\x00\x00".to_vec();
+    chunks.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    chunks.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    chunks.extend_from_slice(b"ANIM\x06\x00\x00\x00\xff\xff\xff\xff\x00\x00");
+    for _ in 0..frames {
+        chunks.extend_from_slice(b"ANMF\x1e\x00\x00\x00");
+        chunks.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 100, 0, 0, 0]);
+        chunks.extend_from_slice(b"VP8L\x05\x00\x00\x00\x2f\x01\x40\x00\x00\x00");
+    }
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&(chunks.len() as u32 + 4).to_le_bytes());
+    bytes.extend_from_slice(b"WEBP");
+    bytes.extend_from_slice(&chunks);
+    bytes
+}
+
+#[test]
+fn a_sessions_animated_picture_fits_in_memory_once_every_frame_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let desk = tempfile::tempdir().unwrap();
+    let mine = desk.path();
+    let files: [(&str, Vec<u8>); 5] = [
+        ("long@2x.gif", gif(1000, 1000, 17)),
+        ("long@2x.webp", animated_webp(1000, 1000, 17)),
+        ("wave@2x.gif", gif(1000, 1000, 16)),
+        ("wave@2x.webp", animated_webp(800, 500, 40)),
+        ("still.gif", gif(4096, 4096, 1)),
+    ];
+    for (name, bytes) in &files {
+        std::fs::write(mine.join(name), bytes).unwrap();
+    }
+    let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
+    for name in ["long@2x.gif", "long@2x.webp"] {
+        let refused = fake_at_refused(
+            vault,
+            "t1",
+            &at_minute(1),
+            &["say", "Look at this.", "--attach", &path(name)],
+        );
+        assert_eq!(
+            refused,
+            format!(
+                "error: {name} has 17 frames of 1000 by 1000 pixels, 17,000,000 pixels in \
+                 all, over 16,000,000; make it shorter or smaller and attach it again\n"
+            )
+        );
+    }
+    assert_eq!(kept_copies(vault), (Vec::new(), 0));
+    fake_at_ok(
+        vault,
+        "t1",
+        &at_minute(2),
+        &[
+            "say",
+            "![A wave](wave@2x.gif)\n\n![The same wave](wave@2x.webp)\n\n![A still](still.gif)",
+            "--attach",
+            &path("wave@2x.gif"),
+            "--attach",
+            &path("wave@2x.webp"),
+            "--attach",
+            &path("still.gif"),
+        ],
+    );
+    let sent = messages_json(vault);
+    let files = &message(&sent, "m1")["attachments"];
+    let sizes: Vec<_> = (0..3)
+        .map(|at| {
+            let file = &files[at];
+            (
+                file["width"].clone(),
+                file["height"].clone(),
+                file.get("frames").cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            (1000.into(), 1000.into(), Some(16.into())),
+            (800.into(), 500.into(), Some(40.into())),
+            (4096.into(), 4096.into(), None),
+        ]
+    );
 }
 
 #[test]

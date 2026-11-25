@@ -399,8 +399,8 @@ fn post_message(
     append_checked(root, message, Some(entry), copies)
 }
 
-/// A session's text, which says what its `files` show and places each at most once, by a
-/// name only one of them has.
+/// A session's text, which says what its `files` show and places each at most once. No
+/// two of a session's files share a name, as `attach::stage` refuses them.
 fn check_placed<'t>(text: &'t str, files: &[Attachment]) -> Result<&'t str> {
     let text = match files.first() {
         Some(first) if text.trim().is_empty() => bail!(
@@ -410,16 +410,6 @@ fn check_placed<'t>(text: &'t str, files: &[Attachment]) -> Result<&'t str> {
         ),
         _ => check_text(text)?,
     };
-    for (index, file) in files.iter().enumerate() {
-        let clashes = |other: &Attachment| other.name.to_lowercase() == file.name.to_lowercase();
-        if files[..index].iter().any(clashes) {
-            bail!(
-                "two attached files are named {}, so the text could not tell them apart; give \
-                 one another name",
-                one_line(&file.name)
-            );
-        }
-    }
     let placed = crate::blocks::placed(text);
     for (index, name) in placed.iter().enumerate() {
         if !files.iter().any(|file| file.name == *name) {

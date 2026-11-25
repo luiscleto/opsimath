@@ -3,7 +3,7 @@
 //! learner later changes or deletes does not change what was sent.
 
 use std::fs::{File, Metadata};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -48,6 +48,10 @@ pub struct Attachment {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// How many frames an animated GIF or WebP holds. None for a picture of one frame and
+    /// for other files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
     /// SHA-256 of the copy's bytes, in hex.
@@ -145,7 +149,8 @@ fn refuse_for_session(file: &Attachment) -> Option<String> {
     }
     let extension = extension(&file.name);
     if file.media_type == "image/svg+xml" {
-        let (stem, _) = stem_and_extension(&file.name);
+        let (bare, _) = split_scale(&file.name);
+        let (stem, _) = stem_and_extension(&bare);
         return Some(format!(
             "{name} is an SVG, which no surface draws; render it as a PNG at twice the size, \
              named {stem}@2x.png, and attach that"
@@ -197,15 +202,27 @@ fn refuse_for_session(file: &Attachment) -> Option<String> {
 }
 
 /// Why a session's picture, `what` in words, may not go: its header gives no size, or it is
-/// too large to draw.
+/// too large to draw, or its frames, which a surface decodes all at once, hold too many
+/// pixels.
 fn refuse_picture(file: &Attachment, what: &str) -> Option<String> {
     let name = one_line(&file.name);
-    match (file.width, file.height) {
-        (Some(width), Some(height)) if width.max(height) > MOST_PIXELS => Some(format!(
+    match (file.width, file.height, file.frames) {
+        (Some(width), Some(height), _) if width.max(height) > MOST_PIXELS => Some(format!(
             "{name} is {width} by {height} pixels, over {MOST_PIXELS} on a side; scale it \
              down and attach it again"
         )),
-        (Some(_), Some(_)) => None,
+        (Some(width), Some(height), Some(frames))
+            if u64::from(frames) * u64::from(width) * u64::from(height) > MOST_FRAME_PIXELS =>
+        {
+            let all = u64::from(frames) * u64::from(width) * u64::from(height);
+            Some(format!(
+                "{name} has {frames} frames of {width} by {height} pixels, {} pixels in all, \
+                 over {}; make it shorter or smaller and attach it again",
+                grouped(all),
+                grouped(MOST_FRAME_PIXELS)
+            ))
+        }
+        (Some(_), Some(_), _) => None,
         _ => Some(format!(
             "{name} is not {what}: its header gives no picture size"
         )),
@@ -325,6 +342,15 @@ pub fn stage(
             paths.len()
         )));
     }
+    if sender == Sender::Session
+        && let Some(name) = repeated_name(paths)
+    {
+        return Ok(Err(format!(
+            "two attached files are named {}, so the text could not tell them apart; give one \
+             another name",
+            one_line(&name)
+        )));
+    }
     let state = root.join(".opsimath").canonicalize().ok();
     let mut sources = Vec::new();
     for path in paths {
@@ -371,6 +397,18 @@ pub fn stage(
         }
     }
     Ok(Ok(Some(staged)))
+}
+
+/// The name of the first file whose name, in any case, an earlier one of `paths` has.
+fn repeated_name(paths: &[PathBuf]) -> Option<String> {
+    let names: Vec<String> = paths.iter().map(|path| original_name(path)).collect();
+    names.iter().enumerate().find_map(|(index, name)| {
+        let lower = name.to_lowercase();
+        names[..index]
+            .iter()
+            .any(|other| other.to_lowercase() == lower)
+            .then(|| name.clone())
+    })
 }
 
 /// A path as the learner gave it, on one line.
@@ -531,6 +569,8 @@ fn copy(
     target.sync_all().with_context(into)?;
     let media_type = media_type(&head[..head.len().min(SNIFF_BYTES)], name);
     let pixels = pixel_size(&head, media_type);
+    target.seek(SeekFrom::Start(0)).with_context(into)?;
+    let frames = frame_count(BufReader::new(&mut target), media_type).with_context(into)?;
     Ok(Ok(Attachment {
         name: name.to_string(),
         path: None,
@@ -538,6 +578,7 @@ fn copy(
         media_type: media_type.to_string(),
         width: pixels.map(|(width, _)| width),
         height: pixels.map(|(_, height)| height),
+        frames: frames.filter(|frames| pixels.is_some() && *frames > 1),
         scale: pixels.map(|_| scale),
         sha256: hasher.finish(),
     }))
@@ -551,7 +592,7 @@ fn original_name(path: &Path) -> String {
     }
 }
 
-/// A new file in `dir` for a copy named `name`, or with `-2`, `-3` and so on when the
+/// A new file in `dir`, open to write and read back, for a copy named `name`, or with `-2`, `-3` and so on when the
 /// message has a file of that name, in `taken`, or the file system holds one already, as
 /// one that counts two Unicode forms of a name as one does.
 fn new_copy(dir: &Path, name: &str, taken: &[String]) -> Result<(String, File)> {
@@ -559,7 +600,12 @@ fn new_copy(dir: &Path, name: &str, taken: &[String]) -> Result<(String, File)> 
     loop {
         let names: Vec<&str> = taken.iter().chain(&tried).map(String::as_str).collect();
         let candidate = unique_name(name, &names);
-        match File::create_new(dir.join(&candidate)) {
+        let created = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.join(&candidate));
+        match created {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => tried.push(candidate),
             Err(err) => return Err(err.into()),
@@ -586,7 +632,9 @@ fn ascii_name(original: &str) -> String {
         return kept;
     }
     let (stem, extension) = stem_and_extension(&kept);
-    format!("{stem}@{scale}x{extension}")
+    let mark = format!("@{scale}x");
+    let stem = cut(stem, NAME_BYTES - mark.len() - extension.len());
+    format!("{stem}{mark}{extension}")
 }
 
 /// The scale a picture is drawn at, 2 or 3 when its name's stem ends in `@2x` or `@3x`
@@ -937,6 +985,137 @@ const HEADER_BYTES: usize = 256 * 1024;
 /// The largest side, in pixels, of a picture a session sends: GPUs keep a picture in one
 /// texture, and some hold no more than this.
 pub const MOST_PIXELS: u32 = 4096;
+
+/// The most pixels the frames of a session's animated picture may hold together: a surface
+/// decodes every frame into memory at once, four bytes a pixel.
+pub const MOST_FRAME_PIXELS: u64 = 16_000_000;
+
+/// A number with its thousands set apart by commas, as `16,000,000`.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push(',');
+        }
+        shown.push(digit);
+    }
+    shown
+}
+
+/// How many frames a GIF or WebP holds, counted by walking the GIF's blocks or the WebP's
+/// chunks without decoding a frame. A frame cut short by the end of the file counts. None
+/// for other types.
+fn frame_count(mut bytes: impl Read, media_type: &str) -> std::io::Result<Option<u32>> {
+    match media_type {
+        "image/gif" => gif_frames(&mut bytes).map(Some),
+        "image/webp" => webp_frames(&mut bytes).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The image descriptors of a GIF, up to its trailer or a block it cannot be.
+fn gif_frames(bytes: &mut impl Read) -> std::io::Result<u32> {
+    let mut screen = [0; 13];
+    if !fill(bytes, &mut screen)? || !skip(bytes, colour_table(screen[10]))? {
+        return Ok(0);
+    }
+    let mut frames = 0;
+    loop {
+        match next_byte(bytes)? {
+            Some(0x2c) => {
+                frames += 1;
+                let mut descriptor = [0; 9];
+                let read = fill(bytes, &mut descriptor)?
+                    && skip(bytes, colour_table(descriptor[8]))?
+                    && next_byte(bytes)?.is_some()
+                    && skip_sub_blocks(bytes)?;
+                if !read {
+                    return Ok(frames);
+                }
+            }
+            Some(0x21) => {
+                if next_byte(bytes)?.is_none() || !skip_sub_blocks(bytes)? {
+                    return Ok(frames);
+                }
+            }
+            _ => return Ok(frames),
+        }
+    }
+}
+
+/// The size in bytes of the colour table that a GIF's packed field gives.
+fn colour_table(packed: u8) -> u64 {
+    if packed & 0x80 == 0 {
+        return 0;
+    }
+    3 << ((packed & 0x07) + 1)
+}
+
+/// Skips a GIF's data sub-blocks up to the empty one that ends them; false at the file's end.
+fn skip_sub_blocks(bytes: &mut impl Read) -> std::io::Result<bool> {
+    loop {
+        match next_byte(bytes)? {
+            None => return Ok(false),
+            Some(0) => return Ok(true),
+            Some(length) => {
+                if !skip(bytes, u64::from(length))? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}
+
+/// The `ANMF` chunks of a WebP whose `VP8X` chunk marks it animated, and 1 for any other.
+fn webp_frames(bytes: &mut impl Read) -> std::io::Result<u32> {
+    let mut riff = [0; 12];
+    if !fill(bytes, &mut riff)? {
+        return Ok(1);
+    }
+    let mut animated = false;
+    let mut frames = 0;
+    let mut chunk = [0; 8];
+    while fill(bytes, &mut chunk)? {
+        let size = u64::from(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
+        let mut rest = size + size % 2;
+        match &chunk[..4] {
+            b"VP8X" => {
+                let Some(flags) = next_byte(bytes)? else {
+                    break;
+                };
+                animated = flags & 0x02 != 0;
+                rest = rest.saturating_sub(1);
+            }
+            b"ANMF" => frames += 1,
+            _ => {}
+        }
+        if !skip(bytes, rest)? {
+            break;
+        }
+    }
+    Ok(if animated { frames } else { 1 })
+}
+
+/// Fills `buffer`; false when the file ends first.
+fn fill(bytes: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<bool> {
+    match bytes.read_exact(buffer) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn next_byte(bytes: &mut impl Read) -> std::io::Result<Option<u8>> {
+    let mut byte = [0];
+    Ok(fill(bytes, &mut byte)?.then_some(byte[0]))
+}
+
+/// Reads past `count` bytes; false when the file ends first.
+fn skip(bytes: &mut impl Read, count: u64) -> std::io::Result<bool> {
+    let skipped = std::io::copy(&mut bytes.take(count), &mut std::io::sink())?;
+    Ok(skipped == count)
+}
 
 /// The type of a binary format whose signature starts `head`.
 fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
@@ -1322,6 +1501,7 @@ mod tests {
             media_type: "text/plain".to_string(),
             width: None,
             height: None,
+            frames: None,
             scale: None,
             sha256: String::new(),
         };
@@ -1571,6 +1751,98 @@ mod tests {
         let older = r#"{"name":"a.png","size":3,"type":"image/png","sha256":"ab"}"#;
         let read: Attachment = serde_json::from_str(older).unwrap();
         assert_eq!((read.width, read.height, read.scale), (None, None, None));
+    }
+
+    #[test]
+    fn a_sessions_long_name_keeps_its_scale_within_the_length() {
+        let long = format!("{}@2x.png", "x".repeat(200));
+        let kept = ascii_name(&long);
+        assert_eq!(kept.len(), NAME_BYTES, "{kept}");
+        assert!(kept.ends_with("x@2x.png"), "{kept}");
+        assert_eq!(ascii_name(&kept), kept, "a kept name is kept again");
+        assert!(is_copy_path(
+            &format!(".opsimath/attachments/m2/{kept}"),
+            "m2"
+        ));
+    }
+
+    #[test]
+    fn a_session_names_each_file_of_a_message_apart_before_any_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8]);
+        let first = one.path().join("plot@2x.png");
+        let second = two.path().join("PLOT@2x.png");
+        std::fs::write(&first, &png).unwrap();
+        std::fs::write(&second, &png).unwrap();
+        let limits = Limits {
+            max_files: 8,
+            max_mb: 1,
+        };
+        let refused = stage(
+            root,
+            &[first.clone(), second.clone()],
+            limits,
+            Sender::Session,
+        )
+        .unwrap()
+        .err();
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "two attached files are named PLOT@2x.png, so the text could not tell them \
+                 apart; give one another name"
+            )
+        );
+        assert!(!folder(root).exists(), "no copy was named");
+        let learner = stage(root, &[first, second], limits, Sender::Learner)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let names: Vec<String> = learner.attachments().into_iter().map(|f| f.name).collect();
+        assert_eq!(
+            names,
+            ["plot@2x.png", "PLOT@2x.png"],
+            "a learner's files go"
+        );
+    }
+
+    #[test]
+    fn frames_are_counted_from_the_blocks_and_chunks_without_decoding() {
+        let mut gif = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
+        gif.extend_from_slice(b"\x21\xfe\x03abc\x00");
+        for _ in 0..3 {
+            gif.extend_from_slice(b"\x21\xf9\x04\x04\x05\x00\x00\x00");
+            gif.extend_from_slice(
+                b"\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x80\x00\x00\x00\xff\xff\xff",
+            );
+            gif.extend_from_slice(b"\x02\x02\x84\x51\x00");
+        }
+        let ended = [gif.as_slice(), b"\x3b\x2c\x2c"].concat();
+        assert_eq!(frame_count(ended.as_slice(), "image/gif").unwrap(), Some(3));
+        assert_eq!(
+            frame_count(&gif[..gif.len() - 3], "image/gif").unwrap(),
+            Some(3),
+            "a frame cut short still counts"
+        );
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02".to_vec();
+        webp.extend_from_slice(&[0; 9]);
+        for _ in 0..4 {
+            webp.extend_from_slice(b"ANMF\x03\x00\x00\x00abc\x00");
+        }
+        assert_eq!(frame_count(webp.as_slice(), "image/webp").unwrap(), Some(4));
+        webp[20] = 0;
+        assert_eq!(
+            frame_count(webp.as_slice(), "image/webp").unwrap(),
+            Some(1),
+            "frames in a WebP not marked animated are never shown"
+        );
+        assert_eq!(
+            frame_count(b"\x89PNG".as_slice(), "image/png").unwrap(),
+            None
+        );
     }
 
     #[test]
