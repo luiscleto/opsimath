@@ -32,6 +32,10 @@
 #   text file.
 # shell: the dean is open and has given commands to run: a bash figure, and a console
 #   figure wider than its box.
+# callouts: as lesson, and the tutor then wrote a note, a tip and a warning, each with a
+#   link and inline code inside.
+# hints: as lesson, and the tutor then gave two hints in one message, and a hint whose body
+#   holds a list and a code block in another.
 # exam-blocked: as exam, and the examiner waits on a prompt in its own terminal.
 # blocked: as lesson, and the tutor waits on a prompt in its own terminal.
 # Every scene has stand-ins for xdg-terminal-exec and notify-send, which keep what they
@@ -478,6 +482,60 @@ EOF
     --attach "$sent/build-error.png" --attach "$sent/cargo-build.txt"
   as t1 4 say "Thanks, that is the error from before: \`n\` is a \`u16\`, and the function returns a \`Result\`."
   as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
+  ;;
+callouts)
+  keep "$dean"
+  keep "$tutor"
+  as t1 2 say "$(cat <<'EOF'
+Three things to keep in mind before the exercise.
+
+> [!note]
+> `?` works on `Option` too. See [the Book's chapter](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html) for both.
+
+> [!tip]
+> Run `cargo clippy` after `cargo build`: it names the [`?` lint](https://rust-lang.github.io/rust-clippy/) when a `match` could be one.
+
+> [!caution]
+> `unwrap()` in `main` hides the error. Read [the error handling guide](https://doc.rust-lang.org/rust-by-example/error.html) before you reach for it.
+
+> A plain quote stays a quote.
+EOF
+)"
+  ;;
+hints)
+  keep "$dean"
+  keep "$tutor"
+  as t1 3 say "$(cat <<'EOF'
+Try the `match` yourself first. If you get stuck, open a hint.
+
+```hint
+`s.parse::<u16>()` gives a `Result<u16, ParseIntError>`. A `match` on it has two arms.
+```
+
+```hint
+The `Err` arm returns early: `Err(e) => return Err(e)`. That is all `?` does.
+```
+EOF
+)"
+  as t1 2 say "$(cat <<'EOF'
+One more, for after the exercise:
+
+````hint
+The steps, in order:
+
+1. Match on the result of `parse`.
+2. Return the error at once.
+3. Keep the value.
+
+```rust
+let n = match s.parse::<u16>() {
+    Ok(n) => n,
+    Err(e) => return Err(e),
+};
+```
+````
+EOF
+)"
   ;;
 shell)
   register "$dean"

@@ -425,6 +425,7 @@ fn example(blocks: &[Block], inner: Pixels, frame: &Frame) -> Div {
         col = col.child(match block {
             Block::Prose(text) => thread::prose(&id, text.clone(), voice, frame),
             Block::Code(parts) => thread::code_figure(&id, parts, look, frame),
+            Block::Hint(words) => thread::hint(&id, words, voice, look, frame),
             Block::File { .. } => div().into_any_element(),
         });
     }

@@ -4,6 +4,7 @@
 //! file holds what every row needs, the plain button the whole app draws, and picks the
 //! module that draws each kind of row.
 
+mod asides;
 mod blocked;
 mod cards;
 mod chapters;
@@ -11,6 +12,7 @@ mod figures;
 mod messages;
 mod prose;
 
+pub use self::asides::hint;
 pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked_row};
 pub use self::chapters::EARLIER;
 pub use self::figures::{

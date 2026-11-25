@@ -1,6 +1,7 @@
 //! Markdown set in a voice: a session's, the learner's, or a grade's reason, with links
 //! that only open web addresses.
 
+use gpui_kit::base::text::MarkdownExtensions;
 use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::*;
 
@@ -10,6 +11,7 @@ use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
 
 use super::Frame;
+use super::asides::with_callouts;
 
 /// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
 #[derive(Clone, Copy)]
@@ -82,6 +84,7 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
                 .selectable(true)
                 .style(style)
                 .inline_code_style(inline)
+                .markdown_extensions(with_callouts(MarkdownExtensions::default(), voice))
                 // Anything a session wrote may hold a link: only a web address is one,
                 // with where it leads shown before it is followed.
                 .link(|link, _| model::web_link(&link.url).then(|| link.clone()))

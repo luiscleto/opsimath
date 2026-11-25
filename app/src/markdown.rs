@@ -1,5 +1,6 @@
-//! What opsi split a message into, as the app draws it: prose, code figures and files; and
-//! the learner's words as Markdown that shows them exactly as typed. No GPUI here.
+//! What opsi split a message into, as the app draws it: prose, code figures, hints and
+//! files; the callouts a session's prose may hold; and the learner's words as Markdown
+//! that shows them exactly as typed. No GPUI here.
 
 use crate::views::{Message, TextBlock};
 
@@ -22,15 +23,86 @@ pub enum Block {
         index: usize,
         caption: String,
     },
+    /// A code block whose info string is `hint`: Markdown the learner opens when they ask.
+    Hint(Hint),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hint {
+    /// Its place among the message's hints, when it has more than one.
+    pub number: Option<usize>,
+    pub text: String,
+}
+
+impl Hint {
+    /// The words of the row that opens it.
+    pub fn opener(&self) -> String {
+        match self.number {
+            Some(number) => format!("Show hint {number}"),
+            None => "Show hint".to_string(),
+        }
+    }
+
+    /// What it is called once open.
+    pub fn title(&self) -> String {
+        match self.number {
+            Some(number) => format!("Hint {number}"),
+            None => "Hint".to_string(),
+        }
+    }
+}
+
+fn is_hint(info: &str) -> bool {
+    info.eq_ignore_ascii_case("hint")
+}
+
+/// A quote that opens with `[!note]`, `[!tip]` or `[!warning]` on a line of its own, as
+/// GitHub writes its alerts, is a callout of that kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callout {
+    Note,
+    Tip,
+    Warning,
+}
+
+impl Callout {
+    /// Each marker a quote may open with, and the callout it draws as.
+    pub const MARKERS: [(&str, Callout); 5] = [
+        ("note", Callout::Note),
+        ("important", Callout::Note),
+        ("tip", Callout::Tip),
+        ("warning", Callout::Warning),
+        ("caution", Callout::Warning),
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Callout::Note => "Note",
+            Callout::Tip => "Tip",
+            Callout::Warning => "Warning",
+        }
+    }
 }
 
 /// What opsi split, as the app draws it: code blocks with nothing between them share one
-/// figure, and a block of a kind this app does not know is its source, as prose.
+/// figure, a hint is a block of its own, numbered when there are several, and a block of a
+/// kind this app does not know is its source, as prose.
 pub fn figures(split: &[TextBlock]) -> Vec<Block> {
+    let hints = split
+        .iter()
+        .filter(|block| matches!(block, TextBlock::Code { info, .. } if is_hint(info)))
+        .count();
     let mut out: Vec<Block> = Vec::new();
     for block in split {
         match block {
             TextBlock::Prose { text } => out.push(Block::Prose(text.clone())),
+            TextBlock::Code { info, text } if is_hint(info) => {
+                let before = out.iter().filter(|b| matches!(b, Block::Hint(_))).count();
+                out.push(Block::Hint(Hint {
+                    number: (hints > 1).then_some(before + 1),
+                    text: text.clone(),
+                }));
+            }
             TextBlock::Code { info, text } => {
                 let part = Part {
                     label: info.clone(),
@@ -112,7 +184,9 @@ pub fn plain_as_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Part, copied_text, figures, message_blocks, plain_as_markdown};
+    use super::{
+        Block, Callout, Hint, Part, copied_text, figures, message_blocks, plain_as_markdown,
+    };
     use crate::views::{Message, TextBlock};
 
     fn code(info: &str, text: &str) -> TextBlock {
@@ -159,6 +233,99 @@ mod tests {
                 Block::Code(vec![part("", "a"), part("sh", "b")]),
             ]
         );
+    }
+
+    fn hint(number: Option<usize>, text: &str) -> Block {
+        Block::Hint(Hint {
+            number,
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn a_hint_is_a_block_of_its_own_beside_code() {
+        let split = [
+            code("rust", "let x = 1;"),
+            code("hint", "Look at the type."),
+            code("text", "error"),
+        ];
+        assert_eq!(
+            figures(&split),
+            [
+                Block::Code(vec![part("rust", "let x = 1;")]),
+                hint(None, "Look at the type."),
+                Block::Code(vec![part("text", "error")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn several_hints_in_one_message_are_numbered_in_order() {
+        let split = [
+            code("hint", "First."),
+            TextBlock::Prose {
+                text: "Between.".into(),
+            },
+            code("Hint", "Second."),
+        ];
+        assert_eq!(
+            figures(&split),
+            [
+                hint(Some(1), "First."),
+                Block::Prose("Between.".into()),
+                hint(Some(2), "Second."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hint_says_how_to_open_it_and_what_it_is() {
+        let one = Hint {
+            number: None,
+            text: String::new(),
+        };
+        let second = Hint {
+            number: Some(2),
+            text: String::new(),
+        };
+        assert_eq!(
+            (one.opener(), one.title()),
+            ("Show hint".into(), "Hint".into())
+        );
+        assert_eq!(
+            (second.opener(), second.title()),
+            ("Show hint 2".into(), "Hint 2".into())
+        );
+    }
+
+    #[test]
+    fn githubs_five_alerts_draw_as_three_callouts() {
+        let kind = |marker: &str| {
+            Callout::MARKERS
+                .iter()
+                .find(|(name, _)| *name == marker)
+                .map(|(_, kind)| *kind)
+        };
+        assert_eq!(kind("note"), Some(Callout::Note));
+        assert_eq!(kind("important"), Some(Callout::Note));
+        assert_eq!(kind("tip"), Some(Callout::Tip));
+        assert_eq!(kind("warning"), Some(Callout::Warning));
+        assert_eq!(kind("caution"), Some(Callout::Warning));
+        assert_eq!(Callout::MARKERS.len(), 5);
+        assert_eq!(
+            [Callout::Note, Callout::Tip, Callout::Warning].map(Callout::title),
+            ["Note", "Tip", "Warning"]
+        );
+    }
+
+    #[test]
+    fn the_learners_words_never_open_a_callout_or_a_quote() {
+        let typed = plain_as_markdown("> [!warning]\n> mains\n   > [!tip]");
+        for line in typed.split('\n') {
+            let start = line.trim_start_matches([' ', '\u{a0}']);
+            assert!(!start.starts_with('>'), "{line:?} opens a quote");
+        }
+        assert!(!typed.contains("[!"));
     }
 
     #[test]

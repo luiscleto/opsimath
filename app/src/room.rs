@@ -433,6 +433,7 @@ fn said(
         let id = format!("{}-{index}", message.id);
         match block {
             Block::Prose(text) => out.push(thread::prose(&id, text, voice, frame)),
+            Block::Hint(words) => out.push(thread::hint(&id, &words, voice, look, frame)),
             Block::Code(parts) => out.push(
                 div()
                     .my(px(14.))

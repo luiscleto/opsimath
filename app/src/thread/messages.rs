@@ -13,7 +13,8 @@ use crate::theme::SANS;
 use crate::views::{Message, Time};
 
 use super::Frame;
-use super::figures::figure;
+use super::asides::hint;
+use super::figures::{Figure, figure};
 use super::prose::{Voice, prose};
 
 fn who(name: &str, ts: Time, frame: &Frame) -> Div {
@@ -66,6 +67,15 @@ pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
         match block {
             Block::Prose(prose_text) => {
                 text = text.child(prose(&id, prose_text, Voice::session(frame), frame));
+            }
+            Block::Hint(words) => {
+                text = text.child(hint(
+                    &id,
+                    &words,
+                    Voice::session(frame),
+                    Figure::thread(frame),
+                    frame,
+                ));
             }
             Block::Code(parts) => {
                 column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
