@@ -398,8 +398,10 @@ Run from outside any session, as a surface runs it, `opsi start` closes no
 caller and shows a tutor or examiner already open for the same work instead of
 starting another. The new tab opens in the herdr-app space of the vault's live
 sessions, or with none live, in the space they were last in, as Layers
-describes. `--json` prints the session and whether it was started or shown, or
-why not.
+describes. `--json` prints one object: the session and whether it was started
+or shown, or why not. Once the new session is registered the start has
+succeeded. A session it replaces, or a caller, that cannot be closed stays open,
+and opsi says so in a warning, in `warnings` with `--json`.
 
 A session runs the agent CLI chosen at `opsi init` or with `opsi config`, which
 can also give a role its own command. opsimath names no model unless asked, so
@@ -471,8 +473,9 @@ A registered session is live only while the terminal under its id is the one
 it registered. Where the entry and the live terminal both state an `instance`,
 the instance decides and the name is not compared, so a terminal the learner
 renamed is still the session. Where either has none, as an entry written
-before opsi kept it, the terminal must hold the registered name, where the
-host lists one. An agent restarted in the same terminal is the same session.
+before opsi kept it, the terminal must hold the registered name. A terminal the
+host lists with no name goes by its id, as a dean claimed in it was registered.
+An agent restarted in the same terminal is the same session.
 Listing sessions, finding the session a command runs in, dropping sessions
 that have ended, sending to a session, showing it and closing its terminal all
 go by this one rule, so a terminal that only took a closed session's id is
@@ -493,7 +496,10 @@ herdr-core host leaves out a terminal that sits at the prompt of its own shell
 and reports no status: the agent started there has exited, or the terminal was
 restored without it, so the session has ended. A session that starts but
 cannot be registered is closed, if a last look still finds it; the error says
-whether it was closed, was not there to close, or could not be closed.
+whether it was closed, was not there to close, or could not be closed. When
+`hc run` fails or does not answer in time, hc may still have opened the
+terminal, so opsi looks for one under the name it gave that no registered
+session holds, closes it, and says which it found.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run, and only that run leaves: a later run registered under the same id since
 stays. A session whose terminal was not there to close, or exited as opsi
@@ -510,13 +516,20 @@ that are gone, and closing a session to strike it. So a send never finds a new
 terminal under an id the registry still gives to an earlier session, and two
 starts at once never open two sessions of one kind or share a name. This lock
 is taken before the registry's own, `.opsimath/sessions.lock`, and never while
-that one is held. Nothing waits on it without a bound. A send holds it for at
-most 7 seconds, and every host call made under it has a time limit: 3 seconds
-for a list, a kill or a description of one terminal, 5 for `hc run`. A command
-that cannot take the lock within 8 seconds says a message is still being sent
-and to try again. Work that only finds where a new session should open, and
-naming its tab and bringing it to the front, wait on hc and the learner's
-window, so they come before the lock and after the session is registered. A session that
+that one is held. Nothing waits on it without a bound. Every host call made
+under it has a time limit: 3 seconds for a list, a kill or a description of
+one terminal, 5 for `hc run`, each with up to 0.2 seconds more for the call to
+be killed and its output read. No call starts once its deadline has passed, and
+a program that has exited is waited on only half a second more for its output.
+A send holds the lock for at most 7.2 seconds, a start for 8.4 (a list and
+`hc run`), and closing a session for 9.6 (a last look, a kill and, when the
+kill fails, a list), besides reading and writing the vault's own files. A
+start that must close a terminal after a failure lets go of the lock and takes
+it again for that. A command that cannot take the lock within 11 seconds says
+opsi is busy with another session and to try again. Work that only finds
+where a new session should open, and naming its tab and bringing it to the
+front, wait on hc and the learner's window, so they come before the lock and
+after the session is registered. A session that
 closes its own terminal leaves the registry first, since closing the terminal
 may end `opsi` itself. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began
@@ -577,8 +590,11 @@ sends it only while the question is open and the session is registered, live,
 and reported idle or done. Otherwise nothing is sent, and the reason is logged
 with the reply: the question was answered or replaced, or the session has
 ended, is working, is blocked on a prompt or reports no status. `--wait` waits
-for a working session to stop, and for one that reports no status yet, as an
-agent that has just started may not; at the deadline it is refused as before.
+for a working session to stop. It also waits for a session that reports no
+status yet, if it was registered within the last minute: an agent CLI loads and
+reports its first status within seconds, and within half a minute on a slow
+machine or with many plugins. At the deadline it is refused as before. One
+registered longer ago that reports no status is refused at once.
 A send goes only into the terminal the session was registered with, by the
 rule above, checked when opsi looks and again in a fresh list, filtered as
 every list is, just before it types; closing or showing a session's terminal
@@ -645,17 +661,18 @@ to 10,000, in units of 1,000,000 bytes), or the message has more than
 attachments.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
-and to end with an ask if it needs an answer. While another send is under
-way, it sends nothing and says to try again shortly.
+and to end with an ask if it needs an answer. When opsi stays busy with
+another session, it sends nothing and says to try again shortly.
 The reasons a reply, tell, poke or `opsi sessions focus` gives are written for
 the learner: they name a session by its role and hold no ids.
-A reply, tell or poke returns within its `--wait` plus 15 seconds, whatever the
-session does: up to 8 for another send to let go of the lock, and up to 7 for
+A reply, tell or poke returns within its `--wait` plus 18 seconds, whatever the
+session does: up to 11 for whatever holds the lock to let go, and up to 7 for
 its own. hc holds a send while the session's terminal has unsent text, for as
-long as the `hc send` that asked runs. opsi ends that `hc send` 7 seconds after
-it took the lock, and also when opsi itself dies, so a held send is called off and
-never typed later; the reason then says there is unsent text in the session's
-terminal. Each send is logged just before it starts and again, under the same
+long as the `hc send` that asked runs. opsi ends that `hc send`, with the
+process group it runs in, 7 seconds after it took the lock, and also when opsi
+itself dies, so a held send is called off and never typed later. When hc held
+it 4 seconds or more, the reason says there is unsent text in the session's
+terminal; a send held less than that only did not get through in time. Each send is logged just before it starts and again, under the same
 id, with how it went. One with no second line was cut short when opsi
 stopped, so `opsi messages --json` shows it with `"delivered": null`, never
 as not sent. `opsi messages --after <id>` returns a message again, in its

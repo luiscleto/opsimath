@@ -47,8 +47,9 @@ pub enum Opened {
 pub enum Sent {
     Delivered,
     /// The host still held it at the deadline, as hc does while the session's terminal has
-    /// unsent text. It was called off, and nothing was typed.
-    Held,
+    /// unsent text, for as long as given, which is nothing when the deadline passed before the
+    /// host was asked. It was called off, and nothing was typed.
+    Held(std::time::Duration),
     /// The id names another terminal than the one the text was for. Nothing was typed.
     Replaced,
 }
@@ -101,19 +102,17 @@ pub struct Registered<'a> {
 impl Registered<'_> {
     /// Whether the live `terminal` is this one: under its id, and with its instance where
     /// both sides state one. A terminal the learner renamed is still the session, so the
-    /// name is compared only where either side has no instance, and then only where the host
-    /// lists a name. Every question of whether a registered session is live, is the caller,
-    /// or may be sent to, shown or closed, comes down to this.
+    /// name is compared only where either side has no instance. A terminal the host lists
+    /// without a name goes by its id, as a role claimed in it was registered. Every question
+    /// of whether a registered session is live, is the caller, or may be sent to, shown or
+    /// closed, comes down to this.
     pub fn holds(&self, terminal: &Live) -> bool {
         if terminal.id != self.id {
             return false;
         }
         match (self.instance, terminal.instance.as_deref()) {
             (Some(registered), Some(live)) => registered == live,
-            _ => terminal
-                .name
-                .as_deref()
-                .is_none_or(|name| name == self.name),
+            _ => terminal.name.as_deref().unwrap_or(&terminal.id) == self.name,
         }
     }
 
@@ -199,6 +198,8 @@ pub mod fake {
         /// `send` and `close` first give their terminal this instance, as when the host
         /// replaces the terminal between the caller's last look and the act.
         pub replaces: Option<String>,
+        /// How long the last look before `send`, `close` and `show` takes.
+        pub looks_for: std::time::Duration,
     }
 
     impl FakeHost {
@@ -222,6 +223,7 @@ pub mod fake {
                 holds: false,
                 breaks: None,
                 replaces: None,
+                looks_for: std::time::Duration::ZERO,
             }
         }
 
@@ -236,6 +238,7 @@ pub mod fake {
 
         /// The terminal under `to`'s id, after any replacement, if it is `to`'s.
         fn last_look(&self, to: Registered) -> bool {
+            std::thread::sleep(self.looks_for);
             if let Some(replacement) = &self.replaces {
                 self.set_instance(to.id, replacement);
             }
@@ -328,8 +331,9 @@ pub mod fake {
                 bail!("the fake host broke {}", file.display());
             }
             if self.holds {
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                return Ok(Sent::Held);
+                let held = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(held);
+                return Ok(Sent::Held(held));
             }
             self.sent
                 .borrow_mut()

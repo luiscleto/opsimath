@@ -34,6 +34,11 @@ const WAIT_STEP: Duration = Duration::from_millis(250);
 pub const MARGIN: Duration =
     Duration::from_secs(registry::LOCK_WAIT.as_secs() + registry::SEND_HOLD.as_secs());
 
+/// How long after it was registered a session that reports no status may still be starting.
+/// An agent CLI loads and reports its first status within seconds, and within half a minute
+/// on a slow machine or with many plugins to load.
+const STARTING: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+
 /// hc holds a send for about this long until the terminal is quiet; a send held longer is
 /// held by unsent text in the terminal.
 const QUIET: Duration = Duration::from_secs(4);
@@ -417,7 +422,7 @@ pub fn reply(
         if lock.is_none() {
             return log_reply(root, ask, text, &attached, Some(busy("answer")), now);
         }
-        let refusal = match recipient(root, host, &log, index) {
+        let refusal = match recipient(root, host, &log, index, now) {
             Ok((host, entry, seen)) => {
                 // A question from before messages named their run takes the one it reaches.
                 let mut reply = reply_message(ask, text, now);
@@ -481,15 +486,14 @@ fn deliver(
     };
     let mut message = append_checked(root, message, None, copies)?;
     let typed = typed_text(&copy_paths_only(message.clone()));
-    let begun = Instant::now();
     let refusal = match host.send(entry.terminal(), &typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
         Ok(Sent::Replaced) => Some(format!("{who} has closed")),
-        Ok(Sent::Held) if begun.elapsed() >= QUIET => Some(format!(
+        Ok(Sent::Held(held)) if held >= QUIET => Some(format!(
             "there is unsent text in {who}'s terminal; send or clear it there, then send your \
              {what} again"
         )),
-        Ok(Sent::Held) => Some(format!(
+        Ok(Sent::Held(_)) => Some(format!(
             "{who} did not take your {what} in time; send it again"
         )),
         Err(_) => Some(format!(
@@ -520,7 +524,7 @@ fn delivery(message: &Message) -> Delivery {
 
 /// Why a `what` did not get its turn to be sent.
 fn busy(what: &str) -> String {
-    format!("another message was still being sent; send your {what} again shortly")
+    format!("opsi is busy with another session; send your {what} again shortly")
 }
 
 /// A session as the learner knows it: by its role, such as "the tutor".
@@ -572,7 +576,7 @@ pub fn tell(
         } else if !still_registered(root, host, &entry) {
             Err(Refusal::Other(format!("{} has closed", who(&entry.role))))
         } else if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
-            ready(host, &entry, "message")
+            ready(host, &entry, "message", now)
         } else {
             Err(Refusal::Other(format!(
                 "{} does not take messages from you",
@@ -704,7 +708,8 @@ enum Refusal {
     /// The session, as the learner knows it, is working and may take the reply once it
     /// stops.
     Working(String),
-    /// The session reports no status, as one that has just started may not yet.
+    /// The session reports no status, and was registered within `STARTING`, so it may not
+    /// have started far enough to report one yet.
     Silent(String),
     Other(String),
 }
@@ -771,6 +776,7 @@ fn recipient<'h>(
     host: Option<&'h dyn Host>,
     log: &[Message],
     index: usize,
+    now: Time,
 ) -> Result<(&'h dyn Host, Entry, String), Refusal> {
     let ask = &log[index];
     match ask_state(log, index) {
@@ -807,13 +813,13 @@ fn recipient<'h>(
             who(&ask.role)
         )));
     };
-    let seen = ready(host, &entry, "answer")?;
+    let seen = ready(host, &entry, "answer", now)?;
     Ok((host, entry, seen))
 }
 
 /// The status a live session waits in, if it is idle or done and so can take the learner's
 /// `what`; otherwise why not.
-fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> {
+fn ready(host: &dyn Host, entry: &Entry, what: &str, now: Time) -> Result<String, Refusal> {
     let who = who(&entry.role);
     let live = host.live().map_err(|_| {
         Refusal::Other(format!(
@@ -833,9 +839,16 @@ fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> 
         Some(status) => Err(Refusal::Other(format!(
             "{who} is not waiting for you right now ({status}); send your {what} again shortly"
         ))),
-        None => Err(Refusal::Silent(format!(
-            "{who} does not say when it is waiting, so it cannot take messages from you"
-        ))),
+        None => {
+            let reason = format!(
+                "{who} does not say when it is waiting, so it cannot take messages from you"
+            );
+            if now.signed_duration_since(entry.started) < STARTING {
+                Err(Refusal::Silent(reason))
+            } else {
+                Err(Refusal::Other(reason))
+            }
+        }
     }
 }
 
@@ -874,7 +887,7 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     if !still_registered(root, host, &entry) {
         bail!("{} has closed", who(&entry.role));
     }
-    let seen = match ready(host, &entry, "poke") {
+    let seen = match ready(host, &entry, "poke", now) {
         Ok(status) => status,
         Err(Refusal::Working(who)) => {
             bail!("{who} is still working; it writes to you when it has something")
@@ -1389,7 +1402,7 @@ mod tests {
         let error = poke(root, Some(&host), "t1", at(1)).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "another message was still being sent; send your poke again shortly"
+            "opsi is busy with another session; send your poke again shortly"
         );
         assert!(texts(&host).is_empty());
         drop(sending);
@@ -1637,8 +1650,8 @@ mod tests {
 
         assert_eq!(
             MARGIN,
-            Duration::from_secs(15),
-            "the --help of reply, tell and poke says 15 s"
+            Duration::from_secs(18),
+            "the --help of reply, tell and poke says 18 s"
         );
         let begun = Instant::now();
         let held = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
@@ -1664,6 +1677,23 @@ mod tests {
         );
         assert_eq!(views[1].message.delivered, Some(false));
         assert_eq!(views[0].state, Some("open"));
+    }
+
+    #[test]
+    fn unsent_text_is_blamed_only_when_the_send_itself_was_held_that_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
+        let mut host = host_with(&["t1"], Some("idle"));
+        host.holds = true;
+        host.looks_for = registry::SEND_HOLD - QUIET + Duration::from_secs(1);
+        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+
+        let held = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
+        assert_eq!(
+            held.reason.as_deref(),
+            Some("the tutor did not take your answer in time; send it again")
+        );
     }
 
     #[test]

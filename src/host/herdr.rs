@@ -6,6 +6,7 @@ use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -32,17 +33,29 @@ const PLACE_LABEL: &str = "where";
 const ANSWER_LIMIT: Duration = Duration::from_secs(3);
 /// How long `hc run` may take to say which terminal it opened.
 const RUN_LIMIT: Duration = Duration::from_secs(5);
+/// How long opsi waits for the rest of a program's output once it has exited, for one that
+/// exited well before its deadline.
+const AFTER_EXIT: Duration = Duration::from_millis(500);
+/// How long opsi waits for a program's output past its deadline.
+const AFTER_DEADLINE: Duration = Duration::from_millis(100);
+/// The most a call to hc may run past its limit: the last wait for it to exit, killing it,
+/// and `AFTER_DEADLINE`.
+const OVERRUN: Duration = Duration::from_millis(200);
+/// The longest opsi holds the sends lock for calls to this host. Closing a session takes a
+/// last look and a kill, and a fresh list when the kill fails, which is longer than a start's
+/// list and `hc run`, and than a send, which ends by its deadline.
+pub const LONGEST_HOLD: Duration = ANSWER_LIMIT.saturating_add(OVERRUN).saturating_mul(3);
 /// The protocol generation opsi speaks with `hc connect`.
 const GENERATION: u64 = 1;
-/// Runs a command under `sh` and kills it once the shell's stdin closes: when opsi lets go
-/// at a deadline, or when opsi dies. hc holds a send for a draft only while the `hc send`
-/// that asked lives, so a send called off this way is never typed later.
+/// Runs a command under `sh`, in a process group of its own, and kills the whole group once
+/// the shell's stdin closes: when opsi lets go at a deadline, or when opsi dies. hc holds a
+/// send for a draft only while the `hc send` that asked lives, so a send called off this way
+/// is never typed later. The watcher starts before the command, so no moment leaves the
+/// command running without it, even if the shell is killed.
 const UNTIL_STDIN_CLOSES: &str = "exec 3<&0
-\"$@\" </dev/null &
-child=$!
-{ read -r _ <&3; kill -9 \"$child\" 2>/dev/null; } &
+{ read -r _ <&3; kill -9 0; } &
 watcher=$!
-wait \"$child\"
+\"$@\" </dev/null 3<&-
 status=$?
 kill \"$watcher\" 2>/dev/null
 exit \"$status\"";
@@ -149,15 +162,11 @@ impl Host for Herdr {
             args.extend(["--if", "idle"]);
         }
         args.extend(["--", id, text]);
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", UNTIL_STDIN_CLOSES, "sh", PROGRAM])
-            .args(&args)
-            // From inside an hc terminal, hc wraps the text in a tag naming the sender.
-            // Without the caller's terminal id it arrives as typed, which is what a reply
-            // should be.
-            .env_remove("HC_TERMINAL_ID")
-            .stdin(Stdio::piped());
+        let mut command = until_stdin_closes(PROGRAM, &args);
+        // From inside an hc terminal, hc wraps the text in a tag naming the sender. Without
+        // the caller's terminal id it arrives as typed, which is what a reply should be.
+        command.env_remove("HC_TERMINAL_ID");
+        let asked = Instant::now();
         let ran = output_by(command, None, deadline)?;
         let status = ran.status;
         let printed: Option<serde_json::Value> = serde_json::from_slice(&ran.stdout).ok();
@@ -166,7 +175,12 @@ impl Host for Herdr {
             .as_ref()
             .is_some_and(|value| value.get("turn").is_some());
         let Some(status) = status else {
-            return Ok(if typed { Sent::Delivered } else { Sent::Held });
+            let held = deadline.saturating_duration_since(asked);
+            return Ok(if typed {
+                Sent::Delivered
+            } else {
+                Sent::Held(held)
+            });
         };
         if status.success() {
             return Ok(Sent::Delivered);
@@ -198,6 +212,18 @@ impl Host for Herdr {
             ..terminal.live()
         }))
     }
+}
+
+/// `program` with `args`, run by `UNTIL_STDIN_CLOSES`.
+fn until_stdin_closes(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", UNTIL_STDIN_CLOSES, "sh", program])
+        .args(args)
+        .stdin(Stdio::piped())
+        // The script kills its group, which must not be opsi's.
+        .process_group(0);
+    command
 }
 
 /// Whether the terminal under the session's id is live and still the one registered, by a
@@ -655,8 +681,16 @@ fn said(stderr: &str) -> String {
 }
 
 /// Runs the command until it exits, or until the deadline, when its stdin is closed and it
-/// is killed. With `input`, writes it and closes stdin at once.
+/// is killed. With `input`, writes it and closes stdin at once. Once the deadline has passed,
+/// it is not started.
 fn output_by(mut command: Command, input: Option<&str>, deadline: Instant) -> Result<Ran> {
+    if Instant::now() >= deadline {
+        return Ok(Ran {
+            status: None,
+            stdout: Vec::new(),
+            stderr: String::new(),
+        });
+    }
     let program = command.get_program().to_string_lossy().to_string();
     let mut child = command
         .stdout(Stdio::piped())
@@ -692,13 +726,13 @@ fn output_by(mut command: Command, input: Option<&str>, deadline: Instant) -> Re
         }
         thread::sleep(Duration::from_millis(20));
     };
-    // A process the program left behind may hold its output open; what it printed by the
-    // deadline is all opsi waits for.
+    // A process the program left behind may hold its output open, so opsi waits only a moment
+    // for the rest of it.
     let now = Instant::now();
     let until = match status {
-        Some(_) => deadline.max(now),
-        None => now,
-    } + Duration::from_millis(100);
+        Some(_) => (now + AFTER_EXIT).min(deadline.max(now) + AFTER_DEADLINE),
+        None => now + AFTER_DEADLINE,
+    };
     let mut ran = Ran {
         status,
         stdout: Vec::new(),
@@ -1260,5 +1294,55 @@ mod tests {
             .to_string();
         assert_eq!(hung, "sleep 10 did not answer within 1 s");
         assert!(begun.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_program_that_has_exited_is_not_waited_on_for_what_it_left_behind() {
+        let begun = Instant::now();
+        let printed = answer("sh", &["-c", "sleep 5 & echo listed"], ANSWER_LIMIT).unwrap();
+        assert_eq!(printed, "listed\n");
+        assert!(
+            begun.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_send_called_off_at_its_deadline_never_runs_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = dir.path().join("typed");
+        let script = format!("sleep 0.5; touch '{}'", typed.display());
+        let command = until_stdin_closes("sh", &["-c", &script]);
+        let ran = output_by(command, None, Instant::now() + Duration::from_millis(100)).unwrap();
+        assert!(ran.status.is_none());
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!typed.exists());
+
+        let command = until_stdin_closes("sh", &["-c", "echo typed; exit 3"]);
+        let ran = output_by(command, None, Instant::now() + ANSWER_LIMIT).unwrap();
+        assert_eq!(ran.status.and_then(|status| status.code()), Some(3));
+        assert_eq!(ran.stdout, b"typed\n");
+    }
+
+    #[test]
+    fn no_program_is_started_once_its_deadline_has_passed() {
+        // A program that is not there shows whether opsi tried to start one.
+        let command = Command::new("/nonexistent/opsi-test-program");
+        let ran = output_by(command, None, Instant::now()).unwrap();
+        assert!(ran.status.is_none());
+        assert!(ran.stdout.is_empty());
+    }
+
+    #[test]
+    fn the_sends_lock_is_waited_for_longer_than_any_call_to_hc_holds_it() {
+        let list = ANSWER_LIMIT + OVERRUN;
+        let start = list + RUN_LIMIT + OVERRUN;
+        let close = list * 3;
+        let send = crate::registry::SEND_HOLD + OVERRUN;
+        for hold in [list, start, close, send] {
+            assert!(hold <= LONGEST_HOLD, "{hold:?}");
+        }
+        assert!(LONGEST_HOLD < crate::registry::LOCK_WAIT);
     }
 }

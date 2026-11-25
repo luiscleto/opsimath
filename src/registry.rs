@@ -96,16 +96,18 @@ pub struct Held {
 
 const SENDS: &str = "reply";
 
-/// The longest one send holds the sends lock: each host call it makes under the lock ends
-/// by then.
+/// How long one send may hold the sends lock, besides the moment the host takes to read its
+/// last call's output: each host call it makes under the lock ends by then.
 pub const SEND_HOLD: Duration = Duration::from_secs(7);
 
-/// How long a command waits for the sends lock before it gives up: as long as a send may
-/// hold it, and a moment more.
-pub const LOCK_WAIT: Duration = Duration::from_secs(8);
+/// How long a command waits for the sends lock before it gives up: longer than anything holds
+/// it, which for herdr-core is closing a session, up to `herdr::LONGEST_HOLD`, with time left
+/// to read and write the vault's own files.
+pub const LOCK_WAIT: Duration = Duration::from_secs(11);
 
-/// Why a command that needs the sends lock did not get it.
-pub const BUSY: &str = "a message is still being sent; try again in a moment";
+/// Why a command that needs the sends lock did not get it. A send, a start or a close may hold
+/// it.
+pub const BUSY: &str = "opsi is busy with another session; try again in a moment";
 
 /// Waits up to `LOCK_WAIT` for the sends lock of the vault at `root`, and says so if it
 /// stays taken.
@@ -495,6 +497,32 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_terminal_goes_by_its_id_where_no_instance_decides() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tutor = entry("t1", "tutor", Some("rust"));
+        let mut dean = entry("t2", "dean", None);
+        dean.name = "t2".to_string();
+        add(&hold(root).unwrap(), tutor.clone(), None).unwrap();
+        add(&hold(root).unwrap(), dean.clone(), None).unwrap();
+        // The tutor's terminal closed and the host gave t1 to an unnamed one. The dean was
+        // claimed in an unnamed terminal, so it was registered under its id.
+        let host = FakeHost::new(&["t1", "t2"], None);
+        for live in host.live.borrow_mut().iter_mut() {
+            live.name = None;
+        }
+
+        let sessions = Sessions::load(root, &host).unwrap();
+        assert_eq!(ids(&sessions.entries), ["t2"]);
+        let unnamed = host.live.borrow()[0].clone();
+        assert_eq!(caller(root, "fake", &unnamed).unwrap(), None);
+        assert!(!host.close(tutor.terminal()).unwrap());
+        assert_eq!(host.live.borrow().len(), 2, "nothing is killed");
+        let claimed = host.live.borrow()[1].clone();
+        assert_eq!(caller(root, "fake", &claimed).unwrap(), Some(dean));
+    }
+
+    #[test]
     fn closing_a_run_leaves_a_later_run_under_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -519,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sends_lock_is_waited_for_only_as_long_as_a_send_may_hold_it() {
+    fn the_sends_lock_is_waited_for_a_bounded_time_and_a_waiter_is_told_why() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let held = hold(root).unwrap();
@@ -527,9 +555,11 @@ mod tests {
         let error = std::thread::scope(|scope| scope.spawn(|| hold(root).err()).join())
             .unwrap()
             .unwrap();
-        assert_eq!(error.to_string(), BUSY);
+        assert_eq!(
+            error.to_string(),
+            "opsi is busy with another session; try again in a moment"
+        );
         assert!(begun.elapsed() >= LOCK_WAIT);
-        assert!(LOCK_WAIT > SEND_HOLD);
         drop(held);
         assert!(try_hold(root).unwrap().is_some());
     }

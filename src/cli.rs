@@ -216,7 +216,7 @@ enum Command {
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         attach: Vec<PathBuf>,
         /// While the session is still working, wait up to this long for it to stop. opsi
-        /// answers within this plus 15 seconds, whatever the session does
+        /// answers within this plus 18 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
         wait: u64,
         #[arg(long)]
@@ -249,7 +249,7 @@ enum Command {
         json: bool,
     },
     /// Ask an idle session, by id or name, to report through say or ask; answers within
-    /// 15 seconds
+    /// 18 seconds
     Poke { session: String },
     /// Deliver what the learner says unasked to a session, by id or name; for surfaces
     Tell {
@@ -262,7 +262,7 @@ enum Command {
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         attach: Vec<PathBuf>,
         /// While the session is still working, wait up to this long for it to stop. opsi
-        /// answers within this plus 15 seconds, whatever the session does
+        /// answers within this plus 18 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
         wait: u64,
         /// The run the message is for, by its start as `opsi sessions --json` gives it; a
@@ -2209,6 +2209,9 @@ struct StartView {
     /// Sessions the new one replaced.
     closed: Vec<String>,
     reason: Option<String>,
+    /// What went wrong after the session started or was shown, which leaves it open: a
+    /// session it replaces, or the caller, that could not be closed.
+    warnings: Vec<String>,
 }
 
 impl StartView {
@@ -2223,7 +2226,16 @@ impl StartView {
             shown: false,
             closed: Vec::new(),
             reason: None,
+            warnings: Vec::new(),
         }
+    }
+
+    /// Notes a warning: in the view, and with `--json` off, on stderr.
+    fn warn(&mut self, json: bool, warning: String) {
+        if !json {
+            eprintln!("warning: {warning}");
+        }
+        self.warnings.push(warning);
     }
 }
 
@@ -2403,7 +2415,14 @@ fn start(
     };
     // A send must not find the new terminal under an id the registry still gives an earlier
     // session, so the two change together.
-    let started = host.start(&new, &place)?;
+    let started = match host.start(&new, &place) {
+        Ok(started) => started,
+        Err(err) => {
+            drop(held);
+            let outcome = close_unstarted(&vault.root, host, &name);
+            return Err(err.context(format!("{name} did not start, {outcome}")));
+        }
+    };
     let entry = Entry {
         id: started.id.clone(),
         host: host.name().to_string(),
@@ -2417,12 +2436,16 @@ fn start(
     let registered = match registry::add(&held, entry, followed.map(runs::Run::named)) {
         Ok(registered) => registered,
         Err(err) => {
+            // Closing it may take as long again as starting it, so the lock is let go of
+            // first, to keep how long anything holds it bounded.
+            drop(held);
             let opened = Registered {
                 id: &started.id,
                 name: &name,
                 instance: started.instance.as_deref(),
             };
-            let outcome = match host.close(opened) {
+            let closed = registry::hold(&vault.root).and_then(|_held| host.close(opened));
+            let outcome = match closed {
                 Ok(true) => "so it was closed".to_string(),
                 Ok(false) => format!("and {name} was not there to close"),
                 Err(close) => {
@@ -2444,38 +2467,77 @@ fn start(
     view.started = true;
     view.shown = opened == Opened::Tab;
     say(json, &session::started_line(&title, &name, &opened));
+    // From here the start has succeeded: what fails is a warning, never an error.
     // A replaced session that died may have given its id to the one just started.
     for entry in retire
         .replaced
         .iter()
         .filter(|entry| entry.id != started.id)
     {
-        let held = registry::hold(&vault.root)?;
-        match close_registered(&held, host, entry, now)? {
-            Closing::Closed => {
+        let closing =
+            registry::hold(&vault.root).and_then(|held| close_registered(&held, host, entry, now));
+        match closing {
+            Ok(Closing::Closed) => {
                 say(json, &format!("closed {} (replaced)", entry.name));
                 view.closed.push(entry.name.clone());
             }
-            Closing::Gone => say(json, &format!("{} had closed already", entry.name)),
-            Closing::Failed(err) => {
-                eprintln!("could not close {}, which stays open: {err:#}", entry.name)
-            }
+            Ok(Closing::Gone) => say(json, &format!("{} had closed already", entry.name)),
+            Ok(Closing::Failed(err)) => view.warn(
+                json,
+                format!("could not close {}, which stays open: {err:#}", entry.name),
+            ),
+            Err(err) => view.warn(json, format!("could not close {}: {err:#}", entry.name)),
         }
-    }
-    if json {
-        print_json(&view)?;
     }
     // Without a tab the learner reaches the new session only through the attach line,
     // which the caller must still be open to pass on.
-    if matches!(opened, Opened::Attach(_)) && retire.caller.is_some() {
+    let leaving = if matches!(opened, Opened::Attach(_)) && retire.caller.is_some() {
         say(
             json,
             "this session stays open to pass the line above on to the learner",
         );
+        None
     } else {
-        close_caller(&vault.root, host, retire.caller.as_ref(), json, now)?;
+        caller_leaving(&vault.root, retire.caller.as_ref(), now, &mut view, json)
+    };
+    if json {
+        print_json(&view)?;
+    }
+    if let Some((caller, held)) = leaving {
+        close_caller(host, caller, held, json);
     }
     Ok(0)
+}
+
+/// What became of the terminal a failed start may have opened under `name`, for the end of
+/// its error. One the host lists under that name, that no registered session holds, is
+/// closed: the name was free when the start chose it, under the lock taken again here.
+fn close_unstarted(root: &Path, host: &dyn Host, name: &str) -> String {
+    let looked = registry::hold(root).and_then(|_held| {
+        let live = host.live()?;
+        let entries = registry::read(root)?;
+        let opened = live.into_iter().find(|terminal| {
+            terminal.name.as_deref() == Some(name)
+                && !entries.iter().any(|entry| entry.terminal().holds(terminal))
+        });
+        let Some(opened) = opened else {
+            return Ok(None);
+        };
+        let terminal = Registered {
+            id: &opened.id,
+            name,
+            instance: opened.instance.as_deref(),
+        };
+        Ok(Some(host.close(terminal)))
+    });
+    match looked {
+        Ok(None) | Ok(Some(Ok(false))) => format!("and left no terminal named {name} open"),
+        Ok(Some(Ok(true))) => "but its terminal had opened, so it was closed".to_string(),
+        Ok(Some(Err(err))) => format!(
+            "but its terminal had opened and could not be closed, so close it by hand: {err:#}"
+        ),
+        Err(err) => format!("and opsi could not look for a terminal it may have opened: {err:#}"),
+    }
 }
 
 /// How closing a registered session went.
@@ -2600,11 +2662,16 @@ fn show_open(
             ),
         );
     }
+    let leaving = if view.shown || !to_front {
+        caller_leaving(root, caller, now, &mut view, json)
+    } else {
+        None
+    };
     if json {
         print_json(&view)?;
     }
-    if view.shown || !to_front {
-        close_caller(root, host, caller, json, now)?;
+    if let Some((caller, held)) = leaving {
+        close_caller(host, caller, held, json);
     }
     Ok(0)
 }
@@ -2821,32 +2888,45 @@ fn end_session() -> Result<i32> {
              reads it to know what you did"
         );
     }
-    close_caller(
-        &vault.root,
-        host.as_ref(),
-        Some(&entry),
-        false,
-        clock::now()?,
-    )?;
+    let held = unregister_caller(&vault.root, &entry, clock::now()?)?;
+    close_caller(host.as_ref(), &entry, held, false);
     Ok(0)
 }
 
-/// Closes the session opsi runs in, so it goes last, after all output.
-fn close_caller(
-    root: &Path,
-    host: &dyn Host,
-    caller: Option<&Entry>,
-    json: bool,
-    now: Time,
-) -> Result<()> {
-    let Some(caller) = caller else {
-        return Ok(());
-    };
-    say(json, "this session closes now");
-    std::io::stdout().flush().context("writing to stdout")?;
-    // Closing the terminal may end this process, so the registry lets go of it first.
+/// Takes the session opsi runs in out of the registry, and holds the sends lock until its
+/// terminal is closed. Closing the terminal may end this process, so it leaves the registry
+/// first, and its terminal closes last, after all output.
+fn unregister_caller(root: &Path, caller: &Entry, now: Time) -> Result<Held> {
     let held = registry::hold(root)?;
     registry::close(&held, caller, now)?;
+    Ok(held)
+}
+
+/// The caller, once it has left the registry, to close after the view is out. One that cannot
+/// leave stays open, and the view says so.
+fn caller_leaving<'e>(
+    root: &Path,
+    caller: Option<&'e Entry>,
+    now: Time,
+    view: &mut StartView,
+    json: bool,
+) -> Option<(&'e Entry, Held)> {
+    let caller = caller?;
+    match unregister_caller(root, caller, now) {
+        Ok(held) => Some((caller, held)),
+        Err(err) => {
+            let warning = format!("could not close {}, which stays open: {err:#}", caller.name);
+            view.warn(json, warning);
+            None
+        }
+    }
+}
+
+/// Closes the terminal of the session opsi runs in, which has left the registry under `held`.
+fn close_caller(host: &dyn Host, caller: &Entry, held: Held, json: bool) {
+    say(json, "this session closes now");
+    // This process may end with the terminal, so what it printed goes out first.
+    let _ = std::io::stdout().flush();
     match host.close(caller.terminal()) {
         Ok(true) => {}
         Ok(false) => eprintln!(
@@ -2858,7 +2938,7 @@ fn close_caller(
             caller.name
         ),
     }
-    Ok(())
+    drop(held);
 }
 
 fn sessions(json: bool) -> Result<i32> {

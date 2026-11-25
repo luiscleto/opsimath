@@ -49,7 +49,7 @@ fn tools() -> std::path::PathBuf {
     let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-tools");
     let tools = [
         "sh", "head", "sleep", "tr", "cat", "grep", "flock", "mv", "rm", "sed", "touch", "mkdir",
-        "true",
+        "true", "chmod",
     ];
     for tool in tools {
         let link = bin.join(tool);
@@ -560,6 +560,8 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 /// answers `status` from the file `status` and `ls` from the file `app-ls`.
 ///
 /// `hc run` gives the new terminal the creation time in the file `created`, if there is one.
+/// As it is asked, a file `ls-at-run` takes the place of `ls`; once it answers, after
+/// sleeping as long as the file `run-sleep` says, `ls-after-run` does.
 /// After `hc connect` lists terminals, a file `ls-later` takes the place of `ls`, as when
 /// the host gives an id to another terminal between two looks.
 /// As `hc run`, `hc kill` and `herdr-app do tab.rename` run, each notes in `at-run`,
@@ -597,6 +599,7 @@ get)
   else echo '{{"error":{{"kind":"not_found"}}}}'; echo "hc: no terminal $2" >&2; exit 3; fi ;;
 run)
   printf '%s\n' "$@" > "$dir/run-args"; note t13z at-run
+  if [ -f "$dir/ls-at-run" ]; then mv "$dir/ls-at-run" "$dir/ls"; fi
   if [ -f "$dir/run-sleep" ]; then sleep "$(cat "$dir/run-sleep")"; fi
   if [ -f "$dir/ls-after-run" ]; then mv "$dir/ls-after-run" "$dir/ls"; fi
   created=$(cat "$dir/created" 2>/dev/null || echo null)
@@ -2152,10 +2155,11 @@ fn a_session_that_cannot_be_registered_is_closed() {
     with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
     let before = registered(vault);
 
-    // The host lists the terminal as soon as it starts it, here with no name.
+    // The host lists the terminal as soon as it starts it, under the name it was given.
+    let listed = r#"{"address":"t13z","name":"opsi-builder-rust"},"#;
     let ls =
-        read(&fake.join("ls")).replace(r#""terminals":["#, r#""terminals":[{"address":"t13z"},"#);
-    std::fs::write(fake.join("ls"), ls).unwrap();
+        read(&fake.join("ls")).replace(r#""terminals":["#, &format!(r#""terminals":[{listed}"#));
+    std::fs::write(fake.join("ls-after-run"), ls).unwrap();
     let state = vault.join(".opsimath");
     let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
     std::fs::set_permissions(&state, mode(0o555)).unwrap();
@@ -2172,11 +2176,7 @@ fn a_session_that_cannot_be_registered_is_closed() {
 
     // A terminal the host no longer lists by the time opsi would close it is left alone,
     // and the error says so.
-    std::fs::write(
-        fake.join("ls"),
-        read(&fake.join("ls")).replace(r#"{"address":"t13z"},"#, ""),
-    )
-    .unwrap();
+    std::fs::write(fake.join("ls"), read(&fake.join("ls")).replace(listed, "")).unwrap();
     std::fs::set_permissions(&state, mode(0o555)).unwrap();
     let output = fake_opsi(vault, "t4", &["start", "builder", "rust", "r1.2"]);
     std::fs::set_permissions(&state, mode(0o755)).unwrap();
@@ -2189,6 +2189,117 @@ fn a_session_that_cannot_be_registered_is_closed() {
     );
     assert_eq!(read(&fake.join("killed")), "t13z\n");
     assert_eq!(registered(vault), before);
+}
+
+#[test]
+fn a_start_whose_hc_run_timed_out_closes_the_terminal_it_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    let before = registered(vault);
+
+    // hc opens the terminal it was asked for, then does not answer in time.
+    let listed = r#"{"address":"t13z","name":"opsi-builder-rust"},"#;
+    let ls =
+        read(&fake.join("ls")).replace(r#""terminals":["#, &format!(r#""terminals":[{listed}"#));
+    std::fs::write(fake.join("ls-at-run"), ls).unwrap();
+    std::fs::write(fake.join("run-sleep"), "6").unwrap();
+    let stderr = fake_refused(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+    assert!(
+        stderr.contains("hc run did not answer within 5 s"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "opsi-builder-rust did not start, but its terminal had opened, so it was closed: \
+             hc run did not answer within 5 s"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(read(&fake.join("killed")), "t13z\n");
+    assert_eq!(registered(vault), before);
+
+    // When hc opened nothing, nothing is closed, and the error says so.
+    std::fs::write(fake.join("ls"), read(&fake.join("ls")).replace(listed, "")).unwrap();
+    std::fs::write(fake.join("run-sleep"), "6").unwrap();
+    let stderr = fake_refused(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+    assert!(
+        stderr.contains("did not start, and left no terminal named opsi-builder-rust open"),
+        "{stderr}"
+    );
+    assert_eq!(read(&fake.join("killed")), "t13z\n");
+    assert_eq!(registered(vault), before);
+}
+
+#[test]
+fn a_start_that_registered_its_session_succeeds_whatever_closing_the_others_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // Once the new examiner is registered, the vault's state turns read-only, so neither
+    // the examiner it replaces nor the tutor it hands off from can leave the registry.
+    let state = vault.join(".opsimath");
+    std::fs::write(
+        fake.join("after-rename.sh"),
+        format!("chmod 555 '{}'\n", state.display()),
+    )
+    .unwrap();
+    let output = fake_opsi(vault, "t1", &["start", "examiner", "rust", "--json"]);
+    let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
+    std::fs::set_permissions(&state, mode(0o755)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(printed.len(), 1, "{printed:?}");
+    let view = &printed[0];
+    assert_eq!(view["id"], "t13z");
+    assert_eq!(view["started"], true);
+    assert_eq!(view["reason"], serde_json::Value::Null);
+    let warnings = view["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("could not close opsi-examiner-rust"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1]
+            .as_str()
+            .unwrap()
+            .starts_with("could not close opsi-tutor-rust"),
+        "{warnings:?}"
+    );
+    assert!(
+        !read(&fake.join("killed")).contains("t1"),
+        "the caller is still registered, so it stays open"
+    );
+    assert!(
+        registered(vault)
+            .iter()
+            .any(|line| line == "t13z opsi-examiner examiner rust")
+    );
+
+    // Shown the dean already open, in text, the caller that cannot leave the registry is a
+    // warning too.
+    clear(&fake);
+    add_live(&fake, "t13z", "opsi-examiner", None);
+    std::fs::set_permissions(&state, mode(0o555)).unwrap();
+    let output = fake_opsi(vault, "t1", &["start", "dean"]);
+    std::fs::set_permissions(&state, mode(0o755)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("warning: could not close opsi-tutor-rust"),
+        "{stderr}"
+    );
+    assert!(!read(&fake.join("killed")).contains("t1"));
 }
 
 const LAB_GRAPH: &str = r#"
@@ -8074,8 +8185,8 @@ fn a_close_that_fails_or_finds_nothing_says_so_and_unregisters_only_what_is_gone
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "could not close opsi-tutor-rust, which stays open: hc kill failed (exit status: 1): \
-         hc: t1 has exited\n"
+        "warning: could not close opsi-tutor-rust, which stays open: hc kill failed (exit \
+         status: 1): hc: t1 has exited\n"
     );
     assert!(registered(vault).iter().any(|line| line.starts_with("t1 ")));
 
@@ -8195,6 +8306,20 @@ fn a_session_that_has_just_started_is_waited_for_until_it_reports_a_status() {
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
     let unsaid = "the tutor does not say when it is waiting, so it cannot take messages from you";
+    // The tutor has been open an hour: it is refused at once, wait or not.
+    let begun = std::time::Instant::now();
+    assert_eq!(tell("5", "long open")["reason"], unsaid);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(2));
+
+    // Registered twenty seconds ago, it may still be starting.
+    let path = vault.join(".opsimath").join("sessions.json");
+    let started = r#""started": "2026-11-14T18:00:00+00:00""#;
+    assert!(read(&path).contains(started));
+    std::fs::write(
+        &path,
+        read(&path).replacen(started, r#""started": "2026-11-14T19:01:51+00:00""#, 1),
+    )
+    .unwrap();
     assert_eq!(
         tell("0", "now")["reason"],
         unsaid,
@@ -8245,8 +8370,8 @@ fn the_registry_and_the_host_change_only_while_no_send_looks() {
     with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
     assert_eq!(read(&fake.join("at-kill")), "t1 held registered\n");
 
-    // A send under way holds the lock past the longest a send may, so the dean's release
-    // gives up, says why, and changes nothing.
+    // Something holds the lock past the longest anything may, so the dean's release gives
+    // up, says why, and changes nothing.
     let sending = std::fs::File::create(vault.join(".opsimath").join("reply.lock")).unwrap();
     sending.lock().unwrap();
     let begun = std::time::Instant::now();
@@ -8254,9 +8379,9 @@ fn the_registry_and_the_host_change_only_while_no_send_looks() {
     assert!(!release.status.success(), "{release:?}");
     assert_eq!(
         String::from_utf8_lossy(&release.stderr),
-        "error: a message is still being sent; try again in a moment\n"
+        "error: opsi is busy with another session; try again in a moment\n"
     );
-    assert!(begun.elapsed() >= std::time::Duration::from_secs(8));
+    assert!(begun.elapsed() >= std::time::Duration::from_secs(11));
     assert!(registered(vault).iter().any(|line| line.starts_with("t5 ")));
     drop(sending);
     with_fake_hc(vault, "t5", &["role", "release"]);
