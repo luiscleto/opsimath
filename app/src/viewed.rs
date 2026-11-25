@@ -12,7 +12,7 @@ use std::rc::Rc;
 use markdown::ParseOptions;
 use markdown::mdast::Node;
 
-use crate::markdown::plain_as_markdown;
+use crate::markdown::{lines, plain_as_markdown};
 use crate::math;
 
 /// The options gpui-kit's text view parses Markdown with, for prose with raw HTML off.
@@ -61,7 +61,7 @@ fn marks(text: &str) -> usize {
 }
 
 fn line_endings(text: &str) -> usize {
-    crate::markdown::lines(text).count().saturating_sub(1)
+    lines(text).count().saturating_sub(1)
 }
 
 /// Prose checked while the window waits is at most this many bytes, marks and line
@@ -124,7 +124,7 @@ pub fn check_for(text: &str) -> Check {
 /// a lazy line of their paragraph or a blank line in their list.
 fn nesting(text: &str) -> usize {
     let mut open = 0;
-    for line in crate::markdown::lines(text) {
+    for line in lines(text) {
         let bytes = line.as_bytes();
         let (mut marks, mut columns, mut spaced_marks, mut at) = (0, 0, 0, 0);
         let spaced = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
