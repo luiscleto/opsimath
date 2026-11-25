@@ -15,13 +15,14 @@ flowchart LR
     labs["labs/&lt;node&gt;/"]
     log[("log.jsonl")]
   end
-  state[(".opsimath/<br/>state.json")]
+  state[(".opsimath/<br/>state.json<br/>messages.jsonl<br/>attachments/")]
   learner <-->|chat| roles
-  learner -->|"override, appeal"| opsi
-  roles -->|"record, check, appeal, rule, strike, note, start, end"| opsi
+  learner -->|"override, appeal, reply, tell"| opsi
+  roles -->|"record, check, appeal, rule, strike, note, say, ask, start, end"| opsi
   roles -->|read| notes
   dean -->|writes| brief
   scout -->|drafts| plan
+  scout -->|"drawing tools"| brief
   builder -->|"task, checker"| labs
   opsi -->|appends| log
   opsi -->|writes| notes

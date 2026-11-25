@@ -3,7 +3,7 @@ flowchart TB
   subgraph surfaces ["Surfaces: optional clients"]
     term["Terminal<br/>today"]
     panel["herdr-app panel<br/>today"]
-    app["Standalone app<br/>later"]
+    app["Desktop app<br/>today"]
   end
   opsi[["opsi engine<br/>levels, schedule, roles<br/>sessions, messages"]]
   vault[("Vault<br/>topic files, log, .opsimath/")]
@@ -15,10 +15,10 @@ flowchart TB
   agents["Agent sessions<br/>dean, tutor, examiner, builder, scout"]
 
   learner <--> surfaces
-  surfaces <-->|"views, messages, replies"| opsi
+  surfaces <-->|"views, messages in blocks, replies, files"| opsi
   opsi <-->|"reads, writes"| vault
   opsi --> port
   port --> hc
   port --> rex
   hosts -->|run| agents
-  agents -->|"record, check, start, say, note"| opsi
+  agents -->|"record, check, start, say, ask, note"| opsi

@@ -58,8 +58,8 @@ You talk to agent sessions, and they report what you did to `opsi`. The engine
 keeps the vault, a folder of plain files, and derives levels and review dates
 from its log. It starts and closes sessions through one session host interface,
 which herdr-core implements today. The surfaces today are the terminal, where
-`opsi` prints plain text, and an optional
-[herdr-app panel](surfaces/herdr-app/). Parts marked later do not exist yet.
+`opsi` prints plain text, an optional [herdr-app panel](surfaces/herdr-app/),
+and a [desktop app](docs/APP.md). Parts marked later do not exist yet.
 
 - Agents teach and examine. The engine decides what the evidence adds up to.
 - A level comes from logged evidence by fixed rules. No agent can set one.
@@ -243,14 +243,14 @@ new vault.
 
 ## Roadmap
 
-- Today: plain-text output in a terminal, sessions run by herdr-core, and a
+- Today: plain-text output in a terminal, sessions run by herdr-core, a
   herdr-app panel that shows the plan and the map and, with the channel on,
-  the conversation with a reply box.
-- Later: Rex as a second session host, and [a standalone app](docs/APP.md)
-  for learners who never open a terminal. The app shows every conversation in
-  one thread, gives exams a room of their own, and leaves running the agents
-  to the session host.
-- Later: Rex as a second session host.
+  the conversation with a reply box, and [a desktop app](docs/APP.md) built
+  from this repository. The app shows every conversation in one thread, gives
+  exams a room of their own, and leaves running the agents to the session
+  host.
+- Later: Rex as a second session host, and installers for the app, for
+  learners who never open a terminal.
 
 ## Licence
 
@@ -268,3 +268,5 @@ License 1.1: [Source Serif 4](https://github.com/adobe-fonts/source-serif),
 licence is in [`third_party/source-serif-4/`](third_party/source-serif-4/),
 [`third_party/geist/`](third_party/geist/) and
 [`third_party/jetbrains-mono/`](third_party/jetbrains-mono/).
+It draws formulas with [RaTeX](https://crates.io/crates/ratex-render) (MIT),
+which embeds the [KaTeX](https://katex.org) fonts (SIL Open Font License 1.1).
