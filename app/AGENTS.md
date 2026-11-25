@@ -27,6 +27,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          they all read
     src/model/           one part each, with its tests beside it:
       recipient.rs       who the reply box writes to, and what stays after a send
+      reply.rs           what typing, a file, an appeal and a finished send do to
+                         the reply box's pin, appeals, files and notice
       chapters.rs        what each session's run said, as the thread's chapters
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next

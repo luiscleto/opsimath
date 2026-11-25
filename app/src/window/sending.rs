@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Pick, Pin, Recipient, Row};
+use crate::model::{self, Appealed, Back, Pick, Pin, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -30,22 +30,16 @@ impl Workspace {
             InputEvent::Focus => self.reply_focused = true,
             InputEvent::Blur => self.reply_focused = false,
             InputEvent::Change => {
-                self.notice = None;
                 let text = self.reply_box.read(cx).value().to_string();
+                let unheld = self.pin.is_none();
+                let now = self.recipient();
+                self.box_state(Which::Thread).changed(&text, &now);
                 let empty = !self.has_draft(Which::Thread, cx);
-                if self
-                    .appealing
-                    .as_ref()
-                    .is_some_and(|draft| !model::still_appealing(&text, draft))
-                {
-                    self.appealing = None;
-                }
-                if empty || self.pin.is_none() {
+                if empty || unheld {
                     if !empty && self.reading_back(cx) {
                         self.scroller
                             .update(cx, |state, cx| state.scroll_to_end(cx));
                     }
-                    self.hold_box(cx);
                     self.rebuild(cx);
                 }
             }
@@ -71,36 +65,40 @@ impl Workspace {
 
     /// Puts an appeal's first words in the box, after anything typed, addressed to the
     /// examiner if one is open, else to the dean, who files it once the learner sends it.
+    /// An appeal joined to one already in the box goes where that one goes.
     pub(super) fn appeal(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.reply_box.read(cx).value().to_string();
-        let files = self.has_files(Which::Thread);
-        let Some(text) = model::appeal_text(&typed, files, draft, self.appealing.is_some()) else {
-            self.notice = Some(Notice::Occupied(self.recipient().role()));
-            self.notice_box = Which::Thread;
-            self.focus_reply_box(window, cx);
-            cx.notify();
-            return;
+        let (text, first) = match self.box_state(Which::Thread).appeal(&typed, draft) {
+            Appealed::Occupied => {
+                self.notice = Some(Notice::Occupied(self.recipient().role()));
+                self.notice_box = Which::Thread;
+                self.focus_reply_box(window, cx);
+                cx.notify();
+                return;
+            }
+            Appealed::First(text) => (text, true),
+            Appealed::Joined(text) => (text, false),
         };
         let end = text.len();
         self.reply_box.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.set_selected_range(end..end, cx);
         });
-        let examining = model::room(self.views()).is_some();
-        let examiner = self.sessions().iter().any(|s| s.role == Role::Examiner);
-        self.pick = Some(Pick {
-            role: if examiner && !examining {
-                Role::Examiner
-            } else {
-                Role::Dean
-            },
-            session: None,
-            after: self.messages().len(),
-        });
-        self.appealing = Some(draft.to_string());
-        self.pin = None;
-        self.pin_box(cx);
-        self.notice = None;
+        if first {
+            let examining = model::room(self.views()).is_some();
+            let examiner = self.sessions().iter().any(|s| s.role == Role::Examiner);
+            self.pick = Some(Pick {
+                role: if examiner && !examining {
+                    Role::Examiner
+                } else {
+                    Role::Dean
+                },
+                session: None,
+                after: self.messages().len(),
+            });
+            self.pin = None;
+            self.pin_box(cx);
+        }
         self.rebuild(cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
@@ -124,7 +122,7 @@ impl Workspace {
             return;
         }
         let examining = model::room(self.views()).map(|room| room.examiner.id);
-        let question = model::answers(&recipient, examining.as_deref(), self.appealing.is_some());
+        let question = model::answers(&recipient, examining.as_deref(), !self.appealing.is_empty());
         self.deliver(Which::Thread, recipient, question, window, cx);
     }
 
@@ -176,7 +174,7 @@ impl Workspace {
         }
         let field = self.field(which).clone();
         let text = field.read(cx).value().trim().to_string();
-        let files = self.drafts.entry(which).or_default().begin_send();
+        let files = self.box_state(which).sending(which, &recipient);
         let role = recipient.role();
         let run = recipient.run();
         let mark = self.messages().last().map(|m| m.id.clone());
@@ -216,9 +214,6 @@ impl Workspace {
                     started,
                     warnings,
                 } = handed;
-                if which == Which::Thread {
-                    this.pin = model::pin_after_start(this.pin.take(), started.as_ref());
-                }
                 let sent_to = run.clone().or_else(|| started.clone());
                 let delivered = matches!(
                     outcome,
@@ -227,8 +222,19 @@ impl Workspace {
                         ..
                     })
                 );
-                let gone = this.drafts.entry(which).or_default().sent(delivered);
-                discard_later(gone, cx);
+                let back = Back {
+                    which,
+                    run,
+                    started,
+                    text: &text,
+                    delivered,
+                };
+                let current = field.read(cx).value().to_string();
+                let settled = this.box_state(which).sent_back(&back, &current);
+                discard_later(settled.discard, cx);
+                if let Some(rest) = settled.text {
+                    field.update(cx, |state, cx| state.set_value(rest, window, cx));
+                }
                 // A sent home box goes on in the thread's box, so a notice for it shows there.
                 this.notice_box = if which == Which::Dean && delivered {
                     Which::Thread
@@ -239,14 +245,6 @@ impl Workspace {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
-                        // The thread's box may have been moved to another session, or emptied
-                        // and written to another, while the send was on its way.
-                        let held = which != Which::Thread
-                            || model::held_to(this.pin.as_ref(), sent_to.as_ref(), role);
-                        let current = field.read(cx).value().to_string();
-                        if held && let Some(rest) = model::after_send(&current, &text) {
-                            field.update(cx, |state, cx| state.set_value(rest, window, cx));
-                        }
                         this.notice = send::warned(Role::Dean, warnings);
                         if which == Which::Dean {
                             this.pick = Some(Pick {
@@ -258,13 +256,6 @@ impl Workspace {
                             this.rebuild(cx);
                             this.land(None, cx);
                             this.focus_reply_box(window, cx);
-                        } else if which == Which::Thread && held {
-                            let rest = field.read(cx).value().to_string();
-                            if rest.trim().is_empty() {
-                                this.appealing = None;
-                            }
-                            let files = this.has_files(Which::Thread);
-                            this.pin = model::pin_after_send(&rest, files, this.pin.take());
                         }
                     }
                     Some(Delivery { reason, .. }) => {
@@ -293,12 +284,15 @@ impl Workspace {
         }
     }
 
-    /// Holds the box as its draft changed, by typing or by a file: an unheld draft holds to
-    /// whom the box names now, an empty box follows again, and a held draft stays held.
-    pub(super) fn hold_box(&mut self, cx: &App) {
-        let draft = self.has_draft(Which::Thread, cx);
-        let held = self.pin.take();
-        self.pin = model::pin_after_change(held, draft, &self.recipient());
+    /// What the window keeps for a box beside its words, with the thread box's pin, appeals
+    /// and the notice, for the model to change.
+    pub(super) fn box_state(&mut self, which: Which) -> ReplyBox<'_> {
+        ReplyBox {
+            pin: &mut self.pin,
+            appealing: &mut self.appealing,
+            notice: &mut self.notice,
+            draft: self.drafts.entry(which).or_default(),
+        }
     }
 
     /// Holds the box to whom it names now if it has text, else lets it follow again: the
@@ -331,23 +325,17 @@ impl Workspace {
         if !boxes.contains(&self.notice_box) {
             return None;
         }
-        let closed_above = in_thread && matches!(self.recipient(), Recipient::Closed(_));
         let notice = self.notice.as_ref()?;
-        if !send::shown(notice, closed_above) {
-            return None;
-        }
-        let shown = match notice {
-            Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
-            Notice::Unconfirmed(_) | Notice::Occupied(_) | Notice::Warned { .. } => false,
-        };
-        Some(send::notice_words(notice, shown))
+        let recipient = self.recipient();
+        let thread = in_thread.then(|| (&recipient, self.last_reason()));
+        send::notice_under(notice, thread)
     }
 
-    /// The last thing the learner sent is in the thread with this reason under it.
-    fn thread_shows(&self, reason: &str) -> bool {
+    /// The reason the thread shows under the last thing the learner sent.
+    fn last_reason(&self) -> Option<&str> {
         self.rows.iter().rev().find_map(|row| match row {
-            Row::Message(m) if m.kind.by_learner() => Some(m.reason.as_deref() == Some(reason)),
+            Row::Message(m) if m.kind.by_learner() => Some(m.reason.as_deref()),
             _ => None,
-        }) == Some(true)
+        })?
     }
 }

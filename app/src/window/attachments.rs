@@ -113,7 +113,9 @@ impl Workspace {
                 let unused = this.drafts.entry(which).or_default().add_all(found, limits);
                 discard_later(unused, cx);
                 if which == Which::Thread {
-                    this.hold_box(cx);
+                    let text = this.reply_box.read(cx).value().to_string();
+                    let now = this.recipient();
+                    this.box_state(which).attached(&text, &now);
                 }
                 cx.notify();
             });
@@ -133,13 +135,18 @@ impl Workspace {
         }
     }
 
+    /// Takes a file off, which changes the draft as typing does.
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
         if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
             discard_later(vec![file], cx);
         }
         if which == Which::Thread {
-            self.hold_box(cx);
+            let text = self.reply_box.read(cx).value().to_string();
+            let now = self.recipient();
+            self.box_state(which).changed(&text, &now);
             self.rebuild(cx);
+        } else {
+            self.notice = None;
         }
         cx.notify();
     }

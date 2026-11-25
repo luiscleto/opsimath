@@ -287,9 +287,9 @@ pub fn appeal_text(typed: &str, files: bool, draft: &str, appealing: bool) -> Op
     }
 }
 
-/// The box still holds the appeal it was given: its first words are still in it.
-pub fn still_appealing(text: &str, draft: &str) -> bool {
-    text.contains(draft.trim())
+/// The box still holds an appeal it was given: the first words of one are still in it.
+pub fn still_appealing(text: &str, drafts: &[String]) -> bool {
+    drafts.iter().any(|draft| text.contains(draft.trim()))
 }
 
 /// Whom the box holds to once a send that started a dean has given that dean's run: the
@@ -323,13 +323,12 @@ pub fn pin_after_change(pin: Option<Pin>, draft: bool, now: &Recipient) -> Optio
     }
 }
 
-/// Whether the box is still held to the run a send went to, `to`, of `role`, as when its
-/// text was sent: only then can its text be what was sent. A box held to whichever dean
-/// opens is held to the dean it wrote to.
-pub fn held_to(pin: Option<&Pin>, to: Option<&(String, Time)>, role: Role) -> bool {
+/// Whether the box is still held to the run a send went to, `to`, as when its text was sent:
+/// only then can its text be what was sent. A box held to whichever dean opens is held to
+/// no run yet.
+pub fn held_to(pin: Option<&Pin>, to: Option<&(String, Time)>) -> bool {
     match (pin, to) {
         (Some(Pin::Run { id, run, .. }), Some((to_id, to_run))) => id == to_id && run == to_run,
-        (Some(Pin::NewDean), Some(_)) => role == Role::Dean,
         _ => false,
     }
 }
@@ -663,10 +662,14 @@ mod tests {
             )),
             "a second appeal joins the first"
         );
-        assert!(still_appealing(&format!("{draft} I said Copy."), draft));
+        let drafts = [
+            draft.to_string(),
+            "I want to appeal the result of the review: ".into(),
+        ];
+        assert!(still_appealing(&format!("{draft} I said Copy."), &drafts));
         assert!(
-            !still_appealing("Actually, the second arm returns Err.", draft),
-            "the appeal's words were replaced: the box answers again"
+            !still_appealing("Actually, the second arm returns Err.", &drafts),
+            "the appeals' words were replaced: the box answers again"
         );
     }
 
@@ -719,25 +722,24 @@ mod tests {
         let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
         let to_tutor = (tutor.id.clone(), tutor.run);
         let held = Pin::from(&Recipient::Session(tutor.clone()));
-        assert!(held_to(held.as_ref(), Some(&to_tutor), Role::Tutor));
+        assert!(held_to(held.as_ref(), Some(&to_tutor)));
         let moved = Pin::from(&Recipient::Session(dean.clone()));
         assert!(
-            !held_to(moved.as_ref(), Some(&to_tutor), Role::Tutor),
+            !held_to(moved.as_ref(), Some(&to_tutor)),
             "moved to the dean while the send was on its way"
         );
-        assert!(!held_to(None, Some(&to_tutor), Role::Tutor));
+        assert!(!held_to(None, Some(&to_tutor)));
         let later = Pin::Run {
             id: tutor.id.clone(),
             run: at("2026-11-24T10:00:00Z"),
             role: Role::Tutor,
         };
-        assert!(!held_to(Some(&later), Some(&to_tutor), Role::Tutor));
+        assert!(!held_to(Some(&later), Some(&to_tutor)));
         let to_dean = (dean.id.clone(), dean.run);
         assert!(
-            held_to(Some(&Pin::NewDean), Some(&to_dean), Role::Dean),
-            "a box held to whichever dean opens is held to the dean it wrote to"
+            !held_to(Some(&Pin::NewDean), Some(&to_dean)),
+            "a box moved to a new dean is not held to the dean the send went to"
         );
-        assert!(!held_to(Some(&Pin::NewDean), Some(&to_tutor), Role::Tutor));
     }
 
     #[test]

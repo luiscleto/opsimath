@@ -202,7 +202,7 @@ impl Workspace {
         let p = Palette::get(cx);
         let examining = model::room(self.views()).map(|room| room.examiner.id);
         let question =
-            model::answers(recipient, examining.as_deref(), self.appealing.is_some()).is_some();
+            model::answers(recipient, examining.as_deref(), !self.appealing.is_empty()).is_some();
         let working = recipient.session().is_some_and(Session::working);
         let closed = matches!(recipient, Recipient::Closed(_));
         let empty = !self.has_draft(Which::Thread, cx) || closed;

@@ -237,6 +237,10 @@ passed and gives its level now. A pass gives the date the lesson next opens.
 A result that did not pass gives the examiner's reason and what brings the
 exam back. It is not red, and it carries "Think this grade is wrong? Appeal
 it and the dean will rule on it." beside an "Appeal this result" button.
+The button puts the appeal's first words in the reply box, addressed to the
+examiner if one is open, else to the dean. A second appeal joins the first in
+the same box and goes where the first goes. The box holds an appeal while the
+first words of any appeal in it are still there.
 Once the examiner's chapter has ended, the card ends with the next step and
 its Start button, or, when nothing is left within today's time, "Done for
 today. If you have more time:" and the first step beyond it. A result says how its level moved, such as "Down to 'can
@@ -319,19 +323,22 @@ with Resume.
   typing: that session's run, by its id and start. A file attached to an empty
   box holds it the same way, and attaching or removing a file never moves a
   box already held to someone. If that session closes first, the box says so
-  and sends nothing until the learner clears it or asks the dean. A send that
-  arrives clears only text the box still holds for the run it went to: text
-  moved to the dean, or written for another session, while it was on its way
-  stays. A message to a session that is not an answer goes with
+  and sends nothing until the learner clears it or asks the dean. A send holds
+  the box to the very run it goes to, even a box written to whichever dean
+  opens. One that arrives clears only what the box still holds for that run:
+  text and files moved to the dean, or written for another session, while it
+  was on its way stay. A message to a session that is not an answer goes with
   `opsi tell --run <start>`, the run's start as `opsi sessions --json` gives
   it, and for a dean the app has just started, as `opsi start --json` gives
   it. opsi refuses it when the id or name now belongs to a later run, and
   sends an answer or a message only into the terminal the session was
   registered with. When opsi refuses a send because its run has closed, the box
   turns to closed at once, whether or not the sessions read after the send
-  succeeds, and the line above the box is the one line that says so. Once that
-  line says something else, as after asking the dean, the refusal shows under
-  the box. Text typed while the app starts a dean is held to the run
+  succeeds, and the line above the box is the one line that says so: the
+  refusal does not show under the box while that line says the same role has
+  closed. It shows when the line says something else as it arrives, as when
+  the learner asked the dean while the send was on its way. Typing, taking a
+  file off, appealing or asking the dean clears it. Text typed while the app starts a dean is held to the run
   `opsi start --json` gave, not to whichever dean is open later. A start that
   gives a reason sends nothing, and the box says why. A start that worked
   but came with warnings in `opsi start --json`, such as a session it could

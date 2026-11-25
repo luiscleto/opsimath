@@ -59,14 +59,35 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
     }
 }
 
-/// Whether a notice shows under its box. `closed_above`: the line above the box says its
-/// session has closed, so a refusal that says only that adds no second line. Once the line
-/// says otherwise, as after "Ask the dean" or clearing the box, the refusal shows.
-pub fn shown(notice: &Notice, closed_above: bool) -> bool {
+/// Whether a notice shows under its box. `closed_above`: the role the line above the box
+/// says has closed, so a refusal that says only that that role closed adds no second line.
+/// While the line says anything else, as when the learner moved the box before the refusal
+/// came, the refusal shows.
+pub fn shown(notice: &Notice, closed_above: Option<Role>) -> bool {
     match notice {
-        Notice::Refused { role, reason } => !(closed_above && model::says_closed(reason, *role)),
+        Notice::Refused { role, reason } => {
+            !(closed_above == Some(*role) && model::says_closed(reason, *role))
+        }
         Notice::Unconfirmed(_) | Notice::Occupied(_) | Notice::Warned { .. } => true,
     }
+}
+
+/// The notice under its box in words, if it shows. `thread`: in the thread, whom its box
+/// writes to, and the reason the thread shows under the learner's last message, which a
+/// refusal then leaves out.
+pub fn notice_under(notice: &Notice, thread: Option<(&Recipient, Option<&str>)>) -> Option<String> {
+    let closed_above = match thread {
+        Some((Recipient::Closed(role), _)) => Some(*role),
+        _ => None,
+    };
+    if !shown(notice, closed_above) {
+        return None;
+    }
+    let thread_shows = match (notice, thread) {
+        (Notice::Refused { reason, .. }, Some((_, last))) => last == Some(reason.as_str()),
+        _ => false,
+    };
+    Some(notice_words(notice, thread_shows))
 }
 
 /// Why nothing was sent to a dean an `opsi` too old to give its run has just opened.
@@ -198,7 +219,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, hand_over, notice_words, shown, warned};
+    use super::{Notice, hand_over, notice_under, notice_words, shown, warned};
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -367,25 +388,40 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_that_the_run_closed_shows_unless_the_line_above_says_so() {
+    fn a_refusal_that_the_run_closed_shows_unless_the_line_above_says_that_role_closed() {
         let closed = Notice::Refused {
             role: Role::Tutor,
             reason: "the tutor has closed".into(),
         };
-        assert!(!shown(&closed, true), "the line above the box says it");
-        assert!(
-            shown(&closed, false),
-            "once it no longer does, the notice says it"
+        let words =
+            "Not delivered to the tutor: the tutor has closed. Your message is still in the box.";
+        let tutor_closed = Recipient::Closed(Role::Tutor);
+        assert_eq!(
+            notice_under(&closed, Some((&tutor_closed, None))),
+            None,
+            "the line above the box says it"
+        );
+        let dean_closed = Recipient::Closed(Role::Dean);
+        assert_eq!(
+            notice_under(&closed, Some((&dean_closed, None))).as_deref(),
+            Some(words),
+            "the line above the box says another role closed"
         );
         assert_eq!(
-            notice_words(&closed, false),
-            "Not delivered to the tutor: the tutor has closed. Your message is still in the box."
+            notice_under(&closed, Some((&Recipient::NewDean, None))).as_deref(),
+            Some(words),
+            "the box was moved before the refusal came"
+        );
+        assert_eq!(
+            notice_under(&closed, None).as_deref(),
+            Some(words),
+            "a box outside the thread has no line above it"
         );
         let working = Notice::Refused {
             role: Role::Tutor,
             reason: "the tutor is still working".into(),
         };
-        assert!(shown(&working, true));
+        assert!(notice_under(&working, Some((&tutor_closed, None))).is_some());
     }
 
     #[test]
@@ -396,10 +432,12 @@ mod tests {
         };
         let reason = "Not delivered to the examiner: the examiner is still working. Your message is still in the box.";
         assert_eq!(notice_words(&refused, false), reason);
+        let shown = Some("the examiner is still working");
         assert_eq!(
-            notice_words(&refused, true),
-            "Not delivered to the examiner. Your message is still in the box."
+            notice_under(&refused, Some((&Recipient::NewDean, shown))).as_deref(),
+            Some("Not delivered to the examiner. Your message is still in the box.")
         );
+        assert_eq!(notice_under(&refused, None).as_deref(), Some(reason));
     }
 
     #[test]
@@ -413,7 +451,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(shown(&notice, true));
+        assert!(shown(&notice, Some(Role::Tutor)));
         assert_eq!(
             notice_words(&notice, true),
             "The tutor is open, but opsi says: could not close t4, which stays open: \

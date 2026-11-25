@@ -118,9 +118,9 @@ pub struct Workspace {
     reply_placeholder: &'static str,
     pick: Option<Pick>,
     pin: Option<Pin>,
-    /// The appeal's first words while the box holds an appeal, which is told, never sent
-    /// as an answer.
-    appealing: Option<String>,
+    /// The first words of each appeal the box holds, while it holds any: an appeal is told,
+    /// never sent as an answer.
+    appealing: Vec<String>,
     /// The role a message is on its way to.
     sending: Option<Role>,
     /// The box whose message is on its way.
@@ -318,7 +318,7 @@ impl Workspace {
             reply_placeholder: to_dean,
             pick: None,
             pin: None,
-            appealing: None,
+            appealing: Vec::new(),
             sending: None,
             sending_box: None,
             notice: None,
