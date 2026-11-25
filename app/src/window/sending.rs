@@ -214,6 +214,7 @@ impl Workspace {
                 let send::Handed {
                     delivery: outcome,
                     started,
+                    warnings,
                 } = handed;
                 if which == Which::Thread {
                     this.pin = model::pin_after_start(this.pin.take(), started.as_ref());
@@ -228,6 +229,12 @@ impl Workspace {
                 );
                 let gone = this.drafts.entry(which).or_default().sent(delivered);
                 discard_later(gone, cx);
+                // A sent home box goes on in the thread's box, so a notice for it shows there.
+                this.notice_box = if which == Which::Dean && delivered {
+                    Which::Thread
+                } else {
+                    which
+                };
                 match outcome {
                     Some(Delivery {
                         delivered: true, ..
@@ -240,6 +247,7 @@ impl Workspace {
                         if held && let Some(rest) = model::after_send(&current, &text) {
                             field.update(cx, |state, cx| state.set_value(rest, window, cx));
                         }
+                        this.notice = send::warned(Role::Dean, warnings);
                         if which == Which::Dean {
                             this.pick = Some(Pick {
                                 role: Role::Dean,
@@ -271,7 +279,6 @@ impl Workspace {
                     }
                     None => this.notice = Some(Notice::Unconfirmed(role)),
                 }
-                this.notice_box = which;
                 this.refresh(cx);
                 this.rebuild(cx);
             });
@@ -331,7 +338,7 @@ impl Workspace {
         }
         let shown = match notice {
             Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
-            Notice::Unconfirmed(_) | Notice::Occupied(_) => false,
+            Notice::Unconfirmed(_) | Notice::Occupied(_) | Notice::Warned { .. } => false,
         };
         Some(send::notice_words(notice, shown))
     }

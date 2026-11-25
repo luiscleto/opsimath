@@ -333,7 +333,10 @@ with Resume.
   line says something else, as after asking the dean, the refusal shows under
   the box. Text typed while the app starts a dean is held to the run
   `opsi start --json` gave, not to whichever dean is open later. A start that
-  gives a reason sends nothing, and the box says why. An `opsi` too old to take `--run` gets no
+  gives a reason sends nothing, and the box says why. A start that worked
+  but came with warnings in `opsi start --json`, such as a session it could
+  not close, opens the session and turns the box to it as usual, and a quiet
+  line under the box gives the warnings. An `opsi` too old to take `--run` gets no
   message: the app says it is too old, and never sends without the run; when
   it found that out after opening a dean, it says a dean was opened. Outside the exam room the box
   never answers an exam question, and an appeal is never sent as an answer.

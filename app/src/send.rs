@@ -19,6 +19,17 @@ pub enum Notice {
     Unconfirmed(Role),
     /// The box holds a message to this session, which an appeal would mix with.
     Occupied(Role),
+    /// opsi started or showed a session of this role, which is open, and says what went
+    /// wrong around it.
+    Warned {
+        role: Role,
+        warnings: Vec<String>,
+    },
+}
+
+/// The notice of a start that worked, when opsi gave warnings with it.
+pub fn warned(role: Role, warnings: Vec<String>) -> Option<Notice> {
+    (!warnings.is_empty()).then_some(Notice::Warned { role, warnings })
 }
 
 /// What a notice says. `shown`: the thread already shows a refusal's reason.
@@ -40,6 +51,11 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
             "Your message to the {} is still in the box. Send it or clear it, then appeal.",
             role.name()
         ),
+        Notice::Warned { role, warnings } => format!(
+            "The {} is open, but opsi says: {}.",
+            role.name(),
+            warnings.join("; ")
+        ),
     }
 }
 
@@ -49,7 +65,7 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
 pub fn shown(notice: &Notice, closed_above: bool) -> bool {
     match notice {
         Notice::Refused { role, reason } => !(closed_above && model::says_closed(reason, *role)),
-        Notice::Unconfirmed(_) | Notice::Occupied(_) => true,
+        Notice::Unconfirmed(_) | Notice::Occupied(_) | Notice::Warned { .. } => true,
     }
 }
 
@@ -59,10 +75,11 @@ fn opened_too_old() -> String {
 }
 
 /// What `hand_over` did: how the send went, None when opsi did not say, and the run of the
-/// dean it started first, if it started one.
+/// dean it started first, if it started one, with opsi's warnings about that start.
 pub struct Handed {
     pub delivery: Option<Delivery>,
     pub started: Option<(String, Time)>,
+    pub warnings: Vec<String>,
 }
 
 /// What an empty box asks for.
@@ -97,7 +114,9 @@ pub fn hand_over(
             reason: Some(reason),
         }),
         started: None,
+        warnings: Vec::new(),
     };
+    let mut warnings = Vec::new();
     let (session, run, started) = match recipient {
         Recipient::Session(session) => (session.id.clone(), session.run, None),
         Recipient::Closed(role) => return refused(format!("the {} has closed", role.name())),
@@ -108,7 +127,10 @@ pub fn hand_over(
                 ..
             }) => return refused(reason),
             Ok(started) => match (started.id, started.run) {
-                (Some(id), Some(run)) => (id.clone(), run, Some((id, run))),
+                (Some(id), Some(run)) => {
+                    warnings = started.warnings;
+                    (id.clone(), run, Some((id, run)))
+                }
                 (Some(_), None) => return refused(opened_too_old()),
                 (None, _) => {
                     return refused(
@@ -124,6 +146,7 @@ pub fn hand_over(
     Handed {
         delivery: send(opsi, &session, run, question, text, files, mark),
         started,
+        warnings,
     }
 }
 
@@ -175,7 +198,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, hand_over, notice_words, shown};
+    use super::{Notice, hand_over, notice_words, shown, warned};
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -232,6 +255,19 @@ mod tests {
         assert!(outcome.delivery.unwrap().delivered);
         let run = chrono::DateTime::parse_from_rfc3339("2026-11-24T16:00:00Z").unwrap();
         assert_eq!(outcome.started, Some(("t9".to_string(), run)));
+        assert!(outcome.warnings.is_empty());
+
+        // A start that worked, though a session it replaces could not be closed.
+        let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":true,"shown":false,
+            "warnings":["could not close t4, which stays open: no such tab"]}"#;
+        std::fs::write(dir.join("started"), started).unwrap();
+        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None);
+        assert!(outcome.delivery.unwrap().delivered);
+        assert_eq!(outcome.started, Some(("t9".to_string(), run)));
+        assert_eq!(
+            outcome.warnings,
+            ["could not close t4, which stays open: no such tab"]
+        );
         assert!(
             told().contains("--run=2026-11-24T16:00:00+00:00\n--json\n--\nt9\n"),
             "{}",
@@ -363,6 +399,25 @@ mod tests {
         assert_eq!(
             notice_words(&refused, true),
             "Not delivered to the examiner. Your message is still in the box."
+        );
+    }
+
+    #[test]
+    fn a_start_that_warned_says_so_quietly_and_one_that_did_not_says_nothing() {
+        assert!(warned(Role::Tutor, Vec::new()).is_none());
+        let notice = warned(
+            Role::Tutor,
+            vec![
+                "could not close t4, which stays open: no such tab".into(),
+                "could not close t2: gone".into(),
+            ],
+        )
+        .unwrap();
+        assert!(shown(&notice, true));
+        assert_eq!(
+            notice_words(&notice, true),
+            "The tutor is open, but opsi says: could not close t4, which stays open: \
+             no such tab; could not close t2: gone."
         );
     }
 }

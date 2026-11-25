@@ -807,6 +807,7 @@ mod tests {
             started: false,
             shown: false,
             reason: Some("the day's limit of new lessons is reached".into()),
+            warnings: Vec::new(),
         };
         assert_eq!(
             start_outcome(&refused),

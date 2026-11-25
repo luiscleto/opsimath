@@ -1203,6 +1203,16 @@ pub mod tests {
         );
         let started = opsi.start(&["dean".to_string()]).unwrap();
         assert!(started.started);
+        assert!(started.warnings.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (dir, opsi) = scripted(
+            "start-warned",
+            r#"echo '{"id": "t5", "role": "dean", "started": true, "shown": false, "warnings": ["could not close t2: gone"]}'"#,
+        );
+        let started = opsi.start(&["dean".to_string()]).unwrap();
+        assert!(started.started);
+        assert_eq!(started.warnings, ["could not close t2: gone"]);
         std::fs::remove_dir_all(dir).unwrap();
 
         let (dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");

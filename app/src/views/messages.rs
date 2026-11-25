@@ -107,6 +107,10 @@ pub struct Started {
     pub shown: bool,
     #[serde(default)]
     pub reason: Option<String>,
+    /// What went wrong around a start that worked, which leaves the session open. Missing
+    /// from an opsi too old to give it.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[cfg(test)]
@@ -179,6 +183,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(started.id.as_deref(), Some("t13z"));
+        assert!(started.warnings.is_empty(), "an older opsi gives none");
+        let warned: Started = parse(
+            "start",
+            r#"{"id":"t14","role":"tutor","started":true,"shown":false,"closed":[],"reason":null,
+                "warnings":["could not close opsi-tutor, which stays open: no such tab"]}"#,
+        )
+        .unwrap();
+        assert!(warned.started);
+        assert_eq!(
+            warned.warnings,
+            ["could not close opsi-tutor, which stays open: no such tab"]
+        );
         assert!(parse::<Delivery>("tell", "not json").is_err());
     }
 

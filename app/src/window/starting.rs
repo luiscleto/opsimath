@@ -8,7 +8,10 @@ use chrono::Local;
 use gpui_kit::*;
 
 use crate::day;
+use crate::drafts::Which;
 use crate::model::{self, Pick};
+use crate::send;
+use crate::views::Role;
 
 use super::Workspace;
 
@@ -20,7 +23,8 @@ pub(super) struct Holding {
 }
 
 impl Workspace {
-    /// Starts a step with `opsi start`; the box then writes to the session it started.
+    /// Starts a step with `opsi start`; the box then writes to the session it started, and
+    /// says what opsi warned of when it started.
     pub(super) fn start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
         if self.starting {
             return;
@@ -39,17 +43,25 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.starting = false;
-                let started = result.map(|started| (model::start_outcome(&started), started.id));
+                let started = result.map(|started| {
+                    let outcome = model::start_outcome(&started);
+                    (outcome, started.id, started.warnings)
+                });
                 this.start_error = match started {
-                    Ok((Ok(role), id)) => {
+                    Ok((Ok(role), id, warnings)) => {
                         this.pick = role.map(|role| Pick {
                             role,
                             session: id,
                             after: this.messages().len(),
                         });
+                        let notice = send::warned(role.unwrap_or(Role::Other), warnings);
+                        if notice.is_some() {
+                            this.notice = notice;
+                            this.notice_box = Which::Thread;
+                        }
                         None
                     }
-                    Ok((Err(reason), _)) => Some(reason),
+                    Ok((Err(reason), _, _)) => Some(reason),
                     Err(error) => Some(format!("{error:#}")),
                 };
                 this.rebuild(cx);
