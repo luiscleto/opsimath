@@ -269,4 +269,6 @@ licence is in [`third_party/source-serif-4/`](third_party/source-serif-4/),
 [`third_party/geist/`](third_party/geist/) and
 [`third_party/jetbrains-mono/`](third_party/jetbrains-mono/).
 It draws formulas with [RaTeX](https://crates.io/crates/ratex-render) (MIT),
-which embeds the [KaTeX](https://katex.org) fonts (SIL Open Font License 1.1).
+which embeds the [KaTeX](https://katex.org) fonts under the SIL Open Font
+License 1.1. Their licence is in
+[`third_party/katex-fonts/`](third_party/katex-fonts/).

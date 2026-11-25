@@ -1,0 +1,3 @@
+The KaTeX fonts (KaTeX_*.ttf) from https://github.com/KaTeX/KaTeX are not vendored here:
+the desktop app embeds them through the crate ratex-katex-fonts 0.1.16
+(https://crates.io/crates/ratex-katex-fonts), SIL Open Font License 1.1, see OFL.txt
