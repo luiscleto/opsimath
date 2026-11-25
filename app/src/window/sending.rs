@@ -45,7 +45,7 @@ impl Workspace {
                         self.scroller
                             .update(cx, |state, cx| state.scroll_to_end(cx));
                     }
-                    self.pin_box(cx);
+                    self.hold_box(cx);
                     self.rebuild(cx);
                 }
             }
@@ -218,6 +218,7 @@ impl Workspace {
                 if which == Which::Thread {
                     this.pin = model::pin_after_start(this.pin.take(), started.as_ref());
                 }
+                let sent_to = run.clone().or_else(|| started.clone());
                 let delivered = matches!(
                     outcome,
                     Some(Delivery {
@@ -231,8 +232,12 @@ impl Workspace {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
+                        // The thread's box may have been moved to another session, or emptied
+                        // and written to another, while the send was on its way.
+                        let held = which != Which::Thread
+                            || model::held_to(this.pin.as_ref(), sent_to.as_ref(), role);
                         let current = field.read(cx).value().to_string();
-                        if let Some(rest) = model::after_send(&current, &text) {
+                        if held && let Some(rest) = model::after_send(&current, &text) {
                             field.update(cx, |state, cx| state.set_value(rest, window, cx));
                         }
                         if which == Which::Dean {
@@ -245,7 +250,7 @@ impl Workspace {
                             this.rebuild(cx);
                             this.land(None, cx);
                             this.focus_reply_box(window, cx);
-                        } else if which == Which::Thread {
+                        } else if which == Which::Thread && held {
                             let rest = field.read(cx).value().to_string();
                             if rest.trim().is_empty() {
                                 this.appealing = None;
@@ -258,11 +263,11 @@ impl Workspace {
                         let reason = reason.unwrap_or_else(|| "opsi gave no reason".into());
                         // The run has closed whether or not the reload of sessions says so.
                         if model::says_closed(&reason, role)
-                            && let Some((id, run)) = run.as_ref().or(started.as_ref())
+                            && let Some((id, run)) = sent_to.as_ref()
                         {
                             this.forget_run(id, *run);
                         }
-                        this.notice = send::refusal_notice(role, reason, which == Which::Thread);
+                        this.notice = Some(Notice::Refused { role, reason });
                     }
                     None => this.notice = Some(Notice::Unconfirmed(role)),
                 }
@@ -281,7 +286,16 @@ impl Workspace {
         }
     }
 
-    /// Holds the box to whom it names now if it has text, else lets it follow again.
+    /// Holds the box as its draft changed, by typing or by a file: an unheld draft holds to
+    /// whom the box names now, an empty box follows again, and a held draft stays held.
+    pub(super) fn hold_box(&mut self, cx: &App) {
+        let draft = self.has_draft(Which::Thread, cx);
+        let held = self.pin.take();
+        self.pin = model::pin_after_change(held, draft, &self.recipient());
+    }
+
+    /// Holds the box to whom it names now if it has text, else lets it follow again: the
+    /// learner chose whom it writes to.
     pub(super) fn pin_box(&mut self, cx: &App) {
         self.pin = None;
         if self.has_draft(Which::Thread, cx) {
@@ -304,19 +318,22 @@ impl Workspace {
         )
     }
 
-    /// The notice in words. In the thread, a refusal the thread already shows under the
-    /// message leaves its reason out; elsewhere the notice is all the learner sees.
+    /// The notice in words, if it shows. In the thread, a refusal the thread already shows
+    /// under the message leaves its reason out; elsewhere the notice is all the learner sees.
     pub(super) fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Option<String> {
         if !boxes.contains(&self.notice_box) {
             return None;
         }
-        self.notice.as_ref().map(|notice| {
-            let shown = match notice {
-                Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
-                Notice::Unconfirmed(_) | Notice::Occupied(_) => false,
-            };
-            send::notice_words(notice, shown)
-        })
+        let closed_above = in_thread && matches!(self.recipient(), Recipient::Closed(_));
+        let notice = self.notice.as_ref()?;
+        if !send::shown(notice, closed_above) {
+            return None;
+        }
+        let shown = match notice {
+            Notice::Refused { reason, .. } => in_thread && self.thread_shows(reason),
+            Notice::Unconfirmed(_) | Notice::Occupied(_) => false,
+        };
+        Some(send::notice_words(notice, shown))
     }
 
     /// The last thing the learner sent is in the thread with this reason under it.

@@ -22,8 +22,8 @@ const SEND_WAIT_SECONDS: &str = "30";
 /// How long a call may take before it is stopped, so a hung session host never leaves a
 /// button waiting for good. A send waits for its session first; a start opens one.
 const READ_LIMIT: Duration = Duration::from_secs(20);
-const SEND_LIMIT: Duration = Duration::from_secs(50);
-const START_LIMIT: Duration = Duration::from_secs(60);
+const SEND_LIMIT: Duration = Duration::from_secs(60);
+const START_LIMIT: Duration = Duration::from_secs(90);
 /// A lab's check builds and runs its tests, which can take minutes.
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 

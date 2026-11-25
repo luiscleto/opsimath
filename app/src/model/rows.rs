@@ -339,10 +339,11 @@ impl Place<'_, '_> {
     }
 
     /// The results card of an examiner's run that has stopped examining and graded
-    /// something. `latest` gives it the next step.
+    /// something. `latest` gives it the next step. Messages without a run belong to none,
+    /// so their chapter takes no results.
     pub(super) fn results(&self, chapter: &Chapter, live: bool, latest: bool) -> Option<Results> {
         let views = self.views;
-        if chapter.role != Role::Examiner {
+        if chapter.role != Role::Examiner || chapter.run.is_none() {
             return None;
         }
         let examiner = views.sessions.iter().find(|s| chapter.is_run(&s.id, s.run));

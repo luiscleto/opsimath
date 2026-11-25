@@ -152,7 +152,8 @@ Folded rows and heads give each chapter's time range and message count, so
 chapters of one role on one day are told apart. A message is in the chapter
 of the run `opsi messages --json` gives it, which is the run that held it. The
 app works out no run of its own: a message opsi gives no run belongs to no
-run, and joins the chapter of its session on its day that has no run. A
+run, and joins the chapter of its session on its day that has no run, which
+takes no exam results. A
 session that continues an earlier one
 says "continues the conversation from 09:50" and sits right under
 it. While an older chapter is in view, the line above the box says the
@@ -315,18 +316,24 @@ with Resume.
   who it sends to. While a box has focus, a line under it says which keys
   send.
 - What the learner types goes to the session the box named when they began
-  typing: that session's run, by its id and start. If that session closes
-  first, the box says so and sends nothing until the learner clears it or asks
-  the dean. A message to a session that is not an answer goes with
+  typing: that session's run, by its id and start. A file attached to an empty
+  box holds it the same way, and attaching or removing a file never moves a
+  box already held to someone. If that session closes first, the box says so
+  and sends nothing until the learner clears it or asks the dean. A send that
+  arrives clears only text the box still holds for the run it went to: text
+  moved to the dean, or written for another session, while it was on its way
+  stays. A message to a session that is not an answer goes with
   `opsi tell --run <start>`, the run's start as `opsi sessions --json` gives
   it, and for a dean the app has just started, as `opsi start --json` gives
   it. opsi refuses it when the id or name now belongs to a later run, and
   sends an answer or a message only into the terminal the session was
   registered with. When opsi refuses a send because its run has closed, the box
   turns to closed at once, whether or not the sessions read after the send
-  succeeds, and the line above the box is the one line that says so. Text typed
-  while the app starts a dean is held to the run `opsi start --json` gave, not
-  to whichever dean is open later. An `opsi` too old to take `--run` gets no
+  succeeds, and the line above the box is the one line that says so. Once that
+  line says something else, as after asking the dean, the refusal shows under
+  the box. Text typed while the app starts a dean is held to the run
+  `opsi start --json` gave, not to whichever dean is open later. A start that
+  gives a reason sends nothing, and the box says why. An `opsi` too old to take `--run` gets no
   message: the app says it is too old, and never sends without the run; when
   it found that out after opening a dean, it says a dean was opened. Outside the exam room the box
   never answers an exam question, and an appeal is never sent as an answer.

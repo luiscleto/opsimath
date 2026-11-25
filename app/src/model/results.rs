@@ -364,6 +364,34 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_without_a_run_takes_no_results() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut messages = exam_run(&examiner);
+        for message in &mut messages {
+            message.run = None;
+        }
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let rows = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        assert!(
+            !rows.iter().any(|row| matches!(row, Row::Results(_))),
+            "{:?}",
+            labels(&rows)
+        );
+    }
+
+    #[test]
     fn a_past_chapter_shows_the_results_of_its_run_and_proposes_nothing() {
         let examiner = session("t2", Role::Examiner, "2026-11-23T10:00:00Z");
         let messages = vec![message("m1", &examiner, Kind::Say, "2026-11-23T10:20:00Z")];

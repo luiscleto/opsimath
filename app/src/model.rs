@@ -23,8 +23,9 @@ pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_da
 pub use self::home::{Conversations, LeftOff, Note, conversation_session, conversations, left_off};
 pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
 pub use self::recipient::{
-    Pick, Pin, Recipient, Sent, after_send, answers, appeal_text, lapsed, logged, pin_after_send,
-    pin_after_start, recipient, says_closed, start_outcome, still_appealing, to_line, twin_subject,
+    Pick, Pin, Recipient, Sent, after_send, answers, appeal_text, held_to, lapsed, logged,
+    pin_after_change, pin_after_send, pin_after_start, recipient, says_closed, start_outcome,
+    still_appealing, to_line, twin_subject,
 };
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, room};

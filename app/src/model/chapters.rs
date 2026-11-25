@@ -110,7 +110,7 @@ impl Head {
 #[derive(Debug, Clone)]
 pub(super) struct Chapter<'a> {
     pub(super) session: &'a str,
-    run: Option<Time>,
+    pub(super) run: Option<Time>,
     first: Time,
     pub(super) role: Role,
     pub(super) topic: Option<&'a str>,

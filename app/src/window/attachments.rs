@@ -113,7 +113,7 @@ impl Workspace {
                 let unused = this.drafts.entry(which).or_default().add_all(found, limits);
                 discard_later(unused, cx);
                 if which == Which::Thread {
-                    this.pin_box(cx);
+                    this.hold_box(cx);
                 }
                 cx.notify();
             });
@@ -138,7 +138,7 @@ impl Workspace {
             discard_later(vec![file], cx);
         }
         if which == Which::Thread {
-            self.pin_box(cx);
+            self.hold_box(cx);
             self.rebuild(cx);
         }
         cx.notify();

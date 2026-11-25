@@ -312,6 +312,28 @@ pub fn says_closed(reason: &str, role: Role) -> bool {
     reason == format!("{who} has closed") || reason == format!("{who} that asked has closed")
 }
 
+/// Whom the box holds to once its draft changed, by typing or by a file. An empty box
+/// follows again, and an unheld one with a draft holds to `now`, whom it writes to unheld.
+/// A held one stays held: only the learner's own choice moves a draft.
+pub fn pin_after_change(pin: Option<Pin>, draft: bool, now: &Recipient) -> Option<Pin> {
+    match (draft, pin) {
+        (false, _) => None,
+        (true, Some(pin)) => Some(pin),
+        (true, None) => Pin::from(now),
+    }
+}
+
+/// Whether the box is still held to the run a send went to, `to`, of `role`, as when its
+/// text was sent: only then can its text be what was sent. A box held to whichever dean
+/// opens is held to the dean it wrote to.
+pub fn held_to(pin: Option<&Pin>, to: Option<&(String, Time)>, role: Role) -> bool {
+    match (pin, to) {
+        (Some(Pin::Run { id, run, .. }), Some((to_id, to_run))) => id == to_id && run == to_run,
+        (Some(Pin::NewDean), Some(_)) => role == Role::Dean,
+        _ => false,
+    }
+}
+
 /// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
 /// session the rest was typed or the files attached for.
 pub fn pin_after_send(rest: &str, files: bool, pin: Option<Pin>) -> Option<Pin> {
@@ -666,6 +688,56 @@ mod tests {
             pin,
             "so does a file attached during the send"
         );
+    }
+
+    #[test]
+    fn a_file_moves_no_draft_and_only_holds_an_unheld_one() {
+        let tutor = tutor("t1", "2026-11-24T09:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let held = Pin::from(&Recipient::Session(tutor));
+        let now = Recipient::Session(dean);
+        assert_eq!(
+            pin_after_change(held.clone(), true, &now),
+            held,
+            "a held draft stays with whom it was written for, whoever asks meanwhile"
+        );
+        assert_eq!(pin_after_change(None, true, &now), Pin::from(&now));
+        assert_eq!(
+            pin_after_change(held, false, &now),
+            None,
+            "an emptied box follows again"
+        );
+        assert_eq!(
+            pin_after_change(None, true, &Recipient::Closed(Role::Tutor)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_finished_send_clears_only_text_still_held_to_the_run_it_went_to() {
+        let tutor = tutor("t1", "2026-11-24T09:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let to_tutor = (tutor.id.clone(), tutor.run);
+        let held = Pin::from(&Recipient::Session(tutor.clone()));
+        assert!(held_to(held.as_ref(), Some(&to_tutor), Role::Tutor));
+        let moved = Pin::from(&Recipient::Session(dean.clone()));
+        assert!(
+            !held_to(moved.as_ref(), Some(&to_tutor), Role::Tutor),
+            "moved to the dean while the send was on its way"
+        );
+        assert!(!held_to(None, Some(&to_tutor), Role::Tutor));
+        let later = Pin::Run {
+            id: tutor.id.clone(),
+            run: at("2026-11-24T10:00:00Z"),
+            role: Role::Tutor,
+        };
+        assert!(!held_to(Some(&later), Some(&to_tutor), Role::Tutor));
+        let to_dean = (dean.id.clone(), dean.run);
+        assert!(
+            held_to(Some(&Pin::NewDean), Some(&to_dean), Role::Dean),
+            "a box held to whichever dean opens is held to the dean it wrote to"
+        );
+        assert!(!held_to(Some(&Pin::NewDean), Some(&to_tutor), Role::Tutor));
     }
 
     #[test]

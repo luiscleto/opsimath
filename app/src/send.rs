@@ -8,7 +8,7 @@ use chrono::Local;
 
 use crate::model::{self, Recipient};
 use crate::opsi::{Opsi, TOO_OLD, To};
-use crate::views::{Delivery, Kind, Role, Time};
+use crate::views::{Delivery, Kind, Role, Started, Time};
 
 /// What happened to the last message the learner sent, when it did not simply arrive.
 pub enum Notice {
@@ -43,13 +43,14 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
     }
 }
 
-/// The notice a refused send leaves under its box. The thread's box names a run that has
-/// closed in the line above it, so a refusal that says so adds no second line there.
-pub fn refusal_notice(role: Role, reason: String, thread: bool) -> Option<Notice> {
-    if thread && model::says_closed(&reason, role) {
-        return None;
+/// Whether a notice shows under its box. `closed_above`: the line above the box says its
+/// session has closed, so a refusal that says only that adds no second line. Once the line
+/// says otherwise, as after "Ask the dean" or clearing the box, the refusal shows.
+pub fn shown(notice: &Notice, closed_above: bool) -> bool {
+    match notice {
+        Notice::Refused { role, reason } => !(closed_above && model::says_closed(reason, *role)),
+        Notice::Unconfirmed(_) | Notice::Occupied(_) => true,
     }
-    Some(Notice::Refused { role, reason })
 }
 
 /// Why nothing was sent to a dean an `opsi` too old to give its run has just opened.
@@ -101,6 +102,11 @@ pub fn hand_over(
         Recipient::Session(session) => (session.id.clone(), session.run, None),
         Recipient::Closed(role) => return refused(format!("the {} has closed", role.name())),
         Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
+            // opsi gives a reason with a dean it found open that closed before it was shown.
+            Ok(Started {
+                reason: Some(reason),
+                ..
+            }) => return refused(reason),
             Ok(started) => match (started.id, started.run) {
                 (Some(id), Some(run)) => (id.clone(), run, Some((id, run))),
                 (Some(_), None) => return refused(opened_too_old()),
@@ -169,7 +175,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, hand_over, notice_words, refusal_notice};
+    use super::{Notice, hand_over, notice_words, shown};
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -247,6 +253,19 @@ mod tests {
             )
         );
         assert_eq!(told(), "", "no tell without its run");
+
+        // A dean found open that closed before it could be shown: opsi exits 0 with a reason.
+        let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":false,"shown":false,"reason":"opsi-dean has just closed; start it again"}"#;
+        std::fs::write(dir.join("started"), started).unwrap();
+        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None);
+        assert_eq!(outcome.started, None);
+        let refused = outcome.delivery.unwrap();
+        assert!(!refused.delivered);
+        assert_eq!(
+            refused.reason.as_deref(),
+            Some("opsi-dean has just closed; start it again")
+        );
+        assert_eq!(told(), "", "nothing is sent to a dean that has closed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -312,16 +331,25 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_that_the_run_closed_is_one_line_in_the_thread() {
-        let closed = "the tutor has closed".to_string();
-        assert!(refusal_notice(Role::Tutor, closed.clone(), true).is_none());
-        let home = refusal_notice(Role::Tutor, closed, false).unwrap();
+    fn a_refusal_that_the_run_closed_shows_unless_the_line_above_says_so() {
+        let closed = Notice::Refused {
+            role: Role::Tutor,
+            reason: "the tutor has closed".into(),
+        };
+        assert!(!shown(&closed, true), "the line above the box says it");
+        assert!(
+            shown(&closed, false),
+            "once it no longer does, the notice says it"
+        );
         assert_eq!(
-            notice_words(&home, false),
+            notice_words(&closed, false),
             "Not delivered to the tutor: the tutor has closed. Your message is still in the box."
         );
-        let working = refusal_notice(Role::Tutor, "the tutor is still working".into(), true);
-        assert!(working.is_some());
+        let working = Notice::Refused {
+            role: Role::Tutor,
+            reason: "the tutor is still working".into(),
+        };
+        assert!(shown(&working, true));
     }
 
     #[test]
