@@ -29,8 +29,10 @@ Tell them where things stand with `opsi say`, and if you need an answer, end wit
 const WAIT_STEP: Duration = Duration::from_millis(250);
 
 /// What a send may take beyond `--wait`: `reply`, `tell` and `poke` return within their
-/// wait plus this, whatever the host does.
-pub const MARGIN: Duration = Duration::from_secs(5);
+/// wait plus this, whatever the host does. It covers waiting for the sends lock while
+/// another send holds it, and then holding it.
+pub const MARGIN: Duration =
+    Duration::from_secs(registry::LOCK_WAIT.as_secs() + registry::SEND_HOLD.as_secs());
 
 /// hc holds a send for about this long until the terminal is quiet; a send held longer is
 /// held by unsent text in the terminal.
@@ -396,11 +398,11 @@ pub fn reply(
 ) -> Result<Delivery> {
     let text = check_words(text, &attached)?;
     let begun = Instant::now();
-    let deadline = begun + wait + MARGIN;
     loop {
         // Held from the check through the send, so two replies to one question cannot both
         // get through, and let go while waiting, so replies to other sessions go on.
-        let lock = registry::hold_by(root, deadline)?;
+        let lock = registry::try_hold(root)?;
+        let deadline = Instant::now() + registry::SEND_HOLD;
         let log = read(root)?;
         let Some(index) = log
             .iter()
@@ -429,13 +431,13 @@ pub fn reply(
                 let reply = deliver(root, sending, reply, attached.as_mut())?;
                 return Ok(delivery(&reply));
             }
-            Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
+            Err(Refusal::Working(_) | Refusal::Silent(_)) if Instant::now() < begun + wait => {
                 drop(lock);
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
             Err(Refusal::Working(who)) => Some(still_working(&who, wait, "answer")),
-            Err(Refusal::Other(reason)) => Some(reason),
+            Err(Refusal::Silent(reason) | Refusal::Other(reason)) => Some(reason),
         };
         return log_reply(root, ask, text, &attached, refusal, now);
     }
@@ -562,9 +564,9 @@ pub fn tell(
         });
     };
     let begun = Instant::now();
-    let deadline = begun + wait + MARGIN;
     loop {
-        let lock = registry::hold_by(root, deadline)?;
+        let lock = registry::try_hold(root)?;
+        let deadline = Instant::now() + registry::SEND_HOLD;
         let status = if lock.is_none() {
             Err(Refusal::Other(busy("message")))
         } else if !still_registered(root, host, &entry) {
@@ -589,13 +591,13 @@ pub fn tell(
                 let told = deliver(root, sending, message, attached.as_mut())?;
                 return Ok(delivery(&told));
             }
-            Err(Refusal::Working(_)) if Instant::now() < begun + wait => {
+            Err(Refusal::Working(_) | Refusal::Silent(_)) if Instant::now() < begun + wait => {
                 drop(lock);
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
             Err(Refusal::Working(who)) => Some(still_working(&who, wait, "message")),
-            Err(Refusal::Other(reason)) => Some(reason),
+            Err(Refusal::Silent(reason) | Refusal::Other(reason)) => Some(reason),
         };
         let mut message = Message::new(&entry, Kind::Tell, text, now);
         message.delivered = Some(refusal.is_none());
@@ -702,6 +704,8 @@ enum Refusal {
     /// The session, as the learner knows it, is working and may take the reply once it
     /// stops.
     Working(String),
+    /// The session reports no status, as one that has just started may not yet.
+    Silent(String),
     Other(String),
 }
 
@@ -829,7 +833,7 @@ fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> 
         Some(status) => Err(Refusal::Other(format!(
             "{who} is not waiting for you right now ({status}); send your {what} again shortly"
         ))),
-        None => Err(Refusal::Other(format!(
+        None => Err(Refusal::Silent(format!(
             "{who} does not say when it is waiting, so it cannot take messages from you"
         ))),
     }
@@ -861,12 +865,12 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     if !note::LEARNER_ROLES.contains(&entry.role.as_str()) {
         bail!("{} does not take messages from you", who(&entry.role));
     }
-    let deadline = Instant::now() + MARGIN;
     // Held through the send, as `reply` and `tell` hold it, so a poke cannot land in the
     // middle of another message being typed into the same session.
-    let Some(_lock) = registry::hold_by(root, deadline)? else {
+    let Some(_lock) = registry::try_hold(root)? else {
         bail!("{}", busy("poke"));
     };
+    let deadline = Instant::now() + registry::SEND_HOLD;
     if !still_registered(root, host, &entry) {
         bail!("{} has closed", who(&entry.role));
     }
@@ -875,7 +879,7 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         Err(Refusal::Working(who)) => {
             bail!("{who} is still working; it writes to you when it has something")
         }
-        Err(Refusal::Other(reason)) => bail!("{reason}"),
+        Err(Refusal::Silent(reason) | Refusal::Other(reason)) => bail!("{reason}"),
     };
     let text = match open_question(&read(root)?, &entry) {
         Some(_) => POKE_ASKED,
@@ -1597,13 +1601,16 @@ mod tests {
         assert!(send(&host, "t1", "two").delivered);
         // An entry from before entries named their terminal is taken as it is.
         assert!(send(&host, "t2", "three").delivered);
-        // Another terminal by another name, whatever the host says of it.
-        host.live.borrow_mut()[0].name = Some("name-other".to_string());
+        // The instance says which terminal it is, whatever name the learner gave it since;
+        // without one, a terminal by another name is another session.
+        host.live.borrow_mut()[0].name = Some("name-renamed".to_string());
+        assert!(send(&host, "t1", "four").delivered);
+        host.live.borrow_mut()[1].name = Some("name-other".to_string());
+        host.live.borrow_mut()[1].instance = None;
         assert_eq!(
-            send(&host, "t1", "four").reason.unwrap(),
-            "the tutor has closed"
+            send(&host, "t2", "not this").reason.unwrap(),
+            "the dean has closed"
         );
-        host.live.borrow_mut()[0].name = Some("name-t1".to_string());
 
         // Replaced between the last look and the send.
         host.replaces = Some("c".to_string());
@@ -1611,7 +1618,7 @@ mod tests {
         assert_eq!(late.reason.unwrap(), "the tutor has closed");
 
         let sent: Vec<String> = texts(&host).into_iter().map(|(_, text)| text).collect();
-        assert_eq!(sent, ["[tell] two", "[tell] three"]);
+        assert_eq!(sent, ["[tell] two", "[tell] three", "[tell] four"]);
         let five = read(root)
             .unwrap()
             .into_iter()
@@ -1630,12 +1637,17 @@ mod tests {
 
         assert_eq!(
             MARGIN,
-            Duration::from_secs(5),
-            "the --help of reply, tell and poke says 5 s"
+            Duration::from_secs(15),
+            "the --help of reply, tell and poke says 15 s"
         );
         let begun = Instant::now();
         let held = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
-        assert!(begun.elapsed() < MARGIN + Duration::from_secs(1));
+        let took = begun.elapsed();
+        assert!(took >= registry::SEND_HOLD, "{took:?}");
+        assert!(
+            took < registry::SEND_HOLD + Duration::from_secs(1),
+            "a held send lets go of the lock in time: {took:?}"
+        );
         assert_eq!(
             held.reason.as_deref(),
             Some(

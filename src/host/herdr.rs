@@ -2,17 +2,20 @@
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
+use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{Host, Live, NewSession, Opened, Registered, Sent, Started};
+use super::{Host, Live, NewSession, Opened, Place, Registered, Sent, Showed, Started};
 use crate::config::Config;
 use crate::session;
 use crate::vault;
@@ -25,8 +28,12 @@ const SPACE_LABEL: &str = "herdr.space";
 const TAB_LABEL: &str = "herdr.tab";
 /// Where herdr-app shows a terminal, like `learning / 2`.
 const PLACE_LABEL: &str = "where";
-/// How long hc may take to list its terminals before opsi gives up on it.
-const LIST_LIMIT: Duration = Duration::from_secs(3);
+/// How long hc or herdr-app may take to answer before opsi gives up on it.
+const ANSWER_LIMIT: Duration = Duration::from_secs(3);
+/// How long `hc run` may take to say which terminal it opened.
+const RUN_LIMIT: Duration = Duration::from_secs(5);
+/// The protocol generation opsi speaks with `hc connect`.
+const GENERATION: u64 = 1;
 /// Runs a command under `sh` and kills it once the shell's stdin closes: when opsi lets go
 /// at a deadline, or when opsi dies. hc holds a send for a draft only while the `hc send`
 /// that asked lives, so a send called off this way is never typed later.
@@ -47,17 +54,22 @@ impl Host for Herdr {
         NAME
     }
 
-    fn command(&self, session: &NewSession) -> Vec<String> {
-        run_command(session, learner_tab(session).as_ref())
+    fn command(&self, session: &NewSession, place: &Place) -> Vec<String> {
+        run_command(session, new_tab(place).as_ref())
     }
 
-    fn start(&self, session: &NewSession) -> Result<Started> {
-        let tab = learner_tab(session);
-        let command = run_command(session, tab.as_ref());
-        let (code, output) = session::run_quiet(&command)?;
-        if code != 0 {
-            bail!("hc run failed (exit {code}): {}", output.trim());
+    fn place(&self, cwd: &Path, learner_facing: bool, beside: &[String]) -> Place {
+        if !learner_facing {
+            return Place(None);
         }
+        Place(learner_space(cwd, beside))
+    }
+
+    fn start(&self, session: &NewSession, place: &Place) -> Result<Started> {
+        let tab = new_tab(place);
+        let command = run_command(session, tab.as_ref());
+        let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+        let output = answer(PROGRAM, &args, RUN_LIMIT)?;
         let Some(started) = parse_get(&output) else {
             bail!("hc run printed no terminal address: {}", output.trim());
         };
@@ -84,7 +96,7 @@ impl Host for Herdr {
         }
         if !session.to_front {
             Opened::TabBehind
-        } else if app && herdr_app_do(&["tab.select", "--id", tab]) {
+        } else if app && herdr_app_run(&["tab.select", "--id", tab]).is_ok() {
             Opened::Tab
         } else {
             Opened::TabUnshown
@@ -92,42 +104,32 @@ impl Host for Herdr {
     }
 
     fn live(&self) -> Result<Vec<Live>> {
-        let terminals = list()?;
-        if let Some(current) = terminal_id()
-            && !terminals.iter().any(|terminal| terminal.address == current)
-        {
-            bail!("hc does not list this session ({current}), so its list cannot be trusted");
-        }
-        let shells = login_shells();
-        Ok(terminals
-            .into_iter()
-            // An agent that reports a status is plainly there.
-            .filter(|terminal| terminal.status.is_some() || !terminal.at_prompt(&shells))
-            .map(Terminal::live)
-            .collect())
+        listed(Instant::now() + ANSWER_LIMIT)
     }
 
     fn close(&self, session: Registered) -> Result<bool> {
-        if !last_look(session)? {
+        if !last_look(session, Instant::now() + ANSWER_LIMIT)? {
             return Ok(false);
         }
-        if hc_output(&["kill", session.id]).is_none() {
-            bail!("hc kill failed");
-        }
+        answer(PROGRAM, &["kill", session.id], ANSWER_LIMIT)?;
         Ok(true)
     }
 
-    fn show(&self, id: &str) -> Result<bool> {
-        let in_app = hc_get(id).is_some_and(|terminal| terminal.label(SPACE_LABEL).is_some());
+    fn show(&self, session: Registered) -> Result<Showed> {
+        if !last_look(session, Instant::now() + ANSWER_LIMIT)? {
+            return Ok(Showed::Gone);
+        }
+        let id = session.id;
+        let in_app = hc_get(id).is_ok_and(|terminal| terminal.label(SPACE_LABEL).is_some());
         if !in_app || !session::on_path(APP) {
-            return Ok(false);
+            return Ok(Showed::Nowhere);
         }
         // Focusing the pane also shows its space and tab, and puts the keyboard there even
         // when the session shares the tab the learner is in.
         match herdr_app_run(&["pane.focus", "--terminal", id]) {
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(Showed::Front),
             // The terminal lives on after the learner closes its tab.
-            Err(reason) if reason.contains("no such pane") => Ok(false),
+            Err(reason) if reason.contains("no such pane") => Ok(Showed::Nowhere),
             Err(reason) => bail!("herdr-app could not focus it: {reason}"),
         }
     }
@@ -137,7 +139,7 @@ impl Host for Herdr {
     }
 
     fn send(&self, to: Registered, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
-        if !last_look(to)? {
+        if !last_look(to, deadline.min(Instant::now() + ANSWER_LIMIT))? {
             return Ok(Sent::Replaced);
         }
         let id = to.id;
@@ -156,8 +158,9 @@ impl Host for Herdr {
             // should be.
             .env_remove("HC_TERMINAL_ID")
             .stdin(Stdio::piped());
-        let (status, printed) = output_by(command, None, deadline)?;
-        let printed: Option<serde_json::Value> = serde_json::from_slice(&printed).ok();
+        let ran = output_by(command, None, deadline)?;
+        let status = ran.status;
+        let printed: Option<serde_json::Value> = serde_json::from_slice(&ran.stdout).ok();
         // A send that went in just as the deadline passed has printed its turn.
         let typed = printed
             .as_ref()
@@ -170,7 +173,7 @@ impl Host for Herdr {
         }
         match printed.and_then(|value| value["error"]["message"].as_str().map(str::to_string)) {
             Some(message) => bail!("{message}"),
-            None => bail!("hc send failed ({status})"),
+            None => bail!("hc send failed ({status}){}", said(&ran.stderr)),
         }
     }
 
@@ -178,15 +181,9 @@ impl Host for Herdr {
         let Some(id) = terminal_id() else {
             return Ok(None);
         };
-        let Some(terminal) = hc_get(&id) else {
-            return Ok(Some(Live {
-                id,
-                name: None,
-                status: None,
-                place: None,
-                instance: None,
-            }));
-        };
+        let terminal = hc_get(&id).with_context(|| {
+            format!("HC_TERMINAL_ID is {id}, but hc cannot say what that terminal is")
+        })?;
         if let Some(pid) = terminal.pid
             && runs_under(pid) == Some(false)
         {
@@ -203,51 +200,88 @@ impl Host for Herdr {
     }
 }
 
-/// Whether the terminal under the session's id is still the one registered, by a fresh
-/// list: hc's kill and send take no word on which terminal they are for, so this look is
-/// the last opsi can take.
-fn last_look(session: Registered) -> Result<bool> {
-    let listed = list()?
+/// Whether the terminal under the session's id is live and still the one registered, by a
+/// fresh listing that filters as `live` does: hc's kill and send take no word on which
+/// terminal they are for, so this look is the last opsi can take.
+fn last_look(session: Registered, deadline: Instant) -> Result<bool> {
+    Ok(session.in_list(&listed(deadline)?).is_some())
+}
+
+/// The live sessions of a fresh list, by the deadline.
+fn listed(deadline: Instant) -> Result<Vec<Live>> {
+    sessions_in(list(deadline)?, terminal_id().as_deref(), &login_shells())
+}
+
+/// The terminals that hold sessions: all but those back at their shell prompt. A list that
+/// leaves out `current`, the terminal this process runs in, cannot be trusted.
+fn sessions_in(
+    terminals: Vec<Terminal>,
+    current: Option<&str>,
+    shells: &[String],
+) -> Result<Vec<Live>> {
+    if let Some(current) = current
+        && !terminals.iter().any(|terminal| terminal.address == current)
+    {
+        bail!("hc does not list this session ({current}), so its list cannot be trusted");
+    }
+    Ok(terminals
         .into_iter()
-        .find(|terminal| terminal.address == session.id);
-    Ok(listed.is_some_and(|terminal| session.holds(&terminal.live())))
+        // An agent that reports a status is plainly there.
+        .filter(|terminal| terminal.status.is_some() || !terminal.at_prompt(shells))
+        .map(Terminal::live)
+        .collect())
 }
 
 /// Every live terminal, with what `hc ls` leaves out: when each was made, and its
-/// processes. One `hc connect` asks the core for the list. An answer opsi cannot read is an
-/// error, never an empty list.
-fn list() -> Result<Vec<Terminal>> {
+/// processes. One `hc connect` asks the core for the list, by the deadline. An answer opsi
+/// cannot read is an error, never an empty list.
+fn list(deadline: Instant) -> Result<Vec<Terminal>> {
     let mut command = Command::new(PROGRAM);
     command.arg("connect").stdin(Stdio::piped());
-    let requests = concat!(
-        r#"{"jsonrpc":"2.0","id":0,"method":"hello","params":{"generation":1}}"#,
-        "\n",
-        r#"{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}"#,
-        "\n"
+    let requests = format!(
+        "{}\n{}\n",
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": {"generation": GENERATION}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.list", "params": {}}),
     );
-    let (status, printed) = output_by(command, Some(requests), Instant::now() + LIST_LIMIT)?;
-    let Some(status) = status else {
-        bail!(
-            "hc did not list its terminals within {} s",
-            LIST_LIMIT.as_secs()
-        );
+    let ran = output_by(command, Some(&requests), deadline)?;
+    let Some(status) = ran.status else {
+        bail!("hc did not list its terminals in time{}", said(&ran.stderr));
     };
     if !status.success() {
-        bail!("hc connect failed");
+        bail!("hc connect failed ({status}){}", said(&ran.stderr));
     }
-    parse_list(&String::from_utf8_lossy(&printed))
+    parse_list(&String::from_utf8_lossy(&ran.stdout))
+        .map_err(|err| anyhow::anyhow!("{err:#}{}", said(&ran.stderr)))
 }
 
-/// Reads hc's answers to `list`'s requests: the list is the answer to request 1.
+/// Reads hc's answers to `list`'s requests: `hello` answered with the generation asked for,
+/// then the list as the answer to request 1.
 fn parse_list(printed: &str) -> Result<Vec<Terminal>> {
-    for line in printed.lines() {
+    let mut greeted = false;
+    for line in printed.lines().filter(|line| !line.trim().is_empty()) {
         let answer: serde_json::Value =
             serde_json::from_str(line).context("hc answered with something other than JSON")?;
-        if let Some(error) = answer.get("error") {
-            bail!("hc refused: {error}");
+        if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
+            let message = error["message"].as_str().map(str::to_string);
+            bail!(
+                "hc refused: {}",
+                message.unwrap_or_else(|| error.to_string())
+            );
         }
-        if answer.get("id").and_then(|id| id.as_u64()) == Some(1) {
-            return terminals_in(&answer["result"]);
+        match answer.get("id").and_then(|id| id.as_u64()) {
+            Some(0) => {
+                let generation = answer["result"]["generation"].as_u64();
+                if generation != Some(GENERATION) {
+                    bail!(
+                        "hc answered for protocol generation {}, not {GENERATION}",
+                        generation.map_or("none".to_string(), |generation| generation.to_string())
+                    );
+                }
+                greeted = true;
+            }
+            Some(1) if greeted => return terminals_in(&answer["result"]),
+            Some(1) => bail!("hc listed its terminals before it said which protocol it speaks"),
+            _ => {}
         }
     }
     bail!("hc gave no list of terminals")
@@ -302,30 +336,32 @@ struct Tab {
     id: String,
 }
 
-/// A new herdr-app tab for a session the learner works in: in the caller's space, or with
-/// no caller, in the space of the vault's sessions, else the space they were last in, else
-/// the space the window shows.
-fn learner_tab(session: &NewSession) -> Option<Tab> {
-    if !session.learner_facing {
-        return None;
-    }
-    let space = match Herdr.current().ok().flatten() {
-        Some(caller) => hc_get(&caller.id)?.label(SPACE_LABEL)?.to_string(),
-        None => vault_space(session.beside)
-            .or_else(|| remembered_space(session.cwd))
-            .or_else(shown_space)?,
-    };
+/// A new tab in the space `place` names, if it names one.
+fn new_tab(place: &Place) -> Option<Tab> {
     Some(Tab {
-        space,
+        space: place.0.clone()?,
         id: new_tab_id(),
     })
+}
+
+/// The herdr-app space for a session the learner works in: the caller's space, or with no
+/// caller, the space of the vault's sessions `beside`, else the space they were last in,
+/// else the space the window shows.
+fn learner_space(cwd: &Path, beside: &[String]) -> Option<String> {
+    match Herdr.current().ok().flatten() {
+        Some(caller) => Some(hc_get(&caller.id).ok()?.label(SPACE_LABEL)?.to_string()),
+        None => vault_space(beside)
+            .or_else(|| remembered_space(cwd))
+            .or_else(shown_space),
+    }
 }
 
 /// The herdr-app space of the first of these sessions that has one.
 fn vault_space(ids: &[String]) -> Option<String> {
     for id in ids {
-        if let Some(space) =
-            hc_get(id).and_then(|terminal| terminal.label(SPACE_LABEL).map(str::to_string))
+        if let Some(space) = hc_get(id)
+            .ok()
+            .and_then(|terminal| terminal.label(SPACE_LABEL).map(str::to_string))
         {
             return Some(space);
         }
@@ -376,7 +412,7 @@ fn remember_space(root: &Path, space: &str) {
 
 /// Remembers the space of terminal `id`, when it has one, as for a dean claimed there.
 pub fn remember_space_of(root: &Path, id: &str) {
-    if let Some(terminal) = hc_get(id)
+    if let Ok(terminal) = hc_get(id)
         && let Some(space) = terminal.label(SPACE_LABEL)
     {
         remember_space(root, space);
@@ -388,16 +424,7 @@ fn app_spaces() -> Option<Vec<String>> {
     if !session::on_path(APP) {
         return None;
     }
-    let output = Command::new(APP)
-        .arg("ls")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    space_ids(&String::from_utf8_lossy(&output.stdout))
+    space_ids(&answer(APP, &["ls"], ANSWER_LIMIT).ok()?)
 }
 
 fn space_ids(json: &str) -> Option<Vec<String>> {
@@ -416,16 +443,8 @@ fn shown_space() -> Option<String> {
     if !session::on_path(APP) {
         return None;
     }
-    let output = Command::new(APP)
-        .arg("status")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let status: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let status: serde_json::Value =
+        serde_json::from_str(&answer(APP, &["status"], ANSWER_LIMIT).ok()?).ok()?;
     let space = status.get("space")?.as_str()?.trim();
     if space.is_empty() {
         return None;
@@ -619,19 +638,31 @@ fn terminals_in(result: &serde_json::Value) -> Result<Vec<Terminal>> {
     Ok(terminals)
 }
 
+/// How a program `output_by` ran ended: its exit status, None when it ran out of time, and
+/// what it printed.
+struct Ran {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// What a program printed on stderr, for the end of an error.
+fn said(stderr: &str) -> String {
+    match stderr.trim() {
+        "" => String::new(),
+        text => format!(": {text}"),
+    }
+}
+
 /// Runs the command until it exits, or until the deadline, when its stdin is closed and it
-/// is killed. With `input`, writes it and closes stdin at once. Gives its exit status, None
-/// when it ran out of time, and its stdout.
-fn output_by(
-    mut command: Command,
-    input: Option<&str>,
-    deadline: Instant,
-) -> Result<(Option<ExitStatus>, Vec<u8>)> {
+/// is killed. With `input`, writes it and closes stdin at once.
+fn output_by(mut command: Command, input: Option<&str>, deadline: Instant) -> Result<Ran> {
+    let program = command.get_program().to_string_lossy().to_string();
     let mut child = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .context("running hc")?;
+        .with_context(|| format!("running {program}"))?;
     let mut stdin = child.stdin.take();
     if let Some(input) = input
         && let Some(mut pipe) = stdin.take()
@@ -639,64 +670,120 @@ fn output_by(
         // A program that exits without reading answers by its exit status.
         let _ = pipe.write_all(input.as_bytes());
     }
-    let mut stdout = child.stdout.take().context("reading hc's output")?;
-    let reader = thread::spawn(move || {
-        let mut printed = Vec::new();
-        let _ = stdout.read_to_end(&mut printed);
-        printed
-    });
+    let (sender, received) = mpsc::channel();
+    let stdout = child.stdout.take().context("reading its output")?;
+    forward(File::from(OwnedFd::from(stdout)), Pipe::Out, sender.clone());
+    let stderr = child.stderr.take().context("reading its errors")?;
+    forward(File::from(OwnedFd::from(stderr)), Pipe::Err, sender);
     let status = loop {
-        if let Some(status) = child.try_wait().context("waiting for hc")? {
+        if let Some(status) = child
+            .try_wait()
+            .with_context(|| format!("waiting for {program}"))?
+        {
             break Some(status);
         }
         if Instant::now() >= deadline {
             drop(stdin);
             let _ = child.kill();
-            child.wait().context("waiting for hc")?;
+            child
+                .wait()
+                .with_context(|| format!("waiting for {program}"))?;
             break None;
         }
         thread::sleep(Duration::from_millis(20));
     };
-    Ok((status, reader.join().unwrap_or_default()))
-}
-
-/// What `hc` prints with these arguments, or None if it fails.
-fn hc_output(args: &[&str]) -> Option<String> {
-    let output = Command::new(PROGRAM)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    // A process the program left behind may hold its output open; what it printed by the
+    // deadline is all opsi waits for.
+    let now = Instant::now();
+    let until = match status {
+        Some(_) => deadline.max(now),
+        None => now,
+    } + Duration::from_millis(100);
+    let mut ran = Ran {
+        status,
+        stdout: Vec::new(),
+        stderr: String::new(),
+    };
+    let mut stderr = Vec::new();
+    let mut open = 2;
+    while open > 0 {
+        match received.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok((Pipe::Out, Some(chunk))) => ran.stdout.extend(chunk),
+            Ok((Pipe::Err, Some(chunk))) => stderr.extend(chunk),
+            Ok((_, None)) => open -= 1,
+            Err(_) => break,
+        }
     }
-    String::from_utf8(output.stdout).ok()
+    ran.stderr = String::from_utf8_lossy(&stderr).to_string();
+    Ok(ran)
 }
 
-/// One terminal with its labels. Any failure gives None.
-fn hc_get(terminal: &str) -> Option<Terminal> {
-    parse_get(&hc_output(&["get", terminal, "--json"])?)
+#[derive(Clone, Copy)]
+enum Pipe {
+    Out,
+    Err,
 }
 
-/// Runs `herdr-app do <command> <args>`. Returns whether it succeeded.
-fn herdr_app_do(args: &[&str]) -> bool {
-    herdr_app_run(args).is_ok()
+/// Sends what comes out of `pipe` as it comes, then None at its end.
+fn forward(mut pipe: File, which: Pipe, to: mpsc::Sender<(Pipe, Option<Vec<u8>>)>) {
+    thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if to.send((which, Some(buffer[..read].to_vec()))).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = to.send((which, None));
+    });
+}
+
+/// What `program` prints with these arguments within `limit`. An error says what it
+/// printed on stderr.
+fn answer(program: &str, args: &[&str], limit: Duration) -> Result<String> {
+    let what = format!("{program} {}", args.first().copied().unwrap_or_default());
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    let ran = output_by(command, None, Instant::now() + limit)?;
+    let Some(status) = ran.status else {
+        bail!(
+            "{what} did not answer within {} s{}",
+            limit.as_secs(),
+            said(&ran.stderr)
+        );
+    };
+    if !status.success() {
+        bail!("{what} failed ({status}){}", said(&ran.stderr));
+    }
+    String::from_utf8(ran.stdout).with_context(|| format!("reading what {what} printed"))
+}
+
+/// One terminal with its labels.
+fn hc_get(terminal: &str) -> Result<Terminal> {
+    let printed = answer(PROGRAM, &["get", terminal, "--json"], ANSWER_LIMIT)?;
+    parse_get(&printed).with_context(|| format!("hc get printed no terminal: {}", printed.trim()))
 }
 
 /// Runs `herdr-app do <command> <args>`, or gives what herdr-app said went wrong.
 fn herdr_app_run(args: &[&str]) -> Result<(), String> {
-    let output = Command::new(APP)
-        .arg("do")
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|err| err.to_string())?;
-    if output.status.success() {
+    let mut command = Command::new(APP);
+    command.arg("do").args(args).stdin(Stdio::null());
+    let ran = output_by(command, None, Instant::now() + ANSWER_LIMIT)
+        .map_err(|err| format!("{err:#}"))?;
+    let Some(status) = ran.status else {
+        return Err(format!(
+            "it did not answer within {} s",
+            ANSWER_LIMIT.as_secs()
+        ));
+    };
+    if status.success() {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&ran.stdout);
     let reason = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
         .and_then(|answer| answer.get("error")?.as_str().map(str::to_string))
@@ -708,7 +795,7 @@ fn herdr_app_run(args: &[&str]) -> Result<(), String> {
 /// rename is retried for a short while.
 fn name_tab(tab: &str, title: &str) {
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !herdr_app_do(&["tab.rename", "--id", tab, "--name", title]) {
+    while herdr_app_run(&["tab.rename", "--id", tab, "--name", title]).is_err() {
         if Instant::now() >= deadline {
             break;
         }
@@ -854,7 +941,6 @@ mod tests {
             argv,
             learner_facing,
             to_front: true,
-            beside: &[],
             title: "Examiner",
         }
     }
@@ -875,7 +961,12 @@ mod tests {
             session::shell_line(&run_command(&session, Some(&tab))),
             "hc run --bg --json --outlive-parent --name opsi-examiner-rust --cwd /v --label herdr.space=sp7 --label herdr.tab=tb0123456789abcdef0123456789abcdef -- claude 'hi there'"
         );
-        assert!(learner_tab(&new_session(&argv, false)).is_none());
+        assert!(
+            Herdr
+                .place(Path::new("/v"), false, &["t1".to_string()])
+                .0
+                .is_none()
+        );
     }
 
     #[test]
@@ -946,28 +1037,46 @@ mod tests {
         assert_eq!(runs_under(u32::MAX), None, "no such process");
     }
 
+    /// A terminal as `hc get --json` prints it, and as each item of hc's list gives it: one
+    /// that hc started with `argv`, whose foreground process is `foreground`.
+    fn described(address: &str, name: &str, argv: &str, foreground: &str, status: &str) -> String {
+        format!(
+            r#"{{"address":"{address}","argv":{argv},"cols":155,"created_ms":1763146931123,"cwd":"/v","die_with_parent":false,"exit_code":null,"finished_ms":null,"foreground":{foreground},"identity":"ghostty","keep":true,"labels":{{"herdr.seen":"3","herdr.space":"sp7","herdr.tab":"tb1","where":"learning / 2","n":3}},"name":{name},"notify":true,"parent":null,"pid":7,"reason":null,"reported":true,"rm":false,"rows":44,"screen":"exact","signal":null,"state":"live","status":{status},"status_ms":1763146932000,"template":null,"title":"Examiner","turn":12}}"#
+        )
+    }
+
+    const AGENT: &str = r#"["claude"]"#;
+    const AGENT_RUNS: &str = r#"{"argv":["claude"],"cwd":"/v","name":"claude","pid":7}"#;
+    const WORKING: &str = r#"{"app":"claude-code","state":"working"}"#;
+
     #[test]
     fn hc_get_gives_a_terminal_with_labels() {
-        let shown = r#"{"address":"t133","argv":["claude"],"labels":{"herdr.space":"sp7","herdr.tab":"tb1","where":"learning / 2","n":3},"name":"opsi-examiner-rust","state":"live","status":{"app":"claude-code","state":"working"}}"#;
-        let terminal = parse_get(shown).unwrap();
+        let shown = described(
+            "t133",
+            r#""opsi-examiner-rust""#,
+            AGENT,
+            AGENT_RUNS,
+            WORKING,
+        );
+        let terminal = parse_get(&shown).unwrap();
         assert_eq!(terminal.address, "t133");
         assert_eq!(terminal.name.as_deref(), Some("opsi-examiner-rust"));
         assert_eq!(terminal.label("herdr.space"), Some("sp7"));
         assert_eq!(terminal.label("n"), None);
         assert_eq!(terminal.status.as_deref(), Some("working"));
         assert_eq!(terminal.place.as_deref(), Some("learning / 2"));
-        assert_eq!(terminal.pid, None);
-        assert_eq!(terminal.instance(), None);
-        let started =
-            parse_get(r#"{"address":"t15w","pid":3472300,"created_ms":1763146931123}"#).unwrap();
-        assert_eq!(started.pid, Some(3472300));
-        assert_eq!(started.instance().as_deref(), Some("1763146931123"));
+        assert_eq!(terminal.pid, Some(7));
+        assert_eq!(terminal.foreground, Some(7));
+        assert_eq!(terminal.program.as_deref(), Some("claude"));
+        assert_eq!(terminal.instance().as_deref(), Some("1763146931123"));
 
+        let unnamed = parse_get(&described("t12x", "null", AGENT, AGENT_RUNS, "null")).unwrap();
+        assert_eq!(unnamed.name, None);
+        assert_eq!(unnamed.status, None);
         let unlabelled = parse_get(r#"{"address":"t12x","labels":{"herdr.seen":"0"}}"#).unwrap();
-        assert_eq!(unlabelled.name, None);
         assert_eq!(unlabelled.label("herdr.tab"), None);
-        assert_eq!(unlabelled.status, None);
         assert_eq!(unlabelled.place, None);
+        assert_eq!(unlabelled.instance(), None);
         let blank = parse_get(r#"{"address":"t1","labels":{"herdr.tab":" "}}"#).unwrap();
         assert_eq!(blank.label("herdr.tab"), None);
         let missing = r#"{"error":{"kind":"not_found","message":"no terminal \"x\""}}"#;
@@ -1005,21 +1114,41 @@ mod tests {
         );
     }
 
+    /// hc's answer to `hello`, as it gives it for `generation`.
+    fn greeted(generation: u64) -> String {
+        format!(
+            r#"{{"id":0,"jsonrpc":"2.0","result":{{"core":{{"id":"f2b6","name":"machine"}},"features":["framed","attach","events","status"],"framed":false,"generation":{generation},"methods":["hello","terminal.list"]}}}}"#
+        )
+    }
+
     /// What `list` reads when hc answers its requests with `result` for the list.
     fn listed(result: &str) -> Result<Vec<Terminal>> {
         parse_list(&format!(
-            "{{\"id\":0,\"jsonrpc\":\"2.0\",\"result\":{{}}}}\n{{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{result}}}\n"
+            "{}\n{{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{result}}}\n",
+            greeted(GENERATION)
         ))
+    }
+
+    /// hc's list of these terminals.
+    fn list_of(terminals: &[String]) -> String {
+        format!(
+            r#"{{"hidden_finished":0,"machines":[],"terminals":[{}]}}"#,
+            terminals.join(",")
+        )
     }
 
     #[test]
     fn hcs_list_gives_addresses_names_status_place_and_when_each_was_made() {
-        let answer = r#"{"hidden_finished":0,"machines":[],"terminals":[{"address":"t1n","name":"opsi-tutor-rust","state":"live","status":{"app":"claude-code","state":"idle"},"labels":{"where":"learning / 1"},"created_ms":1763146931123,"pid":7},{"address":"t1w","state":"live","status":null}]}"#;
-        let terminals = listed(answer).unwrap();
+        let idle = r#"{"app":"claude-code","state":"idle"}"#;
+        let answer = list_of(&[
+            described("t1n", r#""opsi-tutor-rust""#, AGENT, AGENT_RUNS, idle),
+            described("t1w", "null", AGENT, AGENT_RUNS, "null"),
+        ]);
+        let terminals = listed(&answer).unwrap();
         assert_eq!(terminals.len(), 2);
         assert_eq!(terminals[0].name.as_deref(), Some("opsi-tutor-rust"));
         assert_eq!(terminals[0].status.as_deref(), Some("idle"));
-        assert_eq!(terminals[0].place.as_deref(), Some("learning / 1"));
+        assert_eq!(terminals[0].place.as_deref(), Some("learning / 2"));
         assert_eq!(terminals[0].pid, Some(7));
         let live = terminals[0].clone().live();
         assert_eq!(live.instance.as_deref(), Some("1763146931123"));
@@ -1029,9 +1158,79 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_terminal_back_at_its_shell_prompt_holds_no_session() {
+        let shells = shell_names("/usr/bin/bash\n");
+        let shell = r#"["/usr/bin/bash"]"#;
+        let answer = list_of(&[
+            // A learner's shell, back at its prompt after the agent in it exited.
+            described(
+                "t2f",
+                r#""opsi-dean""#,
+                shell,
+                r#"{"argv":["/usr/bin/bash"],"cwd":"/v","name":"bash","pid":7}"#,
+                "null",
+            ),
+            // The agent a learner started in that shell.
+            described(
+                "t2g",
+                r#""opsi-dean""#,
+                shell,
+                r#"{"argv":["claude"],"cwd":"/v","name":"claude","pid":9}"#,
+                "null",
+            ),
+            // At its prompt, but its agent reports a status.
+            described(
+                "t2h",
+                "null",
+                shell,
+                r#"{"argv":["/usr/bin/bash"],"cwd":"/v","name":"bash","pid":7}"#,
+                WORKING,
+            ),
+            // An agent hc started itself.
+            described("t13", "null", AGENT, AGENT_RUNS, "null"),
+        ]);
+        let sessions = sessions_in(listed(&answer).unwrap(), None, &shells).unwrap();
+        let ids: Vec<&str> = sessions.iter().map(|live| live.id.as_str()).collect();
+        assert_eq!(ids, ["t2g", "t2h", "t13"]);
+
+        let error = sessions_in(listed(&answer).unwrap(), Some("t9"), &shells).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "hc does not list this session (t9), so its list cannot be trusted"
+        );
+        assert!(sessions_in(listed(&answer).unwrap(), Some("t2f"), &shells).is_ok());
+    }
+
+    #[test]
+    fn hcs_answers_may_hold_blank_lines_and_a_null_error() {
+        let answer = list_of(&[described("t1n", "null", AGENT, AGENT_RUNS, "null")]);
+        let printed = format!(
+            "\n{}\n\n{{\"error\":null,\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{answer}}}\n\n",
+            greeted(GENERATION)
+        );
+        assert_eq!(parse_list(&printed).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hc_must_answer_hello_with_the_generation_asked_for() {
+        let answer = list_of(&[]);
+        let list = format!("{{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{answer}}}");
+        let other = parse_list(&format!("{}\n{list}\n", greeted(2))).unwrap_err();
+        assert_eq!(
+            other.to_string(),
+            "hc answered for protocol generation 2, not 1"
+        );
+        let unasked = parse_list(&format!("{list}\n")).unwrap_err();
+        assert!(unasked.to_string().contains("before it said"), "{unasked}");
+    }
+
+    #[test]
     fn an_answer_without_a_clear_list_is_an_error() {
-        let refused = r#"{"id":0,"jsonrpc":"2.0","error":{"code":-32000,"message":"unsupported_generation"}}"#;
-        assert!(parse_list(refused).is_err());
+        let refused = r#"{"error":{"code":-32000,"data":{"hint":"this core speaks generation 1","kind":"unsupported_generation"},"message":"protocol generation 2 not supported"},"id":0,"jsonrpc":"2.0"}"#;
+        assert_eq!(
+            parse_list(refused).unwrap_err().to_string(),
+            "hc refused: protocol generation 2 not supported"
+        );
         assert!(parse_list("hc: core not running").is_err());
         assert!(parse_list("").is_err(), "no answer");
         for answer in [
@@ -1042,5 +1241,24 @@ mod tests {
         ] {
             assert!(listed(answer).is_err(), "{answer}");
         }
+    }
+
+    #[test]
+    fn a_program_that_fails_or_hangs_is_named_with_what_it_printed() {
+        let failed = answer(
+            "sh",
+            &["-c", "echo 'core not running' >&2; exit 3"],
+            ANSWER_LIMIT,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(failed.starts_with("sh -c failed"), "{failed}");
+        assert!(failed.ends_with(": core not running"), "{failed}");
+        let begun = Instant::now();
+        let hung = answer("sleep", &["10"], Duration::from_secs(1))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(hung, "sleep 10 did not answer within 1 s");
+        assert!(begun.elapsed() < Duration::from_secs(3));
     }
 }

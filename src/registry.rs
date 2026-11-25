@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether `other` registers the same run: this host's session under this id, begun at
+    /// the same moment.
+    pub fn same_run(&self, other: &Entry) -> bool {
+        self.host == other.host && self.id == other.id && self.started == other.started
+    }
+
     /// The terminal this entry registered, for the host to tell it from a later one.
     pub fn terminal(&self) -> Registered<'_> {
         Registered {
@@ -90,17 +96,29 @@ pub struct Held {
 
 const SENDS: &str = "reply";
 
-/// Waits for the sends lock of the vault at `root`.
+/// The longest one send holds the sends lock: each host call it makes under the lock ends
+/// by then.
+pub const SEND_HOLD: Duration = Duration::from_secs(7);
+
+/// How long a command waits for the sends lock before it gives up: as long as a send may
+/// hold it, and a moment more.
+pub const LOCK_WAIT: Duration = Duration::from_secs(8);
+
+/// Why a command that needs the sends lock did not get it.
+pub const BUSY: &str = "a message is still being sent; try again in a moment";
+
+/// Waits up to `LOCK_WAIT` for the sends lock of the vault at `root`, and says so if it
+/// stays taken.
 pub fn hold(root: &Path) -> Result<Held> {
-    Ok(Held {
-        root: root.to_path_buf(),
-        _lock: vault::lock(root, SENDS)?,
-    })
+    match try_hold(root)? {
+        Some(held) => Ok(held),
+        None => anyhow::bail!(BUSY),
+    }
 }
 
-/// Like `hold`, but gives up at the deadline and then gives None.
-pub fn hold_by(root: &Path, deadline: Instant) -> Result<Option<Held>> {
-    let lock = vault::lock_by(root, SENDS, deadline)?;
+/// Like `hold`, but gives None when the lock stays taken.
+pub fn try_hold(root: &Path) -> Result<Option<Held>> {
+    let lock = vault::lock_by(root, SENDS, Instant::now() + LOCK_WAIT)?;
     Ok(lock.map(|lock| Held {
         root: root.to_path_buf(),
         _lock: lock,
@@ -181,14 +199,14 @@ pub fn add(held: &Held, mut entry: Entry, follows: Option<Follows>) -> Result<Ve
     Err(err)
 }
 
-/// Takes this host's session `id` out of the registry as opsi closes it, and closes its run
-/// at `now`, in one step under the lock.
-pub fn close(held: &Held, host: &str, id: &str, now: Time) -> Result<()> {
+/// Takes the run `entry` registers out of the registry as opsi closes it, and closes it at
+/// `now`, in one step under the lock. A later run registered under the same id since stays.
+pub fn close(held: &Held, entry: &Entry, now: Time) -> Result<()> {
     let root = held.root.as_path();
     let _lock = lock(root)?;
     let (closed, kept): (Vec<Entry>, Vec<Entry>) = read(root)?
         .into_iter()
-        .partition(|entry| entry.id == id && entry.host == host);
+        .partition(|registered| registered.same_run(entry));
     if closed.is_empty() {
         return Ok(());
     }
@@ -277,6 +295,20 @@ impl Sessions {
             write(root, &kept)?;
         }
         Ok(())
+    }
+
+    /// This host's entry with the id `target`, else with the name `target`, in the registry as
+    /// `load` read it.
+    pub fn find(&self, target: &str) -> Option<&Entry> {
+        let entries: Vec<&Entry> = self
+            .read
+            .iter()
+            .filter(|entry| entry.host == self.host)
+            .collect();
+        let by_id = entries.iter().find(|entry| entry.id == target);
+        by_id
+            .or_else(|| entries.iter().find(|entry| entry.name == target))
+            .copied()
     }
 
     /// Whether the entry's session is live, as `load` found it.
@@ -425,19 +457,34 @@ mod tests {
         assert!(sessions.entries.is_empty(), "neither is listed");
         let later = host.live.borrow()[0].clone();
         assert_eq!(caller(root, "fake", &later).unwrap(), None);
-        let unsaid = Live {
-            instance: None,
-            ..later.clone()
-        };
-        assert_eq!(caller(root, "fake", &unsaid).unwrap(), None);
         let registered = Live {
             instance: Some("a".to_string()),
-            ..later
+            ..later.clone()
         };
         assert_eq!(
             caller(root, "fake", &registered).unwrap(),
             Some(tutor.clone())
         );
+        let renamed = Live {
+            name: Some("renamed".to_string()),
+            ..registered
+        };
+        assert_eq!(
+            caller(root, "fake", &renamed).unwrap(),
+            Some(tutor.clone()),
+            "the instance decides, not the name"
+        );
+        // Where the host states no instance, the name decides.
+        let unsaid = Live {
+            instance: None,
+            ..later.clone()
+        };
+        assert_eq!(caller(root, "fake", &unsaid).unwrap(), Some(tutor.clone()));
+        let unsaid_renamed = Live {
+            name: Some("renamed".to_string()),
+            ..unsaid
+        };
+        assert_eq!(caller(root, "fake", &unsaid_renamed).unwrap(), None);
         assert!(!host.close(tutor.terminal()).unwrap());
         assert_eq!(host.live.borrow().len(), 2, "nothing is killed");
 
@@ -445,6 +492,46 @@ mod tests {
             .drop_gone(&hold(root).unwrap(), tutor.started)
             .unwrap();
         assert!(read(root).unwrap().is_empty(), "both have ended");
+    }
+
+    #[test]
+    fn closing_a_run_leaves_a_later_run_under_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tutor = entry("t1", "tutor", Some("rust"));
+        add(&hold(root).unwrap(), tutor.clone(), None).unwrap();
+        let mut dean = entry("t1", "dean", None);
+        dean.started += chrono::Duration::hours(1);
+        add(&hold(root).unwrap(), dean.clone(), None).unwrap();
+
+        close(&hold(root).unwrap(), &tutor, dean.started).unwrap();
+        assert_eq!(read(root).unwrap(), vec![dean.clone()]);
+        let open: Vec<_> = runs::all(root)
+            .unwrap()
+            .into_iter()
+            .filter(|run| run.closed.is_none())
+            .map(|run| run.entry)
+            .collect();
+        assert_eq!(open, vec![dean.clone()]);
+
+        close(&hold(root).unwrap(), &dean, dean.started).unwrap();
+        assert!(read(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_sends_lock_is_waited_for_only_as_long_as_a_send_may_hold_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let held = hold(root).unwrap();
+        let begun = Instant::now();
+        let error = std::thread::scope(|scope| scope.spawn(|| hold(root).err()).join())
+            .unwrap()
+            .unwrap();
+        assert_eq!(error.to_string(), BUSY);
+        assert!(begun.elapsed() >= LOCK_WAIT);
+        assert!(LOCK_WAIT > SEND_HOLD);
+        drop(held);
+        assert!(try_hold(root).unwrap().is_some());
     }
 
     #[test]

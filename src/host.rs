@@ -25,9 +25,6 @@ pub struct NewSession<'a> {
     /// through a surface, which a new session must not take them away from.
     pub to_front: bool,
     pub title: &'a str,
-    /// The vault's live sessions, newest first. Started from outside any session, as from a
-    /// surface, the new session goes where these are.
-    pub beside: &'a [String],
 }
 
 /// Where a started session went, for the line that says so.
@@ -54,6 +51,19 @@ pub enum Sent {
     Held,
     /// The id names another terminal than the one the text was for. Nothing was typed.
     Replaced,
+}
+
+/// Where the host will open a session, found before it starts. Only the host reads it.
+pub struct Place(pub Option<String>);
+
+/// What `show` did.
+#[derive(Debug, PartialEq)]
+pub enum Showed {
+    Front,
+    /// The host has no place to show it.
+    Nowhere,
+    /// The terminal under its id is gone or is another one. Nothing was shown.
+    Gone,
 }
 
 pub struct Started {
@@ -89,19 +99,22 @@ pub struct Registered<'a> {
 }
 
 impl Registered<'_> {
-    /// Whether the live `terminal` is this one: under its id, with its name where the host
-    /// lists a name, and with its instance where it was registered with one. Every question
-    /// of whether a registered session is live, is the caller, or may be sent to or closed,
-    /// comes down to this.
+    /// Whether the live `terminal` is this one: under its id, and with its instance where
+    /// both sides state one. A terminal the learner renamed is still the session, so the
+    /// name is compared only where either side has no instance, and then only where the host
+    /// lists a name. Every question of whether a registered session is live, is the caller,
+    /// or may be sent to, shown or closed, comes down to this.
     pub fn holds(&self, terminal: &Live) -> bool {
-        terminal.id == self.id
-            && terminal
+        if terminal.id != self.id {
+            return false;
+        }
+        match (self.instance, terminal.instance.as_deref()) {
+            (Some(registered), Some(live)) => registered == live,
+            _ => terminal
                 .name
                 .as_deref()
-                .is_none_or(|name| name == self.name)
-            && self
-                .instance
-                .is_none_or(|instance| terminal.instance.as_deref() == Some(instance))
+                .is_none_or(|name| name == self.name),
+        }
     }
 
     /// The live terminal that is this one, if any.
@@ -114,33 +127,40 @@ pub trait Host {
     /// A short stable name, recorded with each session so entries of another host are
     /// left alone.
     fn name(&self) -> &'static str;
-    /// The command `start` would run, for dry runs.
-    fn command(&self, session: &NewSession) -> Vec<String>;
-    /// Opens the session's terminal, and nothing that only concerns how it is shown, so that
-    /// it can be registered at once.
-    fn start(&self, session: &NewSession) -> Result<Started>;
+    /// The command `start` would run at `place`, for dry runs.
+    fn command(&self, session: &NewSession, place: &Place) -> Vec<String>;
+    /// Where `start` will open a session in the vault at `cwd`. One the learner works with
+    /// goes where they can reach it: started from outside any session, as from a surface,
+    /// where `beside`, the vault's live sessions newest first, are. Finding it may take a
+    /// while, so it is done before the sends lock is taken.
+    fn place(&self, cwd: &Path, learner_facing: bool, beside: &[String]) -> Place;
+    /// Opens the session's terminal at `place`, and nothing that only concerns how it is
+    /// shown, so that it can be registered at once. Within a time limit.
+    fn start(&self, session: &NewSession, place: &Place) -> Result<Started>;
     /// Shows a session `start` opened, once it is registered: names its tab and brings it to
     /// the front, as the session asks. This may wait for the learner's window.
     fn present(&self, session: &NewSession, started: &Started) -> Opened;
-    /// Every live session. An answer the host cannot vouch for is an error, never an
-    /// empty list.
+    /// Every live session, within a time limit. An answer the host cannot vouch for is an
+    /// error, never an empty list.
     fn live(&self) -> Result<Vec<Live>>;
-    /// Ends the session's terminal, if the terminal under its id is still the one
-    /// registered. False when it is not, or is gone: nothing was closed.
+    /// Ends the session's terminal, if a last look finds the terminal under its id live and
+    /// still the one registered, within a time limit. False when it is not, or is gone:
+    /// nothing was closed.
     fn close(&self, session: Registered) -> Result<bool>;
     /// Brings the session to the front, with the keyboard in it, even when it shares the
-    /// learner's tab. False when the host has no place to show it.
-    fn show(&self, id: &str) -> Result<bool>;
+    /// learner's tab, if a last look finds it live and still the one registered.
+    fn show(&self, session: Registered) -> Result<Showed>;
     /// The command that puts a terminal on the session, for a terminal emulator to run where
     /// the host has no window to show it in.
     fn attach(&self, id: &str) -> Vec<String>;
     /// Types the text into the session as one message and submits it, by the deadline or not
-    /// at all, even if this process dies first. `seen` is the status the caller saw; where
-    /// the host can, it types nothing if the session has left it since. It types nothing
-    /// into a terminal that is not the one registered. An error means nothing was typed.
+    /// at all, even if this process dies first, and returns by the deadline. `seen` is the
+    /// status the caller saw; where the host can, it types nothing if the session has left
+    /// it since. It types nothing into a terminal that a last look does not find live and
+    /// still the one registered. An error means nothing was typed.
     fn send(&self, to: Registered, text: &str, seen: &str, deadline: Instant) -> Result<Sent>;
-    /// The terminal this process runs in. An error when the host's word for it is plainly
-    /// wrong, so no command acts as another session.
+    /// The terminal this process runs in. An error when the host cannot describe it, or its
+    /// word for it is plainly wrong, so no command acts as another session or as none.
     fn current(&self) -> Result<Option<Live>>;
 }
 
@@ -159,7 +179,7 @@ pub mod fake {
 
     use anyhow::{Result, bail};
 
-    use super::{Host, Live, NewSession, Opened, Registered, Sent, Started};
+    use super::{Host, Live, NewSession, Opened, Place, Registered, Sent, Showed, Started};
 
     /// A host that keeps its sessions in memory.
     pub struct FakeHost {
@@ -228,13 +248,17 @@ pub mod fake {
             "fake"
         }
 
-        fn command(&self, session: &NewSession) -> Vec<String> {
+        fn command(&self, session: &NewSession, _place: &Place) -> Vec<String> {
             let mut command = vec!["fake".to_string(), session.name.to_string()];
             command.extend(session.argv.iter().cloned());
             command
         }
 
-        fn start(&self, session: &NewSession) -> Result<Started> {
+        fn place(&self, _cwd: &std::path::Path, _learner: bool, _beside: &[String]) -> Place {
+            Place(None)
+        }
+
+        fn start(&self, session: &NewSession, _place: &Place) -> Result<Started> {
             let id = format!("f{}", self.live.borrow().len() + 1);
             self.live.borrow_mut().push(Live {
                 id: id.clone(),
@@ -269,8 +293,15 @@ pub mod fake {
             Ok(true)
         }
 
-        fn show(&self, _id: &str) -> Result<bool> {
-            Ok(self.shows)
+        fn show(&self, session: Registered) -> Result<Showed> {
+            if !self.last_look(session) {
+                return Ok(Showed::Gone);
+            }
+            Ok(if self.shows {
+                Showed::Front
+            } else {
+                Showed::Nowhere
+            })
         }
 
         fn attach(&self, id: &str) -> Vec<String> {

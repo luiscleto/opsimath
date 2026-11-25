@@ -468,37 +468,55 @@ the space the window shows. So a learner looking at another project's space
 when a surface starts their session still finds it with the vault's others.
 A missing, unreadable or stale file only skips that step.
 A registered session is live only while the terminal under its id is the one
-it registered: the same name, where the host lists one, and the same
-`instance`, where the entry has one. An entry without one, as written before
-opsi kept it, goes by its name. Listing sessions, finding the session a
-command runs in, dropping sessions that have ended, sending to a session and
-closing its terminal all go by this one rule, so a terminal that only took a
-closed session's id is never listed as that session, never acts as it, and is
-never closed in its place. The host's live list answers it for every session
-at once; herdr-core gets that list, with each terminal's name and creation
-time, from one `hc connect`.
+it registered. Where the entry and the live terminal both state an `instance`,
+the instance decides and the name is not compared, so a terminal the learner
+renamed is still the session. Where either has none, as an entry written
+before opsi kept it, the terminal must hold the registered name, where the
+host lists one. An agent restarted in the same terminal is the same session.
+Listing sessions, finding the session a command runs in, dropping sessions
+that have ended, sending to a session, showing it and closing its terminal all
+go by this one rule, so a terminal that only took a closed session's id is
+never listed as that session, never acts as it, and is never shown, typed into
+or closed in its place. The host's live list answers it for every session at
+once; herdr-core gets that list, with each terminal's name, creation time and
+processes, from one `hc connect`, which must answer `hello` for the protocol
+generation opsi asked for. A command run in a terminal the host cannot
+describe at all fails with an error that names the host, rather than act as no
+session.
 Listing sessions joins the registry with the host's live list and changes
 neither. `opsi start` and
 `opsi role claim` drop entries whose session has ended, and only those they read
 before asking the host, so a session registered meanwhile stays. A host answer
 opsi cannot trust, such as one that omits the session opsi runs in, is an error,
-never an empty list. The herdr-core host leaves out a terminal that sits at
-the prompt of its own shell: the agent started there has exited, or the
-terminal was restored without it, so the session has ended. A session that
-starts but cannot be registered is closed, if the host lists it.
+never an empty list, and a failure says what the host printed on stderr. The
+herdr-core host leaves out a terminal that sits at the prompt of its own shell
+and reports no status: the agent started there has exited, or the terminal was
+restored without it, so the session has ended. A session that starts but
+cannot be registered is closed, if a last look still finds it; the error says
+whether it was closed, was not there to close, or could not be closed.
 A session opsi closes leaves `sessions.json` in the same step that closes its
-run. `opsi role release` does the same for a dean that claimed the role in
-place, and leaves its terminal open.
+run, and only that run leaves: a later run registered under the same id since
+stays. A session whose terminal was not there to close, or exited as opsi
+killed it, leaves too, and opsi says it had closed already. One whose terminal
+could not be closed stays registered, and opsi says why. `opsi role release`
+unregisters a dean that claimed the role in place, and leaves its terminal
+open.
 A send looks at the registry and the host's list under one lock,
 `.opsimath/reply.lock`, and holds it while it types. Every change that could
-make the two disagree holds the same lock: starting a session and registering
-it, closing a session and unregistering it, claiming and releasing the dean's
-role, dropping sessions that are gone, and closing a session to strike it. So a
-send never finds a new terminal under an id the registry still gives to an
-earlier session. This lock is taken before the registry's own,
-`.opsimath/sessions.lock`, and never while that one is held. Naming a new
-session's tab and bringing it to the front wait on the learner's window, so
-they come after the session is registered, outside the lock. A session that
+make the two disagree holds the same lock: deciding whether to start a session
+and under what name, starting it and registering it, closing a session and
+unregistering it, claiming and releasing the dean's role, dropping sessions
+that are gone, and closing a session to strike it. So a send never finds a new
+terminal under an id the registry still gives to an earlier session, and two
+starts at once never open two sessions of one kind or share a name. This lock
+is taken before the registry's own, `.opsimath/sessions.lock`, and never while
+that one is held. Nothing waits on it without a bound. A send holds it for at
+most 7 seconds, and every host call made under it has a time limit: 3 seconds
+for a list, a kill or a description of one terminal, 5 for `hc run`. A command
+that cannot take the lock within 8 seconds says a message is still being sent
+and to try again. Work that only finds where a new session should open, and
+naming its tab and bringing it to the front, wait on hc and the learner's
+window, so they come before the lock and after the session is registered. A session that
 closes its own terminal leaves the registry first, since closing the terminal
 may end `opsi` itself. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began
@@ -559,10 +577,13 @@ sends it only while the question is open and the session is registered, live,
 and reported idle or done. Otherwise nothing is sent, and the reason is logged
 with the reply: the question was answered or replaced, or the session has
 ended, is working, is blocked on a prompt or reports no status. `--wait` waits
-for a working session to stop. A send goes only into the terminal the session
-was registered with, by the rule above, checked when opsi looks and again in a
-fresh list just before it types; closing a session's terminal takes the same
-last look. A terminal that fails it counts as an ended session. Between that
+for a working session to stop, and for one that reports no status yet, as an
+agent that has just started may not; at the deadline it is refused as before.
+A send goes only into the terminal the session was registered with, by the
+rule above, checked when opsi looks and again in a fresh list, filtered as
+every list is, just before it types; closing or showing a session's terminal
+takes the same last look. A terminal that fails it, or that is back at its
+shell prompt, counts as an ended session. Between that
 last look and the host typing or closing, the host could still give the id to
 another terminal: `hc send` and `hc kill` take no word on which terminal they
 are for. A session's status comes from the agent CLI
@@ -628,10 +649,11 @@ and to end with an ask if it needs an answer. While another send is under
 way, it sends nothing and says to try again shortly.
 The reasons a reply, tell, poke or `opsi sessions focus` gives are written for
 the learner: they name a session by its role and hold no ids.
-A reply, tell or poke returns within its `--wait` plus 5 seconds, whatever the
-session does. hc holds a send while the session's terminal has unsent text,
-for as long as the `hc send` that asked runs. opsi ends that `hc send` at its
-deadline, and also when opsi itself dies, so a held send is called off and
+A reply, tell or poke returns within its `--wait` plus 15 seconds, whatever the
+session does: up to 8 for another send to let go of the lock, and up to 7 for
+its own. hc holds a send while the session's terminal has unsent text, for as
+long as the `hc send` that asked runs. opsi ends that `hc send` 7 seconds after
+it took the lock, and also when opsi itself dies, so a held send is called off and
 never typed later; the reason then says there is unsent text in the session's
 terminal. Each send is logged just before it starts and again, under the same
 id, with how it went. One with no second line was cut short when opsi
