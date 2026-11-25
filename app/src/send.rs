@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use chrono::Local;
 
 use crate::model::{self, Recipient};
-use crate::opsi::Opsi;
+use crate::opsi::{Opsi, TOO_OLD, To};
 use crate::views::{Delivery, Kind, Role};
 
 /// What happened to the last message the learner sent, when it did not simply arrive.
@@ -71,9 +71,8 @@ pub fn hand_over(
 ) -> Option<Delivery> {
     // The log records seconds; a second early leaves no doubt the send's line counts.
     let since = (Local::now() - chrono::Duration::seconds(1)).fixed_offset();
-    let run = recipient.session().map(|session| session.run);
-    let session = match recipient {
-        Recipient::Session(session) => session.id.clone(),
+    let (session, run) = match recipient {
+        Recipient::Session(session) => (session.id.clone(), session.run),
         Recipient::Closed(role) => {
             return Some(Delivery {
                 delivered: false,
@@ -81,9 +80,15 @@ pub fn hand_over(
             });
         }
         Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
-            Ok(started) => match started.id {
-                Some(id) => id,
-                None => {
+            Ok(started) => match (started.id, started.run) {
+                (Some(id), Some(run)) => (id, run),
+                (Some(_), None) => {
+                    return Some(Delivery {
+                        delivered: false,
+                        reason: Some(TOO_OLD.to_string()),
+                    });
+                }
+                (None, _) => {
                     return Some(Delivery {
                         delivered: false,
                         reason: Some(
@@ -107,7 +112,14 @@ pub fn hand_over(
     } else {
         Kind::Tell
     };
-    match opsi.send(question.as_deref(), &session, text, files) {
+    let to = match &question {
+        Some(question) => To::Question(question),
+        None => To::Run {
+            session: &session,
+            run,
+        },
+    };
+    match opsi.send(to, text, files) {
         Ok(Some(delivery)) => Some(delivery),
         Ok(None) => {
             let messages = opsi.messages().ok()?;
@@ -117,7 +129,7 @@ pub fn hand_over(
                     after: mark,
                     since,
                     session: &session,
-                    run,
+                    run: Some(run),
                     question: question.as_deref(),
                     kind,
                     text,
@@ -159,6 +171,62 @@ mod tests {
         .unwrap();
         assert_eq!(closed.reason.as_deref(), Some("the tutor has closed"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tell_goes_to_the_run_the_box_holds_or_the_dean_just_started() {
+        let (dir, opsi) = scripted(
+            "tell-runs",
+            "case \"$2\" in \
+               start) cat \"$(dirname \"$0\")/started\" ;; \
+               tell) printf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/told\"; cat >/dev/null; \
+                     echo '{\"delivered\": true}' ;; \
+             esac",
+        );
+        let told = || std::fs::read_to_string(dir.join("told")).unwrap_or_default();
+        let outcome = hand_over(&opsi, &Recipient::Session(tutor()), None, "hi", &[], None);
+        assert!(outcome.unwrap().delivered);
+        assert!(
+            told().contains("--run=2026-11-24T15:00:00+00:00\n"),
+            "{}",
+            told()
+        );
+
+        let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":true,"shown":false}"#;
+        std::fs::write(dir.join("started"), started).unwrap();
+        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None);
+        assert!(outcome.unwrap().delivered);
+        assert!(
+            told().contains("--run=2026-11-24T16:00:00+00:00\n--json\n--\nt9\n"),
+            "{}",
+            told()
+        );
+
+        // An opsi from before `start --json` gave the run.
+        let _ = std::fs::remove_file(dir.join("told"));
+        let started = r#"{"id":"t9","started":true,"shown":false}"#;
+        std::fs::write(dir.join("started"), started).unwrap();
+        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None).unwrap();
+        assert_eq!(outcome.reason.as_deref(), Some(crate::opsi::TOO_OLD));
+        assert_eq!(told(), "", "no tell without its run");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tutor() -> Session {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap();
+        Session {
+            id: "t1".into(),
+            role: Role::Tutor,
+            topic: None,
+            node: None,
+            started: at,
+            status: None,
+            question: None,
+            run: at,
+            follows: None,
+            examining: None,
+            attach: None,
+        }
     }
 
     #[test]

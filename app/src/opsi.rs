@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::views::{
     CheckRun, Config, Delivery, Focused, Init, Lab, LogEntry, MapTopic, Message, PastRun, Reading,
-    Session, Source, Started, Today, parse,
+    Session, Source, Started, Time, Today, parse,
 };
 
 /// How long `opsi reply` and `opsi tell` wait for a working session to stop.
@@ -26,6 +26,22 @@ const SEND_LIMIT: Duration = Duration::from_secs(50);
 const START_LIMIT: Duration = Duration::from_secs(60);
 /// A lab's check builds and runs its tests, which can take minutes.
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Why a message was not sent through an opsi that cannot name the run it is for.
+pub const TOO_OLD: &str = "this opsi is too old to send a message to one session's run only; \
+update opsi, then send it again";
+
+/// What a send is: an answer to a question, or words for one run of a session.
+#[derive(Clone, Copy)]
+pub enum To<'a> {
+    Question(&'a str),
+    /// The session by its id, and the run by its start: opsi gives a later run under the
+    /// same id nothing meant for this one.
+    Run {
+        session: &'a str,
+        run: Time,
+    },
+}
 
 const INSTALL: &str = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
 
@@ -427,19 +443,13 @@ impl Opsi {
         ran.answer("start")
     }
 
-    /// Answers a question, or tells a session something unasked. An error when opsi
-    /// could not run; `None` when it ran and gave no answer to read, and the message log
-    /// then says what became of the text.
-    pub fn send(
-        &self,
-        question: Option<&str>,
-        session: &str,
-        text: &str,
-        files: &[PathBuf],
-    ) -> Result<Option<Delivery>> {
-        let how = match question {
-            Some(question) => ["reply", question],
-            None => ["tell", session],
+    /// Answers a question, or tells one run of a session something unasked. An error when
+    /// opsi could not run or is too old to name the run; `None` when it ran and gave no
+    /// answer to read, and the message log then says what became of the text.
+    pub fn send(&self, to: To, text: &str, files: &[PathBuf]) -> Result<Option<Delivery>> {
+        let how = match to {
+            To::Question(question) => ["reply", question],
+            To::Run { session, .. } => ["tell", session],
         };
         let mut args: Vec<OsString> = [how[0], "--wait", SEND_WAIT_SECONDS]
             .into_iter()
@@ -452,10 +462,18 @@ impl Opsi {
             flag.push(file);
             args.push(flag);
         }
+        if let To::Run { run, .. } = to {
+            args.push(OsString::from(format!("--run={}", run.to_rfc3339())));
+        }
         args.extend(["--json", "--", how[1]].map(OsString::from));
         let ran = self.run_with(&args, Some(text), SEND_LIMIT)?;
         if let Ok(delivery) = parse::<Delivery>(how[0], &ran.stdout) {
             return Ok(Some(delivery));
+        }
+        // Without the run, a later session under the id could take the words, so there is
+        // no second try without it.
+        if ran.stderr.contains("unexpected argument '--run'") {
+            bail!(TOO_OLD);
         }
         let reason = first_line(&ran.stderr);
         Ok((!ran.ok && !reason.is_empty()).then_some(Delivery {
@@ -628,11 +646,40 @@ pub mod tests {
         (dir, opsi)
     }
 
+    /// A tell to the run of `session` that began 2026-11-24 15:00.
+    fn to(session: &str) -> To<'_> {
+        let run = chrono::DateTime::parse_from_rfc3339("2026-11-24T15:00:00Z").unwrap();
+        To::Run { session, run }
+    }
+
+    #[test]
+    fn a_tell_names_its_run_and_an_opsi_without_the_flag_says_it_is_too_old() {
+        let (dir, opsi) = stand_in("tell-run", r#"{"delivered": true}"#);
+        assert!(opsi.send(to("t1"), "hi", &[]).unwrap().unwrap().delivered);
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(
+            args.ends_with("tell\n--wait\n30\n--run=2026-11-24T15:00:00+00:00\n--json\n--\nt1\n"),
+            "{args}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (dir, old) = scripted(
+            "tell-old",
+            "echo ran >> \"$(dirname \"$0\")/runs\"; cat >/dev/null; \
+             echo \"error: unexpected argument '--run' found\" >&2; exit 2",
+        );
+        let error = old.send(to("t1"), "hi", &[]).unwrap_err();
+        assert_eq!(format!("{error:#}"), TOO_OLD);
+        let runs = std::fs::read_to_string(dir.join("runs")).unwrap();
+        assert_eq!(runs, "ran\n", "never sent again without naming the run");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_message_goes_to_opsi_on_its_input_whatever_its_length() {
         let (dir, opsi) = stand_in("send", r#"{"delivered": true}"#);
         let text = format!("--not-a-flag {}", "x".repeat(200 * 1024));
-        let outcome = opsi.send(Some("q1"), "t1", &text, &[]).unwrap().unwrap();
+        let outcome = opsi.send(To::Question("q1"), &text, &[]).unwrap().unwrap();
         assert!(outcome.delivered);
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), text);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
@@ -655,7 +702,7 @@ pub mod tests {
              cat >/dev/null; echo '{\"delivered\": true}'",
         );
         let name = std::ffi::OsString::from_vec(b"/tmp/caf\xe9.png".to_vec());
-        opsi.send(None, "t1", "", &[std::path::PathBuf::from(&name)])
+        opsi.send(to("t1"), "", &[std::path::PathBuf::from(&name)])
             .unwrap();
         let args = std::fs::read(dir.join("args")).unwrap();
         let mut wanted = b"--attach=".to_vec();
@@ -700,15 +747,12 @@ pub mod tests {
     fn files_go_to_opsi_as_attach_arguments_and_may_come_alone() {
         let (dir, opsi) = stand_in("attach", r#"{"delivered": true}"#);
         let files = [std::path::PathBuf::from("/tmp/a b.png")];
-        assert!(
-            opsi.send(None, "-t1", "", &files)
-                .unwrap()
-                .unwrap()
-                .delivered
-        );
+        assert!(opsi.send(to("-t1"), "", &files).unwrap().unwrap().delivered);
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(
-            args.ends_with("tell\n--wait\n30\n--attach=/tmp/a b.png\n--json\n--\n-t1\n"),
+            args.ends_with(
+                "tell\n--wait\n30\n--attach=/tmp/a b.png\n--run=2026-11-24T15:00:00+00:00\n--json\n--\n-t1\n"
+            ),
             "{args}"
         );
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), "");
@@ -793,12 +837,12 @@ pub mod tests {
     #[test]
     fn an_opsi_that_cannot_run_says_so_instead_of_an_unconfirmed_send() {
         let missing = Opsi::with_program(PathBuf::from("."), PathBuf::from("/nonexistent/opsi"));
-        let error = missing.send(None, "t1", "hello", &[]).unwrap_err();
+        let error = missing.send(to("t1"), "hello", &[]).unwrap_err();
         assert!(format!("{error:#}").contains("not installed"), "{error:#}");
 
         let (dir, silent) = stand_in("silent", "");
         assert_eq!(
-            silent.send(None, "t1", "hello", &[]).unwrap(),
+            silent.send(to("t1"), "hello", &[]).unwrap(),
             None,
             "it ran and said nothing: the log decides"
         );
@@ -1130,7 +1174,7 @@ pub mod tests {
             "refused",
             r#"cat >/dev/null; echo '{"delivered": false, "reason": "the tutor is still working"}'; exit 3"#,
         );
-        let refused = opsi.send(None, "t1", "hello", &[]).unwrap().unwrap();
+        let refused = opsi.send(to("t1"), "hello", &[]).unwrap().unwrap();
         assert!(!refused.delivered);
         assert_eq!(
             refused.reason.as_deref(),
@@ -1142,7 +1186,10 @@ pub mod tests {
             "failed",
             "cat >/dev/null; echo 'error: no question m9\n  hint: opsi messages' >&2; exit 2",
         );
-        let failed = opsi.send(Some("m9"), "t1", "hello", &[]).unwrap().unwrap();
+        let failed = opsi
+            .send(To::Question("m9"), "hello", &[])
+            .unwrap()
+            .unwrap();
         assert!(!failed.delivered);
         assert_eq!(failed.reason.as_deref(), Some("no question m9"));
         std::fs::remove_dir_all(dir).unwrap();

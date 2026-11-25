@@ -98,6 +98,9 @@ pub struct Delivery {
 pub struct Started {
     #[serde(default)]
     pub id: Option<String>,
+    /// Which run of the id it is, by its start. Missing from an opsi too old to give it.
+    #[serde(default)]
+    pub run: Option<Time>,
     #[serde(default)]
     pub role: Option<Role>,
     pub started: bool,

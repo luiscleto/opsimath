@@ -658,6 +658,7 @@ mod tests {
         assert_eq!(start_outcome(&open), Ok(Some(Role::Dean)));
         let refused = Started {
             id: None,
+            run: None,
             role: None,
             started: false,
             shown: false,

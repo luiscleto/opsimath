@@ -149,8 +149,12 @@ A chapter whose session has closed is read-only and says so: its head gives
 when it ran and that it ended, such as "Planning · the dean · 09:50 to 14:30 ·
 ended", and its last row is its end line. The open chapter's head says "now".
 Folded rows and heads give each chapter's time range and message count, so
-chapters of one role on one day are told apart. A session that continues an
-earlier one says "continues the conversation from 09:50" and sits right under
+chapters of one role on one day are told apart. A message is in the chapter
+of the run opsi gives it. One without a run joins the run of its session
+that held its time, as opsi decides it: the latest to begin at or before it,
+unless that run had closed before it. Otherwise it joins the chapter of its
+session on its day that has no run. A session that continues an earlier one
+says "continues the conversation from 09:50" and sits right under
 it. While an older chapter is in view, the line above the box says the
 message is new, such as "To the dean · open now; a new message, not a reply to
 the conversation above", and the first key typed scrolls the box's chapter
@@ -311,8 +315,16 @@ with Resume.
   who it sends to. While a box has focus, a line under it says which keys
   send.
 - What the learner types goes to the session the box named when they began
-  typing. If that session closes first, the box says so and sends nothing
-  until the learner clears it or asks the dean. Outside the exam room the box
+  typing: that session's run, by its id and start. If that session closes
+  first, the box says so and sends nothing until the learner clears it or asks
+  the dean. A message to a session that is not an answer goes with
+  `opsi tell --run <start>`, the run's start as `opsi sessions --json` gives
+  it, and for a dean the app has just started, as `opsi start --json` gives
+  it. opsi refuses it when the id or name now belongs to a later run, and
+  sends an answer or a message only into the terminal the session was
+  registered with; the app shows that refusal as it shows a session that has
+  closed. An `opsi` too old to take `--run` gets no message: the app says it
+  is too old, and never sends without the run. Outside the exam room the box
   never answers an exam question, and an appeal is never sent as an answer.
 - Open steps do not name what an exam covers. The day lists "Exam and two
   reviews", and the exam room shows no lesson name. The names come with the
