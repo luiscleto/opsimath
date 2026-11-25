@@ -580,9 +580,10 @@ fn copy(
         } else {
             walk::webp(bytes, size)
         };
-        match walked.with_context(into)? {
+        let walked = walked.with_context(into)?;
+        match walked.filter(|walked| walked.width > 0 && walked.height > 0) {
             Some(walked) => {
-                pixels = Some((walked.width, walked.height)).filter(|(w, h)| *w > 0 && *h > 0);
+                pixels = Some((walked.width, walked.height));
                 frames = Some(walked.frames);
             }
             None => {
