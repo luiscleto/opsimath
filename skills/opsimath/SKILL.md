@@ -129,6 +129,14 @@ counts once, so a rerun gives feedback but adds nothing.
   `![caption](name)` places the file named `name` there. opsi refuses files
   without words, a line that places a file not attached or one placed twice,
   and two attached files of one name.
+- In what a session says or asks, a formula is `$…$` inside a sentence, or a
+  block between two `$$` lines or in a fence tagged `math`; a callout is a
+  quote starting `> [!note]`, `> [!tip]` or `> [!warning]`; and a fence
+  tagged `hint` shows closed until the learner opens it. Hints are for
+  lessons only, since a grade cannot show whether one was opened. A session
+  renders a picture itself and attaches it: `opsi role show drawing` says
+  how, and a topic taught with pictures lists the commands that work under
+  `## Drawing` in its `brief.md`, written by the scout that drafted it.
 - Inside a session opsi started, opsi knows who is speaking; `OPSI_ROLE` and
   `OPSI_SESSION` are for sessions it did not start, and it refuses them when
   they differ.
@@ -210,6 +218,7 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi log [topic] [-n N]               recent evidence
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts
+    opsi role show drawing                how a session renders a picture to attach
     opsi role claim dean                  make this session the dean
     opsi role release                     stop being the dean; the terminal stays
     opsi roles install [--dry-run] [--overwrite]

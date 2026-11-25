@@ -365,7 +365,9 @@ strikes are not study.
                                verdict, the last 64 KiB of its output, whether
                                it was assisted and recorded, and why not
     <topic>/
-      brief.md                 goal, background, constraints, time pattern
+      brief.md                 goal, background, constraints, time pattern,
+                               and under `## Drawing` the commands that render
+                               the topic's pictures
       graph.toml               title, hold, modules and nodes, in teaching order
       resources.md             vetted sources per node, listed by `opsi resources`
       log.jsonl                evidence, append-only, with each registered
@@ -385,6 +387,15 @@ strikes are not study.
 | `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach`, `appeal` |
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
 | `scout` | vets sources and drafts graph nodes | nothing |
+
+`opsi role show <role>` prints a role's prompt. For the dean, tutor and
+examiner it adds the words the learner knows, and with the channel on, how to
+talk to the learner. `opsi role show drawing` prints how to render a picture
+to attach, with a recipe per kind. A session reads it only when it is about
+to draw, so the prompt it reads at every start stays short. A scout drafting a
+topic taught with pictures renders a test picture with each tool the topic
+needs and lists the commands that worked under `## Drawing` in `brief.md`,
+which every session reads at its start.
 
 `opsi start <role> [topic] [node]` opens a session through the session host,
 herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
@@ -748,6 +759,10 @@ drawing of its own for by what it is: a `code` block as code whatever its
 info string, a file by its type, and a block of a kind it does not know as
 its `source`, in prose. Nothing in opsi names a language or a tool, and new
 kinds of material follow the same rule.
+Sessions write a formula as `$…$` in prose or in a `math` fence, a callout as
+a quote starting `> [!note]`, `> [!tip]` or `> [!warning]`, and a hint as a
+`hint` fence, in lessons only, since a grade cannot show whether the learner
+opened one. A surface that does not draw one shows its source.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer. When opsi stays busy with

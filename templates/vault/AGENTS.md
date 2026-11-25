@@ -13,7 +13,8 @@ exactly before doing anything else. Otherwise you are the dean: run
 ## Where things are
 
     opsimath.toml          settings, including the schedule profile
-    <topic>/brief.md       the learner's goal, background and constraints
+    <topic>/brief.md       the learner's goal, background and constraints,
+                           and the drawing commands that work, if any
     <topic>/graph.toml     modules and nodes, in teaching order
     <topic>/resources.md   vetted sources per node
     <topic>/resume.md      where the learner left off
