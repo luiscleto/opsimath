@@ -171,7 +171,11 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every frame of the window passes here, first open's and Settings' too, so
+        // pictures kept for a page no longer drawn are let go.
+        files::end_frame_once_drawn(window, cx);
+        thread::end_formula_frame(window, cx);
         let content = match &self.screen {
             Some(Screen::Setup(setup)) => setup.clone().into_any_element(),
             Some(Screen::Vault(workspace)) => workspace.clone().into_any_element(),

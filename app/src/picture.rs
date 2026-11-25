@@ -764,6 +764,25 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_asked_to_end_by_many_callers_ends_once() {
+        let mut kept: Kept<u32, u32> = Kept::new(100, u64::MAX);
+        kept.keep(0, 0, 1);
+        assert!(kept.frame_needs_ending(), "the window's first ask");
+        assert!(!kept.frame_needs_ending(), "prose asks in the same frame");
+        assert!(kept.end_frame().is_empty());
+        assert!(
+            kept.frame_needs_ending(),
+            "the next frame, which draws nothing"
+        );
+        assert_eq!(kept.end_frame(), [0]);
+        assert!(
+            kept.frame_needs_ending(),
+            "a frame with nothing kept still ends"
+        );
+        assert!(kept.end_frame().is_empty());
+    }
+
+    #[test]
     fn a_frame_that_draws_none_of_the_pictures_lets_go_of_them_all() {
         let mut kept: Kept<u32, u32> = Kept::new(100, u64::MAX);
         kept.keep(0, 0, 1);
