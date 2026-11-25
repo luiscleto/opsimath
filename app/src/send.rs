@@ -189,6 +189,22 @@ pub fn placeholder(recipient: &Recipient, working: bool, question: bool) -> &'st
 
 /// Answers `question`, or tells the recipient's session, starting a dean first when the
 /// box writes to one that is not open.
+/// What is sent of what the learner typed: from the line where the words begin to the
+/// line where they end, each as typed, without the blank lines around them. Empty when it
+/// holds no words.
+pub fn as_sent(typed: &str) -> &str {
+    let words = |c: char| !c.is_whitespace();
+    let (Some(first), Some(last)) = (typed.find(words), typed.rfind(words)) else {
+        return "";
+    };
+    let start = typed[..first].rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let after = last + typed[last..].chars().next().map_or(0, char::len_utf8);
+    let end = typed[after..]
+        .find(['\n', '\r'])
+        .map_or(typed.len(), |at| after + at);
+    &typed[start..end]
+}
+
 pub fn hand_over(
     opsi: &Opsi,
     recipient: &Recipient,
@@ -288,13 +304,30 @@ fn send(
 #[cfg(test)]
 mod tests {
     use super::{
-        Notice, Notices, after_start, hand_over, notice_under, notice_words, shown, warned,
+        Notice, Notices, after_start, as_sent, hand_over, notice_under, notice_words, shown, warned,
     };
     use crate::drafts::Which;
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
     use crate::views::Session;
+
+    #[test]
+    fn what_the_learner_typed_is_what_is_sent() {
+        for (typed, sent) in [
+            (
+                "    let x = 1;\n    x + 1   ",
+                "    let x = 1;\n    x + 1   ",
+            ),
+            ("\n  \n\t  indented\nnext  \n \n\n", "\t  indented\nnext  "),
+            ("\r\n\r\n  a\r\n  b  \r\n", "  a\r\n  b  "),
+            ("word", "word"),
+            (" \n\t\n  ", ""),
+            ("", ""),
+        ] {
+            assert_eq!(as_sent(typed), sent, "{typed:?}");
+        }
+    }
 
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {

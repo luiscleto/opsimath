@@ -277,8 +277,9 @@ Messages sit in a column of about 70 characters. Code and compiler output
 share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
 learner can select and copy any text, and copied code stays plain text. Copy
-gives everything selected, spaces at either end included, except in a text
-box, whose own Copy takes what is selected in it.
+gives everything selected, spaces at either end included, but no line break
+at its end, except in a text box, whose own Copy takes what is selected in it.
+A selection of nothing but white space copies nothing.
 
 Nothing in prose draws a picture or loads an address. A picture arrives only
 as a file of its message. Before a session's prose reaches the text view, the
@@ -291,9 +292,13 @@ left, every formula must pass the rule, every link must go to an address that
 a link in the text as written went to, and every piece of code must be as
 written. Prose that fails that check or has not settled in six rounds shows as
 typed, as the learner's own words do: every word, space, tab, blank line and
-line break is where it was typed, a tab as wide as four spaces, lines wrap at
-spaces, and there is no formula, no link and nothing drawn. Selected and
-copied, it gives back the text as typed, tabs and all.
+line break is where it was typed, lines wrap at spaces, and there is no
+formula, no link and nothing drawn. A tab stays a tab, and the platform's text
+shaper draws it. On Linux it reaches the next stop of four space widths from
+the line's start, so a tab at the start of a line is four spaces wide and one
+after a wide letter can be narrow; elsewhere it takes the platform's own
+default. Selected and copied, it gives back the text as typed, tabs and all,
+with each line ending a plain line feed.
 
 The parser's work grows with the square of some marks in a paragraph:
 brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars,
@@ -325,12 +330,17 @@ The text view parses prose too, and that must not hold up the window either.
 Prose within the limits for checking while the window waits is parsed there,
 in a few milliseconds. Any other prose is handed to the view once the frame
 is drawn, and the view parses it away from the window and shows it when it is
-ready. Prose shown as typed reaches the view as a code block, whose text the
-parser keeps as it is, drawn in the words' own type. It is cut at its line
-breaks into pieces of at most 64 KB and 2,048 lines, each parsed on its own,
-so a long compiler log shows in full however large it is. A selection that
-crosses from one piece into the next copies one more line break between them,
-which matters only for text past those sizes.
+ready. Prose shown as typed reaches the view as code blocks, whose text the
+parser keeps as it is, drawn in the words' own type, without the line breaks
+after its last line. It is cut at its line breaks into views of at most 64 KB
+and 2,048 lines, each parsed on its own, so a long compiler log shows in full
+however large it is. Within a view it is cut into blocks of at most 4 KB and
+256 lines, and a line longer than 2 KB is cut after its last space within
+them, or within them when it has none: selecting walks every character of the
+block an end of the selection is in, and a drag stays at a few milliseconds a
+frame. A line cut so shows the cut as a line break and copies one. A selection
+that crosses from one view into the next copies one more line break between
+them, which matters only for text past those sizes.
 
 A session's prose may hold callouts. A quote whose first line is `[!note]`,
 `[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
@@ -551,7 +561,10 @@ with Resume.
   session starts, the tutor in a lesson, the examiner during an exam (under
   the question card) and after it (under the results). The reply box names
   who it sends to. While a box has focus, a line under it says which keys
-  send.
+  send. Every box sends what was typed as it was typed, the first line's
+  indentation and the last line's spaces too, without the blank lines
+  before and after the words; a box of nothing but white space sends
+  nothing. opsi keeps the learner's words the same way.
 - What the learner types goes to the session the box named when they began
   typing: that session's run, by its id and start. A file attached to an empty
   box holds it the same way, and attaching or removing a file never moves a

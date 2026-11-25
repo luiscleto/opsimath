@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+
 use std::sync::Arc;
 
 use gpui_kit::base::text::{MarkdownExtensions, TextViewState};
@@ -11,7 +12,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
-use crate::markdown::{is_plain, typed_as_markdown, typed_pieces};
+use crate::markdown::{is_plain, typed_views};
 use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
 use crate::viewed;
@@ -152,9 +153,18 @@ struct Shown {
 enum Look {
     /// What the view was given, and whether it may parse it while the window waits.
     Markdown(SharedString, bool),
-    /// Words as typed, as Markdown the view keeps every space of, in pieces it parses
-    /// quickly, each with whether it may parse it while the window waits.
+    /// Words as typed, as `typed_views` gives them, each with the same.
     Typed(Rc<Vec<(SharedString, bool)>>),
+}
+
+impl Look {
+    fn typed(text: &str) -> Look {
+        let views = typed_views(text).into_iter().map(|given| {
+            let waited = viewed::check_for(&given) == viewed::Check::Waiting;
+            (SharedString::from(given), waited)
+        });
+        Look::Typed(Rc::new(views.collect()))
+    }
 }
 
 impl Default for Look {
@@ -185,25 +195,7 @@ fn shown(id: &str, text: &str, typed: bool, window: &mut Window, cx: &mut App) -
             let waited = viewed::check_for(&given) == viewed::Check::Waiting;
             Look::Markdown(SharedString::from(given), waited)
         }
-        None => {
-            let pieces: Vec<&str> = typed_pieces(text).collect();
-            let last = pieces.len().saturating_sub(1);
-            let pieces = pieces.iter().enumerate().map(|(at, piece)| {
-                // The view ends a piece's last line itself.
-                let piece = if at < last {
-                    piece
-                        .strip_suffix("\r\n")
-                        .or_else(|| piece.strip_suffix(['\n', '\r']))
-                        .unwrap_or(piece)
-                } else {
-                    piece
-                };
-                let given = typed_as_markdown(piece);
-                let waited = viewed::check_for(&given) == viewed::Check::Waiting;
-                (SharedString::from(given), waited)
-            });
-            Look::Typed(Rc::new(pieces.collect()))
-        }
+        None => Look::typed(text),
     };
     shown.update(cx, |shown, _| {
         *shown = Shown {
@@ -245,12 +237,18 @@ struct ParsedAway {
 /// frame is drawn, when the view holds the parser options the element gives it, so it is
 /// parsed once. Up to `WAITED_BYTES`, the view parses a text that replaces another while
 /// the window waits, so the old text is cleared first and the new one added to nothing.
-fn parsed_away(key: String, text: SharedString, window: &mut Window, cx: &mut App) -> TextView {
+fn parsed_away(
+    key: String,
+    text: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> (TextView, bool) {
     let away = window.use_keyed_state(SharedString::from(key), cx, |_, cx| ParsedAway {
         view: cx.new(|cx| TextViewState::markdown("", cx)),
         handed: SharedString::default(),
     });
     let view = away.read(cx).view.clone();
+    let landed = view.read(cx).rendered_text().source() == text.as_str();
     if away.read(cx).handed != text {
         window.defer(cx, move |_, cx| {
             away.update(cx, |away, cx| {
@@ -269,7 +267,7 @@ fn parsed_away(key: String, text: SharedString, window: &mut Window, cx: &mut Ap
             });
         });
     }
-    TextView::new(&view)
+    (TextView::new(&view), landed)
 }
 
 impl RenderOnce for Prose {
@@ -288,38 +286,64 @@ impl RenderOnce for Prose {
             .text_size(px(voice.size))
             .line_height(relative(voice.line))
             .text_color(voice.ink);
-        let pieces = match look {
-            Look::Markdown(given, waited) => {
-                let view = view(&id, given, waited, window, cx);
-                return column.child(dressed(view, &id, voice, &frame));
+        match look {
+            Look::Typed(views) => {
+                column.children(views_as_typed(&id, &views, voice, &frame, window, cx))
             }
-            Look::Typed(pieces) => pieces,
-        };
-        let mut column = column;
-        for (at, (piece, waited)) in pieces.iter().enumerate() {
-            let key = if at == 0 {
-                id.clone()
-            } else {
-                format!("{id}/{at}")
-            };
-            let view = view(&key, piece.clone(), *waited, window, cx);
-            column = column.child(as_typed(view, voice, &frame));
+            Look::Markdown(given, waited) => {
+                let (view, landed) = view(&id, given, waited, window, cx);
+                let view = dressed(view, &id, voice, &frame);
+                if landed {
+                    return column.child(view);
+                }
+                // The words stay as typed until the view has parsed what replaces them, and
+                // the view, out of sight, holds the parser options it parses with.
+                let Look::Typed(views) = Look::typed(&text) else {
+                    return column.child(view);
+                };
+                column
+                    .children(views_as_typed(&id, &views, voice, &frame, window, cx))
+                    .child(div().h(px(0.)).overflow_hidden().child(view))
+            }
         }
-        column
     }
 }
 
+/// The views of words as typed, each keyed apart from the view of the Markdown that may
+/// replace them.
+fn views_as_typed(
+    id: &str,
+    views: &[(SharedString, bool)],
+    voice: Voice,
+    frame: &Frame,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<TextView> {
+    views
+        .iter()
+        .enumerate()
+        .map(|(at, (given, waited))| {
+            let key = format!("{id}/typed/{at}");
+            let (view, _) = view(&key, given.clone(), *waited, window, cx);
+            as_typed(view, voice, frame)
+        })
+        .collect()
+}
+
 /// A view of `given`, parsed while the window waits when `waited` says it may be, and
-/// otherwise away from it.
+/// otherwise away from it, with whether what it shows is `given` parsed.
 fn view(
     key: &str,
     given: SharedString,
     waited: bool,
     window: &mut Window,
     cx: &mut App,
-) -> TextView {
+) -> (TextView, bool) {
     if waited {
-        TextView::markdown(SharedString::from(key.to_string()), given)
+        (
+            TextView::markdown(SharedString::from(key.to_string()), given),
+            true,
+        )
     } else {
         parsed_away(format!("{key}/away"), given, window, cx)
     }
@@ -344,10 +368,25 @@ fn as_typed(view: TextView, voice: Voice, frame: &Frame) -> TextView {
     let style = TextViewStyle::default()
         .with_foreground(voice.ink)
         .with_selection(frame.palette.selection)
-        .with_paragraph_gap(rems(0.7))
+        .with_paragraph_gap(rems(0.))
         .with_code_block(block)
         .with_dark(frame.dark);
-    view.selectable(true).style(style)
+    refusing(
+        view.selectable(true).style(style),
+        MarkdownExtensions::default(),
+    )
+}
+
+/// `view`, read with `extensions`, refusing what prose may not do: raw HTML shows as the
+/// text it is written as, no picture loads, and only a web address is a link, with where
+/// it leads shown before it is followed. A session's `<img>` would draw an address of its
+/// own choosing; `escaped_for_view` leaves no picture in prose, nor does a fence.
+fn refusing(view: TextView, extensions: MarkdownExtensions) -> TextView {
+    view.markdown_extensions(extensions.raw_html(false))
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| Some(Err(no_picture())))))
+        .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
+        .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
+        .on_link_click(|url, _, _, cx| open_web(url, cx))
 }
 
 /// `view` in `voice`, selectable, with its code, formulas, callouts and links as prose has
@@ -371,29 +410,18 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         .with_inline_code(HighlightStyle::default())
         .with_paragraph_gap(rems(0.7))
         .with_dark(frame.dark);
-    view.selectable(true)
+    let view = view
+        .selectable(true)
         .style(code_in_prose(style))
         .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
         .inline_code_style(inline)
-        // Raw HTML shows as the text it is written as and loads nothing: a session's
-        // `<img>` would draw an address of its own choosing.
-        .markdown_extensions(with_callouts(
-            MarkdownExtensions::default().raw_html(false),
-            voice,
-        ))
         .plugin(InlineFormula)
         .plugin(DisplayFormula {
             prose: SharedString::from(id.to_string()),
             size: voice.size,
             ink: voice.ink,
-        })
-        // Anything a session wrote may hold a link: only a web address is one, with where
-        // it leads shown before it is followed. `escaped_for_view` leaves no picture in
-        // prose; should one get past it, it loads nothing.
-        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| Some(Err(no_picture())))))
-        .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
-        .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
-        .on_link_click(|url, _, _, cx| open_web(url, cx))
+        });
+    refusing(view, with_callouts(MarkdownExtensions::default(), voice))
 }
 
 fn no_picture() -> ImageCacheError {

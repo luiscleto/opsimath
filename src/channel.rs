@@ -296,13 +296,29 @@ fn check_text(text: &str) -> Result<&str> {
     Ok(&text[first_line..])
 }
 
-/// The learner's text, which may be empty when they attach files.
+/// The learner's text as typed, from the line where the words begin to the line where
+/// they end, without the blank lines around them. It may be empty when they attach files.
 fn check_words<'t>(text: &'t str, staged: &Option<Staged>) -> Result<&'t str> {
-    let text = text.trim();
+    let text = between_blank_lines(text);
     if text.is_empty() && staged.is_none() {
         bail!("the message is empty; give it as an argument or on stdin, or attach a file");
     }
     Ok(text)
+}
+
+/// `text` from the start of the line its words begin on to the end of the line they end
+/// on; empty when it holds none.
+fn between_blank_lines(text: &str) -> &str {
+    let words = |c: char| !c.is_whitespace();
+    let (Some(first), Some(last)) = (text.find(words), text.rfind(words)) else {
+        return "";
+    };
+    let start = text[..first].rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let after = last + text[last..].chars().next().map_or(0, char::len_utf8);
+    let end = text[after..]
+        .find(['\n', '\r'])
+        .map_or(text.len(), |at| after + at);
+    &text[start..end]
 }
 
 /// Records what the session this process runs in tells (`say`) or asks (`ask`) the learner,
@@ -1277,6 +1293,22 @@ mod tests {
         DateTime::parse_from_rfc3339(&text).unwrap()
     }
 
+    #[test]
+    fn the_learners_words_keep_their_first_lines_indentation_and_last_lines_spaces() {
+        for (typed, kept) in [
+            (
+                "    let x = 1;\n    x + 1   ",
+                "    let x = 1;\n    x + 1   ",
+            ),
+            ("\n  \n\t  indented\nnext  \n \n\n", "\t  indented\nnext  "),
+            ("\r\n  a\r\n  b  \r\n", "  a\r\n  b  "),
+            ("word", "word"),
+        ] {
+            assert_eq!(check_words(typed, &None).unwrap(), kept, "{typed:?}");
+        }
+        assert!(check_words(" \n\t\n  ", &None).is_err());
+    }
+
     fn entry(id: &str, role: &str) -> Entry {
         Entry {
             id: id.to_string(),
@@ -1383,7 +1415,7 @@ mod tests {
         assert!(done.delivered, "{done:?}");
         assert_eq!(
             texts(&host),
-            [("t1".to_string(), "[m3] an i32".to_string())],
+            [("t1".to_string(), "[m3]   an i32".to_string())],
             "the answer starts with the id of the question it answers"
         );
         let log = read(root).unwrap();
@@ -1398,7 +1430,10 @@ mod tests {
         assert!(log[4].pending);
         assert_eq!(log[5].delivered, Some(true));
         assert_eq!(log[5].answers.as_deref(), Some("m3"));
-        assert_eq!(log[5].text, "an i32", "the log keeps the learner's words");
+        assert_eq!(
+            log[5].text, "  an i32",
+            "the log keeps the learner's words as typed"
+        );
     }
 
     #[test]

@@ -1598,12 +1598,13 @@ mod tests {
         out
     }
 
-    /// What the view is given for prose on each way there: as typed, in pieces, and as the
+    /// What the view is given for prose on each way there: as typed, and as the
     /// check gives it while the window waits and away from it, unless that shows it as
     /// typed.
     fn given_on_every_way(text: &str) -> Vec<(&'static str, String)> {
-        let mut out: Vec<_> = crate::markdown::typed_pieces(text)
-            .map(|piece| ("as typed", crate::markdown::typed_as_markdown(piece)))
+        let mut out: Vec<_> = crate::markdown::typed_views(text)
+            .into_iter()
+            .map(|view| ("as typed", view))
             .collect();
         if check_for(text) != Check::AsTyped {
             out.push(("checked away", escaped_for_view(text)));

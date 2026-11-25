@@ -152,7 +152,7 @@ impl Workspace {
             return;
         }
         let field = self.field(which).clone();
-        let text = field.read(cx).value().trim().to_string();
+        let text = send::as_sent(&field.read(cx).value()).to_string();
         let files = self.box_state(which).sending(which, &recipient);
         let role = recipient.role();
         let run = recipient.run();

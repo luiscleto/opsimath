@@ -154,11 +154,12 @@ pub fn copied_text(part: &Part) -> &str {
 }
 
 /// What Copy puts on the clipboard for what is selected in the window: all of it, spaces
-/// at either end too, but not the line break the text view adds after the last paragraph
-/// it copies from. None when nothing is, or a text box has the keys, whose own Copy takes
-/// its own selection.
+/// at either end too, but not the line breaks the text view adds after the last block it
+/// copies from, one after a paragraph or code, two after a quote or a table. Words drawn
+/// as typed end in no line break of their own. None when nothing is selected, or a text
+/// box has the keys, whose own Copy takes its own selection.
 pub fn copied_selection(selected: &str, in_text_box: bool) -> Option<String> {
-    let selected = selected.strip_suffix('\n').unwrap_or(selected);
+    let selected = selected.trim_end_matches('\n');
     (!in_text_box && !selected.is_empty()).then(|| selected.to_string())
 }
 
@@ -241,37 +242,91 @@ pub fn plain_as_markdown(text: &str) -> String {
     out
 }
 
-/// Words as typed, as Markdown the text view draws as they were typed: one fenced code
-/// block, whose text the parser keeps as it is, every space, tab and blank line, with each
-/// line ending a line feed.
-pub fn typed_as_markdown(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
-    let mut out = String::with_capacity(text.len() + 2 * fence.len() + 2);
-    out.push_str(&fence);
-    for line in lines(text) {
+/// Words as typed, as Markdown the text view draws as they were typed: a fenced code block
+/// for each of their pieces, whose text the parser keeps as it is, every space, tab and
+/// blank line, with each line ending a line feed. The view ends each block's text with a
+/// line break, so a piece cut at a line ending gives that line ending up to it.
+fn typed_as_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut pieces = typed_pieces(text).peekable();
+    while let Some(piece) = pieces.next() {
+        let piece = match pieces.peek() {
+            Some(_) => without_line_ending(piece),
+            None => piece,
+        };
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let fence = "`".repeat(longest_backtick_run(piece).max(2) + 1);
+        out.push_str(&fence);
+        for line in lines(piece) {
+            out.push('\n');
+            out.push_str(line);
+        }
+        if piece.ends_with(['\n', '\r']) {
+            out.push('\n');
+        }
         out.push('\n');
-        out.push_str(line);
+        out.push_str(&fence);
     }
-    if text.ends_with(['\n', '\r']) {
-        out.push('\n');
-    }
-    out.push('\n');
-    out.push_str(&fence);
     out
 }
 
-/// The most bytes and lines in one piece of words as typed: the view parses a piece within
-/// them quickly.
-const PIECE_BYTES: usize = 64 * 1024;
-const PIECE_LINES: usize = 2048;
+fn without_line_ending(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix(['\n', '\r']))
+        .unwrap_or(text)
+}
 
-/// `text` in pieces of at most `PIECE_BYTES` and `PIECE_LINES` lines, each ending after a
-/// line ending, so that together they are the text. A line longer than a piece is cut
-/// within it.
-pub fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
+/// The most bytes and lines of words as typed one view draws: the view parses them
+/// quickly.
+const VIEW_BYTES: usize = 64 * 1024;
+const VIEW_LINES: usize = 2048;
+
+/// Words as typed, as the Markdown each of the views that draw them is given, in order: a
+/// view's words are whole pieces, at most `VIEW_BYTES` and `VIEW_LINES` of them, and its
+/// last line ending is left to the view, which ends its last block's text with one. Line
+/// endings after the last line are left out, so Copy can tell the view's from the words'.
+pub fn typed_views(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text.trim_end_matches(['\n', '\r']);
+    while !rest.is_empty() {
+        let (mut end, mut count) = (0, 0);
+        for piece in typed_pieces(rest) {
+            let lines = lines(piece).count();
+            if end > 0 && (end + piece.len() > VIEW_BYTES || count + lines > VIEW_LINES) {
+                break;
+            }
+            end += piece.len();
+            count += lines;
+        }
+        let (part, after) = rest.split_at(end);
+        parts.push(part);
+        rest = after;
+    }
+    let last = parts.len().saturating_sub(1);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(at, part)| match at < last {
+            true => typed_as_markdown(without_line_ending(part)),
+            false => typed_as_markdown(part),
+        })
+        .collect()
+}
+
+/// The most bytes, lines and bytes in one line of a piece of words as typed. Selecting in
+/// a piece walks every character of it and, for each, its line and the lines before it:
+/// within these, a frame of a drag takes a few milliseconds at most.
+const PIECE_BYTES: usize = 4 * 1024;
+const PIECE_LINES: usize = 256;
+const LINE_BYTES: usize = 2 * 1024;
+
+/// `text` in pieces of at most `PIECE_BYTES` and `PIECE_LINES` lines, so that together they
+/// are the text. A piece ends after a line ending, unless its line is longer than
+/// `LINE_BYTES`, which is cut after its last space within them, or within them when it
+/// has none.
+fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -279,15 +334,17 @@ pub fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
         }
         let (mut end, mut count) = (0, 0);
         while end < rest.len() && count < PIECE_LINES {
-            let next = match rest[end..].find(['\n', '\r']) {
-                Some(at) if rest[end + at..].starts_with("\r\n") => end + at + 2,
-                Some(at) => end + at + 1,
-                None => rest.len(),
-            };
-            if next > PIECE_BYTES {
+            let line_end = rest[end..]
+                .find(['\n', '\r'])
+                .map_or(rest.len(), |at| end + at);
+            if line_end - end > LINE_BYTES {
                 if end == 0 {
-                    end = rest.floor_char_boundary(PIECE_BYTES);
+                    end = cut(rest);
                 }
+                break;
+            }
+            let next = line_end + ending(&rest[line_end..]);
+            if next > PIECE_BYTES {
                 break;
             }
             end = next;
@@ -299,11 +356,29 @@ pub fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// How many bytes the line ending that `rest` starts with takes.
+fn ending(rest: &str) -> usize {
+    if rest.starts_with("\r\n") {
+        2
+    } else if rest.starts_with(['\n', '\r']) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Where a line longer than `LINE_BYTES` at the start of `rest` is cut: after its last
+/// space or tab within them, or at the last character that fits.
+fn cut(rest: &str) -> usize {
+    let within = &rest[..rest.floor_char_boundary(LINE_BYTES)];
+    within.rfind([' ', '\t']).map_or(within.len(), |at| at + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Block, Callout, Hint, Part, copied_selection, copied_text, figures, is_plain,
-        message_blocks, plain_as_markdown, typed_as_markdown, typed_pieces,
+        message_blocks, plain_as_markdown, typed_as_markdown, typed_pieces, typed_views,
     };
     use crate::viewed::escaped_for_view;
     use crate::views::{Message, TextBlock};
@@ -540,17 +615,20 @@ mod tests {
         );
     }
 
-    /// What the view's parser reads in `given`: the words it draws as one text, which it
-    /// folds nothing of, or nothing.
-    fn read_back(given: &str) -> Option<String> {
+    /// What the view's parser reads in `given`: the texts of the code blocks it draws the
+    /// words in, which it folds nothing of, and nothing else.
+    fn read_back(given: &str) -> Vec<String> {
         let tree = crate::viewed::tree(given).expect("the view's parser reads it");
-        match tree.children().map(Vec::as_slice) {
-            Some([Node::Code(code)]) if code.lang.is_none() && code.meta.is_none() => {
-                Some(code.value.clone())
-            }
-            Some([]) => None,
-            other => panic!("{given:?} reads as more than words: {other:?}"),
-        }
+        tree.children()
+            .into_iter()
+            .flatten()
+            .map(|node| match node {
+                Node::Code(code) if code.lang.is_none() && code.meta.is_none() => {
+                    code.value.clone()
+                }
+                other => panic!("{given:?} reads as more than words: {other:?}"),
+            })
+            .collect()
     }
 
     #[test]
@@ -574,29 +652,74 @@ mod tests {
         ] {
             let given = typed_as_markdown(typed);
             let expected = typed.replace("\r\n", "\n").replace('\r', "\n");
-            assert_eq!(
-                read_back(&given).as_deref(),
-                Some(expected.as_str()),
-                "{typed:?} as {given:?}"
-            );
+            assert_eq!(read_back(&given), [expected], "{typed:?} as {given:?}");
         }
-        assert_eq!(read_back(&typed_as_markdown("")), None);
+        assert!(read_back(&typed_as_markdown("")).is_empty());
     }
 
     #[test]
-    fn words_as_typed_come_in_pieces_the_view_parses_quickly() {
-        let lines = "a  b\r\n".repeat(5000);
-        let long = "word ".repeat(30_000) + "\u{e9}";
-        for text in [lines.as_str(), long.as_str(), "short\n", ""] {
+    fn words_as_typed_come_in_pieces_a_selection_walks_quickly() {
+        use super::{LINE_BYTES, PIECE_BYTES, PIECE_LINES};
+        let line = "x".repeat(LINE_BYTES - 1);
+        let texts = [
+            "a  b\r\n".repeat(5000),
+            "word ".repeat(30_000) + "\u{e9}",
+            "x".repeat(10_000),
+            format!("{line}\r\n{line}\r\n{line}\r\nnext"),
+            format!("{}\r\nnext", "y ".repeat(LINE_BYTES)),
+            "short\n".to_string(),
+            String::new(),
+        ];
+        for text in &texts {
             let pieces: Vec<&str> = typed_pieces(text).collect();
-            assert_eq!(pieces.concat(), text);
-            for piece in &pieces {
-                assert!(piece.len() <= 64 * 1024, "{} B", piece.len());
-                assert!(super::lines(piece).count() <= 2048);
+            assert_eq!(pieces.concat(), *text);
+            for (at, piece) in pieces.iter().enumerate() {
+                assert!(piece.len() <= PIECE_BYTES, "{} B", piece.len());
+                assert!(super::lines(piece).count() <= PIECE_LINES);
+                assert!(super::lines(piece).all(|line| line.len() <= LINE_BYTES));
+                if let Some(next) = pieces.get(at + 1) {
+                    assert!(!(piece.ends_with('\r') && next.starts_with('\n')));
+                }
+                let cut_in_a_line = at + 1 < pieces.len() && !piece.ends_with(['\n', '\r']);
+                if cut_in_a_line && piece.contains(' ') {
+                    assert!(
+                        piece.ends_with(' '),
+                        "cut at a space: {:?}",
+                        &piece[piece.len() - 9..]
+                    );
+                }
             }
         }
-        assert_eq!(typed_pieces(&lines).count(), 3);
-        assert!(typed_pieces(&lines).all(|piece| piece.ends_with("\r\n")));
+        // Cut only at line endings, the view's blocks give back the lines as typed.
+        let lines = "a  b\r\n".repeat(5000);
+        let blocks = read_back(&typed_as_markdown(&lines));
+        assert!(blocks.len() > 1);
+        assert_eq!(blocks.join("\n"), lines.replace("\r\n", "\n"));
+        // Each view holds at most `VIEW_BYTES` of whole pieces, and its blocks and the
+        // next view's give back the lines as typed, one line break more between views.
+        let many = "a  b\r\n".repeat(15_000);
+        let views = typed_views(&many);
+        assert_eq!(views.len(), 15_000_usize.div_ceil(super::VIEW_LINES));
+        let in_views: Vec<String> = views
+            .iter()
+            .map(|view| read_back(view).join("\n"))
+            .collect();
+        for view in &in_views {
+            assert!(view.len() <= super::VIEW_BYTES);
+            assert!(super::lines(view).count() <= super::VIEW_LINES);
+        }
+        assert_eq!(
+            in_views.join("\n"),
+            many.replace("\r\n", "\n").trim_end_matches('\n')
+        );
+    }
+
+    #[test]
+    fn words_as_typed_end_in_their_last_line_spaces_and_all() {
+        let views = typed_views("\n  a\n  b  \n\r\n\n");
+        assert_eq!(views.len(), 1);
+        assert_eq!(read_back(&views[0]), ["\n  a\n  b  "]);
+        assert!(typed_views("\n\r\n").is_empty());
     }
 
     #[test]
@@ -607,6 +730,14 @@ mod tests {
         assert_eq!(
             copied_selection("Write lin\n", false),
             Some("Write lin".into())
+        );
+        assert_eq!(
+            copied_selection("> a quote\n\n", false),
+            Some("> a quote".into())
+        );
+        assert_eq!(
+            copied_selection("| a | b |\n| 1 | 2 |\n\n", false),
+            Some("| a | b |\n| 1 | 2 |".into())
         );
         assert_eq!(copied_selection("", false), None);
         assert_eq!(copied_selection(selected, true), None);

@@ -836,8 +836,10 @@ the dean on an appeal, can open what the learner saw.
 
 `opsi messages --json` gives each message `blocks`, worked out when asked and
 never stored: the log keeps the text as written. opsi keeps the indentation
-of a session's first line, which can make it code, and drops only the blank
-lines around the text. Blocks come in the order the text gives them, each one
+of a message's first line, a session's and the learner's alike, and drops
+only the blank lines around the text; in a session's text that indentation
+can make the first line code, and the learner's last line keeps its spaces
+too. Blocks come in the order the text gives them, each one
 of three kinds:
 
 - `{"kind": "code", "info", "text"}` is a code block or a formula. A fenced
