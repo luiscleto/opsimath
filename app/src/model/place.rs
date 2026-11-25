@@ -98,6 +98,7 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
     }
     let examining = open.as_ref().map(|room| room.examiner.clone());
     let mut results = None;
+    let is_look = matches!(event, Event::Look { .. });
     match event {
         Event::Look { at_end, away } => {
             place.stay = stay_after(
@@ -202,13 +203,18 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
             });
         }
     }
-    place.in_room = entered(open, place.exam.as_ref()).map(|room| room.examiner);
+    let in_room = entered(open, place.exam.as_ref()).map(|room| room.examiner);
+    // Only a look lands an exam that ended on its results, so only a look forgets that
+    // the learner was in its room.
+    if is_look || in_room.is_some() {
+        place.in_room = in_room;
+    }
     results
 }
 
 impl Place {
     /// Whom the thread's box writes to. While a stay holds, nobody, unless the box holds
-    /// a draft to a session still open, which it writes to.
+    /// a draft to a session: then that session, open or closed.
     pub fn recipient(&self, views: Views) -> Recipient {
         let examining = room(views).map(|room| room.examiner.id);
         let following = recipient(
@@ -218,8 +224,7 @@ impl Place {
             self.pin.as_ref(),
             examining.as_deref(),
         );
-        let held = self.pin.is_some() && !matches!(following, Recipient::Closed(_));
-        while_staying(following, self.stay.as_ref(), held)
+        while_staying(following, self.stay.as_ref(), self.pin.is_some())
     }
 
     /// The room that has the window.
@@ -694,6 +699,12 @@ mod tests {
             ("subjects", Event::Subjects, None, None),
             ("a done exam's chapter", Event::Chapter, None, None),
             ("a send arrived", Event::Sent, None, None),
+            (
+                "a send arrived as the exam ended",
+                Event::Sent,
+                Some(vec![new_dean.clone()]),
+                Some(results.clone()),
+            ),
             ("the home box reached the dean", Event::SentHome, None, None),
             (
                 "an examiner opens",
@@ -797,6 +808,15 @@ mod tests {
                             "the line names the draft's session: {case}"
                         );
                     }
+                    if let Some(Pin::Run { id, run, role }) = &place.pin
+                        && !sessions.iter().any(|s| s.id == *id && s.run == *run)
+                    {
+                        assert_eq!(
+                            to,
+                            Recipient::Closed(*role),
+                            "a draft to a closed session is named as its: {case}"
+                        );
+                    }
                     if matches!(to, Recipient::Closed(_)) {
                         let closed_pin = matches!(&place.pin, Some(Pin::Run { id, run, .. })
                             if !sessions.iter().any(|s| s.id == *id && s.run == *run));
@@ -879,6 +899,16 @@ mod tests {
             ),
             (false, Some(Role::Examiner), Role::Examiner, true),
             "the exam ends: its results, a stay"
+        );
+        assert_eq!(
+            row(
+                &(in_the_room as State),
+                Event::Sent,
+                Some(vec![new_dean.clone()]),
+                Some(results.clone())
+            ),
+            (false, Some(Role::Examiner), Role::Examiner, true),
+            "the exam ends as a send arrives: its results, a stay"
         );
         assert_eq!(
             row(

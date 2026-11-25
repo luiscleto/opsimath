@@ -276,7 +276,9 @@ has no "+" and no room kept for one.
 Messages sit in a column of about 70 characters. Code and compiler output
 share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
-learner can select and copy any text, and copied code stays plain text.
+learner can select and copy any text, and copied code stays plain text. Copy
+gives everything selected, spaces at either end included, except in a text
+box, whose own Copy takes what is selected in it.
 
 Nothing in prose draws a picture or loads an address. A picture arrives only
 as a file of its message. Before a session's prose reaches the text view, the
@@ -288,13 +290,14 @@ the result with the text as written, read with no formulas. No picture may be
 left, every formula must pass the rule, every link must go to an address that
 a link in the text as written went to, and every piece of code must be as
 written. Prose that fails that check or has not settled in six rounds shows as
-typed, as the learner's own words do: every word, space, blank line and line
-break is where it was typed, a tab reaches the next stop of four characters,
-lines wrap at spaces, and there is no formula, no link and nothing drawn.
-Selected and copied, it gives back the text as typed, tabs and all.
+typed, as the learner's own words do: every word, space, tab, blank line and
+line break is where it was typed, a tab as wide as four spaces, lines wrap at
+spaces, and there is no formula, no link and nothing drawn. Selected and
+copied, it gives back the text as typed, tabs and all.
 
 The parser's work grows with the square of some marks in a paragraph:
-brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars, and line
+brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars,
+parentheses, which it balances at the end of a bare web address, and line
 endings. The mark that opens a quote or a list item costs it about two of
 them, and counts as two. Its work grows with quotes and lists nested in each
 other too, and its depth grows with them. The app reads lines as the parser does: a line ends
@@ -322,8 +325,12 @@ The text view parses prose too, and that must not hold up the window either.
 Prose within the limits for checking while the window waits is parsed there,
 in a few milliseconds. Any other prose is handed to the view once the frame
 is drawn, and the view parses it away from the window and shows it when it is
-ready. Prose shown as typed is not parsed at all: it is laid out as the
-text it is, so a long compiler log shows in full however large it is.
+ready. Prose shown as typed reaches the view as a code block, whose text the
+parser keeps as it is, drawn in the words' own type. It is cut at its line
+breaks into pieces of at most 64 KB and 2,048 lines, each parsed on its own,
+so a long compiler log shows in full however large it is. A selection that
+crosses from one piece into the next copies one more line break between them,
+which matters only for text past those sizes.
 
 A session's prose may hold callouts. A quote whose first line is `[!note]`,
 `[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
@@ -365,8 +372,9 @@ before it, or a space, a digit or nothing after it, and a space or nothing
 comes before it, or a letter or digit after it. So a shell prompt `$ ls`, a
 price `$5` and `a$b` read as written however many share a paragraph, and an
 address such as `https://docs.example/Map$Entry.html`, bare, between `<` and
-`>` or in a link, keeps its dollars: a backslash in a bare address would be
-part of it. A picture's dollars are escaped once, with its other
+`>` or in a link, keeps its dollars, even after a stray dollar earlier in its
+paragraph: a backslash in a bare address would be part of it. Addresses are
+found as the text is written, with no formulas read. A picture's dollars are escaped once, with its other
 marks. A span
 that fails has its opening dollars escaped. That can change how the parser
 pairs the dollars after it in its paragraph, so a later span there whose

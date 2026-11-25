@@ -2,8 +2,6 @@
 //! files; the callouts a session's prose may hold; and words as typed, as the window
 //! draws them and as Markdown that reads as nothing else. No GPUI here.
 
-use std::ops::Range;
-
 use crate::views::{Message, TextBlock};
 
 /// One code block of a figure: its info string and its text.
@@ -155,6 +153,15 @@ pub fn copied_text(part: &Part) -> &str {
     part.code.trim_end_matches(['\n', '\r'])
 }
 
+/// What Copy puts on the clipboard for what is selected in the window: all of it, spaces
+/// at either end too, but not the line break the text view adds after the last paragraph
+/// it copies from. None when nothing is, or a text box has the keys, whose own Copy takes
+/// its own selection.
+pub fn copied_selection(selected: &str, in_text_box: bool) -> Option<String> {
+    let selected = selected.strip_suffix('\n').unwrap_or(selected);
+    (!in_text_box && !selected.is_empty()).then(|| selected.to_string())
+}
+
 pub fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
@@ -234,91 +241,73 @@ pub fn plain_as_markdown(text: &str) -> String {
     out
 }
 
-/// Columns between tab stops in words drawn as typed.
-const TAB: usize = 4;
-
-/// Words as typed, as the window draws them. Its text lays out a line feed as a line break
-/// and a tab as one space wide, so `shown` has each line ending as a line feed and each tab
-/// as spaces to the next tab stop, and every other character as typed; `typed` gives back
-/// the bytes typed behind any part of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Typed {
-    pub shown: String,
-    swaps: Vec<Swap>,
+/// Words as typed, as Markdown the text view draws as they were typed: one fenced code
+/// block, whose text the parser keeps as it is, every space, tab and blank line, with each
+/// line ending a line feed.
+pub fn typed_as_markdown(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
+    let mut out = String::with_capacity(text.len() + 2 * fence.len() + 2);
+    out.push_str(&fence);
+    for line in lines(text) {
+        out.push('\n');
+        out.push_str(line);
+    }
+    if text.ends_with(['\n', '\r']) {
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(&fence);
+    out
 }
 
-/// Bytes typed that are drawn as other bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Swap {
-    shown: Range<usize>,
-    typed: Range<usize>,
-}
+/// The most bytes and lines in one piece of words as typed: the view parses a piece within
+/// them quickly.
+const PIECE_BYTES: usize = 64 * 1024;
+const PIECE_LINES: usize = 2048;
 
-impl Typed {
-    pub fn new(text: &str) -> Typed {
-        let mut shown = String::with_capacity(text.len());
-        let mut swaps = Vec::new();
-        let mut column = 0;
-        let mut chars = text.char_indices().peekable();
-        while let Some((at, c)) = chars.next() {
-            let start = shown.len();
-            let typed = match c {
-                '\t' => {
-                    let width = TAB - column % TAB;
-                    shown.extend(std::iter::repeat_n(' ', width));
-                    column += width;
-                    at..at + 1
-                }
-                '\r' => {
-                    shown.push('\n');
-                    column = 0;
-                    let crlf = chars.next_if(|(_, next)| *next == '\n').is_some();
-                    at..at + if crlf { 2 } else { 1 }
-                }
-                _ => {
-                    shown.push(c);
-                    column = if c == '\n' { 0 } else { column + 1 };
-                    continue;
-                }
+/// `text` in pieces of at most `PIECE_BYTES` and `PIECE_LINES` lines, each ending after a
+/// line ending, so that together they are the text. A line longer than a piece is cut
+/// within it.
+pub fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let (mut end, mut count) = (0, 0);
+        while end < rest.len() && count < PIECE_LINES {
+            let next = match rest[end..].find(['\n', '\r']) {
+                Some(at) if rest[end + at..].starts_with("\r\n") => end + at + 2,
+                Some(at) => end + at + 1,
+                None => rest.len(),
             };
-            if shown.len() - start != typed.len() {
-                swaps.push(Swap {
-                    shown: start..shown.len(),
-                    typed,
-                });
+            if next > PIECE_BYTES {
+                if end == 0 {
+                    end = rest.floor_char_boundary(PIECE_BYTES);
+                }
+                break;
             }
+            end = next;
+            count += 1;
         }
-        Typed { shown, swaps }
-    }
-
-    /// The bytes typed behind `shown`, a range of what is drawn. A range that begins or
-    /// ends among the spaces drawn for one tab takes in the whole tab.
-    pub fn typed(&self, shown: Range<usize>) -> Range<usize> {
-        self.typed_at(shown.start, false)..self.typed_at(shown.end, true)
-    }
-
-    fn typed_at(&self, shown: usize, up: bool) -> usize {
-        let before = self.swaps.partition_point(|swap| swap.shown.end <= shown);
-        if let Some(swap) = self.swaps.get(before)
-            && swap.shown.start < shown
-        {
-            return if up { swap.typed.end } else { swap.typed.start };
-        }
-        match before.checked_sub(1).map(|at| &self.swaps[at]) {
-            Some(swap) => swap.typed.end + (shown - swap.shown.end),
-            None => shown,
-        }
-    }
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        Some(piece)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Block, Callout, Hint, Part, Typed, copied_text, figures, is_plain, message_blocks,
-        plain_as_markdown,
+        Block, Callout, Hint, Part, copied_selection, copied_text, figures, is_plain,
+        message_blocks, plain_as_markdown, typed_as_markdown, typed_pieces,
     };
     use crate::viewed::escaped_for_view;
     use crate::views::{Message, TextBlock};
+    use markdown::mdast::Node;
 
     fn code(info: &str, text: &str) -> TextBlock {
         TextBlock::Code {
@@ -551,32 +540,76 @@ mod tests {
         );
     }
 
-    #[test]
-    fn words_drawn_as_typed_keep_every_space_tab_and_blank_line() {
-        let typed = "x    1    22\n   333   4  \n\n\tend\tab\t\n  ";
-        assert_eq!(
-            Typed::new(typed).shown,
-            "x    1    22\n   333   4  \n\n    end ab  \n  "
-        );
-        assert_eq!(Typed::new("a\r\nb\rc").shown, "a\nb\nc");
-        assert_eq!(Typed::new("\u{a0}é\t1").shown, "\u{a0}é  1");
+    /// What the view's parser reads in `given`: the words it draws as one text, which it
+    /// folds nothing of, or nothing.
+    fn read_back(given: &str) -> Option<String> {
+        let tree = crate::viewed::tree(given).expect("the view's parser reads it");
+        match tree.children().map(Vec::as_slice) {
+            Some([Node::Code(code)]) if code.lang.is_none() && code.meta.is_none() => {
+                Some(code.value.clone())
+            }
+            Some([]) => None,
+            other => panic!("{given:?} reads as more than words: {other:?}"),
+        }
     }
 
     #[test]
-    fn copying_what_is_drawn_gives_back_the_bytes_typed() {
-        let typed = "1\t2  3\r\n\t\t4";
-        let words = Typed::new(typed);
-        assert_eq!(words.shown, "1   2  3\n        4");
-        let copied = |shown: std::ops::Range<usize>| &typed[words.typed(shown)];
-        assert_eq!(copied(0..words.shown.len()), typed);
-        assert_eq!(copied(0..1), "1");
-        assert_eq!(copied(1..2), "\t", "a part of a tab's spaces is the tab");
-        assert_eq!(copied(2..6), "\t2 ");
-        assert_eq!(copied(4..8), "2  3");
-        assert_eq!(copied(8..9), "\r\n");
-        assert_eq!(copied(9..17), "\t\t");
-        assert_eq!(copied(12..18), "\t\t4");
-        assert_eq!(copied(18..18), "");
+    fn words_as_typed_reach_the_view_as_one_text_it_folds_nothing_of() {
+        for typed in [
+            "size      run 1    run 2\n10        0.4 ms   0.5 ms",
+            "    indented\n\tafter a tab\ntrailing   \nend.",
+            "a\n\n\nb",
+            "\n\nafter blank lines\n\n",
+            " \t mixed \t ",
+            "tab\tin\tthe middle",
+            "```\nnot a fence\n```",
+            "a `b` c ``d`` ````",
+            "~~~\nnot a fence either",
+            "# no heading\n> no quote\n- no item\n1. no list\n    no code",
+            "$x$ and ![a](b.png) and <b>x</b> and https://example.com and \\*",
+            "a\r\nb\rc",
+            "x\u{a0}y   \u{e9}",
+            "-->  ->  =>",
+            "\n",
+        ] {
+            let given = typed_as_markdown(typed);
+            let expected = typed.replace("\r\n", "\n").replace('\r', "\n");
+            assert_eq!(
+                read_back(&given).as_deref(),
+                Some(expected.as_str()),
+                "{typed:?} as {given:?}"
+            );
+        }
+        assert_eq!(read_back(&typed_as_markdown("")), None);
+    }
+
+    #[test]
+    fn words_as_typed_come_in_pieces_the_view_parses_quickly() {
+        let lines = "a  b\r\n".repeat(5000);
+        let long = "word ".repeat(30_000) + "\u{e9}";
+        for text in [lines.as_str(), long.as_str(), "short\n", ""] {
+            let pieces: Vec<&str> = typed_pieces(text).collect();
+            assert_eq!(pieces.concat(), text);
+            for piece in &pieces {
+                assert!(piece.len() <= 64 * 1024, "{} B", piece.len());
+                assert!(super::lines(piece).count() <= 2048);
+            }
+        }
+        assert_eq!(typed_pieces(&lines).count(), 3);
+        assert!(typed_pieces(&lines).all(|piece| piece.ends_with("\r\n")));
+    }
+
+    #[test]
+    fn copy_gives_what_was_selected_spaces_and_all() {
+        let selected = "    indented\n\tand a tab  \n";
+        let copied = Some("    indented\n\tand a tab  ".to_string());
+        assert_eq!(copied_selection(selected, false), copied);
+        assert_eq!(
+            copied_selection("Write lin\n", false),
+            Some("Write lin".into())
+        );
+        assert_eq!(copied_selection("", false), None);
+        assert_eq!(copied_selection(selected, true), None);
     }
 
     #[test]

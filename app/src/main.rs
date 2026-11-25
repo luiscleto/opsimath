@@ -181,7 +181,23 @@ impl Render for Root {
             Some(Screen::Vault(workspace)) => workspace.clone().into_any_element(),
             None => div().into_any_element(),
         };
-        div().size_full().child(content)
+        div()
+            .size_full()
+            .capture_action(copy_selection)
+            .child(content)
+    }
+}
+
+/// Copy, taken before gpui-base's own, which trims what it copies.
+fn copy_selection(_: &base::input::Copy, window: &mut Window, cx: &mut App) {
+    let in_text_box = window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains("Input"));
+    let selected = base::TextSelection::selected_text(window, cx);
+    if let Some(text) = markdown::copied_selection(&selected, in_text_box) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.stop_propagation();
     }
 }
 

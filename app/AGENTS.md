@@ -26,6 +26,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          what the app takes from the modules below, and the views
                          they all read
     src/model/           one part each, with its tests beside it:
+      place.rs           where the learner is: the exam they went to, the stay, whom
+                         the box is held to; changed only by `step`, one event at a time
       recipient.rs       who the reply box writes to, and what stays after a send
       reply.rs           what typing, a file, an appeal and a finished send do to
                          the reply box's pin, appeals, files and notice

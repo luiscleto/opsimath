@@ -279,7 +279,8 @@ pub fn handoff_takes_keys(covered: bool, typing: bool, elsewhere: bool) -> bool 
 }
 
 /// Whom the box writes to while a stay holds: nobody, so it never turns to someone else
-/// by itself, unless it is `held` to a session still open with a draft the learner wrote.
+/// by itself, unless it is `held` to a session with a draft the learner wrote: that
+/// session, open or closed.
 pub fn while_staying(recipient: Recipient, stay: Option<&Stay>, held: bool) -> Recipient {
     match stay {
         Some(stay) if !held => Recipient::Closed(stay.role),

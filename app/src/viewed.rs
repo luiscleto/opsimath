@@ -12,7 +12,7 @@ use std::rc::Rc;
 use markdown::ParseOptions;
 use markdown::mdast::Node;
 
-use crate::markdown::{is_plain, lines, plain_as_markdown};
+use crate::markdown::{lines, plain_as_markdown};
 use crate::math;
 
 /// The options gpui-kit's text view parses Markdown with, for prose with raw HTML off.
@@ -49,13 +49,19 @@ fn parse(text: &str, options: &ParseOptions) -> Option<Node> {
 }
 
 /// The marks that make the parser's work grow faster than the text: brackets, the marks of
-/// emphasis and strike-through, table pipes, and runs of backticks and dollars, which the
-/// parser matches by length. Parsing text with many of them in one paragraph takes time
-/// that grows with their count squared. Line endings cost it more than the text too, and
-/// count as marks; a quote or list item's mark costs about two, and counts as two.
+/// emphasis and strike-through, table pipes, runs of backticks and dollars, which the
+/// parser matches by length, and parentheses, which it balances at the end of a bare web
+/// address. Parsing text with many of them in one paragraph takes time that grows with
+/// their count squared. Line endings cost it more than the text too, and count as marks;
+/// a quote or list item's mark costs about two, and counts as two.
 fn marks(text: &str) -> usize {
     text.bytes()
-        .filter(|b| matches!(b, b'[' | b'*' | b'_' | b'~' | b'|' | b'`' | b'$'))
+        .filter(|b| {
+            matches!(
+                b,
+                b'[' | b'*' | b'_' | b'~' | b'|' | b'`' | b'$' | b'(' | b')'
+            )
+        })
         .count()
 }
 
@@ -179,71 +185,10 @@ pub fn escaped_for_view(text: &str) -> String {
     escaped(text, usize::MAX).unwrap_or_else(|| plain_as_markdown(text))
 }
 
-/// A piece of what the view is given, and whether the view may parse it while the window
-/// waits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Piece {
-    pub text: String,
-    pub waited: bool,
-}
-
-/// What the view is given for `given`, in pieces it parses within the limits: prose the
-/// check gives, which is within them already, whole, and prose as typed whole too when it
-/// is within them, otherwise cut at its line breaks into pieces of at most `MOST_BYTES`
-/// and `MOST_MARKS` line endings. A line longer than `MOST_BYTES` is cut where it is not
-/// inside an escape or before a space. A piece `check_for` would check while the window
-/// waits may be parsed there; the view parses the others away from it.
-pub fn pieces(given: &str) -> Vec<Piece> {
-    let piece = |text: &str| Piece {
-        text: text.to_string(),
-        waited: check_for(text) == Check::Waiting,
-    };
-    if !is_plain(given) || (given.len() <= MOST_BYTES && line_endings(given) < MOST_MARKS) {
-        return vec![piece(given)];
-    }
-    let mut out = Vec::new();
-    let mut rest = given;
-    while !rest.is_empty() {
-        let (first, next) = rest.split_at(piece_end(rest));
-        out.push(piece(first.strip_suffix("\\\n").unwrap_or(first)));
-        rest = next;
-    }
-    out
-}
-
-/// Where the first piece of `plain`, as typed, ends: after its last line break within
-/// `MOST_BYTES` and `MOST_MARKS` line endings, or within its first line when that is longer.
-fn piece_end(plain: &str) -> usize {
-    let mut end = None;
-    for (endings, (at, _)) in plain.match_indices('\n').enumerate() {
-        if at > MOST_BYTES || endings == MOST_MARKS {
-            return end.unwrap_or_else(|| cut(plain));
-        }
-        end = Some(at + 1);
-    }
-    if plain.len() <= MOST_BYTES {
-        plain.len()
-    } else {
-        end.unwrap_or_else(|| cut(plain))
-    }
-}
-
-/// Where a line of `plain` longer than `MOST_BYTES` is cut: the last place within them
-/// that splits no escape and leaves no space or tab to open the next piece, where the
-/// parser would take it for indentation.
-fn cut(plain: &str) -> usize {
-    let fits = |at: usize| {
-        let backslashes = plain.as_bytes()[..at]
-            .iter()
-            .rev()
-            .take_while(|b| **b == b'\\')
-            .count();
-        plain.is_char_boundary(at) && backslashes % 2 == 0 && !plain[at..].starts_with([' ', '\t'])
-    };
-    (1..=MOST_BYTES)
-        .rev()
-        .find(|at| fits(*at))
-        .unwrap_or_else(|| plain.floor_char_boundary(MOST_BYTES))
+/// Whether `given`, what the check gives for `text`, is `text` as typed: the check showed
+/// it as typed rather than as Markdown.
+pub fn shows_as_typed(text: &str, given: &str) -> bool {
+    given != text && given == plain_as_markdown(text)
 }
 
 /// `escaped_for_view` of `text` when it settles within `WAITED_PARSES` parses, kept as
@@ -281,7 +226,7 @@ fn escaped(text: &str, parses: usize) -> Option<String> {
         };
         changes.find(&root, false, false, &mut false);
         if round == 0 {
-            changes.stray_dollars(&root);
+            changes.stray_dollars(&root, &written);
         }
         if changes.all.is_empty() {
             return if checked(&written, &root, &given) {
@@ -581,16 +526,26 @@ impl Round<'_> {
     /// open a formula nor close one: such a dollar is never part of one, and escaping them
     /// all at once leaves fewer to pair otherwise. A backslash is a character of its own in
     /// an address written `<…>` or bare, and the picture's own escape covers a picture.
-    fn stray_dollars(&mut self, root: &Node) {
+    fn stray_dollars(&mut self, root: &Node, written: &Node) {
         let text = self.text;
         let mut kept: Vec<Range<usize>> = [self.code, &self.special_formulas].concat();
         let mut left = vec![root];
         while let Some(node) = left.pop() {
-            let range = node
-                .position()
-                .map(|position| position.start.offset..position.end.offset);
-            match (node, range) {
+            match (node, span_of(node)) {
                 (Node::Math(_), Some(range)) => kept.push(range),
+                (Node::InlineMath(_), Some(range))
+                    if math::formula_at(text, range.start, range.end).is_some() =>
+                {
+                    kept.push(range)
+                }
+                _ => left.extend(node.children().into_iter().flatten()),
+            }
+        }
+        // Addresses as the text is written: a dollar before one may pair with a dollar in
+        // it into a formula that hides the link.
+        let mut left = vec![written];
+        while let Some(node) = left.pop() {
+            match (node, span_of(node)) {
                 (Node::Link(_), Some(range)) if text[range.clone()].starts_with('[') => {
                     let words_end = node
                         .children()
@@ -608,11 +563,6 @@ impl Round<'_> {
                     | Node::ImageReference(_),
                     Some(range),
                 ) => kept.push(range),
-                (Node::InlineMath(_), Some(range))
-                    if math::formula_at(text, range.start, range.end).is_some() =>
-                {
-                    kept.push(range)
-                }
                 _ => left.extend(node.children().into_iter().flatten()),
             }
         }
@@ -639,6 +589,11 @@ impl Round<'_> {
             at += run;
         }
     }
+}
+
+fn span_of(node: &Node) -> Option<Range<usize>> {
+    node.position()
+        .map(|position| position.start.offset..position.end.offset)
 }
 
 /// Whether `node` holds only text and marks inside a line, so formulas in it share one
@@ -810,9 +765,9 @@ fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
 mod tests {
     use super::{
         Away, Check, MOST_BYTES, MOST_MARKS, WAITED_BYTES, WAITED_LINE_ENDINGS, WAITED_MARKS,
-        WAITED_PARSES, as_written, check_for, escaped, escaped_for_view, pieces, tree, waited,
+        WAITED_PARSES, as_written, check_for, escaped, escaped_for_view, shows_as_typed, tree,
+        waited,
     };
-    use crate::markdown::is_plain;
     use crate::markdown::plain_as_markdown;
     use crate::math::formula_at;
     use markdown::mdast::Node;
@@ -1238,6 +1193,11 @@ mod tests {
                 format!("{}a\n", format!("{mark} ").repeat(16)).repeat(marks / 33)
             }
             "[*\r" => "[*\r".repeat(marks / 3),
+            "url()" => format!(
+                "http://a.b/{}{}",
+                "(".repeat(marks / 2),
+                ")".repeat(marks / 2)
+            ),
             "prices" => "$5 ".repeat(marks),
             "a$b" => "a$b ".repeat(marks),
             "$x $y" => "$x $y ".repeat(marks / 2),
@@ -1255,7 +1215,7 @@ mod tests {
         text
     }
 
-    const SHAPES: [&str; 18] = [
+    const SHAPES: [&str; 19] = [
         "words",
         "+ items",
         "> quotes",
@@ -1274,6 +1234,7 @@ mod tests {
         "[*a$b",
         "nested lists",
         "rising $",
+        "url()",
     ];
 
     #[test]
@@ -1305,6 +1266,35 @@ mod tests {
             assert!(took < ms(300), "{shape} away from the window took {took:?}");
             println!("{shape}: {took:?} away from the window");
         }
+    }
+
+    #[test]
+    fn a_bare_address_full_of_parentheses_is_never_checked_while_the_window_waits() {
+        for bytes in [WAITED_BYTES, MOST_BYTES] {
+            let half = (bytes - "http://a.b/".len()) / 2;
+            let text = format!("http://a.b/{}{}", "(".repeat(half), ")".repeat(half));
+            assert_eq!(check_for(&text), Check::AsTyped, "{} B", text.len());
+        }
+    }
+
+    #[test]
+    fn a_stray_dollar_before_an_address_with_one_leaves_the_link_whole() {
+        let as_typed = [
+            "Set $HOME and read https://docs.oracle.com/javase/8/docs/api/java/util/Map$Entry.html",
+            "It costs $5 and see <https://example.com/$10> for details.",
+            "Run $ cargo build, then open https://example.com/a$b in a browser.",
+            "Prices start at $3; the list is at www.example.com/p$1.html today.",
+            "Export $PATH first. See <https://docs.oracle.com/Map$Entry.html>.",
+            "At $HOME, the docs say https://example.com/q$x.html holds it.",
+            "Echo $SHELL, and the manual is at <https://man.example/bash$1>.",
+        ]
+        .into_iter()
+        .filter(|sentence| {
+            let links = addresses_in(written(sentence));
+            links.is_empty() || addresses(&escaped_for_view(sentence)) != links
+        })
+        .collect::<Vec<_>>();
+        assert!(as_typed.is_empty(), "shown as typed: {as_typed:#?}");
     }
 
     #[test]
@@ -1514,6 +1504,10 @@ mod tests {
             format!("${}x{}$", "\\left(".repeat(2_000), "\\right)".repeat(2_000)),
         ));
         lines.push(("sub".to_string(), format!("${}x$", "x^".repeat(10_000))));
+        lines.push((
+            "a bare address's parentheses".to_string(),
+            format!("http://a.b/{}{}", "(".repeat(half), ")".repeat(half)),
+        ));
         let mut out = Vec::new();
         for (name, line) in lines {
             for bytes in [WAITED_BYTES, MOST_BYTES] {
@@ -1604,23 +1598,27 @@ mod tests {
         out
     }
 
-    /// Prose and what the view is given for it on each way there: as typed, and as the
-    /// check gives it while the window waits and away from it.
+    /// What the view is given for prose on each way there: as typed, in pieces, and as the
+    /// check gives it while the window waits and away from it, unless that shows it as
+    /// typed.
     fn given_on_every_way(text: &str) -> Vec<(&'static str, String)> {
-        let mut out = vec![("as typed", plain_as_markdown(text))];
+        let mut out: Vec<_> = crate::markdown::typed_pieces(text)
+            .map(|piece| ("as typed", crate::markdown::typed_as_markdown(piece)))
+            .collect();
         if check_for(text) != Check::AsTyped {
             out.push(("checked away", escaped_for_view(text)));
         }
         if let Some(given) = waited(text) {
             out.push(("checked while waiting", given.to_string()));
         }
+        out.retain(|(way, given)| *way == "as typed" || !shows_as_typed(text, given));
         out
     }
 
-    /// The view parses a piece it may parse while the window waits there, and every other
-    /// piece away from it, on a thread with a smaller stack than the view's parser has.
+    /// The view parses what it is given while the window waits when it may, and away from
+    /// it otherwise, on a thread with a smaller stack than the view's parser has.
     #[test]
-    fn the_view_parses_every_piece_quickly_and_waits_for_little() {
+    fn the_view_parses_what_it_is_given_quickly_and_waits_for_little() {
         let slower = if cfg!(debug_assertions) { 25 } else { 1 };
         let waited_bound = std::time::Duration::from_millis(4 * slower);
         let away_bound = std::time::Duration::from_millis(300 * slower);
@@ -1635,72 +1633,41 @@ mod tests {
         let mut parsed = std::collections::HashSet::new();
         for (name, text) in texts {
             for (way, given) in given_on_every_way(&text) {
-                let pieces = pieces(&given);
-                let words = |text: &str| text.replace("\\\n", "");
-                let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
-                assert_eq!(
-                    words(&joined),
-                    words(&given),
-                    "{name} {way} keeps every word"
-                );
-                let waited = pieces.iter().filter(|piece| piece.waited).count();
-                assert!(
-                    waited <= 1,
-                    "{name} {way}: {waited} pieces parsed while waiting"
-                );
-                for piece in pieces {
-                    if !parsed.insert(piece.text.clone()) {
-                        continue;
-                    }
-                    let label = format!("{name} {way}, a piece of {} B", piece.text.len());
-                    if piece.waited {
-                        assert_eq!(check_for(&piece.text), Check::Waiting, "{label}");
-                        let took = (0..3)
-                            .map(|_| {
-                                let start = std::time::Instant::now();
-                                view_parse(&piece.text);
-                                start.elapsed()
-                            })
-                            .min()
-                            .unwrap_or_default();
-                        assert!(took < waited_bound, "{label} took {took:?} while waiting");
-                        slowest_waited = (took, label).max(slowest_waited);
-                        continue;
-                    }
-                    let (send, took) = std::sync::mpsc::channel();
-                    let text = piece.text;
-                    let read = std::thread::Builder::new()
-                        .stack_size(1024 * 1024)
-                        .spawn(move || {
-                            let start = std::time::Instant::now();
-                            view_parse(&text);
-                            let _ = send.send(start.elapsed());
-                        })
-                        .expect("a thread starts");
-                    let took = took
-                        .recv_timeout(away_bound)
-                        .unwrap_or_else(|_| panic!("{label} took longer than {away_bound:?}"));
-                    read.join().expect("the view's parse returns");
-                    slowest_away = (took, label).max(slowest_away);
+                if !parsed.insert(given.clone()) {
+                    continue;
                 }
+                let label = format!("{name} {way}, {} B", given.len());
+                if check_for(&given) == Check::Waiting {
+                    let took = (0..3)
+                        .map(|_| {
+                            let start = std::time::Instant::now();
+                            view_parse(&given);
+                            start.elapsed()
+                        })
+                        .min()
+                        .unwrap_or_default();
+                    assert!(took < waited_bound, "{label} took {took:?} while waiting");
+                    slowest_waited = (took, label).max(slowest_waited);
+                    continue;
+                }
+                let (send, took) = std::sync::mpsc::channel();
+                let read = std::thread::Builder::new()
+                    .stack_size(1024 * 1024)
+                    .spawn(move || {
+                        let start = std::time::Instant::now();
+                        view_parse(&given);
+                        let _ = send.send(start.elapsed());
+                    })
+                    .expect("a thread starts");
+                let took = took
+                    .recv_timeout(away_bound)
+                    .unwrap_or_else(|_| panic!("{label} took longer than {away_bound:?}"));
+                read.join().expect("the view's parse returns");
+                slowest_away = (took, label).max(slowest_away);
             }
         }
         println!("slowest while waiting: {slowest_waited:?}");
         println!("slowest away: {slowest_away:?}");
-    }
-
-    #[test]
-    fn prose_as_typed_is_never_typed_again() {
-        for (name, text) in past_the_limits() {
-            let given = plain_as_markdown(&text);
-            for piece in pieces(&given) {
-                assert!(
-                    is_plain(&piece.text),
-                    "{name}: {:?}",
-                    &piece.text[..40.min(piece.text.len())]
-                );
-            }
-        }
     }
 
     #[test]
