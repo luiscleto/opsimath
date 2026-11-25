@@ -3,7 +3,9 @@
 //! draws no other kind, SVG least of all: an SVG is a program for whatever draws it. A
 //! vault is data anyone may have shaped, whatever its log says of a file.
 
+use std::collections::HashMap;
 use std::fs::File;
+use std::hash::Hash;
 use std::io::Read;
 use std::path::Path;
 
@@ -96,9 +98,97 @@ fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// Pictures the window keeps drawn, by what drew them, each with its weight, such as the
+/// bytes it holds. Past `most` of them or `most_weight` in all, `end_frame` lets go of
+/// those used longest ago, never one used in the frame just drawn: that frame still needs
+/// it, and a frame that uses more than fit keeps all it uses.
+pub struct Kept<K, V> {
+    all: HashMap<K, Entry<V>>,
+    most: usize,
+    most_weight: u64,
+    weight: u64,
+    frame: u64,
+    ending: bool,
+}
+
+struct Entry<V> {
+    value: V,
+    weight: u64,
+    used: u64,
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
+    pub fn new(most: usize, most_weight: u64) -> Kept<K, V> {
+        Kept {
+            all: HashMap::new(),
+            most,
+            most_weight,
+            weight: 0,
+            frame: 0,
+            ending: false,
+        }
+    }
+
+    /// The picture kept by `key`, marked as used in this frame.
+    pub fn get(&mut self, key: &K) -> Option<V> {
+        let entry = self.all.get_mut(key)?;
+        entry.used = self.frame;
+        Some(entry.value.clone())
+    }
+
+    /// Keeps a picture, used in this frame.
+    pub fn keep(&mut self, key: K, value: V, weight: u64) {
+        let entry = Entry {
+            value,
+            weight,
+            used: self.frame,
+        };
+        self.weight += weight;
+        if let Some(gone) = self.all.insert(key, entry) {
+            self.weight -= gone.weight;
+        }
+    }
+
+    /// Whether the caller should see that `end_frame` runs once this frame is drawn: true
+    /// the first time it is asked in a frame.
+    pub fn frame_needs_ending(&mut self) -> bool {
+        !std::mem::replace(&mut self.ending, true)
+    }
+
+    /// Ends the frame: lets go of the pictures used longest ago while too many are kept,
+    /// none used in this frame, and hands them back to be freed.
+    pub fn end_frame(&mut self) -> Vec<V> {
+        let frame = self.frame;
+        self.frame += 1;
+        self.ending = false;
+        let over = |kept: &Self| kept.all.len() > kept.most || kept.weight > kept.most_weight;
+        if !over(self) {
+            return Vec::new();
+        }
+        let mut old: Vec<(u64, K)> = self
+            .all
+            .iter()
+            .filter(|(_, entry)| entry.used < frame)
+            .map(|(key, entry)| (entry.used, key.clone()))
+            .collect();
+        old.sort_by_key(|(used, _)| *used);
+        let mut gone = Vec::new();
+        for (_, key) in old {
+            if !over(self) {
+                break;
+            }
+            if let Some(entry) = self.all.remove(&key) {
+                self.weight -= entry.weight;
+                gone.push(entry.value);
+            }
+        }
+        gone
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Verdict, verdict};
+    use super::{Kept, Verdict, verdict};
     use std::path::PathBuf;
 
     fn file(name: &str, bytes: &[u8]) -> PathBuf {
@@ -155,6 +245,55 @@ mod tests {
         assert_eq!(
             verdict(&PathBuf::from("/nowhere/at/all.png")),
             Verdict::Unreadable
+        );
+    }
+
+    #[test]
+    fn the_pictures_used_longest_ago_go_first_and_never_one_this_frame_uses() {
+        let mut kept: Kept<u32, u32> = Kept::new(3, u64::MAX);
+        for at in 0..3 {
+            kept.keep(at, at, 1);
+            assert!(kept.frame_needs_ending());
+            assert!(!kept.frame_needs_ending(), "once a frame");
+            assert!(kept.end_frame().is_empty());
+        }
+        assert_eq!(kept.get(&0), Some(0));
+        kept.keep(3, 3, 1);
+        let mut gone = kept.end_frame();
+        gone.sort();
+        assert_eq!(gone, [1], "the one used longest ago");
+        assert_eq!(kept.get(&1), None);
+        assert_eq!(kept.get(&2), Some(2));
+    }
+
+    #[test]
+    fn a_frame_that_uses_more_than_fit_keeps_them_all_while_it_uses_them() {
+        let mut kept: Kept<u32, u32> = Kept::new(4, u64::MAX);
+        for frame in 0..3 {
+            for at in 0..10 {
+                if kept.get(&at).is_none() {
+                    assert_eq!(frame, 0, "a picture made again in frame {frame}");
+                    kept.keep(at, at, 1);
+                }
+            }
+            assert!(kept.end_frame().is_empty(), "frame {frame} lets go of none");
+        }
+        kept.get(&0);
+        assert_eq!(kept.end_frame().len(), 6, "the next frame uses one of them");
+    }
+
+    #[test]
+    fn pictures_go_when_they_weigh_too_much_together() {
+        let mut kept: Kept<u32, u32> = Kept::new(100, 10);
+        kept.keep(0, 0, 6);
+        kept.end_frame();
+        kept.keep(1, 1, 6);
+        assert_eq!(kept.end_frame(), [0]);
+        kept.keep(1, 1, 2);
+        kept.keep(2, 2, 8);
+        assert!(
+            kept.end_frame().is_empty(),
+            "a picture kept again weighs once"
         );
     }
 

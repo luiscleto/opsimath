@@ -99,11 +99,10 @@ pub struct Typeset {
 }
 
 /// Draws a laid out formula at `size` pixels to the em, in `ink` as red, green, blue and
-/// alpha from 0 to 1, with `scale` device pixels to each logical one. None when a side of
-/// the picture would be over `MOST_PIXELS` device pixels, which one texture may not hold.
+/// alpha from 0 to 1, with `scale` device pixels to each logical one. None when it does
+/// not `fit`: one texture may not hold it.
 pub fn typeset(laid: &Laid, size: f32, ink: [f32; 4], scale: f32) -> Option<Typeset> {
-    let device = |em: f32| em * size * scale + 2. * PAD * scale;
-    if device(laid.width).max(device(laid.height + laid.depth)) > MOST_PIXELS as f32 {
+    if !fits(laid, size, scale) {
         return None;
     }
     let [r, g, b, a] = ink;
@@ -126,6 +125,15 @@ pub fn typeset(laid: &Laid, size: f32, ink: [f32; 4], scale: f32) -> Option<Type
         height: pixels(laid.height + laid.depth),
         baseline: PAD + laid.height * size,
     })
+}
+
+/// Whether a laid out formula drawn at `size` pixels to the em, with `scale` device pixels
+/// to each logical one, is at most `MOST_PIXELS` device pixels on a side, counted as RaTeX
+/// counts them.
+pub fn fits(laid: &Laid, size: f32, scale: f32) -> bool {
+    let device = |em: f64| (em as f32 * (size * scale) + 2. * (PAD * scale)).ceil();
+    let tallest = laid.list.height + laid.list.depth;
+    device(laid.list.width).max(device(tallest)) <= MOST_PIXELS as f32
 }
 
 /// How large a formula on its own line sets so that it fits `room`: its own size if it
@@ -254,6 +262,33 @@ mod tests {
             typeset(&wide, 20., ink, 2.1).is_none(),
             "the same formula at more device pixels does not"
         );
+    }
+
+    #[test]
+    fn no_formula_picture_is_over_the_limit_at_any_scale() {
+        let ink = [0., 0., 0., 1.];
+        let side = |png: &[u8], at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        let mut drawn = 0;
+        for scale in [1., 1.2, 1.25, 1.3, 1.5, 1.75, 2., 2.25, 2.5, 3.] {
+            for size in [17.5, 20.125, 15.5 * 1.15] {
+                let fit = (4096. / (size * scale) - 2. / size) as f64;
+                for step in -3..=3 {
+                    let em = fit + f64::from(step) * 0.0001;
+                    let laid = lay_out(&format!("\\rule{{{em}em}}{{1em}}"), true).unwrap();
+                    if let Some(typeset) = typeset(&laid, size, ink, scale) {
+                        drawn += 1;
+                        let (width, height) = (side(&typeset.png, 16), side(&typeset.png, 20));
+                        assert!(
+                            width <= 4096 && height <= 4096,
+                            "{em}em at {size} px and {scale}x is {width} x {height}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(drawn > 0, "those just under the limit are drawn");
+        let laid = lay_out("\\rule{179.9296875em}{1em}", true).unwrap();
+        assert!(typeset(&laid, 17.5, ink, 1.3).is_none_or(|t| side(&t.png, 16) <= 4096));
     }
 
     #[test]
