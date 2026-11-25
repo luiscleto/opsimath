@@ -264,6 +264,7 @@ mod tests {
             node: None,
             started,
             instance: None,
+            claimed: false,
         }
     }
 

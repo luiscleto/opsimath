@@ -839,17 +839,22 @@ fn ready(host: &dyn Host, entry: &Entry, what: &str, now: Time) -> Result<String
         Some(status) => Err(Refusal::Other(format!(
             "{who} is not waiting for you right now ({status}); send your {what} again shortly"
         ))),
-        None => {
-            let reason = format!(
-                "{who} does not say when it is waiting, so it cannot take messages from you"
-            );
-            if now.signed_duration_since(entry.started) < STARTING {
-                Err(Refusal::Silent(reason))
-            } else {
-                Err(Refusal::Other(reason))
-            }
-        }
+        None if may_be_starting(entry, now) => Err(Refusal::Silent(format!(
+            "{who} has not said yet when it is waiting, as it may still be starting; send your \
+             {what} again in a moment"
+        ))),
+        None => Err(Refusal::Other(format!(
+            "{who} does not say when it is waiting, so it cannot take messages from you"
+        ))),
     }
+}
+
+/// Whether a session that reports no status may still be starting: opsi started it within
+/// `STARTING`. One that claimed its role was running already. A start the clock puts in the
+/// future says nothing about how long ago it was.
+fn may_be_starting(entry: &Entry, now: Time) -> bool {
+    let age = now.signed_duration_since(entry.started);
+    !entry.claimed && age >= chrono::TimeDelta::zero() && age < STARTING
 }
 
 /// This host's registered sessions that are live, for `select` to tell which open asks are
@@ -1121,6 +1126,7 @@ mod tests {
             node: Some("r1.2".to_string()),
             started: at(0),
             instance: None,
+            claimed: false,
         }
     }
 
@@ -1280,6 +1286,8 @@ mod tests {
             status: Some("idle".to_string()),
             place: None,
             instance: None,
+            cwd: None,
+            made: None,
         });
         let other = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(5)).unwrap();
         assert_eq!(other.reason.unwrap(), "the tutor that asked has closed");

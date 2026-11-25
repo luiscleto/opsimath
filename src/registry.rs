@@ -30,6 +30,10 @@ pub struct Entry {
     /// id, when it could say. Only compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// The session claimed its role, as an agent already running does, rather than being
+    /// started by opsi.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claimed: bool,
 }
 
 impl Entry {
@@ -350,6 +354,7 @@ mod tests {
             node: None,
             started: DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap(),
             instance: None,
+            claimed: false,
         }
     }
 

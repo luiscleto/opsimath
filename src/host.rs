@@ -2,11 +2,12 @@
 
 pub mod herdr;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::Result;
 
+use crate::clock::Time;
 use crate::session;
 
 /// What the person needs installed for opsi to start and see sessions.
@@ -87,6 +88,10 @@ pub struct Live {
     /// What tells this terminal from a later one the host gives the same id, as text opsi
     /// only compares. None when the host cannot tell them apart.
     pub instance: Option<String>,
+    /// The folder the host opened the terminal in, when it says.
+    pub cwd: Option<PathBuf>,
+    /// When the host made the terminal, when it says.
+    pub made: Option<Time>,
 }
 
 /// A session's terminal as opsi registered it. A host gives a closed terminal's id to later
@@ -200,6 +205,24 @@ pub mod fake {
         pub replaces: Option<String>,
         /// How long the last look before `send`, `close` and `show` takes.
         pub looks_for: std::time::Duration,
+        /// `close` fails, as when the kill does.
+        pub close_fails: bool,
+        /// The calls made of `start`, `live`, `close`, `show` and `send`, in order.
+        pub calls: RefCell<Vec<&'static str>>,
+    }
+
+    /// The longest these calls, as `FakeHost` records them, may take with herdr-core.
+    pub fn on_herdr(calls: &[&str]) -> std::time::Duration {
+        use super::herdr::{CLOSE, LIST, RUN};
+        calls
+            .iter()
+            .map(|call| match *call {
+                "start" => RUN,
+                "close" => CLOSE,
+                "live" => LIST,
+                other => panic!("{other} is not a call made under the sends lock"),
+            })
+            .sum()
     }
 
     impl FakeHost {
@@ -212,6 +235,8 @@ pub mod fake {
                     status: None,
                     place: None,
                     instance: None,
+                    cwd: None,
+                    made: None,
                 });
             }
             FakeHost {
@@ -224,6 +249,8 @@ pub mod fake {
                 breaks: None,
                 replaces: None,
                 looks_for: std::time::Duration::ZERO,
+                close_fails: false,
+                calls: RefCell::new(Vec::new()),
             }
         }
 
@@ -262,6 +289,7 @@ pub mod fake {
         }
 
         fn start(&self, session: &NewSession, _place: &Place) -> Result<Started> {
+            self.calls.borrow_mut().push("start");
             let id = format!("f{}", self.live.borrow().len() + 1);
             self.live.borrow_mut().push(Live {
                 id: id.clone(),
@@ -269,6 +297,8 @@ pub mod fake {
                 status: None,
                 place: None,
                 instance: None,
+                cwd: Some(session.cwd.to_path_buf()),
+                made: None,
             });
             Ok(Started {
                 id,
@@ -282,6 +312,7 @@ pub mod fake {
         }
 
         fn live(&self) -> Result<Vec<Live>> {
+            self.calls.borrow_mut().push("live");
             if self.down {
                 bail!("the fake host is down");
             }
@@ -289,14 +320,19 @@ pub mod fake {
         }
 
         fn close(&self, session: Registered) -> Result<bool> {
+            self.calls.borrow_mut().push("close");
             if !self.last_look(session) {
                 return Ok(false);
+            }
+            if self.close_fails {
+                bail!("the fake host could not close {}", session.id);
             }
             self.live.borrow_mut().retain(|live| live.id != session.id);
             Ok(true)
         }
 
         fn show(&self, session: Registered) -> Result<Showed> {
+            self.calls.borrow_mut().push("show");
             if !self.last_look(session) {
                 return Ok(Showed::Gone);
             }
@@ -312,6 +348,7 @@ pub mod fake {
         }
 
         fn send(&self, to: Registered, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
+            self.calls.borrow_mut().push("send");
             if !self.last_look(to) {
                 return Ok(Sent::Replaced);
             }
@@ -357,6 +394,8 @@ pub mod fake {
                 status: None,
                 place: None,
                 instance: None,
+                cwd: None,
+                made: None,
             })))
         }
     }

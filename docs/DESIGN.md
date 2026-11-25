@@ -499,7 +499,11 @@ cannot be registered is closed, if a last look still finds it; the error says
 whether it was closed, was not there to close, or could not be closed. When
 `hc run` fails or does not answer in time, hc may still have opened the
 terminal, so opsi looks for one under the name it gave that no registered
-session holds, closes it, and says which it found.
+session holds. A terminal's name carries no vault, so another vault's session
+may hold the same name: opsi closes the terminal only when it is plainly the
+one asked for, opened in the vault's folder and made since the start began,
+as hc's list says. It leaves any other under that name open, names it in the
+error, and says which it found.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run, and only that run leaves: a later run registered under the same id since
 stays. A session whose terminal was not there to close, or exited as opsi
@@ -590,11 +594,14 @@ sends it only while the question is open and the session is registered, live,
 and reported idle or done. Otherwise nothing is sent, and the reason is logged
 with the reply: the question was answered or replaced, or the session has
 ended, is working, is blocked on a prompt or reports no status. `--wait` waits
-for a working session to stop. It also waits for a session that reports no
-status yet, if it was registered within the last minute: an agent CLI loads and
-reports its first status within seconds, and within half a minute on a slow
-machine or with many plugins. At the deadline it is refused as before. One
-registered longer ago that reports no status is refused at once.
+for a working session to stop. It also waits for a session opsi started within
+the last minute that reports no status yet: an agent CLI loads and reports its
+first status within seconds, and within half a minute on a slow machine or
+with many plugins. At the deadline it is refused, with a reason that says to
+send again in a moment. A session that claimed its role was running already,
+and one whose start the clock puts in the future says nothing about its age:
+either is refused at once when it reports no status, as is one started longer
+ago.
 A send goes only into the terminal the session was registered with, by the
 rule above, checked when opsi looks and again in a fresh list, filtered as
 every list is, just before it types; closing or showing a session's terminal
@@ -669,8 +676,9 @@ A reply, tell or poke returns within its `--wait` plus 18 seconds, whatever the
 session does: up to 11 for whatever holds the lock to let go, and up to 7 for
 its own. hc holds a send while the session's terminal has unsent text, for as
 long as the `hc send` that asked runs. opsi ends that `hc send`, with the
-process group it runs in, 7 seconds after it took the lock, and also when opsi
-itself dies, so a held send is called off and never typed later. When hc held
+process group it runs in, 7 seconds after it took the lock, before it says how
+the send went, and also when opsi itself dies, so a held send is called off
+and never typed later. When hc held
 it 4 seconds or more, the reason says there is unsent text in the session's
 terminal; a send held less than that only did not get through in time. Each send is logged just before it starts and again, under the same
 id, with how it went. One with no second line was cut short when opsi

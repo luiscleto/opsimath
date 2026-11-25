@@ -552,6 +552,7 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 
 /// Writes a stand-in `hc` that serves the terminal list of `hc connect` from the file `ls`
 /// and `hc get` from files in `<vault>/fake-hc`, notes each command it runs in `calls`, and
+/// in `locked` each it runs while the sends lock is held, and
 /// records `hc run`, `hc kill` and `hc send` there (a send to a
 /// terminal with a `hold-<id>` file waits that many seconds first, as hc does for a
 /// draft), and a
@@ -561,7 +562,8 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 ///
 /// `hc run` gives the new terminal the creation time in the file `created`, if there is one.
 /// As it is asked, a file `ls-at-run` takes the place of `ls`; once it answers, after
-/// sleeping as long as the file `run-sleep` says, `ls-after-run` does.
+/// sleeping as long as the file `run-sleep` says, `ls-after-run` does. With a file
+/// `run-fails`, it then fails.
 /// After `hc connect` lists terminals, a file `ls-later` takes the place of `ls`, as when
 /// the host gives an id to another terminal between two looks.
 /// As `hc run`, `hc kill` and `herdr-app do tab.rename` run, each notes in `at-run`,
@@ -583,6 +585,7 @@ note() {
 dir='{}'
 {note}
 echo "$1" >> "$dir/calls"
+if ! flock -n "$dir/../.opsimath/reply.lock" true 2>/dev/null; then echo "$1" >> "$dir/locked"; fi
 case "$1" in
 connect)
   cat >/dev/null; echo "${{HC_TERMINAL_ID:-untagged}}" >> "$dir/listed"
@@ -602,6 +605,7 @@ run)
   if [ -f "$dir/ls-at-run" ]; then mv "$dir/ls-at-run" "$dir/ls"; fi
   if [ -f "$dir/run-sleep" ]; then sleep "$(cat "$dir/run-sleep")"; fi
   if [ -f "$dir/ls-after-run" ]; then mv "$dir/ls-after-run" "$dir/ls"; fi
+  if [ -f "$dir/run-fails" ]; then echo "hc: the core went away" >&2; exit 1; fi
   created=$(cat "$dir/created" 2>/dev/null || echo null)
   echo '{{"address":"t13z","labels":{{}},"state":"live","created_ms":'"$created"'}}' ;;
 kill)
@@ -1179,6 +1183,19 @@ fn sessions_are_listed_and_an_agent_claims_the_dean_role() {
         registered(vault).last().unwrap(),
         "t4 opsi-examiner-rust-3 dean"
     );
+    let entries: serde_json::Value =
+        serde_json::from_str(&read(&vault.join(".opsimath").join("sessions.json"))).unwrap();
+    let claims: Vec<(&str, bool)> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let claimed = entry["claimed"].as_bool().unwrap_or(false);
+            (entry["id"].as_str().unwrap(), claimed)
+        })
+        .collect();
+    assert!(claims.contains(&("t4", true)), "{claims:?}");
+    assert!(claims.contains(&("t5", false)), "{claims:?}");
     let again = with_fake_hc(vault, "t5", &["role", "claim", "dean"]);
     assert_eq!(
         again,
@@ -2200,8 +2217,9 @@ fn a_start_whose_hc_run_timed_out_closes_the_terminal_it_asked_for() {
     with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
     let before = registered(vault);
 
-    // hc opens the terminal it was asked for, then does not answer in time.
-    let listed = r#"{"address":"t13z","name":"opsi-builder-rust"},"#;
+    // hc opens the terminal it was asked for, in the vault's folder once the start began,
+    // then does not answer in time.
+    let listed = &asked_terminal(&vault.canonicalize().unwrap(), BEGAN_MS + 400);
     let ls =
         read(&fake.join("ls")).replace(r#""terminals":["#, &format!(r#""terminals":[{listed}"#));
     std::fs::write(fake.join("ls-at-run"), ls).unwrap();
@@ -2231,6 +2249,92 @@ fn a_start_whose_hc_run_timed_out_closes_the_terminal_it_asked_for() {
     );
     assert_eq!(read(&fake.join("killed")), "t13z\n");
     assert_eq!(registered(vault), before);
+}
+
+/// When `fake_command` runs opsi, in milliseconds, as hc gives a terminal's creation time.
+const BEGAN_MS: u64 = 1_794_682_931_000;
+
+/// A terminal hc lists under the name a builder's start asks for, opened in `cwd` at `made`,
+/// to go first in its list.
+fn asked_terminal(cwd: &Path, made: u64) -> String {
+    format!(
+        r#"{{"address":"t13z","name":"opsi-builder-rust","cwd":"{}","created_ms":{made}}},"#,
+        cwd.display()
+    )
+}
+
+#[test]
+fn a_failed_start_closes_no_terminal_that_may_be_another_vaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    let before = registered(vault);
+    let others = tempfile::tempdir().unwrap();
+    let root = vault.canonicalize().unwrap();
+    let ls = read(&fake.join("ls"));
+    std::fs::write(fake.join("run-fails"), "").unwrap();
+    let cases = [
+        (
+            "another vault's folder",
+            others.path().to_path_buf(),
+            BEGAN_MS + 400,
+        ),
+        ("made before the start", root.clone(), BEGAN_MS - 1),
+    ];
+    for (what, cwd, made) in cases {
+        let listed = asked_terminal(&cwd, made);
+        let with = ls.replace(r#""terminals":["#, &format!(r#""terminals":[{listed}"#));
+        std::fs::write(fake.join("ls"), &ls).unwrap();
+        std::fs::write(fake.join("ls-at-run"), with).unwrap();
+        let stderr = fake_refused(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+        assert!(
+            stderr.contains(
+                "opsi-builder-rust did not start, and no terminal is plainly the one it opened; \
+                 it left open t13z, which hc also names opsi-builder-rust but which may be \
+                 another vault's session: close it by hand if it is this start's"
+            ),
+            "{what}: {stderr}"
+        );
+        assert_eq!(read(&fake.join("killed")), "", "{what}");
+        assert_eq!(registered(vault), before, "{what}");
+    }
+
+    // The same terminal, in this vault's folder and made since, is closed.
+    let listed = asked_terminal(&root, BEGAN_MS);
+    let with = ls.replace(r#""terminals":["#, &format!(r#""terminals":[{listed}"#));
+    std::fs::write(fake.join("ls"), &ls).unwrap();
+    std::fs::write(fake.join("ls-at-run"), with).unwrap();
+    let stderr = fake_refused(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+    assert!(
+        stderr.contains("did not start, but its terminal had opened, so it was closed"),
+        "{stderr}"
+    );
+    assert_eq!(read(&fake.join("killed")), "t13z\n");
+}
+
+#[test]
+fn a_start_holds_the_sends_lock_no_longer_than_herdr_allows() {
+    use opsimath::host::herdr::{LIST, LONGEST_HOLD, RUN};
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    let _ = std::fs::remove_file(fake.join("locked"));
+    with_fake_hc(vault, "t4", &["start", "builder", "rust", "r1.2"]);
+    let locked = read(&fake.join("locked"));
+    assert!(locked.contains("run"), "{locked}");
+    let hold: std::time::Duration = locked
+        .lines()
+        .map(|call| match call {
+            "run" => RUN,
+            "connect" | "kill" | "get" => LIST,
+            other => panic!("hc {other} under the sends lock"),
+        })
+        .sum();
+    assert!(hold <= LONGEST_HOLD, "{locked}");
 }
 
 #[test]
@@ -8320,14 +8424,39 @@ fn a_session_that_has_just_started_is_waited_for_until_it_reports_a_status() {
         read(&path).replacen(started, r#""started": "2026-11-14T19:01:51+00:00""#, 1),
     )
     .unwrap();
-    assert_eq!(
-        tell("0", "now")["reason"],
-        unsaid,
-        "without a wait, as before"
-    );
+    let young = "the tutor has not said yet when it is waiting, as it may still be starting; send \
+                 your message again in a moment";
+    assert_eq!(tell("0", "now")["reason"], young, "without a wait");
     let begun = std::time::Instant::now();
-    assert_eq!(tell("1", "soon")["reason"], unsaid, "and at the deadline");
+    assert_eq!(tell("1", "soon")["reason"], young, "and at the deadline");
     assert!(begun.elapsed() >= std::time::Duration::from_secs(1));
+
+    // A start the clock puts in the future, as after it stepped back, is not taken for a
+    // recent one.
+    let registry = read(&path);
+    std::fs::write(
+        &path,
+        registry.replacen("2026-11-14T19:01:51+00:00", "2026-11-14T19:02:41+00:00", 1),
+    )
+    .unwrap();
+    let begun = std::time::Instant::now();
+    assert_eq!(tell("5", "ahead")["reason"], unsaid);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(2));
+
+    // A session that claimed its role was running already.
+    std::fs::write(
+        &path,
+        registry.replacen(
+            r#""started": "2026-11-14T19:01:51+00:00""#,
+            r#""started": "2026-11-14T19:01:51+00:00", "claimed": true"#,
+            1,
+        ),
+    )
+    .unwrap();
+    let begun = std::time::Instant::now();
+    assert_eq!(tell("5", "claimed")["reason"], unsaid);
+    assert!(begun.elapsed() < std::time::Duration::from_secs(2));
+    std::fs::write(&path, registry).unwrap();
 
     std::fs::write(fake.join("ls-later"), idle).unwrap();
     assert_eq!(tell("5", "once it says")["delivered"], true);

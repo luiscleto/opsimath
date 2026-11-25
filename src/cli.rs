@@ -18,7 +18,7 @@ use crate::config::{self, Change, Config};
 use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::guard;
-use crate::host::{self, Host, NewSession, Opened, Registered, Showed, herdr};
+use crate::host::{self, Host, Live, NewSession, Opened, Registered, Showed, herdr};
 use crate::lab;
 use crate::note;
 use crate::plan;
@@ -2149,6 +2149,7 @@ fn role_claim(role: &str) -> Result<i32> {
         node: None,
         started: now,
         instance: listed.instance.clone(),
+        claimed: true,
     };
     let runs = runs::all(&vault.root)?;
     let followed = followed(&vault, &runs, session::DEAN, None, None);
@@ -2419,7 +2420,7 @@ fn start(
         Ok(started) => started,
         Err(err) => {
             drop(held);
-            let outcome = close_unstarted(&vault.root, host, &name);
+            let outcome = close_unstarted(&root, host, &name, now);
             return Err(err.context(format!("{name} did not start, {outcome}")));
         }
     };
@@ -2432,6 +2433,7 @@ fn start(
         node: lesson.map(str::to_string),
         started: now,
         instance: started.instance.clone(),
+        claimed: false,
     };
     let registered = match registry::add(&held, entry, followed.map(runs::Run::named)) {
         Ok(registered) => registered,
@@ -2510,34 +2512,71 @@ fn start(
 }
 
 /// What became of the terminal a failed start may have opened under `name`, for the end of
-/// its error. One the host lists under that name, that no registered session holds, is
-/// closed: the name was free when the start chose it, under the lock taken again here.
-fn close_unstarted(root: &Path, host: &dyn Host, name: &str) -> String {
+/// its error. hc names no vault in a terminal's name, so another vault's session may hold the
+/// same name: only a terminal that is plainly the one asked for is closed, one the host lists
+/// under that name, in the vault's folder, made since the start `began`, that no registered
+/// session holds. Any other under that name stays open and is named.
+fn close_unstarted(root: &Path, host: &dyn Host, name: &str, began: Time) -> String {
     let looked = registry::hold(root).and_then(|_held| {
         let live = host.live()?;
         let entries = registry::read(root)?;
-        let opened = live.into_iter().find(|terminal| {
-            terminal.name.as_deref() == Some(name)
-                && !entries.iter().any(|entry| entry.terminal().holds(terminal))
+        let (mut asked, mut doubtful): (Vec<Live>, Vec<Live>) = live
+            .into_iter()
+            .filter(|terminal| {
+                terminal.name.as_deref() == Some(name)
+                    && !entries.iter().any(|entry| entry.terminal().holds(terminal))
+            })
+            .partition(|terminal| asked_for(terminal, root, began));
+        // One `hc run` opens one terminal, so two that fit cannot both be its own.
+        if asked.len() > 1 {
+            doubtful.append(&mut asked);
+        }
+        let closed = asked.first().map(|opened| {
+            host.close(Registered {
+                id: &opened.id,
+                name,
+                instance: opened.instance.as_deref(),
+            })
         });
-        let Some(opened) = opened else {
-            return Ok(None);
-        };
-        let terminal = Registered {
-            id: &opened.id,
-            name,
-            instance: opened.instance.as_deref(),
-        };
-        Ok(Some(host.close(terminal)))
+        let doubtful: Vec<String> = doubtful.into_iter().map(|terminal| terminal.id).collect();
+        Ok((closed, doubtful))
     });
-    match looked {
-        Ok(None) | Ok(Some(Ok(false))) => format!("and left no terminal named {name} open"),
-        Ok(Some(Ok(true))) => "but its terminal had opened, so it was closed".to_string(),
-        Ok(Some(Err(err))) => format!(
+    let (closed, doubtful) = match looked {
+        Ok(found) => found,
+        Err(err) => {
+            return format!("and opsi could not look for a terminal it may have opened: {err:#}");
+        }
+    };
+    let own = match closed {
+        Some(Ok(true)) => "but its terminal had opened, so it was closed".to_string(),
+        Some(Err(err)) => format!(
             "but its terminal had opened and could not be closed, so close it by hand: {err:#}"
         ),
-        Err(err) => format!("and opsi could not look for a terminal it may have opened: {err:#}"),
+        None | Some(Ok(false)) if doubtful.is_empty() => {
+            format!("and left no terminal named {name} open")
+        }
+        None | Some(Ok(false)) => "and no terminal is plainly the one it opened".to_string(),
+    };
+    if doubtful.is_empty() {
+        return own;
     }
+    format!(
+        "{own}; it left open {}, which hc also names {name} but which may be another vault's \
+         session: close it by hand if it is this start's",
+        doubtful.join(", ")
+    )
+}
+
+/// Whether a live terminal is plainly the one a start that `began` then asked the host for
+/// in the vault at `root`: opened in that folder, and made since. One the host says neither
+/// of is not.
+fn asked_for(terminal: &Live, root: &Path, began: Time) -> bool {
+    let made_since = terminal.made.is_some_and(|made| made >= began);
+    let here = terminal
+        .cwd
+        .as_deref()
+        .is_some_and(|cwd| cwd == root || std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd == root));
+    made_since && here
 }
 
 /// How closing a registered session went.
@@ -3202,4 +3241,120 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use chrono::DateTime;
+
+    use super::{Closing, close_registered, close_unstarted};
+    use crate::clock::Time;
+    use crate::host::fake::{FakeHost, on_herdr};
+    use crate::host::herdr::LONGEST_HOLD;
+    use crate::registry::{self, Entry};
+
+    fn at(text: &str) -> Time {
+        DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    fn tutor(id: &str) -> Entry {
+        Entry {
+            id: id.to_string(),
+            host: "fake".to_string(),
+            name: format!("name-{id}"),
+            role: "tutor".to_string(),
+            topic: Some("rust".to_string()),
+            node: None,
+            started: at("2026-11-14T18:00:00Z"),
+            instance: None,
+            claimed: false,
+        }
+    }
+
+    /// A host listing one terminal under `name`, opened in `root` at `made`.
+    fn opened(root: &Path, name: &str, made: Time) -> FakeHost {
+        let host = FakeHost::new(&["t7"], None);
+        {
+            let mut live = host.live.borrow_mut();
+            live[0].name = Some(name.to_string());
+            live[0].cwd = Some(root.to_path_buf());
+            live[0].made = Some(made);
+        }
+        host
+    }
+
+    #[test]
+    fn closing_a_session_whose_kill_fails_holds_the_lock_no_longer_than_herdr_allows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let entry = tutor("t1");
+        registry::add(&registry::hold(root).unwrap(), entry.clone(), None).unwrap();
+        let mut host = FakeHost::new(&["t1"], None);
+        host.close_fails = true;
+        let held = registry::hold(root).unwrap();
+        let closing = close_registered(&held, &host, &entry, at("2026-11-14T19:00:00Z")).unwrap();
+        assert!(matches!(closing, Closing::Failed(_)));
+        let calls = host.calls.borrow();
+        assert!(calls.contains(&"close"), "{calls:?}");
+        assert!(on_herdr(&calls) <= LONGEST_HOLD, "{calls:?}");
+    }
+
+    #[test]
+    fn closing_what_a_failed_start_opened_holds_the_lock_no_longer_than_herdr_allows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let began = at("2026-11-14T19:00:00Z");
+        for fails in [false, true] {
+            let mut host = opened(&root, "opsi-builder-rust", at("2026-11-14T19:00:01Z"));
+            host.close_fails = fails;
+            let outcome = close_unstarted(&root, &host, "opsi-builder-rust", began);
+            assert!(outcome.contains("its terminal had opened"), "{outcome}");
+            let calls = host.calls.borrow();
+            assert!(calls.contains(&"close"), "{calls:?}");
+            assert!(on_herdr(&calls) <= LONGEST_HOLD, "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_start_closes_only_a_terminal_made_since_it_began_in_the_vaults_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let began = at("2026-11-14T19:00:00Z");
+        let name = "opsi-builder-rust";
+
+        let host = opened(&root, name, began);
+        let outcome = close_unstarted(&root, &host, name, began);
+        assert_eq!(outcome, "but its terminal had opened, so it was closed");
+        assert!(host.live.borrow().is_empty());
+
+        let doubtful = [
+            opened(other.path(), name, began),
+            opened(&root, name, at("2026-11-14T18:59:59Z")),
+            opened(&root, "opsi-builder-rust-2", began),
+        ];
+        for host in doubtful {
+            let outcome = close_unstarted(&root, &host, name, began);
+            assert_eq!(host.live.borrow().len(), 1, "{outcome}");
+            assert!(!host.calls.borrow().contains(&"close"), "{outcome}");
+        }
+
+        let mut unsaid = opened(&root, name, began);
+        unsaid.live.get_mut()[0].made = None;
+        let outcome = close_unstarted(&root, &unsaid, name, began);
+        assert!(outcome.contains("it left open t7"), "{outcome}");
+        assert_eq!(unsaid.live.borrow().len(), 1);
+
+        let mut twice = opened(&root, name, began);
+        let second = twice.live.get_mut()[0].clone();
+        twice.live.get_mut().push(crate::host::Live {
+            id: "t8".to_string(),
+            ..second
+        });
+        let outcome = close_unstarted(&root, &twice, name, began);
+        assert!(outcome.contains("it left open t7, t8"), "{outcome}");
+        assert_eq!(twice.live.borrow().len(), 2);
+    }
 }

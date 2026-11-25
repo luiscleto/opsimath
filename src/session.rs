@@ -605,6 +605,7 @@ mod tests {
             node: None,
             started: now(),
             instance: None,
+            claimed: false,
         }
     }
 
@@ -779,6 +780,8 @@ mod tests {
             status: status.map(str::to_string),
             place: place.map(str::to_string),
             instance: None,
+            cwd: None,
+            made: None,
         };
         let entries = vec![
             entry("t1", "tutor", "rust"),
