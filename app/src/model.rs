@@ -9,6 +9,7 @@ mod home;
 mod lab;
 mod motion;
 mod pictures;
+mod place;
 mod recipient;
 mod reply;
 mod results;
@@ -24,17 +25,17 @@ pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_noti
 pub use self::chapters::{Head, Row, head_key};
 pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
 pub use self::home::{Conversations, LeftOff, Note, conversation_session, conversations, left_off};
-pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
+pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;
+pub use self::place::{Event, Place, StartedRun, World, step};
 pub use self::recipient::{
-    Go, Handoff, Held, Leave, Look, Pick, Pin, Recipient, Sent, Stay, answers, handoff,
-    handoff_takes_keys, lapsed, leave_stay, logged, pin_after_step, recipient, says_closed,
-    start_outcome, stay_after, stay_after_exam, to_line, twin_subject, while_staying,
+    Go, Handoff, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
+    says_closed, start_outcome, to_line, twin_subject,
 };
 pub use self::reply::{Appealed, Back, ReplyBox};
 pub use self::results::{Appeal, Outcome, Results};
-pub use self::room::{Room, Went, closed_room, entered, room, stepped_out};
+pub use self::room::{Room, room, stepped_out};
 pub use self::rows::{
     Landing, Show, at_thread_end, heading, landing, new_message, shows_past, thread,
 };

@@ -797,7 +797,11 @@ mod tests {
         let rows = thread(
             views(&messages, &sessions, Some(&plan)),
             Show {
-                recipient: &recipient::while_staying(Recipient::Session(dean), stay.as_ref()),
+                recipient: &recipient::while_staying(
+                    Recipient::Session(dean),
+                    stay.as_ref(),
+                    false,
+                ),
                 sending: false,
                 toggled: &HashSet::new(),
                 days: 0,

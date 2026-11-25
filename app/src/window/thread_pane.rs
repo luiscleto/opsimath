@@ -12,12 +12,13 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Go, Handoff, Landing, Leave, Recipient, Row, Went};
+use crate::model::{self, Event, Go, Handoff, Landing, Recipient, Row};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal};
 use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
 
+use super::layout::NARROW;
 use super::{ENTER_SENDS, Workspace};
 
 /// The keys a text field takes, shown under it while it has focus.
@@ -84,7 +85,7 @@ impl Workspace {
         let drawer_open = self.drawer_open(recipient);
         let run = recipient.run();
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
-        let stepped_out = model::stepped_out(open_room.as_ref(), self.exam.as_ref());
+        let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         h_flex()
             .h(px(46.))
             .flex_none()
@@ -164,9 +165,8 @@ impl Workspace {
                 el.child(
                     button("back-to-exam", label.into(), false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.enter_room();
                             this.notices.sent = None;
-                            cx.notify();
+                            this.go(Event::EnterRoom, cx);
                         },
                     )),
                 )
@@ -199,7 +199,7 @@ impl Workspace {
     /// What the box's area says while the run the learner was with has closed and they have
     /// not gone on: who closed, who is next, and the one way on.
     fn handoff(&self) -> Option<Handoff> {
-        let stay = self.stay.as_ref()?;
+        let stay = self.place.stay.as_ref()?;
         let examining = model::room(self.views());
         // An exam opened by a hand-off is where the learner goes next, in its room.
         let exam = examining.clone().filter(|_| self.room().is_none());
@@ -237,11 +237,7 @@ impl Workspace {
     fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
         match go {
             Go::To(session) => {
-                if model::room(self.views()).is_some_and(|room| room.examiner == session) {
-                    self.exam = Some(Went::to(&session));
-                }
-                self.leave(Leave::To(session), cx);
-                self.rebuild(cx);
+                self.go(Event::GoTo(session), cx);
                 self.land(None, cx);
                 self.focus_reply_box(window, cx);
             }
@@ -253,9 +249,13 @@ impl Workspace {
         }
     }
 
-    /// Something stands over the thread: Subjects, Settings or a picture opened larger.
-    fn covered(&self) -> bool {
-        self.subjects.is_some() || self.settings.is_some() || self.viewing.is_some()
+    /// Something stands over the thread: Subjects, Settings, a picture opened larger, the
+    /// day column opened over it, or the lab drawer as a sheet.
+    fn covered(&self, window: &Window) -> bool {
+        let narrow = window.viewport_size().width < px(NARROW);
+        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
+        let sheet = self.subjects.is_some() || self.settings.is_some() || self.viewing.is_some();
+        model::covered(layout, sheet, self.day_open)
     }
 
     /// The hand-off in the box's area: what happened, and its button, which takes the
@@ -267,7 +267,7 @@ impl Workspace {
             .focused(cx)
             .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
         let typing = self.has_draft(Which::Thread, cx);
-        if model::handoff_takes_keys(self.covered(), typing, elsewhere)
+        if model::handoff_takes_keys(self.covered(window), typing, elsewhere)
             && !self.handoff_focus.is_focused(window)
         {
             window.focus(&self.handoff_focus, cx);
@@ -301,7 +301,9 @@ impl Workspace {
                 cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") && !this.covered() {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    && !this.covered(window)
+                {
                     cx.stop_propagation();
                     this.go_on(on_key.clone(), window, cx);
                 }
@@ -529,7 +531,7 @@ impl Workspace {
         let rows = self.rows.clone();
         let entity = cx.entity();
         let now = Local::now();
-        let starting = self.starting;
+        let starting = self.place.starting;
         let appeal_entity = cx.entity();
         let on_appeal: OnAppeal = Rc::new(move |draft, window, cx| {
             appeal_entity.update(cx, |this, cx| this.appeal(draft, window, cx))
@@ -661,9 +663,8 @@ impl Workspace {
 
     /// Opens a done examined step's chapter at its results card, reaching back to its day.
     pub(super) fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.went = true;
         self.leave_home();
-        self.rebuild(cx);
+        self.go(Event::Chapter, cx);
         self.reach_back_until(
             |rows| rows.iter().any(|row| model::head_key(row) == Some(key)),
             cx,
@@ -677,5 +678,18 @@ impl Workspace {
         }
         self.land(Some(key), cx);
         cx.notify();
+    }
+
+    /// Opens a chapter whose exam has just ended at its results card, unfolding it if the
+    /// box's chapter is another's.
+    pub(super) fn open_at_results(&mut self, key: &str, cx: &mut Context<Self>) {
+        let shut = self
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Chapter(h) if h.key == key && !h.open));
+        if shut {
+            self.toggle(key, cx);
+        }
+        self.land(Some(key), cx);
     }
 }

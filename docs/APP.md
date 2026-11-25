@@ -113,9 +113,11 @@ runs in one column. Starting a step, opening a conversation, sending from the
 box or going back to the thread lands at the thread's end: the newest message
 sits just above the reply box, which has focus. A done exam or review in the
 plan is the one exception: it opens its run's chapter at the results card.
-When an exam ends, the room closes onto the thread at that exam's chapter,
-open at its results card, whatever session opened meanwhile. That is the one
-time the app moves the learner by itself. A session that
+When an exam ends with the learner in its room, the room closes onto the
+thread at that exam's chapter, open at its results card, whatever session
+opened meanwhile and whatever the box holds. That is the one time the app
+moves the learner by itself; a learner who stepped out of the room is not
+moved. A session that
 ends while the learner reads it moves nothing: see the stay below.
 
 ![A lesson: the day column on the left with the day's steps and the subjects, the thread with the tutor's code, the compiler output, a short exchange and the tutor's question waiting for an answer, and the reply box addressed to the tutor, answering the question above](img/app/lesson.png)
@@ -169,12 +171,15 @@ examiner is open." and the button, "Go to the exam", takes the learner into
 the room. An exam whose room closes stays the same way on its results card,
 with the line saying who is next.
 
-The stay ends when the learner goes somewhere or starts something: that
-button, "Ask the dean", an appeal, opening a conversation or a done exam,
-going Home, a send or a Start. Whichever way they leave, the box then writes
-to where they went, with any words or files it held, as if they had picked
-that session; after a Start it holds them for the session that starts. It
-also ends after five minutes away from the
+The stay ends when the learner goes anywhere by any button: that button,
+"Ask the dean", an appeal, the first or a later one, opening a conversation
+or a done exam, the way into the exam room, Home, Settings, Subjects, a send
+or a Start. Whichever way they leave for a session, the box then writes to
+where they went, with any words or files it held, as if they had picked that
+session; after a Start it holds them for the session that starts. Into the
+exam room, the box stays as it was, since the thread's box never writes to an
+examiner that examines. While the stay holds, a box with words for a session
+still open writes to that session and its line names it. The stay also ends after five minutes away from the
 window, once the day changes, and when the session's run is struck. Then the
 window is as it would be had there been no stay. A learner who is elsewhere
 when the session closes, on Home, on Subjects, in the exam room or scrolled up
@@ -400,7 +405,11 @@ button of a stay, by "Go to the exam" above the thread, or by the examiner's
 conversation on Home. An examiner that a tutor or the dean starts takes no
 one anywhere: the learner stays where they were, on Home, in Settings, in
 Subjects or in a chapter, and the day column and the thread show the exam as
-an open step, its question waiting like any other. Its
+an open step, its question waiting like any other. Words waiting in the
+thread's box stay there when the learner goes into the room, held where they
+were: the thread's box never writes to the examiner while it examines, and
+after "Stop for now" its line names whom it writes to, or says that session
+has closed. Its
 background is dark in the light theme and the dark theme alike, and a bar
 across the top reads "Exam · no hints · feedback at the end". It shows no day
 column, no lesson name and no reading, so the learner always knows they are
@@ -521,8 +530,10 @@ with Resume.
   and sends nothing until the learner clears it or chooses someone else.
   During a stay the hand-off stands above that box, and its button takes the
   words and files to the session it goes to, as "Ask the dean" takes them to
-  the dean and a Start to the session it starts. A file that lands during a stay waits in the box under the closed
-  session's name. Clearing the box leaves the hand-off alone. A send holds
+  the dean and a Start to the session it starts; going into the exam room
+  leaves them where they were. A file that lands during a stay waits in the
+  box under the closed session's name. The line above the box always names
+  whom Send writes to, and when that is nobody it says why. Clearing the box leaves the hand-off alone. A send holds
   the box to the very run it goes to, even a box written to whichever dean
   opens. One that arrives clears only what the box still holds for that run:
   text and files moved to the dean, or written for another session, while it

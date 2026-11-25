@@ -7,7 +7,7 @@ use std::time::Instant;
 use chrono::Local;
 use gpui_kit::*;
 
-use crate::model;
+use crate::model::{self, Event};
 use crate::subjects;
 use crate::theme::Palette;
 use crate::thread;
@@ -60,7 +60,7 @@ impl Workspace {
         }
         self.day_open = false;
         self.load_subject_log(cx);
-        cx.notify();
+        self.go(Event::Subjects, cx);
     }
 
     /// Shows one of the subject's lessons, with its reading.

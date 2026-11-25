@@ -7,8 +7,9 @@ use std::time::Instant;
 use chrono::Local;
 use gpui_kit::*;
 
+use crate::confine;
 use crate::day;
-use crate::model::{self, Leave, Pick, Pin, Went};
+use crate::model::{self, Event, StartedRun};
 
 use super::Workspace;
 
@@ -23,50 +24,43 @@ impl Workspace {
     /// Starts a step with `opsi start`; the box then writes to the session it started. Why
     /// it did not start, or what opsi warned of when it did, shows under the box on screen.
     pub(super) fn start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
-        if self.starting {
+        if self.place.starting {
             return;
         }
-        self.starting = true;
         self.notices.start_pressed();
-        self.leave(Leave::Start, cx);
         self.leave_home();
-        self.rebuild(cx);
+        self.go(Event::Start, cx);
         self.land(None, cx);
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            // The sessions are read with the start, so the box is never shown held to a run
+            // the window has not read yet.
+            let (result, began, messages, sessions) = cx
                 .background_executor()
-                .spawn(async move { opsi.start(&args) })
+                .spawn(async move {
+                    let result = opsi.start(&args);
+                    let began = Instant::now();
+                    let messages = opsi.messages();
+                    let files = confine::found_files(opsi.vault(), &messages);
+                    (result, began, (messages, files), opsi.sessions())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.starting = false;
-                this.went = true;
-                if let Ok(started) = &result
-                    && let Ok(Some(role)) = model::start_outcome(started)
-                {
-                    // An exam the learner started from the app opens in its room.
-                    if role == crate::views::Role::Examiner
-                        && let Some(id) = &started.id
-                    {
-                        this.exam = Some(Went::started(id, started.run));
-                    }
-                    let run = match (&started.id, started.run) {
-                        (Some(id), Some(run)) => Some(Pin::Run {
+                this.keep_messages(began, messages);
+                this.keep_sessions(began, sessions, cx);
+                let run = match &result {
+                    Ok(started) => match (model::start_outcome(started), &started.id) {
+                        (Ok(Some(role)), Some(id)) => Some(StartedRun {
                             id: id.clone(),
-                            run,
+                            run: started.run,
                             role,
                         }),
                         _ => None,
-                    };
-                    this.pin = model::pin_after_step(this.pin.take(), run, this.sessions());
-                    this.pick = Some(Pick {
-                        role,
-                        session: started.id.clone(),
-                        after: this.messages().len(),
-                    });
-                }
+                    },
+                    Err(_) => None,
+                };
                 this.notices.start_ended(&result);
-                this.rebuild(cx);
+                this.go(Event::Started(run), cx);
                 this.land(None, cx);
                 this.refresh(cx);
             });
@@ -160,7 +154,7 @@ impl Workspace {
                 let args = args.to_vec();
                 start.update(cx, |this, cx| this.start(args, cx))
             }),
-            starting: self.starting,
+            starting: self.place.starting,
             on_chapter: Rc::new(move |key, _, cx| {
                 chapter.update(cx, |this, cx| this.open_chapter(key, cx))
             }),

@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Placement, Room};
+use crate::model::{self, Event, Placement, Room};
 use crate::settings;
 use crate::theme::{Palette, SANS};
 use crate::thread::{MEASURE, OnClick, WIDE};
@@ -287,11 +287,8 @@ impl Workspace {
                 sending: matches!(self.sending_box, Some(Which::Answer | Which::Ask)),
                 notices: self.notice_text(&[Which::Answer, Which::Ask], false),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
-                    if let Some(went) = &mut this.exam {
-                        went.inside = false;
-                    }
                     this.notices.sent = None;
-                    cx.notify();
+                    this.go(Event::StepOut, cx);
                 })),
                 on_answer: Box::new(
                     cx.listener(|this, _, window, cx| this.answer_question(window, cx)),

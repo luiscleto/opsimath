@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::home;
-use crate::model::{self, Leave, Went};
+use crate::model::{self, Event};
 use crate::views::Role;
 
 use super::{ENTER_SENDS, Workspace, page_frame};
@@ -26,7 +26,7 @@ impl Workspace {
         let conversations = model::conversations(views, now);
         let open = self.recipient().session().map(|s| s.role);
         let stepped_out =
-            model::stepped_out(model::room(self.views()).as_ref(), self.exam.as_ref());
+            model::stepped_out(model::room(self.views()).as_ref(), self.place.exam.as_ref());
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
         let frame = page_frame(now, None, cx);
         let conversation = cx.entity();
@@ -67,11 +67,12 @@ impl Workspace {
                     (None, false) => "Conversation".to_string(),
                 }),
                 on_back: Box::new(cx.listener(move |this, _, window, cx| {
-                    if stepped_out {
-                        this.enter_room();
-                    }
                     this.leave_home();
-                    this.rebuild(cx);
+                    if stepped_out {
+                        this.go(Event::EnterRoom, cx);
+                    } else {
+                        this.rebuild(cx);
+                    }
                     this.land(None, cx);
                     this.focus_reply_box(window, cx);
                 })),
@@ -105,13 +106,11 @@ impl Workspace {
 
     /// Shows the home page, with Settings, Subjects and the day column closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.leave(Leave::Home, cx);
-        self.rebuild(cx);
         self.home = Some(true);
         self.settings = None;
         self.subjects = None;
         self.day_open = false;
-        cx.notify();
+        self.go(Event::Home, cx);
     }
 
     /// Shows the thread or the exam room in place of the home page, with Settings,
@@ -127,15 +126,11 @@ impl Workspace {
     /// its newest message.
     fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_home();
-        let chosen = model::conversation_session(self.sessions(), key).cloned();
-        if let Some(session) = chosen {
-            // The examiner's conversation is the exam: it opens in the room.
-            if session.role == Role::Examiner {
-                self.exam = Some(Went::to(&session));
-            }
-            self.leave(Leave::To(session), cx);
+        // The examiner's conversation, while it examines, is its room.
+        match model::conversation_session(self.sessions(), key).cloned() {
+            Some(session) => self.go(Event::GoTo(session), cx),
+            None => self.rebuild(cx),
         }
-        self.rebuild(cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
     }

@@ -279,11 +279,11 @@ pub fn handoff_takes_keys(covered: bool, typing: bool, elsewhere: bool) -> bool 
 }
 
 /// Whom the box writes to while a stay holds: nobody, so it never turns to someone else
-/// by itself.
-pub fn while_staying(recipient: Recipient, stay: Option<&Stay>) -> Recipient {
+/// by itself, unless it is `held` to a session still open with a draft the learner wrote.
+pub fn while_staying(recipient: Recipient, stay: Option<&Stay>, held: bool) -> Recipient {
     match stay {
-        Some(stay) => Recipient::Closed(stay.role),
-        None => recipient,
+        Some(stay) if !held => Recipient::Closed(stay.role),
+        _ => recipient,
     }
 }
 
@@ -777,7 +777,7 @@ mod tests {
             None
         );
         assert_eq!(
-            while_staying(Recipient::Session(dean), stay.as_ref()),
+            while_staying(Recipient::Session(dean), stay.as_ref(), false),
             Recipient::Closed(Role::Examiner),
             "while it holds, the box does not turn to the dean by itself"
         );
@@ -1151,7 +1151,7 @@ mod tests {
             None,
             &look(reading.as_ref(), std::slice::from_ref(&dean), &messages),
         );
-        let now = while_staying(Recipient::Session(dean), stay.as_ref());
+        let now = while_staying(Recipient::Session(dean), stay.as_ref(), false);
         let pin = pin_after_change(None, true, &now);
         assert_eq!(pin, None, "a file that lands now holds to nobody new");
         assert_eq!(now, Recipient::Closed(Role::Examiner));

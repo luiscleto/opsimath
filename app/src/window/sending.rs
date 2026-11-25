@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Leave, Pick, Recipient, ReplyBox, Row};
+use crate::model::{self, Appealed, Back, Event, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -31,7 +31,7 @@ impl Workspace {
             InputEvent::Blur => self.reply_focused = false,
             InputEvent::Change => {
                 let text = self.reply_box.read(cx).value().to_string();
-                let unheld = self.pin.is_none();
+                let unheld = self.place.pin.is_none();
                 let now = self.recipient();
                 self.box_state(Which::Thread).changed(&text, &now);
                 let empty = !self.has_draft(Which::Thread, cx);
@@ -50,14 +50,8 @@ impl Workspace {
 
     /// Turns the reply box to the dean, and lands the thread at its end.
     pub(super) fn ask_the_dean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dean = self
-            .sessions()
-            .iter()
-            .find(|s| s.role == Role::Dean)
-            .cloned();
-        self.leave(Leave::Dean(dean), cx);
         self.notices.sent = None;
-        self.rebuild(cx);
+        self.go(Event::AskDean, cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
     }
@@ -83,28 +77,7 @@ impl Workspace {
             state.set_value(text, window, cx);
             state.set_selected_range(end..end, cx);
         });
-        if first {
-            let examining = model::room(self.views()).is_some();
-            let examiner = self
-                .sessions()
-                .iter()
-                .find(|s| s.role == Role::Examiner)
-                .filter(|_| !examining)
-                .cloned();
-            let dean = self
-                .sessions()
-                .iter()
-                .find(|s| s.role == Role::Dean)
-                .cloned();
-            self.leave(
-                match examiner {
-                    Some(examiner) => Leave::To(examiner),
-                    None => Leave::Dean(dean),
-                },
-                cx,
-            );
-        }
-        self.rebuild(cx);
+        self.go(Event::Appeal { first }, cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
     }
@@ -228,8 +201,10 @@ impl Workspace {
                         ..
                     })
                 );
+                // A send that arrives takes the learner on from a stay; the box settles
+                // below and the views are read again.
                 if delivered {
-                    this.went = true;
+                    this.step(Event::Sent, cx);
                 }
                 let back = Back {
                     which,
@@ -255,13 +230,8 @@ impl Workspace {
                         delivered: true, ..
                     }) => {
                         if which == Which::Dean {
-                            this.pick = Some(Pick {
-                                role: Role::Dean,
-                                session: None,
-                                after: this.messages().len(),
-                            });
                             this.leave_home();
-                            this.rebuild(cx);
+                            this.go(Event::SentHome, cx);
                             this.land(None, cx);
                             this.focus_reply_box(window, cx);
                         }
@@ -298,7 +268,7 @@ impl Workspace {
     /// and the notices, for the model to change.
     pub(super) fn box_state(&mut self, which: Which) -> ReplyBox<'_> {
         ReplyBox {
-            pin: &mut self.pin,
+            pin: &mut self.place.pin,
             appealing: &mut self.appealing,
             notices: &mut self.notices,
             draft: self.drafts.entry(which).or_default(),

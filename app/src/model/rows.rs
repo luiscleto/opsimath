@@ -510,12 +510,12 @@ pub fn shows_past(rows: &[Row]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Pick;
     use crate::model::fixtures::{
         LESSON, exam_run, graded, labels, lesson_step, message, now, resume, rows_of, session,
         shown, step, today, tutor, views,
     };
     use crate::model::recipient;
+    use crate::model::recipient::Pick;
     use crate::model::recipient::Stay;
     use crate::views::{AskState, Graded, Kind, Status, StepKind, StepStatus};
     use crate::views::{Message, Session};
@@ -1072,6 +1072,7 @@ mod tests {
             let recipient = recipient::while_staying(
                 recipient::recipient(sessions, messages, None, None, None),
                 stay,
+                false,
             );
             labels(
                 &thread(

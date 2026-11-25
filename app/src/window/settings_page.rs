@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::model::Event;
 use crate::settings;
 use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
@@ -23,7 +24,7 @@ impl Workspace {
         .detach();
         self.settings = Some(settings);
         self.subjects = None;
-        cx.notify();
+        self.go(Event::Settings, cx);
     }
 
     /// The Settings page: the vault, its agents, the theme and notifications.

@@ -29,9 +29,7 @@ use notify::RecommendedWatcher;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
-use crate::model::{
-    self, Held, Leave, Look, Pick, Pin, Recipient, Room, Row, Show, Stay, Terminal, Views, Went,
-};
+use crate::model::{self, Event, Place, Recipient, Room, Row, Show, Terminal, Views, World};
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
@@ -120,8 +118,6 @@ pub struct Workspace {
     ask_focused: bool,
     /// What the empty reply box says now, so it is set only when it changes.
     reply_placeholder: &'static str,
-    pick: Option<Pick>,
-    pin: Option<Pin>,
     /// The first words of each appeal the box holds, while it holds any: an appeal is told,
     /// never sent as an answer.
     appealing: Vec<String>,
@@ -136,18 +132,9 @@ pub struct Workspace {
     /// A picture of a message opened larger.
     viewing: Option<(PathBuf, Attachment)>,
 
-    /// The exam the learner went to: only its room takes the window.
-    exam: Option<Went>,
-    /// The examiner whose room the learner was in at the last rebuild: when its exam ends,
-    /// the thread lands at its results.
-    in_room: Option<Session>,
-    /// The run the box wrote to at the last rebuild.
-    reading: Option<Pin>,
-    /// The stay on that run, once it closed with the learner reading it, as
-    /// `model::stay_after` rules.
-    stay: Option<Stay>,
-    /// The learner went somewhere or started something since the last rebuild.
-    went: bool,
+    /// Where the learner is and whom the thread's box writes to, which `model::step`
+    /// alone changes.
+    place: Place,
     /// When the window stopped being the active one.
     left_at: Option<Instant>,
     /// How long the learner was away, until the rebuild after they came back.
@@ -159,8 +146,6 @@ pub struct Workspace {
     /// The hand-off's button, which has focus while it shows, so Enter goes on.
     handoff_focus: FocusHandle,
 
-    /// A step is starting.
-    starting: bool,
     /// A change of the day's minutes is on its way, and the one chosen since.
     minutes_busy: bool,
     minutes_next: Option<u32>,
@@ -337,25 +322,18 @@ impl Workspace {
             answer_focused: false,
             ask_focused: false,
             reply_placeholder: to_dean,
-            pick: None,
-            pin: None,
             appealing: Vec::new(),
             sending: None,
             sending_box: None,
             notices: send::Notices::default(),
             drafts: HashMap::new(),
             viewing: None,
-            exam: None,
-            in_room: None,
-            reading: None,
-            stay: None,
-            went: false,
+            place: Place::default(),
             left_at: None,
             away: None,
             focused_question: None,
             room_focus: cx.focus_handle(),
             handoff_focus: cx.focus_handle(),
-            starting: false,
             minutes_busy: false,
             minutes_next: None,
             holding: None,
@@ -439,53 +417,39 @@ impl Workspace {
 
     /// Who the thread's reply box writes to.
     fn recipient(&self) -> Recipient {
-        model::while_staying(self.following(), self.stay.as_ref())
+        self.place.recipient(self.views())
     }
 
-    /// Ends any stay and aims the box where the learner went, as `model::leave_stay` says.
-    fn leave(&mut self, to: Leave, cx: &App) {
-        let draft = self.has_draft(Which::Thread, cx);
-        let mut stay = self.stay.take();
-        let held = Held {
-            pick: self.pick.take(),
-            pin: self.pin.take(),
-            draft,
-            sessions: self.sessions(),
-            after: self.messages().len(),
-        };
-        let left = model::leave_stay(&mut stay, held, &to);
-        self.stay = stay;
-        self.pick = left.pick;
-        self.pin = left.pin;
-        self.went = true;
-    }
-
-    /// Takes the learner into the open room.
-    fn enter_room(&mut self) {
-        self.exam = model::room(self.views()).map(|room| Went::to(&room.examiner));
-    }
-
-    /// Who the box would write to were no run ended under the learner: whom it goes to next.
-    fn following(&self) -> Recipient {
-        let examining = model::room(self.views()).map(|room| room.examiner.id);
-        model::recipient(
-            self.sessions(),
-            self.messages(),
-            self.pick.as_ref(),
-            self.pin.as_ref(),
-            examining.as_deref(),
-        )
-    }
-
-    /// The room, unless the learner stepped out of this run's.
+    /// The room that has the window.
     fn room(&self) -> Option<Room> {
-        model::entered(model::room(self.views()), self.exam.as_ref())
+        self.place.room(self.views())
+    }
+
+    /// Takes an event that moves the learner or re-aims the box through `model::step`,
+    /// then works the thread out again, so all of it agrees before anything draws.
+    fn go(&mut self, event: Event, cx: &mut Context<Self>) {
+        let landed = self.step(event, cx);
+        self.rebuild(cx);
+        if let Some(key) = landed {
+            self.open_at_results(&key, cx);
+        }
+    }
+
+    fn step(&mut self, event: Event, cx: &App) -> Option<String> {
+        let mut place = std::mem::take(&mut self.place);
+        let world = World {
+            views: self.views(),
+            draft: self.has_draft(Which::Thread, cx),
+            now: Local::now(),
+        };
+        let landed = model::step(&mut place, event, &world);
+        self.place = place;
+        landed
     }
 
     /// Works the thread out again and changes only the rows that differ, so the list
     /// keeps its place.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let before = self.stay.take();
         let in_thread = self.home == Some(false)
             && self.subjects.is_none()
             && self.settings.is_none()
@@ -497,45 +461,9 @@ impl Workspace {
             scroller.logical_scroll_top().item_ix,
             scroller.is_scrolled_up(),
         );
-        let went = std::mem::take(&mut self.went) || self.starting;
         let away = self.away.take();
-        let stay = model::stay_after(
-            before,
-            &Look {
-                reading: self.reading.as_ref(),
-                at_end,
-                went,
-                away,
-                now: Local::now(),
-                sessions: self.sessions(),
-                messages: self.messages(),
-            },
-        );
-        self.stay = stay;
-        if self
-            .pick
-            .as_ref()
-            .is_some_and(|pick| model::lapsed(pick, self.messages()))
-        {
-            self.pick = None;
-        }
-        let examining = model::room(self.views());
-        if let (Some(went), Some(room)) = (&mut self.exam, &examining)
-            && went.run.is_none()
-            && went.is(&room.examiner)
-        {
-            went.run = Some(room.examiner.run);
-        }
-        let was = self.in_room.take();
-        let results_of = model::closed_room(was.as_ref(), examining.as_ref());
-        self.in_room = self.room().map(|room| room.examiner);
-        // The room closing onto its results is the one move the app makes by itself, and
-        // the learner stays on those results whatever opened meanwhile.
-        if let (Some(_), Some(was)) = (&results_of, &was) {
-            self.stay = model::stay_after_exam(was, self.sessions(), self.messages(), Local::now());
-        }
+        let results_of = self.step(Event::Look { at_end, away }, cx);
         let recipient = self.recipient();
-        self.reading = Pin::from(&recipient);
         let thread = model::thread(
             self.views(),
             Show {
@@ -544,13 +472,13 @@ impl Workspace {
                 toggled: &self.toggled,
                 days: self.days_back,
                 now: Local::now(),
-                stay: self.stay.as_ref(),
+                stay: self.place.stay.as_ref(),
             },
         );
         self.most_days_back = thread.earlier;
         splice(&self.scroller, &mut self.rows, thread.rows, cx);
         if let Some(key) = results_of {
-            self.land(Some(&key), cx);
+            self.open_at_results(&key, cx);
         }
         let blocked: HashSet<&str> = self
             .sessions()
