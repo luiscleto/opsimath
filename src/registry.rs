@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
 use crate::host::{Host, Live, Registered, herdr};
+use crate::instructions;
 use crate::runs::{self, Follows};
 use crate::vault;
 
@@ -232,10 +233,15 @@ pub fn find(root: &Path, host: &dyn Host, target: &str) -> Result<Option<Entry>>
 }
 
 /// The entry of the session that runs in `terminal`, on the host named `host`: registered
-/// under its id, and still that terminal.
+/// under its id, and still that terminal. A command that finds it may end by telling the
+/// session its instructions changed.
 pub fn caller(root: &Path, host: &str, terminal: &Live) -> Result<Option<Entry>> {
     let registered = entry(root, host, &terminal.id)?;
-    Ok(registered.filter(|entry| entry.terminal().holds(terminal)))
+    let caller = registered.filter(|entry| entry.terminal().holds(terminal));
+    if let Some(entry) = &caller {
+        instructions::found(root, entry);
+    }
+    Ok(caller)
 }
 
 /// The entry of the session `id` on the host named `host`, if it has one.

@@ -11554,3 +11554,201 @@ fn sessions_that_draw_read_how_when_they_are_about_to() {
     let refused = fake_refused(vault, "t4", &["start", "drawing"]);
     assert!(refused.contains("no role \"drawing\""), "{refused}");
 }
+
+/// What `opsi role show <role>` prints for a session whose instructions changed since it read
+/// them.
+fn changed_line(role: &str) -> String {
+    format!(
+        "Your instructions have changed since you read them. Run `opsi role show {role}` and \
+         follow what is new.\n"
+    )
+}
+
+/// Runs opsi from terminal `caller` and gives its stdout and stderr, after checking it
+/// succeeded.
+fn both(vault: &Path, caller: &str, args: &[&str]) -> (String, String) {
+    let output = fake_opsi(vault, caller, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// What opsi keeps of the instructions each session read.
+fn instructions_read(vault: &Path) -> String {
+    read(&vault.join(".opsimath").join("instructions.json"))
+}
+
+/// Registers t4, the live terminal named `opsi-examiner-rust-3`, as a builder for rust.
+fn register_builder(vault: &Path) {
+    let path = vault.join(".opsimath").join("sessions.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    entries.as_array_mut().unwrap().push(serde_json::json!({
+        "id": "t4", "name": "opsi-examiner-rust-3", "role": "builder", "topic": "rust",
+        "started": "2026-11-14T18:30:00+00:00"
+    }));
+    std::fs::write(path, entries.to_string()).unwrap();
+}
+
+#[test]
+fn a_session_that_has_not_read_its_instructions_is_told_until_it_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let line = changed_line("dean");
+
+    for _ in 0..2 {
+        let (out, err) = both(vault, "t5", &["role", "claim", "dean"]);
+        assert_eq!(out, "this session is the dean already\n");
+        assert_eq!(err, line);
+    }
+    let plain = ok(
+        vault,
+        "2026-11-14T19:02:11+00:00",
+        "x",
+        &["role", "show", "dean"],
+    );
+    assert!(
+        instructions_read(vault).is_empty(),
+        "nobody registered read"
+    );
+    let (shown, err) = both(vault, "t5", &["role", "show", "dean"]);
+    assert_eq!(shown, plain);
+    assert_eq!(err, "");
+    assert!(instructions_read(vault).contains("\"t5\""));
+    let (out, err) = both(vault, "t5", &["role", "claim", "dean"]);
+    assert_eq!(out, "this session is the dean already\n");
+    assert_eq!(err, "");
+}
+
+#[test]
+fn role_show_records_only_a_registered_session_reading_its_own_role() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    register_builder(vault);
+    let now = "2026-11-14T19:02:11+00:00";
+    let plain = |role: &str| ok(vault, now, "x", &["role", "show", role]);
+
+    assert_eq!(
+        both(vault, "t5", &["role", "show", "tutor"]).0,
+        plain("tutor")
+    );
+    assert_eq!(
+        both(vault, "t3", &["role", "show", "dean"]).0,
+        plain("dean")
+    );
+    assert_eq!(
+        both(vault, "t4", &["role", "show", "builder"]).0,
+        plain("builder")
+    );
+    let shown = without_hc(
+        vault,
+        &[("HC_TERMINAL_ID", "t5")],
+        &["role", "show", "dean"],
+    );
+    assert_eq!(shown, plain("dean"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = fake_command(vault, "t5", &["role", "show", "dean"])
+        .env_remove("OPSI_VAULT")
+        .current_dir(elsewhere.path())
+        .output()
+        .unwrap();
+    assert!(outside.status.success(), "{outside:?}");
+    assert_eq!(String::from_utf8(outside.stdout).unwrap(), plain("dean"));
+    assert!(!elsewhere.path().join(".opsimath").exists());
+    assert_eq!(instructions_read(vault), "", "nothing was recorded");
+}
+
+#[test]
+fn a_session_is_told_when_what_role_show_prints_changes_until_it_reads_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    both(vault, "t5", &["role", "show", "dean"]);
+    both(vault, "t1", &["role", "show", "tutor"]);
+    let lesson = ["record", "rust", "r1.1", "lesson"];
+    assert_eq!(both(vault, "t1", &lesson).1, "");
+    let (before, err) = both(vault, "t5", &["role", "claim", "dean"]);
+    assert_eq!(err, "");
+
+    // The learner channel adds to what role show prints for the dean, tutor and examiner.
+    open_channel(vault);
+    let (after, err) = both(vault, "t5", &["role", "claim", "dean"]);
+    assert_eq!(after, before, "stdout is the same");
+    assert_eq!(err, changed_line("dean"));
+    assert!(
+        both(vault, "t1", &lesson)
+            .1
+            .ends_with(&changed_line("tutor"))
+    );
+
+    both(vault, "t5", &["role", "show", "dean"]);
+    assert_eq!(both(vault, "t5", &["role", "claim", "dean"]).1, "");
+    assert!(
+        both(vault, "t1", &lesson)
+            .1
+            .ends_with(&changed_line("tutor"))
+    );
+    both(vault, "t1", &["role", "show", "tutor"]);
+    assert_eq!(both(vault, "t1", &lesson).1, "");
+}
+
+#[test]
+fn the_line_leaves_stdout_alone_and_comes_only_after_a_command_that_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    register_builder(vault);
+    let graph = vault.join("rust").join("graph.toml");
+    std::fs::write(&graph, read(&graph).replace("exit 3", "true")).unwrap();
+    std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.4")).unwrap();
+    let check = ["check", "rust", "r1.4", "--no-record", "--json"];
+    let (unread, err) = both(vault, "t1", &check);
+    assert_eq!(err, changed_line("tutor"));
+
+    let ended = fake_opsi(vault, "t5", &["end"]);
+    assert!(!ended.status.success());
+    let err = String::from_utf8(ended.stderr).unwrap();
+    assert!(err.starts_with("error: only a builder or scout"), "{err}");
+    assert!(!err.contains("instructions"), "{err}");
+
+    let builder = note(
+        vault,
+        Some("t4"),
+        &[],
+        &["session", "rust", "--name", "r1"],
+        "Built the r1 labs.\n",
+    );
+    assert!(builder.status.success(), "{builder:?}");
+    assert_eq!(String::from_utf8(builder.stderr).unwrap(), "");
+
+    both(vault, "t1", &["role", "show", "tutor"]);
+    let (read_first, err) = both(vault, "t1", &check);
+    assert_eq!(read_first, unread);
+    assert_eq!(err, "");
+}
+
+#[test]
+fn reading_instructions_leaves_the_conversation_and_the_learners_tell_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    fake_at_ok(vault, "t5", &t(1), &["role", "show", "dean"]);
+    assert_eq!(
+        fake_at_ok(vault, "t5", &t(2), &["say", "Let us plan rust."]),
+        "m1\n"
+    );
+    assert_eq!(
+        fake_at_ok(vault, "t5", &t(3), &["messages", "--previous"]),
+        "This session takes over from no earlier session.\n"
+    );
+    assert_eq!(
+        fake_at_ok(vault, "t4", &t(4), &["tell", "t5", "Hi."]),
+        "delivered\n"
+    );
+    let registry = read(&vault.join(".opsimath").join("sessions.json"));
+    assert!(!registry.contains("hash"), "{registry}");
+}

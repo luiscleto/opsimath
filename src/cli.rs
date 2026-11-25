@@ -19,6 +19,7 @@ use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::guard;
 use crate::host::{self, Host, Live, NewSession, Opened, Registered, Showed, herdr};
+use crate::instructions;
 use crate::lab;
 use crate::note;
 use crate::plan;
@@ -516,7 +517,8 @@ pub fn run() -> Result<i32> {
         Cli::command().print_help().context("printing help")?;
         return Ok(2);
     };
-    match command {
+    let reads_instructions = matches!(command, Command::Role(RoleCommand::Show { .. }));
+    let code = match command {
         Command::Init {
             dir,
             start,
@@ -689,7 +691,14 @@ pub fn run() -> Result<i32> {
             None => sessions(json),
             Some(SessionsCommand::Focus { session, json }) => focus(&session, json),
         },
+    }?;
+    if code == 0
+        && !reads_instructions
+        && let Some(line) = instructions::notice()
+    {
+        eprintln!("{line}");
     }
+    Ok(code)
 }
 
 fn print_json<T: Serialize>(value: &T) -> Result<()> {
@@ -2086,14 +2095,15 @@ fn role_show(role: &str) -> Result<i32> {
         print!("{}", session::DRAWING_TEXT);
         return Ok(0);
     }
-    print!("{}", session::role_text(role)?);
-    if !note::LEARNER_ROLES.contains(&role) {
-        return Ok(0);
-    }
-    print!("\n{}", session::WORDS_TEXT);
-    let channel = Vault::find().is_ok_and(|vault| vault.config.learner.channel);
-    if channel {
-        print!("\n{}", session::CHANNEL_TEXT);
+    let vault = Vault::find().ok();
+    let channel = vault
+        .as_ref()
+        .is_some_and(|vault| vault.config.learner.channel);
+    let text = instructions::text(role, channel)?;
+    print!("{text}");
+    if let Some(vault) = vault {
+        // What is not recorded is asked for again on the session's next command.
+        let _ = instructions::shown(&vault.root, role, &text);
     }
     Ok(0)
 }
@@ -2428,6 +2438,13 @@ fn start(
     // Where a new session would open takes the host a while to find, so it is found before
     // the lock, and only when a look finds no open session to show instead.
     let mut looked = Sessions::load(&vault.root, host)?;
+    let registered = looked
+        .entries
+        .iter()
+        .find(|entry| Some(&entry.id) == caller.as_ref());
+    if let Some(entry) = registered {
+        instructions::found(&vault.root, entry);
+    }
     let mut place = None;
     let (held, sessions, retire, place) = loop {
         let first = session::decide(role, topic, lesson, &looked.entries, caller.as_deref());
