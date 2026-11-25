@@ -316,6 +316,15 @@ words. Raw HTML such as `<img>` or `<b>` shows as written too. Copy gives the
 text as written. Should a picture get past all that, the view is told to load
 nothing for it.
 
+The text view parses prose too, and that must not hold up the window either.
+Prose within the limits for checking while the window waits is parsed there,
+in a few milliseconds. Any other prose is handed to the view once the frame
+is drawn, and the view parses it away from the window and shows it when it is
+ready. Prose shown as typed is cut at its line breaks into pieces of at most
+64 KB and 2,048 lines, each parsed on its own, so a long compiler log shows
+in full however large it is. Selecting text stays within one piece, which
+matters only for text past those sizes.
+
 A session's prose may hold callouts. A quote whose first line is `[!note]`,
 `[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
 with its kind named at the top and a quiet colour of its own: blue for a
