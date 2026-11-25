@@ -1821,6 +1821,33 @@ mod tests {
     }
 
     #[test]
+    fn a_webp_whose_header_gives_a_zero_side_is_of_no_known_kind_as_a_gif_is() {
+        let lossy = |width: u16, height: u16| {
+            let mut chunk = b"VP8 \x0a\x00\x00\x00\x00\x00\x00\x9d\x01\x2a".to_vec();
+            chunk.extend_from_slice(&width.to_le_bytes());
+            chunk.extend_from_slice(&height.to_le_bytes());
+            riff(&chunk, None)
+        };
+        let kept = staged("dot.webp", &lossy(2, 3), Sender::Learner).unwrap();
+        assert_eq!(
+            (kept.media_type.as_str(), kept.width, kept.height),
+            ("image/webp", Some(2), Some(3))
+        );
+        for bytes in [lossy(0, 3), lossy(2, 0), lossy(0, 0)] {
+            assert_eq!(
+                staged("dot.webp", &bytes, Sender::Session).unwrap_err(),
+                "dot.webp is not a WebP: it reads as bytes of no type opsi knows",
+                "{bytes:?}"
+            );
+            let kept = staged("dot.webp", &bytes, Sender::Learner).unwrap();
+            assert_eq!(
+                (kept.media_type.as_str(), kept.width, kept.frames),
+                ("application/octet-stream", None, None)
+            );
+        }
+    }
+
+    #[test]
     fn a_huge_pictures_sides_and_frames_multiply_without_overflow() {
         let side = 1 << 24;
         let huge = Attachment {
