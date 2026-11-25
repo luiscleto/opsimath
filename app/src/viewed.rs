@@ -1165,6 +1165,10 @@ mod tests {
                 text
             }
             "lines" => "a\n".repeat(marks),
+            "+ items" | "> quotes" | "1. items" => {
+                let mark = shape.split(' ').next().unwrap_or_default();
+                format!("{}a\n", format!("{mark} ").repeat(16)).repeat(marks / 17)
+            }
             "[*\r" => "[*\r".repeat(marks / 3),
             "prices" => "$5 ".repeat(marks),
             "a$b" => "a$b ".repeat(marks),
@@ -1183,8 +1187,11 @@ mod tests {
         text
     }
 
-    const SHAPES: [&str; 15] = [
+    const SHAPES: [&str; 18] = [
         "words",
+        "+ items",
+        "> quotes",
+        "1. items",
         "lines",
         "[*\r",
         "[*",
@@ -1482,6 +1489,10 @@ mod tests {
         let marked = worst("[*", WAITED_MARKS + 2, 2000);
         assert_eq!(check_for(&marked), Check::Away);
         assert_eq!(check_for(&"word ".repeat(1000)), Check::Away);
+        for mark in ["+ ", "> ", "1. "] {
+            let items = format!("{}a\n", mark.repeat(16)).repeat(100);
+            assert_eq!(check_for(&items), Check::Away, "{mark:?}");
+        }
     }
 
     #[test]
