@@ -12,6 +12,7 @@ use crate::theme::{MONO, SANS, SERIF};
 
 use super::Frame;
 use super::asides::with_callouts;
+use super::figures::{code_in_prose, prose_highlighter};
 
 /// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
 #[derive(Clone, Copy)]
@@ -82,7 +83,8 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
         .child(
             TextView::markdown(SharedString::from(id.to_string()), text)
                 .selectable(true)
-                .style(style)
+                .style(code_in_prose(style))
+                .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
                 .inline_code_style(inline)
                 .markdown_extensions(with_callouts(MarkdownExtensions::default(), voice))
                 // Anything a session wrote may hold a link: only a web address is one,

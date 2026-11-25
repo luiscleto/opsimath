@@ -328,10 +328,38 @@ pub fn fenced_view(
         .shared_code_block_highlighter(highlighter(label, frame.dark, frame.palette.syntax))
 }
 
+/// `style` with code blocks set as a figure sets its code, for code inside prose such as a
+/// hint's.
+pub fn code_in_prose(style: TextViewStyle) -> TextViewStyle {
+    let mut block = StyleRefinement::default();
+    block.text.font_family = Some(MONO.into());
+    block.text.font_features = Some(FontFeatures::disable_ligatures());
+    block.text.font_size = Some(px(CODE_SIZE).into());
+    block.text.line_height = Some(relative(1.5));
+    style.with_code_block(block)
+}
+
 type Highlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
 
 thread_local! {
     static HIGHLIGHTERS: RefCell<HashMap<(String, bool), Highlighter>> = RefCell::new(HashMap::new());
+    static PROSE_HIGHLIGHTERS: RefCell<HashMap<bool, Highlighter>> = RefCell::new(HashMap::new());
+}
+
+/// Colours for every code block in prose, by the language its fence names. One for each
+/// theme, kept for the life of the app, as a figure's is.
+pub fn prose_highlighter(dark: bool, colours: Syntax) -> Highlighter {
+    PROSE_HIGHLIGHTERS.with(|all| {
+        all.borrow_mut()
+            .entry(dark)
+            .or_insert_with(|| {
+                Arc::new(move |block: &CodeBlock| {
+                    let label = block.lang().unwrap_or_default();
+                    highlights(&label, &block.code(), colours)
+                })
+            })
+            .clone()
+    })
 }
 
 // A code view resets its selection whenever its highlighter is a different one, which a
@@ -380,7 +408,7 @@ fn highlights(label: &str, code: &str, colours: Syntax) -> Vec<(Range<usize>, Hi
 
 #[cfg(test)]
 mod tests {
-    use super::{head_width, highlighter, part_width};
+    use super::{head_width, highlighter, part_width, prose_highlighter};
     use crate::markdown::Part;
     use crate::theme::Syntax;
     use gpui_kit::hsla;
@@ -409,6 +437,29 @@ mod tests {
         assert!(!std::sync::Arc::ptr_eq(
             &first,
             &highlighter("rust", false, colours)
+        ));
+    }
+
+    #[test]
+    fn code_in_prose_keeps_one_highlighter_per_theme() {
+        let grey = hsla(0., 0., 0.5, 1.);
+        let colours = Syntax {
+            keyword: grey,
+            string: grey,
+            kind: grey,
+            number: grey,
+            comment: grey,
+            error: grey,
+            help: grey,
+        };
+        let light = prose_highlighter(false, colours);
+        assert!(
+            std::sync::Arc::ptr_eq(&light, &prose_highlighter(false, colours)),
+            "a new one each frame would drop a selection being dragged"
+        );
+        assert!(!std::sync::Arc::ptr_eq(
+            &light,
+            &prose_highlighter(true, colours)
         ));
     }
 

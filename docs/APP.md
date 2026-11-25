@@ -217,6 +217,26 @@ share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
 learner can select and copy any text, and copied code stays plain text.
 
+A session's prose may hold callouts. A quote whose first line is `[!note]`,
+`[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
+with its kind named at the top and a quiet colour of its own: blue for a
+note, green for a tip, amber for a warning. `[!important]` reads as a note
+and `[!caution]` as a warning. The words inside are ordinary prose: they
+select, and their links, code and formulas work as they do outside. A quote
+with no marker stays a quote. The colours follow the ground the words sit on,
+so a callout under the exam room's card reads as one on the dark ground.
+
+A code block whose info string is `hint` is a hint. It shows closed, as a row
+"Show hint", and a click or Enter on it opens it in place. It stays open
+until the app closes; nothing records that it was opened. Open, it is a box
+with the title "Hint" over the session's words, Markdown included, and code
+in it is coloured as a figure's. A message with several hints numbers them,
+"Show hint 1", "Show hint 2", and each opens on its own, in any order. A hint
+is never part of a code figure and has no Copy. Tab reaches each hint, and a
+screen reader hears it as a button that says whether it is open. Hints are
+for lessons; one that arrives on an exam's question card draws the same. The
+learner's own words never show a callout or a hint: they show as typed.
+
 **The day column.** Beside the thread in a wide window, a column shows the
 day: the time picked for today, the steps in order, "If you have more time",
 the dates coming up, and the subjects. Each step that can be started has a
@@ -496,8 +516,8 @@ signing and updates come last.
   the message's files, with a caption. The app does not look for structure in
   the text itself. It puts code blocks that follow one another into one
   figure, and shows the learner's words as they typed them. A `code` block
-  whose info string it has no special drawing for is drawn as plain code, a
-  file by its type, and a block of a kind the app does not know shows its
+  tagged `hint` is drawn as a hint; one whose info string the app has no
+  special drawing for is drawn as plain code, a file by its type, and a block of a kind the app does not know shows its
   `source` as prose. `opsi lab --json` gives the worked example's `example_blocks`
   the same way. `opsi config show
   --json` gives the limits on them, `attachments`, and only an opsi that can

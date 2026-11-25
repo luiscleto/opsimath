@@ -72,8 +72,9 @@ code and holds no rules. Design: `../docs/APP.md`.
       blocked.rs         the notice of a session blocked on its own terminal
       prose.rs           Markdown in a voice, and links that open only web addresses
       figures.rs         code figures, with Copy and syntax colours
-    src/markdown.rs      the blocks opsi split a message into, as figures, and the
-                         learner's words as Markdown
+      asides.rs          callouts in prose, and hints that open when asked
+    src/markdown.rs      the blocks opsi split a message into, as figures and hints,
+                         the kinds of callout, and the learner's words as Markdown
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page

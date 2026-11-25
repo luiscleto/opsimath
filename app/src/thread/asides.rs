@@ -58,9 +58,10 @@ fn callout_ink(kind: Callout, dark_ground: bool) -> Hsla {
     rgb(colour).into()
 }
 
-/// The hints the learner has opened, by their element's id.
+/// The hints the learner has opened, by their element's id and their words. Ids repeat
+/// across vaults and labs, and the words tell those hints apart.
 #[derive(Default)]
-struct OpenHints(HashSet<SharedString>);
+struct OpenHints(HashSet<(SharedString, String)>);
 
 impl Global for OpenHints {}
 
@@ -90,7 +91,7 @@ impl RenderOnce for HintBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = cx
             .try_global::<OpenHints>()
-            .is_some_and(|hints| hints.0.contains(&self.id));
+            .is_some_and(|hints| hints.0.contains(&(self.id.clone(), self.hint.text.clone())));
         let focus = window
             .use_keyed_state(
                 SharedString::from(format!("{}-focus", self.id)),
@@ -101,8 +102,8 @@ impl RenderOnce for HintBox {
             .clone();
         let look = self.look;
         let ring = self.frame.palette.accent;
-        let key = self.id.clone();
-        let on_key = self.id.clone();
+        let key = (self.id.clone(), self.hint.text.clone());
+        let on_key = key.clone();
         // Once open it stays a button, so the keyboard's focus stays where it was and a
         // screen reader can still hear that it is open.
         let head = div()
@@ -112,18 +113,10 @@ impl RenderOnce for HintBox {
             .aria_expanded(open)
             .track_focus(&focus)
             .rounded(px(7.))
-            .font_family(SANS)
-            .focus_visible(move |el| {
-                el.shadow(vec![BoxShadow {
-                    color: ring,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(2.),
-                    inset: false,
-                }])
-            });
+            .font_family(SANS);
         let head = if open {
             head.mb(px(4.))
+                .focus_visible(move |el| el.text_color(ring))
                 .text_size(px(12.5))
                 .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -141,6 +134,7 @@ impl RenderOnce for HintBox {
                 .text_color(look.label)
                 .cursor_pointer()
                 .hover(move |el| el.bg(look.code))
+                .focus_visible(move |el| el.bg(look.code).border_color(ring))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| open_hint(key.clone(), window, cx))
                 .on_key_down(move |event, window, cx| {
@@ -149,12 +143,7 @@ impl RenderOnce for HintBox {
                         open_hint(on_key.clone(), window, cx);
                     }
                 })
-                .child(
-                    h_flex()
-                        .gap(px(9.))
-                        .child(div().text_color(look.label).child("+"))
-                        .child(self.hint.opener()),
-                )
+                .child(h_flex().gap(px(9.)).child("+").child(self.hint.opener()))
         };
         v_flex()
             .w_full()
@@ -178,7 +167,7 @@ impl RenderOnce for HintBox {
     }
 }
 
-fn open_hint(id: SharedString, window: &mut Window, cx: &mut App) {
-    cx.default_global::<OpenHints>().0.insert(id);
+fn open_hint(key: (SharedString, String), window: &mut Window, cx: &mut App) {
+    cx.default_global::<OpenHints>().0.insert(key);
     window.refresh();
 }
