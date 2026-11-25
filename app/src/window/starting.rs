@@ -8,7 +8,7 @@ use chrono::Local;
 use gpui_kit::*;
 
 use crate::day;
-use crate::model::{self, Pick};
+use crate::model::{self, Leave, Pick, Pin, Went};
 
 use super::Workspace;
 
@@ -28,8 +28,7 @@ impl Workspace {
         }
         self.starting = true;
         self.notices.start_pressed();
-        self.pick = None;
-        self.went = true;
+        self.leave(Leave::Start, cx);
         self.leave_home();
         self.rebuild(cx);
         self.land(None, cx);
@@ -45,6 +44,21 @@ impl Workspace {
                 if let Ok(started) = &result
                     && let Ok(Some(role)) = model::start_outcome(started)
                 {
+                    // An exam the learner started from the app opens in its room.
+                    if role == crate::views::Role::Examiner
+                        && let Some(id) = &started.id
+                    {
+                        this.exam = Some(Went::started(id, started.run));
+                    }
+                    let run = match (&started.id, started.run) {
+                        (Some(id), Some(run)) => Some(Pin::Run {
+                            id: id.clone(),
+                            run,
+                            role,
+                        }),
+                        _ => None,
+                    };
+                    this.pin = model::pin_after_step(this.pin.take(), run, this.sessions());
                     this.pick = Some(Pick {
                         role,
                         session: started.id.clone(),

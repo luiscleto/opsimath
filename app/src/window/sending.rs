@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Pick, Pin, Recipient, ReplyBox, Row};
+use crate::model::{self, Appealed, Back, Leave, Pick, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -50,14 +50,12 @@ impl Workspace {
 
     /// Turns the reply box to the dean, and lands the thread at its end.
     pub(super) fn ask_the_dean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.went = true;
-        self.pick = Some(Pick {
-            role: Role::Dean,
-            session: None,
-            after: self.messages().len(),
-        });
-        self.pin = None;
-        self.pin_box(cx);
+        let dean = self
+            .sessions()
+            .iter()
+            .find(|s| s.role == Role::Dean)
+            .cloned();
+        self.leave(Leave::Dean(dean), cx);
         self.notices.sent = None;
         self.rebuild(cx);
         self.land(None, cx);
@@ -86,20 +84,25 @@ impl Workspace {
             state.set_selected_range(end..end, cx);
         });
         if first {
-            self.went = true;
             let examining = model::room(self.views()).is_some();
-            let examiner = self.sessions().iter().any(|s| s.role == Role::Examiner);
-            self.pick = Some(Pick {
-                role: if examiner && !examining {
-                    Role::Examiner
-                } else {
-                    Role::Dean
+            let examiner = self
+                .sessions()
+                .iter()
+                .find(|s| s.role == Role::Examiner)
+                .filter(|_| !examining)
+                .cloned();
+            let dean = self
+                .sessions()
+                .iter()
+                .find(|s| s.role == Role::Dean)
+                .cloned();
+            self.leave(
+                match examiner {
+                    Some(examiner) => Leave::To(examiner),
+                    None => Leave::Dean(dean),
                 },
-                session: None,
-                after: self.messages().len(),
-            });
-            self.pin = None;
-            self.pin_box(cx);
+                cx,
+            );
         }
         self.rebuild(cx);
         self.land(None, cx);
@@ -299,15 +302,6 @@ impl Workspace {
             appealing: &mut self.appealing,
             notices: &mut self.notices,
             draft: self.drafts.entry(which).or_default(),
-        }
-    }
-
-    /// Holds the box to whom it names now if it has text, else lets it follow again: the
-    /// learner chose whom it writes to.
-    pub(super) fn pin_box(&mut self, cx: &App) {
-        self.pin = None;
-        if self.has_draft(Which::Thread, cx) {
-            self.pin = Pin::from(&self.recipient());
         }
     }
 

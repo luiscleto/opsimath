@@ -113,8 +113,9 @@ runs in one column. Starting a step, opening a conversation, sending from the
 box or going back to the thread lands at the thread's end: the newest message
 sits just above the reply box, which has focus. A done exam or review in the
 plan is the one exception: it opens its run's chapter at the results card.
-When an exam ends, the room closes onto the thread with the results card in
-view. That is the one time the app moves the learner by itself. A session that
+When an exam ends, the room closes onto the thread at that exam's chapter,
+open at its results card, whatever session opened meanwhile. That is the one
+time the app moves the learner by itself. A session that
 ends while the learner reads it moves nothing: see the stay below.
 
 ![A lesson: the day column on the left with the day's steps and the subjects, the thread with the tutor's code, the compiler output, a short exchange and the tutor's question waiting for an answer, and the reply box addressed to the tutor, answering the question above](img/app/lesson.png)
@@ -161,11 +162,19 @@ button has the keyboard's focus, so Enter goes on, and it lands at that
 session's newest words with the box writing to it. When nobody is open next,
 the area says who closed, and its button starts the next step, or, with none
 left, writes to the dean; the chapter that ended proposes no step of its own
-meanwhile.
+meanwhile. A session is "opening" only while it is starting and has said
+nothing; one waiting on a prompt in its own terminal says so. When a tutor or
+the dean hands over to an examiner, the line reads "The tutor has closed. The
+examiner is open." and the button, "Go to the exam", takes the learner into
+the room. An exam whose room closes stays the same way on its results card,
+with the line saying who is next.
 
 The stay ends when the learner goes somewhere or starts something: that
 button, "Ask the dean", an appeal, opening a conversation or a done exam,
-going Home, a send or a Start. It also ends after five minutes away from the
+going Home, a send or a Start. Whichever way they leave, the box then writes
+to where they went, with any words or files it held, as if they had picked
+that session; after a Start it holds them for the session that starts. It
+also ends after five minutes away from the
 window, once the day changes, and when the session's run is struck. Then the
 window is as it would be had there been no stay. A learner who is elsewhere
 when the session closes, on Home, on Subjects, in the exam room or scrolled up
@@ -358,7 +367,13 @@ the top bar, such as "Today · 45 min".
 does not send it. Asking the examiner about the question sits under the card.*
 
 **The exam room.** The examiner's work, which is reviews, exams and
-teach-backs, leaves the thread for a room that fills the window. Its
+teach-backs, leaves the thread for a room that fills the window. The room
+opens when the learner goes to it: by starting the exam from the app, by the
+button of a stay, by "Go to the exam" above the thread, or by the examiner's
+conversation on Home. An examiner that a tutor or the dean starts takes no
+one anywhere: the learner stays where they were, on Home, in Settings, in
+Subjects or in a chapter, and the day column and the thread show the exam as
+an open step, its question waiting like any other. Its
 background is dark in the light theme and the dark theme alike, and a bar
 across the top reads "Exam · no hints · feedback at the end". It shows no day
 column, no lesson name and no reading, so the learner always knows they are
@@ -370,7 +385,8 @@ Picking an option does not send it: a row under the grid asks, for example,
 Enter starts a new line in an answer; Ctrl+Enter or "Send answer" sends it.
 Under the card the learner can ask the examiner what the question means. That
 is not an answer, and the question stays open. "Stop for now" returns to the
-thread, and what has not been examined stays due. There is no timer.
+thread, and what has not been examined stays due; "Back to the exam" above
+the thread goes back in. There is no timer.
 
 ![The results card in the thread after the exam has ended: a review that passed, still at 4, can do alone, with the date it opens next; an exam that did not pass, with the examiner's reason, the line "Down a level: from 3, can do with help, to 2, can follow along.", what brings the exam back and an appeal button; and a Next row with the placement check and its Start button](img/app/results.png)
 
@@ -479,7 +495,7 @@ with Resume.
   and sends nothing until the learner clears it or chooses someone else.
   During a stay the hand-off stands above that box, and its button takes the
   words and files to the session it goes to, as "Ask the dean" takes them to
-  the dean. A file that lands during a stay waits in the box under the closed
+  the dean and a Start to the session it starts. A file that lands during a stay waits in the box under the closed
   session's name. Clearing the box leaves the hand-off alone. A send holds
   the box to the very run it goes to, even a box written to whichever dean
   opens. One that arrives clears only what the box still holds for that run:

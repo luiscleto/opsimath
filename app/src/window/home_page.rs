@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::home;
-use crate::model::{self, Pick};
+use crate::model::{self, Leave, Went};
 use crate::views::Role;
 
 use super::{ENTER_SENDS, Workspace, page_frame};
@@ -25,7 +25,8 @@ impl Workspace {
             .and_then(|today| model::left_off(today, &views, now));
         let conversations = model::conversations(views, now);
         let open = self.recipient().session().map(|s| s.role);
-        let stepped_out = self.left_room.is_some() && model::room(self.views()).is_some();
+        let stepped_out =
+            model::stepped_out(model::room(self.views()).as_ref(), self.exam.as_ref());
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
         let frame = page_frame(now, None, cx);
         let conversation = cx.entity();
@@ -65,8 +66,10 @@ impl Workspace {
                     (Some(role), false) => format!("Back to the {}", role.name()),
                     (None, false) => "Conversation".to_string(),
                 }),
-                on_back: Box::new(cx.listener(|this, _, window, cx| {
-                    this.left_room = None;
+                on_back: Box::new(cx.listener(move |this, _, window, cx| {
+                    if stepped_out {
+                        this.enter_room();
+                    }
                     this.leave_home();
                     this.rebuild(cx);
                     this.land(None, cx);
@@ -102,7 +105,8 @@ impl Workspace {
 
     /// Shows the home page, with Settings, Subjects and the day column closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
-        self.went = true;
+        self.leave(Leave::Home, cx);
+        self.rebuild(cx);
         self.home = Some(true);
         self.settings = None;
         self.subjects = None;
@@ -122,27 +126,14 @@ impl Workspace {
     /// Opens an open session's conversation: the box writes to it and the thread lands at
     /// its newest message.
     fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.went = true;
         self.leave_home();
-        let chosen = model::conversation_session(self.sessions(), key)
-            .map(|session| (session.role, session.id.clone()));
-        // The examiner's conversation is the exam: it opens in the room again.
-        if chosen
-            .as_ref()
-            .is_some_and(|(role, _)| *role == Role::Examiner)
-        {
-            self.left_room = None;
-        }
-        if let Some((role, id)) = chosen {
-            self.pick = Some(Pick {
-                role,
-                session: Some(id),
-                after: self.messages().len(),
-            });
-            // What waits in the box goes to the session it was written for.
-            if !self.has_draft(Which::Thread, cx) {
-                self.pin = None;
+        let chosen = model::conversation_session(self.sessions(), key).cloned();
+        if let Some(session) = chosen {
+            // The examiner's conversation is the exam: it opens in the room.
+            if session.role == Role::Examiner {
+                self.exam = Some(Went::to(&session));
             }
+            self.leave(Leave::To(session), cx);
         }
         self.rebuild(cx);
         self.land(None, cx);

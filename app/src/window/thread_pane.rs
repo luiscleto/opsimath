@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Go, Handoff, Landing, Pick, Recipient, Row};
+use crate::model::{self, Go, Handoff, Landing, Leave, Recipient, Row, Went};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal};
 use crate::views::{Kind, Role, Session};
@@ -83,7 +83,8 @@ impl Workspace {
         let lab = self.current_lab().is_some();
         let drawer_open = self.drawer_open(recipient);
         let run = recipient.run();
-        let left_room = self.left_room.is_some() && model::room(self.views()).is_some();
+        let open_room = model::room(self.views()).filter(|_| self.room().is_none());
+        let stepped_out = model::stepped_out(open_room.as_ref(), self.exam.as_ref());
         h_flex()
             .h(px(46.))
             .flex_none()
@@ -154,11 +155,16 @@ impl Workspace {
                         .on_click(move |_, _, cx| thread::open_web(&url, cx)),
                 )
             })
-            .when(left_room, |el| {
+            .when(open_room.is_some(), |el| {
+                let label = if stepped_out {
+                    "Back to the exam"
+                } else {
+                    "Go to the exam"
+                };
                 el.child(
-                    button("back-to-exam", "Back to the exam".into(), false).on_click(cx.listener(
+                    button("back-to-exam", label.into(), false).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.left_room = None;
+                            this.enter_room();
                             this.notices.sent = None;
                             cx.notify();
                         },
@@ -194,14 +200,19 @@ impl Workspace {
     /// not gone on: who closed, who is next, and the one way on.
     fn handoff(&self) -> Option<Handoff> {
         let stay = self.stay.as_ref()?;
-        let examining = model::room(self.views()).map(|room| room.examiner.id);
-        let next = model::recipient(
-            self.sessions(),
-            self.messages(),
-            None,
-            None,
-            examining.as_deref(),
-        );
+        let examining = model::room(self.views());
+        // An exam opened by a hand-off is where the learner goes next, in its room.
+        let exam = examining.clone().filter(|_| self.room().is_none());
+        let next = match &exam {
+            Some(room) => Recipient::Session(room.examiner.clone()),
+            None => model::recipient(
+                self.sessions(),
+                self.messages(),
+                None,
+                None,
+                examining.map(|room| room.examiner.id).as_deref(),
+            ),
+        };
         let step = match (&next, self.today.value.as_ref()) {
             (Recipient::NewDean, Some(today)) => {
                 model::next_step(today, &self.views(), Local::now()).and_then(|next| {
@@ -217,23 +228,19 @@ impl Workspace {
             self.messages(),
             step,
             self.today.value.as_ref(),
+            exam.is_some(),
         ))
     }
 
-    /// Goes on from a run that closed, where the hand-off's button points. A draft written
-    /// for the run that closed goes with the learner, as their own choice.
+    /// Goes on from a run that closed, where the hand-off's button points, with what the
+    /// box holds. An examiner that examines is gone to in its room.
     fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
         match go {
             Go::To(session) => {
-                if let Some(stay) = &self.stay {
-                    self.pin = model::pin_after_go(self.pin.take(), stay, &session);
+                if model::room(self.views()).is_some_and(|room| room.examiner == session) {
+                    self.exam = Some(Went::to(&session));
                 }
-                self.went = true;
-                self.pick = Some(Pick {
-                    role: session.role,
-                    session: Some(session.id.clone()),
-                    after: self.messages().len(),
-                });
+                self.leave(Leave::To(session), cx);
                 self.rebuild(cx);
                 self.land(None, cx);
                 self.focus_reply_box(window, cx);
@@ -246,6 +253,11 @@ impl Workspace {
         }
     }
 
+    /// Something stands over the thread: Subjects, Settings or a picture opened larger.
+    fn covered(&self) -> bool {
+        self.subjects.is_some() || self.settings.is_some() || self.viewing.is_some()
+    }
+
     /// The hand-off in the box's area: what happened, and its button, which takes the
     /// keyboard's focus when nothing else has it.
     fn handoff_view(&self, handoff: Handoff, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -255,7 +267,9 @@ impl Workspace {
             .focused(cx)
             .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
         let typing = self.has_draft(Which::Thread, cx);
-        if !elsewhere && !typing && !self.handoff_focus.is_focused(window) {
+        if model::handoff_takes_keys(self.covered(), typing, elsewhere)
+            && !self.handoff_focus.is_focused(window)
+        {
             window.focus(&self.handoff_focus, cx);
         }
         let on_click = handoff.go.clone();
@@ -287,7 +301,7 @@ impl Workspace {
                 cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") && !this.covered() {
                     cx.stop_propagation();
                     this.go_on(on_key.clone(), window, cx);
                 }

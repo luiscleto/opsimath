@@ -133,23 +133,157 @@ pub fn stay_after(before: Option<Stay>, look: &Look) -> Option<Stay> {
     })
 }
 
+/// The stay on an exam whose room closed under the learner, `examiner`'s: it begins as
+/// any stay does, but wherever the learner was in the thread, since they were in the room.
+pub fn stay_after_exam(
+    examiner: &Session,
+    sessions: &[Session],
+    messages: &[Message],
+    now: DateTime<Local>,
+) -> Option<Stay> {
+    let pin = Pin::Run {
+        id: examiner.id.clone(),
+        run: examiner.run,
+        role: examiner.role,
+    };
+    stay_after(
+        None,
+        &Look {
+            reading: Some(&pin),
+            at_end: true,
+            went: false,
+            away: None,
+            now,
+            sessions,
+            messages,
+        },
+    )
+}
+
+/// Where the learner goes, from a stay or from wherever they are.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Leave {
+    /// To an open session: the hand-off's button, opening a conversation, an appeal.
+    To(Session),
+    /// To the dean: the open one, else whichever opens.
+    Dean(Option<Session>),
+    /// To the next step, by starting it.
+    Start,
+    Home,
+}
+
+/// The box as the learner leaves: whom they picked, whom its draft is held to, whether it
+/// has one, the sessions open, and how many messages the log holds.
+pub struct Held<'a> {
+    pub pick: Option<Pick>,
+    pub pin: Option<Pin>,
+    pub draft: bool,
+    pub sessions: &'a [Session],
+    pub after: usize,
+}
+
+/// The box once the learner has left.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub pick: Option<Pick>,
+    pub pin: Option<Pin>,
+}
+
+/// Ends the stay, then aims the box where the learner went. In that order, the box is
+/// never aimed while the stay still has it writing to nobody. Words and files go with the
+/// learner as if they had picked that session: a draft written for a run that closed, or
+/// held to nobody, is held there now; one held to a session still open stays with it,
+/// except that asking the dean takes any draft. A start holds a draft where it was, or to
+/// the run that closed, until `pin_after_step` knows the session it started. Going Home
+/// leaves the box as it was.
+pub fn leave_stay(stay: &mut Option<Stay>, held: Held, to: &Leave) -> Left {
+    let was = stay.take();
+    let Held {
+        pick,
+        pin,
+        draft,
+        sessions,
+        after,
+    } = held;
+    let open = |pin: &Pin| match pin {
+        Pin::Run { id, run, .. } => sessions
+            .iter()
+            .any(|s| s.role.speaks() && s.id == *id && s.run == *run),
+        Pin::NewDean => true,
+    };
+    let chose = |role: Role, session: Option<String>| {
+        Some(Pick {
+            role,
+            session,
+            after,
+        })
+    };
+    match to {
+        Leave::Home => Left { pick, pin },
+        Leave::To(session) => Left {
+            pick: chose(session.role, Some(session.id.clone())),
+            pin: if draft {
+                pin.filter(open)
+                    .or_else(|| Pin::from(&Recipient::Session(session.clone())))
+            } else {
+                None
+            },
+        },
+        Leave::Dean(dean) => Left {
+            pick: chose(Role::Dean, None),
+            pin: draft.then(|| match dean {
+                Some(dean) => Pin::Run {
+                    id: dean.id.clone(),
+                    run: dean.run,
+                    role: Role::Dean,
+                },
+                None => Pin::NewDean,
+            }),
+        },
+        Leave::Start => Left {
+            pick: None,
+            pin: if draft {
+                pin.or_else(|| {
+                    was.map(|was| Pin::Run {
+                        id: was.id,
+                        run: was.run,
+                        role: was.role,
+                    })
+                })
+            } else {
+                None
+            },
+        },
+    }
+}
+
+/// The box's hold once a step the learner started has started, as `started`: a draft held
+/// to a run that has closed goes to it.
+pub fn pin_after_step(pin: Option<Pin>, started: Option<Pin>, sessions: &[Session]) -> Option<Pin> {
+    match (pin, started) {
+        (Some(Pin::Run { id, run, role }), started) => {
+            let open = sessions.iter().any(|s| s.id == id && s.run == run);
+            match started {
+                Some(started) if !open => Some(started),
+                _ => Some(Pin::Run { id, run, role }),
+            }
+        }
+        (pin, _) => pin,
+    }
+}
+
+/// Whether the hand-off's button takes the keyboard: not while something covers the
+/// thread, not while the box holds words, and not from a field the learner is in.
+pub fn handoff_takes_keys(covered: bool, typing: bool, elsewhere: bool) -> bool {
+    !covered && !typing && !elsewhere
+}
+
 /// Whom the box writes to while a stay holds: nobody, so it never turns to someone else
 /// by itself.
 pub fn while_staying(recipient: Recipient, stay: Option<&Stay>) -> Recipient {
     match stay {
         Some(stay) => Recipient::Closed(stay.role),
         None => recipient,
-    }
-}
-
-/// The box's hold after the learner goes on from `stay` to `to`: a draft written for the
-/// run that closed goes with them, as their own choice; any other hold stays.
-pub fn pin_after_go(pin: Option<Pin>, stay: &Stay, to: &Session) -> Option<Pin> {
-    match pin {
-        Some(Pin::Run { id, run, .. }) if id == stay.id && run == stay.run => {
-            Pin::from(&Recipient::Session(to.clone()))
-        }
-        pin => pin,
     }
 }
 
@@ -176,13 +310,15 @@ pub enum Go {
 /// open or opening next, `next`, the session the box would write to without the stay,
 /// with whether it has written since. Two sessions of one role are told apart by their
 /// subjects, else as "another". With nobody open, the way on is the next step, `step`,
-/// by its title, when there is one, else the dean.
+/// by its title, when there is one, else the dean. An examiner that is `exam`ining is
+/// gone to in its room.
 pub fn handoff(
     stay: &Stay,
     next: &Recipient,
     messages: &[Message],
     step: Option<(String, Vec<String>)>,
     today: Option<&Today>,
+    exam: bool,
 ) -> Handoff {
     let title = |topic: &str| {
         today
@@ -225,25 +361,32 @@ pub fn handoff(
             ),
         }
     };
+    // The log's order, not the clock's, says what came after: two messages can share a
+    // second.
     let last = messages
         .iter()
-        .filter(|m| m.session == stay.id && m.run == Some(stay.run))
-        .map(|m| m.ts)
-        .max();
-    let said: Vec<&Message> = messages
+        .rposition(|m| m.session == stay.id && m.run == Some(stay.run));
+    let said = |m: &Message| own(m, session) && matches!(m.kind, Kind::Say | Kind::Ask);
+    let wrote = messages
         .iter()
-        .filter(|m| own(m, session) && matches!(m.kind, Kind::Say | Kind::Ask))
-        .collect();
-    let state = if said.iter().any(|m| last.is_none_or(|last| m.ts > last)) {
+        .enumerate()
+        .any(|(index, m)| said(m) && last.is_none_or(|last| index > last));
+    let state = if wrote {
         "is open and has written"
-    } else if said.is_empty() || session.working() {
+    } else if session.blocked() {
+        "is open, waiting on a prompt in its own terminal"
+    } else if session.working() && !messages.iter().any(said) {
         "is opening"
     } else {
         "is open"
     };
     Handoff {
         words: format!("{gone} has closed. {coming} {state}."),
-        label: format!("Go to {there}"),
+        label: if exam {
+            "Go to the exam".to_string()
+        } else {
+            format!("Go to {there}")
+        },
         go: Go::To(session.clone()),
     }
 }
@@ -690,30 +833,37 @@ mod tests {
         let reading = Pin::from(&Recipient::Session(examiner));
         let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
         let next = Recipient::Session(dean.clone());
-        let quiet = handoff(&stay, &next, &messages, None, None);
+        let quiet = handoff(&stay, &next, &messages, None, None, false);
         assert_eq!(quiet.words, "The examiner has closed. The dean is open.");
         assert_eq!(quiet.label, "Go to the dean");
         messages.push(message("m3", &dean, Kind::Say, "2026-11-24T17:25:00Z"));
-        let wrote = handoff(&stay, &next, &messages, None, None);
+        let wrote = handoff(&stay, &next, &messages, None, None, false);
         assert_eq!(
             wrote.words,
             "The examiner has closed. The dean is open and has written."
         );
         let mut opening = tutor("t1", "2026-11-24T17:30:00Z");
         opening.status = Some(crate::views::Status::Working);
-        let tutor_next = handoff(&stay, &Recipient::Session(opening), &messages, None, None);
+        let tutor_next = handoff(
+            &stay,
+            &Recipient::Session(opening),
+            &messages,
+            None,
+            None,
+            false,
+        );
         assert_eq!(
             tutor_next.words,
             "The examiner has closed. The tutor is opening."
         );
         assert_eq!(tutor_next.label, "Go to the tutor");
-        let none = handoff(&stay, &Recipient::NewDean, &messages, None, None);
+        let none = handoff(&stay, &Recipient::NewDean, &messages, None, None, false);
         assert_eq!(
             (none.words.as_str(), none.label.as_str(), none.go),
             ("The examiner has closed.", "Write to the dean", Go::Dean)
         );
         let step = Some(("Placement check".to_string(), vec!["go".to_string()]));
-        let start = handoff(&stay, &Recipient::NewDean, &messages, step, None);
+        let start = handoff(&stay, &Recipient::NewDean, &messages, step, None, false);
         assert_eq!(
             (start.label.as_str(), start.go),
             ("Start: Placement check", Go::Start(vec!["go".into()]))
@@ -728,8 +878,8 @@ mod tests {
             ..tutor("t3", "2026-11-24T16:30:00Z")
         };
         let messages = vec![
-            message("m1", &rust, Kind::Say, "2026-11-24T17:00:00Z"),
             message("m2", &go, Kind::Say, "2026-11-24T16:40:00Z"),
+            message("m1", &rust, Kind::Say, "2026-11-24T17:00:00Z"),
         ];
         let reading = Pin::from(&Recipient::Session(rust));
         let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
@@ -740,6 +890,7 @@ mod tests {
             &messages,
             None,
             Some(&plan),
+            false,
         );
         assert_eq!(
             (shown.words.as_str(), shown.label.as_str()),
@@ -753,29 +904,243 @@ mod tests {
         let said = vec![message("m1", &examiner, Kind::Say, "2026-11-24T17:00:00Z")];
         let reading = Pin::from(&Recipient::Session(examiner));
         let stay = stay_after(None, &look(reading.as_ref(), &[], &said)).unwrap();
-        let shown = handoff(&stay, &Recipient::Session(again), &said, None, Some(&plan));
+        let shown = handoff(
+            &stay,
+            &Recipient::Session(again),
+            &said,
+            None,
+            Some(&plan),
+            false,
+        );
         assert_eq!(
             (shown.words.as_str(), shown.label.as_str()),
             (
-                "The examiner has closed. Another examiner is opening.",
+                "The examiner has closed. Another examiner is open.",
                 "Go to the other examiner"
             )
         );
     }
 
+    /// A stay on the examiner of `closing`, with words written for it in the box.
+    fn staying() -> (Option<Stay>, Pin) {
+        let (examiner, _, messages) = closing();
+        let pin = Pin::from(&Recipient::Session(examiner)).unwrap();
+        let stay = stay_after(None, &look(Some(&pin), &[], &messages));
+        assert!(stay.is_some());
+        (stay, pin)
+    }
+
     #[test]
-    fn a_draft_for_the_run_that_closed_goes_on_with_the_learner() {
-        let (examiner, dean, messages) = closing();
-        let reading = Pin::from(&Recipient::Session(examiner.clone()));
-        let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
-        let for_examiner = Pin::from(&Recipient::Session(examiner));
+    fn leaving_a_stay_ends_it_first_then_aims_the_box_where_the_learner_went() {
+        let (stay, written) = staying();
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let tutor = tutor("t1", "2026-11-24T17:30:00Z");
+        let open = [dean.clone(), tutor.clone()];
+        let held = |pin: Option<Pin>, draft: bool| Held {
+            pick: None,
+            pin,
+            draft,
+            sessions: &open,
+            after: 7,
+        };
+        for (to, aimed) in [
+            (Leave::To(tutor.clone()), Recipient::Session(tutor.clone())),
+            (
+                Leave::Dean(Some(dean.clone())),
+                Recipient::Session(dean.clone()),
+            ),
+            (Leave::Dean(None), Recipient::NewDean),
+        ] {
+            for pin in [Some(written.clone()), None] {
+                let mut left = stay.clone();
+                let after = leave_stay(&mut left, held(pin.clone(), true), &to);
+                assert_eq!(left, None, "the stay ends first");
+                assert_eq!(after.pin, Pin::from(&aimed), "{to:?} with {pin:?}");
+                assert_eq!(
+                    after.pick.as_ref().map(|p| (p.role, p.after)),
+                    Some((aimed.role(), 7))
+                );
+                let now_open = if aimed == Recipient::NewDean {
+                    &open[1..]
+                } else {
+                    &open[..]
+                };
+                assert_eq!(
+                    recipient(now_open, &[], after.pick.as_ref(), after.pin.as_ref(), None),
+                    aimed,
+                    "the box writes there, with what it held"
+                );
+            }
+            let mut left = stay.clone();
+            assert_eq!(leave_stay(&mut left, held(None, false), &to).pin, None);
+        }
+    }
+
+    #[test]
+    fn leaving_a_stay_for_a_start_holds_the_box_to_the_session_that_starts() {
+        let (stay, written) = staying();
+        let open = [session("t5", Role::Dean, "2026-11-24T09:00:00Z")];
+        let mut left = stay.clone();
+        let held = Held {
+            pick: None,
+            pin: None,
+            draft: true,
+            sessions: &open,
+            after: 0,
+        };
+        let after = leave_stay(&mut left, held, &Leave::Start);
+        assert_eq!(left, None);
+        assert_eq!(after.pick, None);
         assert_eq!(
-            pin_after_go(for_examiner, &stay, &dean),
-            Pin::from(&Recipient::Session(dean.clone()))
+            after.pin,
+            Some(written.clone()),
+            "until the start lands, nothing is sent"
         );
-        let for_tutor = Pin::from(&Recipient::Session(tutor("t1", "2026-11-24T08:00:00Z")));
-        assert_eq!(pin_after_go(for_tutor.clone(), &stay, &dean), for_tutor);
-        assert_eq!(pin_after_go(None, &stay, &dean), None);
+        let started = tutor("t1", "2026-11-24T18:00:00Z");
+        let landed = pin_after_step(
+            after.pin,
+            Pin::from(&Recipient::Session(started.clone())),
+            &open,
+        );
+        assert_eq!(landed, Pin::from(&Recipient::Session(started.clone())));
+        let to_dean = Pin::from(&Recipient::Session(open[0].clone()));
+        assert_eq!(
+            pin_after_step(
+                to_dean.clone(),
+                Pin::from(&Recipient::Session(started)),
+                &open
+            ),
+            to_dean,
+            "a draft held to a session still open stays with it"
+        );
+        assert_eq!(
+            pin_after_step(Some(written.clone()), None, &open),
+            Some(written),
+            "a start that did not happen leaves the box as it was"
+        );
+    }
+
+    #[test]
+    fn going_home_ends_a_stay_and_leaves_the_box_as_it_was() {
+        let (stay, written) = staying();
+        let pick = Pick {
+            role: Role::Dean,
+            session: None,
+            after: 3,
+        };
+        let mut left = stay;
+        let held = Held {
+            pick: Some(pick.clone()),
+            pin: Some(written.clone()),
+            draft: true,
+            sessions: &[],
+            after: 9,
+        };
+        let after = leave_stay(&mut left, held, &Leave::Home);
+        assert_eq!(left, None);
+        assert_eq!((after.pick, after.pin), (Some(pick), Some(written)));
+    }
+
+    #[test]
+    fn the_hand_off_says_what_is_true_of_the_next_session() {
+        let (examiner, mut dean, mut messages) = closing();
+        let reading = Pin::from(&Recipient::Session(examiner));
+        let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
+        let words = |dean: &Session, messages: &[Message]| {
+            handoff(
+                &stay,
+                &Recipient::Session(dean.clone()),
+                messages,
+                None,
+                None,
+                false,
+            )
+            .words
+        };
+        dean.status = Some(crate::views::Status::Working);
+        assert_eq!(
+            words(&dean, &messages),
+            "The examiner has closed. The dean is open.",
+            "busy, but open since the morning"
+        );
+        dean.status = Some(crate::views::Status::Blocked);
+        assert_eq!(
+            words(&dean, &messages),
+            "The examiner has closed. The dean is open, waiting on a prompt in its own terminal."
+        );
+        dean.status = Some(crate::views::Status::Idle);
+        let mut same = message("m3", &dean, Kind::Say, "2026-11-24T17:20:00Z");
+        same.text = "in the same second".into();
+        messages.push(same);
+        assert_eq!(
+            words(&dean, &messages),
+            "The examiner has closed. The dean is open and has written.",
+            "written after, in the same second"
+        );
+        let fresh = session("t6", Role::Dean, "2026-11-24T17:21:00Z");
+        assert_eq!(
+            words(&fresh, &messages[..2]),
+            "The examiner has closed. The dean is open."
+        );
+        let starting = Session {
+            status: Some(crate::views::Status::Working),
+            ..fresh
+        };
+        assert_eq!(
+            words(&starting, &messages[..2]),
+            "The examiner has closed. The dean is opening."
+        );
+    }
+
+    #[test]
+    fn a_tutor_closing_into_an_exam_offers_the_room() {
+        let tutor = tutor("t1", "2026-11-24T16:00:00Z");
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:30:00Z");
+        let messages = vec![
+            message("m1", &tutor, Kind::Say, "2026-11-24T17:20:00Z"),
+            message("m2", &examiner, Kind::Ask, "2026-11-24T17:31:00Z"),
+        ];
+        let reading = Pin::from(&Recipient::Session(tutor));
+        let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
+        let shown = handoff(
+            &stay,
+            &Recipient::Session(examiner.clone()),
+            &messages,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(
+            (shown.words.as_str(), shown.label.as_str(), shown.go),
+            (
+                "The tutor has closed. The examiner is open and has written.",
+                "Go to the exam",
+                Go::To(examiner)
+            )
+        );
+    }
+
+    #[test]
+    fn the_hand_off_button_takes_keys_only_with_nothing_over_the_thread() {
+        assert!(handoff_takes_keys(false, false, false));
+        assert!(
+            !handoff_takes_keys(true, false, false),
+            "Subjects or a picture on top"
+        );
+        assert!(!handoff_takes_keys(false, true, false), "words in the box");
+        assert!(!handoff_takes_keys(false, false, true), "focus elsewhere");
+    }
+
+    #[test]
+    fn an_exam_that_ends_straight_into_another_session_stays_on_its_results() {
+        let (examiner, dean, messages) = closing();
+        let stay = stay_after_exam(&examiner, std::slice::from_ref(&dean), &messages, now());
+        assert_eq!(stay.map(|s| s.id), Some("t2".to_string()));
+        assert_eq!(
+            stay_after_exam(&examiner, &[examiner.clone(), dean], &messages, now()),
+            None,
+            "an examiner still open keeps the box"
+        );
     }
 
     #[test]

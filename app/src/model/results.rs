@@ -242,7 +242,8 @@ mod tests {
         at, exam_run, graded, labels, lesson_step, map_node, message, now, past, rows_of, rust_map,
         session, step, today, views,
     };
-    use crate::model::{Recipient, Row};
+    use crate::model::rows::{Show, thread};
+    use crate::model::{Landing, Recipient, Row, landing, recipient};
     use crate::views::{Kind, Message, Role, StepKind, StepStatus};
     use std::collections::HashSet;
 
@@ -772,5 +773,44 @@ mod tests {
         let closed = labels(&closed);
         let at = closed.iter().position(|row| row == "m6").unwrap();
         assert_eq!(closed[at..at + 4], ["m6", "results", "m7", "ended"]);
+    }
+
+    #[test]
+    fn an_exam_that_ends_straight_into_a_new_dean_lands_open_at_its_results() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut messages = exam_run(&examiner);
+        let mut feedback = message("m6", &examiner, Kind::Say, "2026-11-24T17:20:00Z");
+        feedback.results = true;
+        messages.push(feedback);
+        let dean = session("t5", Role::Dean, "2026-11-24T17:20:30Z");
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "rust/r9.1",
+            Graded::Gate,
+            false,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let sessions = [dean.clone()];
+        let stay = recipient::stay_after_exam(&examiner, &sessions, &messages, now());
+        assert!(stay.is_some(), "the room closed under the learner");
+        let rows = thread(
+            views(&messages, &sessions, Some(&plan)),
+            Show {
+                recipient: &recipient::while_staying(Recipient::Session(dean), stay.as_ref()),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+                stay: stay.as_ref(),
+            },
+        )
+        .rows;
+        let key = chapter_key("t2", examiner.run, false);
+        let card = rows
+            .iter()
+            .position(|row| matches!(row, Row::Results(_)))
+            .unwrap_or_else(|| panic!("folded: {:?}", labels(&rows)));
+        assert_eq!(landing(&rows, Some(&key)), Landing::Row(card));
     }
 }

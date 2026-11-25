@@ -29,7 +29,9 @@ use notify::RecommendedWatcher;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
-use crate::model::{self, Look, Pick, Pin, Recipient, Room, Row, Show, Stay, Terminal, Views};
+use crate::model::{
+    self, Held, Leave, Look, Pick, Pin, Recipient, Room, Row, Show, Stay, Terminal, Views, Went,
+};
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
@@ -134,8 +136,8 @@ pub struct Workspace {
     /// A picture of a message opened larger.
     viewing: Option<(PathBuf, Attachment)>,
 
-    /// The examiner's run whose room the learner stepped out of.
-    left_room: Option<Time>,
+    /// The exam the learner went to: only its room takes the window.
+    exam: Option<Went>,
     /// The examiner whose room the learner was in at the last rebuild: when its exam ends,
     /// the thread lands at its results.
     in_room: Option<Session>,
@@ -343,7 +345,7 @@ impl Workspace {
             notices: send::Notices::default(),
             drafts: HashMap::new(),
             viewing: None,
-            left_room: None,
+            exam: None,
             in_room: None,
             reading: None,
             stay: None,
@@ -440,6 +442,29 @@ impl Workspace {
         model::while_staying(self.following(), self.stay.as_ref())
     }
 
+    /// Ends any stay and aims the box where the learner went, as `model::leave_stay` says.
+    fn leave(&mut self, to: Leave, cx: &App) {
+        let draft = self.has_draft(Which::Thread, cx);
+        let mut stay = self.stay.take();
+        let held = Held {
+            pick: self.pick.take(),
+            pin: self.pin.take(),
+            draft,
+            sessions: self.sessions(),
+            after: self.messages().len(),
+        };
+        let left = model::leave_stay(&mut stay, held, &to);
+        self.stay = stay;
+        self.pick = left.pick;
+        self.pin = left.pin;
+        self.went = true;
+    }
+
+    /// Takes the learner into the open room.
+    fn enter_room(&mut self) {
+        self.exam = model::room(self.views()).map(|room| Went::to(&room.examiner));
+    }
+
     /// Who the box would write to were no run ended under the learner: whom it goes to next.
     fn following(&self) -> Recipient {
         let examining = model::room(self.views()).map(|room| room.examiner.id);
@@ -454,7 +479,7 @@ impl Workspace {
 
     /// The room, unless the learner stepped out of this run's.
     fn room(&self) -> Option<Room> {
-        model::room(self.views()).filter(|room| self.left_room != Some(room.examiner.run))
+        model::entered(model::room(self.views()), self.exam.as_ref())
     }
 
     /// Works the thread out again and changes only the rows that differ, so the list
@@ -495,12 +520,19 @@ impl Workspace {
             self.pick = None;
         }
         let examining = model::room(self.views());
-        let results_of = model::closed_room(self.in_room.as_ref(), examining.as_ref());
+        if let (Some(went), Some(room)) = (&mut self.exam, &examining)
+            && went.run.is_none()
+            && went.is(&room.examiner)
+        {
+            went.run = Some(room.examiner.run);
+        }
+        let was = self.in_room.take();
+        let results_of = model::closed_room(was.as_ref(), examining.as_ref());
         self.in_room = self.room().map(|room| room.examiner);
-        // The room closing onto its results is the one move the app makes by itself: what
-        // closed before the exam no longer holds the box, which writes to the examiner.
-        if results_of.is_some() {
-            self.stay = None;
+        // The room closing onto its results is the one move the app makes by itself, and
+        // the learner stays on those results whatever opened meanwhile.
+        if let (Some(_), Some(was)) = (&results_of, &was) {
+            self.stay = model::stay_after_exam(was, self.sessions(), self.messages(), Local::now());
         }
         let recipient = self.recipient();
         self.reading = Pin::from(&recipient);

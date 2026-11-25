@@ -287,7 +287,9 @@ impl Workspace {
                 sending: matches!(self.sending_box, Some(Which::Answer | Which::Ask)),
                 notices: self.notice_text(&[Which::Answer, Which::Ask], false),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
-                    this.left_room = model::room(this.views()).map(|r| r.examiner.run);
+                    if let Some(went) = &mut this.exam {
+                        went.inside = false;
+                    }
                     this.notices.sent = None;
                     cx.notify();
                 })),

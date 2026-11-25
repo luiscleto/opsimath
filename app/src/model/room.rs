@@ -1,7 +1,7 @@
 //! The exam room: the open examiner's question, the learner's answer, and what was said
 //! about it, while the examiner still examines.
 
-use crate::views::{Kind, Message, Role, Session, Step, StepStatus, Today};
+use crate::views::{Kind, Message, Role, Session, Step, StepStatus, Time, Today};
 
 use super::Views;
 use super::chapters::chapter_key;
@@ -50,6 +50,50 @@ pub fn closed_room(was: Option<&Session>, room: Option<&Room>) -> Option<String>
     let was = was?;
     let open = room.is_some_and(|room| room.examiner.id == was.id && room.examiner.run == was.run);
     (!open).then(|| chapter_key(&was.id, was.run, false))
+}
+
+/// The exam the learner went to: by starting it from the app, by the hand-off's button,
+/// or by opening the examiner's conversation. The run is known once the room shows, or
+/// from the start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Went {
+    pub id: String,
+    pub run: Option<Time>,
+    /// In its room, rather than stepped out to the thread.
+    pub inside: bool,
+}
+
+impl Went {
+    pub fn to(examiner: &Session) -> Went {
+        Went {
+            id: examiner.id.clone(),
+            run: Some(examiner.run),
+            inside: true,
+        }
+    }
+
+    pub fn started(id: &str, run: Option<Time>) -> Went {
+        Went {
+            id: id.to_string(),
+            run,
+            inside: true,
+        }
+    }
+
+    pub fn is(&self, examiner: &Session) -> bool {
+        self.id == examiner.id && self.run.is_none_or(|run| run == examiner.run)
+    }
+}
+
+/// The room the learner is in: an open room takes the window only for the exam they went
+/// to and have not stepped out of. Any other is an open step with a question waiting.
+pub fn entered(room: Option<Room>, went: Option<&Went>) -> Option<Room> {
+    room.filter(|room| went.is_some_and(|went| went.inside && went.is(&room.examiner)))
+}
+
+/// The learner stepped out of the open room's exam to the thread.
+pub fn stepped_out(room: Option<&Room>, went: Option<&Went>) -> bool {
+    room.is_some_and(|room| went.is_some_and(|went| !went.inside && went.is(&room.examiner)))
 }
 
 /// The exam room: the open examiner's current question, the learner's answer to it, and
@@ -110,7 +154,7 @@ pub fn room(views: Views) -> Option<Room> {
 mod tests {
     use super::*;
     use crate::markdown::{Block, message_blocks};
-    use crate::model::fixtures::{exam_run, graded, message, session, step, today, views};
+    use crate::model::fixtures::{at, exam_run, graded, message, session, step, today, views};
     use crate::views::{AskState, Attachment, Graded, StepKind, TextBlock};
 
     #[test]
@@ -172,6 +216,42 @@ mod tests {
                 Block::Prose("When does it peak?".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_room_opens_only_for_an_exam_the_learner_went_to() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [examiner.clone()];
+        let open = room(views(&messages, &sessions, Some(&plan)));
+        assert!(open.is_some());
+        assert_eq!(
+            entered(open.clone(), None),
+            None,
+            "handed over by a tutor or the dean, the learner is where they were"
+        );
+        let started = Went::started("t2", None);
+        assert_eq!(entered(open.clone(), Some(&started)), open, "pressed Start");
+        assert_eq!(entered(open.clone(), Some(&Went::to(&examiner))), open);
+        let older = Went::started("t2", Some(at("2026-11-23T17:00:00Z")));
+        assert_eq!(
+            entered(open.clone(), Some(&older)),
+            None,
+            "another run of the id"
+        );
+        let out = Went {
+            inside: false,
+            ..Went::to(&examiner)
+        };
+        assert_eq!(entered(open.clone(), Some(&out)), None, "stepped out");
+        assert!(stepped_out(open.as_ref(), Some(&out)));
+        assert!(!stepped_out(open.as_ref(), None));
     }
 
     #[test]
