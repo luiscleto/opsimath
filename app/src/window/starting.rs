@@ -29,6 +29,9 @@ impl Workspace {
         self.starting = true;
         self.notices.start_pressed();
         self.pick = None;
+        // A chapter that has just ended folds once the next step starts.
+        self.ended = None;
+        self.reading = None;
         self.leave_home();
         self.rebuild(cx);
         self.land(None, cx);

@@ -223,6 +223,15 @@ impl Workspace {
                         ..
                     })
                 );
+                // Writing to someone else lets the chapter that ended fold, as the next
+                // step's start does.
+                if delivered
+                    && this.ended.as_ref().is_some_and(|ended| {
+                        sent_to.as_ref() != Some(&(ended.id.clone(), ended.run))
+                    })
+                {
+                    this.ended = None;
+                }
                 let back = Back {
                     which,
                     run,

@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Landing, Recipient, Row};
+use crate::model::{self, Go, Handoff, Landing, Pick, Recipient, Row};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal};
 use crate::views::{Kind, Role, Session};
@@ -190,9 +190,169 @@ impl Workspace {
             )
     }
 
+    /// What the box's area says while the run the learner was with has closed and they have
+    /// not gone on: who closed, who is next, and the one way on.
+    fn handoff(&self) -> Option<Handoff> {
+        let ended = self.ended.as_ref().filter(|ended| !ended.gone_on)?;
+        let examining = model::room(self.views()).map(|room| room.examiner.id);
+        let next = model::recipient(
+            self.sessions(),
+            self.messages(),
+            None,
+            None,
+            examining.as_deref(),
+        );
+        let step = match (&next, self.today.value.as_ref()) {
+            (Recipient::NewDean, Some(today)) => {
+                model::next_step(today, &self.views(), Local::now()).and_then(|next| {
+                    let args = next.step.start.clone()?;
+                    Some((next.step.title, args))
+                })
+            }
+            _ => None,
+        };
+        Some(model::handoff(ended, &next, self.messages(), step))
+    }
+
+    /// Goes on from a run that closed, where the hand-off's button points. A draft written
+    /// for the run that closed goes with the learner, as their own choice.
+    fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
+        match go {
+            Go::To(session) => {
+                if let Some(ended) = &self.ended {
+                    self.pin = model::pin_after_go(self.pin.take(), ended, &session);
+                }
+                self.pick = Some(Pick {
+                    role: session.role,
+                    session: Some(session.id.clone()),
+                    after: self.messages().len(),
+                });
+                self.rebuild(cx);
+                self.land(None, cx);
+                self.focus_reply_box(window, cx);
+            }
+            Go::Start { args, .. } => {
+                self.start(args, cx);
+                self.focus_reply_box(window, cx);
+            }
+            Go::Dean => self.ask_the_dean(window, cx),
+        }
+    }
+
+    /// The hand-off in the box's area: what happened, and its button, which takes the
+    /// keyboard's focus when nothing else has it.
+    fn handoff_view(&self, handoff: Handoff, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = Palette::get(cx);
+        let reply = self.reply_box.read(cx).focus_handle(cx);
+        let elsewhere = window
+            .focused(cx)
+            .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
+        let typing = self.has_draft(Which::Thread, cx);
+        if !elsewhere && !typing && !self.handoff_focus.is_focused(window) {
+            window.focus(&self.handoff_focus, cx);
+        }
+        let on_click = handoff.go.clone();
+        let on_key = handoff.go.clone();
+        let button = div()
+            .id("go-on")
+            .role(gpui_kit::Role::Button)
+            .track_focus(&self.handoff_focus)
+            .flex_none()
+            .px(px(14.))
+            .py(px(9.))
+            .rounded(px(7.))
+            .bg(p.ink)
+            .text_color(p.paper)
+            .text_size(px(13.5))
+            .line_height(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .focus_visible(move |el| {
+                el.shadow(vec![BoxShadow {
+                    color: p.accent,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: false,
+                }])
+            })
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.go_on(on_key.clone(), window, cx);
+                }
+            }))
+            .child(handoff.go.label());
+        h_flex()
+            .w_full()
+            .mb(px(10.))
+            .gap(px(16.))
+            .items_center()
+            .justify_between()
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.rule2)
+            .bg(p.raised)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(relative(1.4))
+                    .text_color(p.ink)
+                    .child(handoff.words),
+            )
+            .child(button)
+    }
+
     /// The reply box under the thread, with whom it writes to above it and what came of
-    /// the last send and the last Start below it.
+    /// the last send and the last Start below it. While a run the learner was with has
+    /// closed, the hand-off stands in its place, over the box only when the box holds
+    /// words or files written for that run.
     pub(super) fn reply_box_view(
+        &mut self,
+        recipient: &Recipient,
+        measure: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if let Some(handoff) = self.handoff() {
+            let panel = self.handoff_view(handoff, window, cx);
+            let draft = self.has_draft(Which::Thread, cx);
+            let frame = |inner: Div| {
+                h_flex()
+                    .flex_none()
+                    .w_full()
+                    .justify_center()
+                    .px(px(24.))
+                    .pb(px(16.))
+                    .pt(px(8.))
+                    .child(inner.w(measure).font_family(SANS))
+            };
+            if !draft {
+                return frame(v_flex().child(panel));
+            }
+            let reply = self.reply_box_inner(recipient, measure, window, cx);
+            return frame(v_flex().child(panel).child(reply));
+        }
+        let inner = self.reply_box_inner(recipient, measure, window, cx);
+        h_flex()
+            .flex_none()
+            .w_full()
+            .justify_center()
+            .px(px(24.))
+            .pb(px(16.))
+            .pt(px(8.))
+            .child(inner)
+    }
+
+    /// The box itself: whom it writes to, its files, its field and its notices.
+    fn reply_box_inner(
         &mut self,
         recipient: &Recipient,
         measure: Pixels,
@@ -321,30 +481,21 @@ impl Workspace {
             None => field,
         };
         let notices = self.notice_text(&[Which::Thread], true);
-        h_flex()
-            .flex_none()
-            .w_full()
-            .justify_center()
-            .px(px(24.))
-            .pb(px(16.))
-            .pt(px(8.))
-            .child(
-                v_flex()
-                    .w(measure)
-                    .font_family(SANS)
-                    .child(to)
-                    .children(chips)
-                    .child(field)
-                    .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
-                    .children(notices.into_iter().map(|notice| {
-                        div()
-                            .mt(px(8.))
-                            .text_size(px(12.5))
-                            .line_height(relative(1.4))
-                            .text_color(p.ink2)
-                            .child(notice)
-                    })),
-            )
+        v_flex()
+            .w(measure)
+            .font_family(SANS)
+            .child(to)
+            .children(chips)
+            .child(field)
+            .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
+            .children(notices.into_iter().map(|notice| {
+                div()
+                    .mt(px(8.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.4))
+                    .text_color(p.ink2)
+                    .child(notice)
+            }))
     }
 
     /// The thread's rows, with the cards' buttons and the chapters' toggles.

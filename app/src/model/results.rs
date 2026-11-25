@@ -43,8 +43,11 @@ pub struct Outcome {
     pub detail: String,
     /// The examiner's note on a grade that did not pass, when it left one.
     pub reason: Option<String>,
-    /// How its level moved and what examines it next.
-    pub standing: String,
+    /// How its level moved, said so a drop reads as plainly as a rise: "Down a level: from
+    /// 4, can do alone, to 3, can do with help."
+    pub level: Option<String>,
+    /// What examines it next, or what it waits for.
+    pub then: Option<String>,
     pub appeal: Appeal,
 }
 
@@ -123,7 +126,11 @@ pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>
         passed,
         set_aside,
         reason: result.note.clone().filter(|_| !passed && !set_aside),
-        standing: standing(result, find_node(views.map, &result.node), now),
+        level: level_moved(result, find_node(views.map, &result.node)),
+        then: result
+            .next
+            .as_ref()
+            .and_then(|next| next_words(next, result, now)),
         appeal,
         title,
     }
@@ -148,33 +155,38 @@ pub(super) fn ruling_words(ruling: &str) -> &'static str {
     }
 }
 
-/// "Down to 'can follow along' from 'can do with help'. The exam opens again once it is
-/// back at 'can do with help'." Without the engine's levels, the map's level now.
-fn standing(result: &GradedResult, node: Option<&MapNode>, now: DateTime<Local>) -> String {
-    let after = result.level_after.or(node.map(|n| n.level));
-    let moved = match (result.level_before, after) {
-        (Some(before), Some(after)) if after > before => Some(format!(
-            "Up to '{}' from '{}'.",
-            level_words(after),
-            level_words(before)
-        )),
-        (Some(before), Some(after)) if after < before => Some(format!(
-            "Down to '{}' from '{}'.",
-            level_words(after),
-            level_words(before)
-        )),
-        (_, Some(after)) => Some(format!("Now at '{}'.", level_words(after))),
-        _ => None,
+/// How the lesson's level moved, by the engine's levels before and after, or the map's
+/// level now without them. A level reads as its number and its words, as the learner
+/// knows them.
+fn level_moved(result: &GradedResult, node: Option<&MapNode>) -> Option<String> {
+    let named = |level: u8| format!("{level}, {}", level_words(level));
+    let after = result.level_after.or(node.map(|n| n.level))?;
+    let Some(before) = result.level_before else {
+        return Some(format!("Now at {}.", named(after)));
     };
-    let then = result
-        .next
-        .as_ref()
-        .and_then(|next| next_words(next, result, now));
-    [moved, then]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let steps = |by: u8| match by {
+        1 => "a level".to_string(),
+        2 => "two levels".to_string(),
+        3 => "three levels".to_string(),
+        _ => format!("{by} levels"),
+    };
+    Some(if after > before {
+        format!(
+            "Up {}: from {}, to {}.",
+            steps(after - before),
+            named(before),
+            named(after)
+        )
+    } else if after < before {
+        format!(
+            "Down {}: from {}, to {}.",
+            steps(before - after),
+            named(before),
+            named(after)
+        )
+    } else {
+        format!("Still at {}.", named(after))
+    })
 }
 
 /// What examines the lesson next, in words.
@@ -433,8 +445,8 @@ mod tests {
         assert!(!card.latest);
         assert_eq!(card.next, None);
         assert_eq!(
-            card.outcomes[0].standing,
-            "Up to 'can do alone' from 'can do with help'."
+            card.outcomes[0].level.as_deref(),
+            Some("Up a level: from 3, can do with help, to 4, can do alone.")
         );
     }
 
@@ -504,14 +516,24 @@ mod tests {
         };
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
         let card = results_card(&rows);
-        let standing: Vec<&str> = card.outcomes.iter().map(|o| o.standing.as_str()).collect();
+        let level: Vec<Option<&str>> = card.outcomes.iter().map(|o| o.level.as_deref()).collect();
         assert_eq!(
-            standing,
+            level,
             [
-                "Now at 'can do alone'. The next review opens Tue 12 Jan.",
-                "Down to 'can follow along' from 'can do with help'. The exam opens again once it is back at 'can do with help'.",
-                "It waits for the dean's ruling on the appeal.",
-                "Now at 'can do with help'.",
+                Some("Still at 4, can do alone."),
+                Some("Down a level: from 3, can do with help, to 2, can follow along."),
+                None,
+                Some("Now at 3, can do with help."),
+            ]
+        );
+        let then: Vec<Option<&str>> = card.outcomes.iter().map(|o| o.then.as_deref()).collect();
+        assert_eq!(
+            then,
+            [
+                Some("The next review opens Tue 12 Jan."),
+                Some("The exam opens again once it is back at 'can do with help'."),
+                Some("It waits for the dean's ruling on the appeal."),
+                None,
             ]
         );
         assert_eq!(card.outcomes[0].reason, None);
@@ -581,5 +603,88 @@ mod tests {
         let later = card("2026-11-25T09:40:00Z");
         assert_ne!(earlier.reason_id(0), later.reason_id(0));
         assert_ne!(earlier.reason_id(0), earlier.reason_id(1));
+    }
+
+    #[test]
+    fn a_drop_reads_as_plainly_as_a_rise() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut plan = today(vec![]);
+        let moved = |node: &str, before: u8, after: u8| {
+            let mut result = graded(
+                node,
+                Graded::Review,
+                after >= before,
+                "2026-11-24T17:06:30Z",
+                "t2",
+            );
+            result.level_before = Some(before);
+            result.level_after = Some(after);
+            result
+        };
+        plan.results = vec![
+            moved("rust/r4.1", 4, 3),
+            moved("rust/r9.1", 3, 4),
+            moved("rust/r9.2", 4, 2),
+        ];
+        let rows = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        let level: Vec<Option<String>> = results_card(&rows)
+            .outcomes
+            .iter()
+            .map(|o| o.level.clone())
+            .collect();
+        assert_eq!(
+            level,
+            [
+                Some("Down a level: from 4, can do alone, to 3, can do with help.".into()),
+                Some("Up a level: from 3, can do with help, to 4, can do alone.".into()),
+                Some("Down two levels: from 4, can do alone, to 2, can follow along.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_card_stands_after_the_examiners_results_message_open_or_closed() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut messages = exam_run(&examiner);
+        let mut feedback = message("m6", &examiner, Kind::Say, "2026-11-24T17:20:00Z");
+        feedback.results = true;
+        messages.push(feedback);
+        messages.push(message("m7", &examiner, Kind::Ask, "2026-11-24T17:21:00Z"));
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let sessions = [examiner.clone()];
+        let open = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(examiner.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let open = labels(&open);
+        assert_eq!(
+            open[open.len() - 3..],
+            ["m6", "results", "m7"],
+            "graded early, the card still follows the feedback: {open:?}"
+        );
+        let closed = rows_of(
+            views(&messages, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::new(),
+            0,
+        );
+        let closed = labels(&closed);
+        let at = closed.iter().position(|row| row == "m6").unwrap();
+        assert_eq!(closed[at..at + 4], ["m6", "results", "m7", "ended"]);
     }
 }

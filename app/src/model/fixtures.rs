@@ -67,6 +67,7 @@ pub(super) fn message(id: &str, session: &Session, kind: Kind, ts: &str) -> Mess
         struck: false,
         answers: None,
         attachments: vec![],
+        results: false,
         blocks: None,
     }
 }
@@ -159,6 +160,7 @@ pub(super) fn shown(
             toggled,
             days,
             now: now(),
+            ended: None,
         },
     );
     labels(&thread.rows)
@@ -299,6 +301,7 @@ pub(super) fn rows_of(
             toggled,
             days,
             now: now(),
+            ended: None,
         },
     )
     .rows

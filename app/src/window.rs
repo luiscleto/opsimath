@@ -29,7 +29,7 @@ use notify::RecommendedWatcher;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
-use crate::model::{self, Pick, Pin, Recipient, Room, Row, Show, Terminal, Views};
+use crate::model::{self, Ended, Pick, Pin, Recipient, Room, Row, Show, Terminal, Views};
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
@@ -139,10 +139,20 @@ pub struct Workspace {
 
     /// The examiner's run whose room the learner stepped out of.
     left_room: Option<Time>,
+    /// The examiner whose room the learner was in at the last rebuild: when its exam ends,
+    /// the thread lands at its results.
+    in_room: Option<Session>,
+    /// The run the box wrote to at the last rebuild.
+    reading: Option<Pin>,
+    /// That run, once it closed with the learner on it: its chapter stays open where it
+    /// was, and the box writes to nobody until the learner goes on.
+    ended: Option<Ended>,
     /// The question the answer field was last focused for.
     focused_question: Option<String>,
     /// Holds focus in the room when no field does, so its shortcuts still work.
     room_focus: FocusHandle,
+    /// The hand-off's button, which has focus while it shows, so Enter goes on.
+    handoff_focus: FocusHandle,
 
     /// A step is starting.
     starting: bool,
@@ -325,8 +335,12 @@ impl Workspace {
             images: RetainAllImageCache::new(cx),
             viewing: None,
             left_room: None,
+            in_room: None,
+            reading: None,
+            ended: None,
             focused_question: None,
             room_focus: cx.focus_handle(),
+            handoff_focus: cx.focus_handle(),
             starting: false,
             minutes_busy: false,
             minutes_next: None,
@@ -411,6 +425,11 @@ impl Workspace {
 
     /// Who the thread's reply box writes to.
     fn recipient(&self) -> Recipient {
+        model::while_ended(self.following(), self.ended.as_ref())
+    }
+
+    /// Who the box would write to were no run ended under the learner: whom it goes to next.
+    fn following(&self) -> Recipient {
         let examining = model::room(self.views()).map(|room| room.examiner.id);
         model::recipient(
             self.sessions(),
@@ -429,6 +448,18 @@ impl Workspace {
     /// Works the thread out again and changes only the rows that differ, so the list
     /// keeps its place.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let held = self.ended.is_some();
+        self.ended = model::ended_after(
+            self.ended.take(),
+            self.reading.as_ref(),
+            self.pick.as_ref(),
+            self.starting,
+            self.sessions(),
+        );
+        if !held && self.ended.is_some() {
+            // A pick of the run that closed chose nothing that is still there.
+            self.pick = None;
+        }
         if self
             .pick
             .as_ref()
@@ -436,7 +467,18 @@ impl Workspace {
         {
             self.pick = None;
         }
+        let examining = model::room(self.views());
+        let results_of = model::closed_room(self.in_room.as_ref(), examining.as_ref());
+        self.in_room = self.room().map(|room| room.examiner);
+        // The room closing onto its results is the one move the app makes by itself: what
+        // closed before the exam no longer holds the box, which writes to the examiner.
+        if results_of.is_some() {
+            self.ended = None;
+        }
         let recipient = self.recipient();
+        if let Recipient::Session(_) = &recipient {
+            self.reading = Pin::from(&recipient);
+        }
         let thread = model::thread(
             self.views(),
             Show {
@@ -445,10 +487,14 @@ impl Workspace {
                 toggled: &self.toggled,
                 days: self.days_back,
                 now: Local::now(),
+                ended: self.ended.as_ref(),
             },
         );
         self.most_days_back = thread.earlier;
         splice(&self.scroller, &mut self.rows, thread.rows, cx);
+        if let Some(key) = results_of {
+            self.land(Some(&key), cx);
+        }
         let blocked: HashSet<&str> = self
             .sessions()
             .iter()

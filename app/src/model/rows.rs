@@ -11,7 +11,7 @@ use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{Chapter, Head, Row, chapter_key, chapters, head_key, what_it_was};
 use super::day::next_step;
-use super::recipient::Recipient;
+use super::recipient::{Ended, Recipient};
 use super::results::{Results, results};
 use super::room::examining;
 
@@ -25,6 +25,9 @@ pub struct Show<'a> {
     /// How many earlier days the thread reaches back.
     pub days: usize,
     pub now: DateTime<Local>,
+    /// The run the learner was with that closed: its chapter stays open as the one that has
+    /// just ended, whatever came after it.
+    pub ended: Option<&'a Ended>,
 }
 
 /// The thread's rows, and how many earlier days it could reach back to.
@@ -74,7 +77,11 @@ pub fn thread(views: Views, show: Show) -> Thread {
                 .iter()
                 .any(|s| s.role.speaks() && s.run > c.last())
     });
-    let ended = ended.filter(|index| Some(*index) != current);
+    let held = show.ended.and_then(|ended| {
+        all.iter()
+            .position(|c| !c.struck && c.is_run(&ended.id, ended.run))
+    });
+    let ended = held.or(ended).filter(|index| Some(*index) != current);
     let studying = views
         .sessions
         .iter()
@@ -253,8 +260,9 @@ impl Place<'_, '_> {
 
     /// Puts a chapter's head and, when it is open, what was said and how it closed. A
     /// chapter that has just ended proposes the next step after its end line or in its
-    /// results card. In the box's chapter the results card comes where the grades fell,
-    /// and never after the latest message, which stays next to the box.
+    /// results card. The results card comes right after the examiner's feedback; without
+    /// one, where the grades fell, or at the end of a chapter that has closed. In the box's
+    /// chapter it never comes after the latest message, which stays next to the box.
     fn chapter(&self, rows: &mut Vec<Row>, chapter: &Chapter, day: Option<NaiveDate>, how: How) {
         let views = self.views;
         let live = views
@@ -307,19 +315,28 @@ impl Place<'_, '_> {
             .iter()
             .map(|m| Row::Message((*m).clone()))
             .collect();
+        // The card follows the examiner's feedback, the message that ended its exam, so
+        // what the learner reads last of the exam says how each level moved.
+        let feedback = chapter
+            .messages
+            .iter()
+            .rposition(|m| m.results)
+            .map(|index| index + 1);
         match results {
             Some(results) if how == How::Box => {
                 let graded = results.at;
                 let after = chapter.messages.iter().position(|m| m.ts > graded);
-                let at = after
-                    .unwrap_or(said.len())
-                    .min(said.len().saturating_sub(1));
+                let at = feedback.unwrap_or_else(|| {
+                    after
+                        .unwrap_or(said.len())
+                        .min(said.len().saturating_sub(1))
+                });
                 said.insert(at, Row::Results(results));
                 rows.extend(said);
             }
             Some(results) => {
+                said.insert(feedback.unwrap_or(said.len()), Row::Results(results));
                 rows.extend(said);
-                rows.push(Row::Results(results));
                 if !live {
                     rows.push(Row::Ended(self.ended(chapter)));
                 }
@@ -493,6 +510,7 @@ mod tests {
         shown, step, today, tutor, views,
     };
     use crate::model::recipient;
+    use crate::model::recipient::Ended;
     use crate::views::{AskState, Graded, Kind, Status, StepKind, StepStatus};
     use std::collections::HashSet;
 
@@ -640,6 +658,7 @@ mod tests {
                 toggled: &HashSet::new(),
                 days: 0,
                 now: now(),
+                ended: None,
             },
         );
         let key = head_key(&thread.rows[0]).unwrap().to_string();
@@ -698,6 +717,7 @@ mod tests {
                 toggled: &none,
                 days: 0,
                 now: now(),
+                ended: None,
             },
         );
         assert_eq!(thread.earlier, 2);
@@ -716,6 +736,7 @@ mod tests {
                 toggled: &HashSet::new(),
                 days: 0,
                 now: now(),
+                ended: None,
             },
         );
         assert_eq!(labels(&thread.rows), [&format!("== {LESSON}"), "m1"]);
@@ -742,6 +763,7 @@ mod tests {
                 toggled: &HashSet::new(),
                 days: 1,
                 now: now(),
+                ended: None,
             },
         );
         let rows = &thread.rows;
@@ -1021,5 +1043,55 @@ mod tests {
             0,
         );
         assert_eq!(rows, ["v Planning", "m1", "ended", "== Planning"]);
+    }
+
+    #[test]
+    fn the_chapter_the_learner_reads_stays_open_when_its_session_ends() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("m2", &examiner, Kind::Say, "2026-11-24T17:05:00Z"),
+            message("m3", &examiner, Kind::Say, "2026-11-24T17:20:00Z"),
+            message("m4", &dean, Kind::Say, "2026-11-24T17:25:00Z"),
+        ];
+        let sessions = [dean.clone()];
+        let ended = Ended {
+            id: "t2".into(),
+            run: examiner.run,
+            role: Role::Examiner,
+            gone_on: false,
+        };
+        let none = HashSet::new();
+        let show = |recipient: &Recipient, ended: &Ended| {
+            labels(
+                &thread(
+                    views(&messages, &sessions, None),
+                    Show {
+                        recipient,
+                        sending: false,
+                        toggled: &none,
+                        days: 0,
+                        now: now(),
+                        ended: Some(ended),
+                    },
+                )
+                .rows,
+            )
+        };
+        assert_eq!(
+            show(&Recipient::Closed(Role::Examiner), &ended),
+            ["> Planning", "v Exam", "m2", "m3", "ended"],
+            "the dean wrote since, and still the exam's chapter stays where it was"
+        );
+        let gone = Ended {
+            gone_on: true,
+            ..ended
+        };
+        assert_eq!(
+            show(&Recipient::Session(dean), &gone),
+            ["v Exam", "m2", "m3", "ended", "== Planning", "m1", "m4"],
+            "after the learner goes on, it stays open above the dean's"
+        );
     }
 }

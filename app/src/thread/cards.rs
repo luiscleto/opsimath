@@ -366,9 +366,18 @@ fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, fra
                 .min_w_0()
                 .child(heading)
                 .children(reason)
-                .when(!outcome.standing.is_empty(), |el| {
-                    el.child(note(outcome.standing.clone()))
+                .when_some(outcome.level.clone(), |el, level| {
+                    el.child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(14.))
+                            .line_height(relative(1.4))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .child(level),
+                    )
                 })
+                .when_some(outcome.then.clone(), |el, then| el.child(note(then)))
                 .children(appeal),
         )
 }

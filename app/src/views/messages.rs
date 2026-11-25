@@ -59,6 +59,9 @@ pub struct Message {
     pub run: Option<Time>,
     #[serde(default)]
     pub struck: bool,
+    /// The examiner's feedback on its questions, which ends its exam: `opsi say --results`.
+    #[serde(default)]
+    pub results: bool,
     /// For a reply, the id of the question it answers.
     #[serde(default)]
     pub answers: Option<String>,

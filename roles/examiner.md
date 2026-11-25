@@ -124,7 +124,11 @@ Then give feedback once on each question you graded: what was right or wrong
 and why, in a sentence or two, without praising ability. With the channel on,
 send all of it in one message with `opsi say --results`, which tells the
 learner's surface that the exam is over; opsi takes one such message per
-session. If the learner stopped before you graded anything, there is no
+session. In it, name each graded lesson's level now and whether it went up,
+down or stayed, in the learner's words, such as "Moves and copies is down a
+level, from 4, can do alone, to 3, can do with help": note the level `opsi map
+<topic>` shows before you record, and read the level after from what `opsi
+record` prints. If the learner stopped before you graded anything, there is no
 feedback to give, so go straight to the hand-off.
 A result that did not pass names the one reason, in the lesson's skill, that it
 did not. End the feedback on each exam, review or teach-back that did not pass

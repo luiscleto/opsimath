@@ -112,8 +112,10 @@ In a wide window the plan stands beside the rest; at about 780 pixels it all
 runs in one column. Starting a step, opening a conversation, sending from the
 box or going back to the thread lands at the thread's end: the newest message
 sits just above the reply box, which has focus. A done exam or review in the
-plan is the one exception: it opens its run's chapter at the results card. A session that ends leaves the thread on its chapter, closed by its
-results or its end line.
+plan is the one exception: it opens its run's chapter at the results card.
+When an exam ends, the room closes onto the thread with the results card in
+view. That is the one time the app moves the learner by itself. A session that
+ends while the learner reads it moves nothing: see the hand-off below.
 
 ![A lesson: the day column on the left, the thread with the tutor's code, the compiler output and an open question, and the reply box addressed to the tutor](img/app/lesson.png)
 
@@ -124,8 +126,8 @@ the thread carries the lesson, and the reply box sends to the tutor.*
 the tutor, the examiner's handoff and results, and rulings on appeals. Each
 session's run is a chapter under a head that says what it was, who with and
 when, such as "Lesson: Lifetime annotations · the tutor · 13:05". What the
-learner reads at the bottom is always the chapter of whoever the reply box
-writes to. With no session open, that is the dean's, under a divider naming
+learner reads at the bottom is the chapter of whoever the reply box writes to,
+or the chapter of a session that has just ended with the learner on it. With no session open, that is the dean's, under a divider naming
 the dean even before the dean has said anything. With two sessions of one role
 open, such as tutors of two subjects, the line above the box names the
 subject, and opening either conversation points the box at that one. A chapter that has just
@@ -139,11 +141,26 @@ folded. The top bar names the chapter at the top of the pane; the line above
 the box names who it writes to. A short thread starts at the top of the
 window. A full one keeps its newest turn above the reply box and holds its
 place when the learner scrolls up. In the chapter the box writes to, the
-last thing above the box is that session's latest message, and no card
-follows it. The chapter that has just ended proposes the next step: one
+last thing above the box is that session's latest message. The only card that
+may follow it is an examiner's results card, right after its feedback. The chapter that has just ended proposes the next step: one
 compact row under its end line, with the Start button and the step, or the
 Next row of its results card. With no session open, the reply box sends to
 the dean, starting the dean if none is open.
+
+**When the session the learner is with ends.** Nothing moves. The view stays
+where it is: nothing scrolls, folds or changes place by itself, and the
+chapter gets its end line. The reply box does not turn to someone else. In its
+place the box's area says who closed and who is open or opening next, with one
+button to go there, such as "The examiner has closed. The dean is open and has
+written." and "Go to the dean". The button has the keyboard's focus, so Enter
+goes on. Pressing it lands at that session's newest words with the box writing
+to it, as opening a conversation does. When nobody is open next, the area says
+who closed, and its button starts the next step, or, with none left, writes to
+the dean. A learner who is elsewhere, on Home, on Subjects or in another
+chapter, is not moved either; the area waits for them. The ended chapter stays
+open while the learner is on it and after they go on, until they write to
+someone else or start the next step. Choosing whom to write to in any other
+way, such as "Ask the dean" or opening a conversation, goes on too.
 
 A chapter whose session has closed is read-only and says so: its head gives
 when it ran and that it ended, such as "Planning · the dean · 09:50 to 14:30 ·
@@ -329,10 +346,16 @@ thread, and what has not been examined stays due. There is no timer.
 *Design drawing: results as a card in the thread, with the reply box to the
 examiner open under it.*
 
-**Results.** When the exam ends, the window returns to the thread, and the
-examiner's results are a card. While the examiner is open, the card stands
-where the grades were given, before the examiner's latest message. Each entry names the lesson, says whether it
-passed and gives its level now. A pass gives the date the lesson next opens.
+**Results.** When the exam ends, the window returns to the thread with the
+examiner's results in view, as a card. The card stands right after the
+examiner's feedback, the message that ended the exam, whether the examiner is
+still open or not, so whatever the examiner says after it comes below the
+card. Without that message, the card stands where the grades were given. Each
+entry names the lesson and says whether it passed. On a line of its own, in
+the text's ink, it says how the level moved, by number and words, a drop as
+plainly as a rise: "Down a level: from 4, can do alone, to 3, can do with
+help.", "Up a level: from 3, can do with help, to 4, can do alone." or "Still
+at 4, can do alone." A pass gives the date the lesson next opens.
 A result that did not pass gives the examiner's reason and what brings the
 exam back. It is not red, and it carries "Think this grade is wrong? Appeal
 it and the dean will rule on it." beside an "Appeal this result" button.
@@ -342,8 +365,7 @@ the same box and goes where the first goes. The box holds an appeal while the
 first words of any appeal in it are still there.
 Once the examiner's chapter has ended, the card ends with the next step and
 its Start button, or, when nothing is left within today's time, "Done for
-today. If you have more time:" and the first step beyond it. A result says how its level moved, such as "Down to 'can
-follow along' from 'can do with help'", and what examines it next. The reply box under the
+today. If you have more time:" and the first step beyond it. Under the level, each result says what examines it next. The reply box under the
 card sends to the examiner, so the learner can ask about any result with the
 card still in view.
 
@@ -422,7 +444,10 @@ with Resume.
   typing: that session's run, by its id and start. A file attached to an empty
   box holds it the same way, and attaching or removing a file never moves a
   box already held to someone. If that session closes first, the box says so
-  and sends nothing until the learner clears it or asks the dean. A send holds
+  and sends nothing until the learner goes on: the hand-off stands above the
+  box, and its button takes the words and files to the session it goes to,
+  as "Ask the dean" takes them to the dean. Clearing the box leaves the
+  hand-off alone. A send holds
   the box to the very run it goes to, even a box written to whichever dean
   opens. One that arrives clears only what the box still holds for that run:
   text and files moved to the dean, or written for another session, while it

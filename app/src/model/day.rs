@@ -830,12 +830,9 @@ mod tests {
         assert!(first.passed, "regraded counts as passed");
         assert!(!first.set_aside);
         assert_eq!(first.reason, None);
-        assert!(
-            first
-                .standing
-                .ends_with("The next review opens Sun 13 Dec."),
-            "{}",
-            first.standing
+        assert_eq!(
+            first.then.as_deref(),
+            Some("The next review opens Sun 13 Dec.")
         );
         let second = outcome(&seen, &set_aside, now());
         assert!(!second.passed);

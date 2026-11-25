@@ -59,6 +59,149 @@ impl Pin {
     }
 }
 
+/// The run the box wrote to, which closed while the learner was with it. Its chapter stays
+/// open where it was, and until the learner goes on, the box writes to nobody: it never
+/// turns to someone else by itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended {
+    pub id: String,
+    pub run: Time,
+    pub role: Role,
+    /// The learner chose whom to write to since.
+    pub gone_on: bool,
+}
+
+/// What became of the run the learner was with, `reading`, the run the box wrote to at the
+/// read before. An ended run holds until the learner's choice, a `pick` of a live session
+/// or of the dean, goes on from it. A run closes under the learner only when they had not
+/// chosen anyone else meanwhile and are not starting a step, which replaces it.
+pub fn ended_after(
+    before: Option<Ended>,
+    reading: Option<&Pin>,
+    pick: Option<&Pick>,
+    starting: bool,
+    sessions: &[Session],
+) -> Option<Ended> {
+    let speaks = |id: &str, run: Option<Time>| {
+        sessions
+            .iter()
+            .any(|s| s.role.speaks() && s.id == id && run.is_none_or(|run| s.run == run))
+    };
+    let chose = pick.is_some_and(|pick| match &pick.session {
+        _ if pick.role == Role::Dean => true,
+        Some(id) => speaks(id, None),
+        None => sessions
+            .iter()
+            .any(|s| s.role == pick.role && s.role.speaks()),
+    });
+    if let Some(mut ended) = before {
+        ended.gone_on |= chose;
+        return Some(ended);
+    }
+    let Some(Pin::Run { id, run, role }) = reading else {
+        return None;
+    };
+    (!speaks(id, Some(*run)) && !chose && !starting).then(|| Ended {
+        id: id.clone(),
+        run: *run,
+        role: *role,
+        gone_on: false,
+    })
+}
+
+/// Whom the box writes to while a run has ended under the learner: nobody, until they go
+/// on.
+pub fn while_ended(recipient: Recipient, ended: Option<&Ended>) -> Recipient {
+    match ended {
+        Some(ended) if !ended.gone_on => Recipient::Closed(ended.role),
+        _ => recipient,
+    }
+}
+
+/// The box's hold after the learner goes on from `ended` to `to`: a draft written for the
+/// run that closed goes with them, as their own choice; any other hold stays.
+pub fn pin_after_go(pin: Option<Pin>, ended: &Ended, to: &Session) -> Option<Pin> {
+    match pin {
+        Some(Pin::Run { id, run, .. }) if id == ended.id && run == ended.run => {
+            Pin::from(&Recipient::Session(to.clone()))
+        }
+        pin => pin,
+    }
+}
+
+/// What the box's area says once the run the learner was with has closed, and the one way
+/// on it offers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handoff {
+    pub words: String,
+    pub go: Go,
+}
+
+/// Where the hand-off's button goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Go {
+    /// To the session open next, at its newest words.
+    To(Session),
+    /// To the next step, by starting it: its title and `opsi start`'s arguments.
+    Start { title: String, args: Vec<String> },
+    /// To the dean, who starts when the learner writes.
+    Dean,
+}
+
+impl Go {
+    pub fn label(&self) -> String {
+        match self {
+            Go::To(session) => format!("Go to the {}", session.role.name()),
+            Go::Start { title, .. } => format!("Start: {title}"),
+            Go::Dean => "Write to the dean".to_string(),
+        }
+    }
+}
+
+/// What the box's area says after the run `ended` closed: who closed, and who is open or
+/// opening next, `next`, the session the box would write to now, with whether it has
+/// written since. With nobody open, the way on is the next step when there is one, else
+/// the dean.
+pub fn handoff(
+    ended: &Ended,
+    next: &Recipient,
+    messages: &[Message],
+    step: Option<(String, Vec<String>)>,
+) -> Handoff {
+    let closed = format!("The {} has closed.", ended.role.name());
+    let last = messages
+        .iter()
+        .filter(|m| m.session == ended.id && m.run == Some(ended.run))
+        .map(|m| m.ts)
+        .max();
+    match next.session() {
+        Some(session) => {
+            let said: Vec<&Message> = messages
+                .iter()
+                .filter(|m| own(m, session) && matches!(m.kind, Kind::Say | Kind::Ask))
+                .collect();
+            let state = if said.iter().any(|m| last.is_none_or(|last| m.ts > last)) {
+                "is open and has written"
+            } else if said.is_empty() || session.working() {
+                "is opening"
+            } else {
+                "is open"
+            };
+            Handoff {
+                words: format!("{closed} The {} {state}.", session.role.name()),
+                go: Go::To(session.clone()),
+            }
+        }
+        None => Handoff {
+            words: closed,
+            go: match step {
+                Some((title, args)) => Go::Start { title, args },
+                None => Go::Dean,
+            },
+        },
+    }
+}
+
 /// The learner's own choice of recipient: "Ask the dean".
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
@@ -370,6 +513,127 @@ mod tests {
             Recipient::Session(dean),
             "else the one that spoke last"
         );
+    }
+
+    #[test]
+    fn a_run_the_learner_reads_that_closes_holds_the_box_until_they_go_on() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-23T09:00:00Z");
+        let reading = Pin::from(&Recipient::Session(examiner.clone()));
+        let both = [examiner.clone(), dean.clone()];
+        let only_dean = [dean.clone()];
+        assert_eq!(
+            ended_after(None, reading.as_ref(), None, false, &both),
+            None,
+            "still open"
+        );
+        let ended = ended_after(None, reading.as_ref(), None, false, &only_dean);
+        assert_eq!(
+            ended,
+            Some(Ended {
+                id: "t2".into(),
+                run: examiner.run,
+                role: Role::Examiner,
+                gone_on: false
+            })
+        );
+        let fallback = Recipient::Session(dean.clone());
+        assert_eq!(
+            while_ended(fallback.clone(), ended.as_ref()),
+            Recipient::Closed(Role::Examiner),
+            "the box does not turn to the dean by itself"
+        );
+        let to_closed = Pick {
+            role: Role::Examiner,
+            session: Some("t2".into()),
+            after: 0,
+        };
+        assert!(
+            ended_after(None, reading.as_ref(), Some(&to_closed), false, &only_dean).is_some(),
+            "a choice of the run that closed is no choice of where to go"
+        );
+        let to_dean = Pick {
+            role: Role::Dean,
+            session: None,
+            after: 0,
+        };
+        assert_eq!(
+            ended_after(None, reading.as_ref(), Some(&to_dean), false, &only_dean),
+            None,
+            "the learner chose someone else before it closed"
+        );
+        assert_eq!(
+            ended_after(None, reading.as_ref(), None, true, &only_dean),
+            None,
+            "a start the learner pressed replaces it"
+        );
+        let gone = ended_after(ended.clone(), None, Some(&to_dean), false, &only_dean);
+        assert!(gone.as_ref().is_some_and(|ended| ended.gone_on), "{gone:?}");
+        assert_eq!(while_ended(fallback.clone(), gone.as_ref()), fallback);
+        assert_eq!(
+            ended_after(gone.clone(), None, None, false, &only_dean),
+            gone,
+            "once gone on, it stays gone on"
+        );
+    }
+
+    #[test]
+    fn a_draft_for_the_run_that_closed_goes_on_with_the_learner() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-23T09:00:00Z");
+        let tutor = tutor("t1", "2026-11-24T08:00:00Z");
+        let ended = Ended {
+            id: "t2".into(),
+            run: examiner.run,
+            role: Role::Examiner,
+            gone_on: false,
+        };
+        let for_examiner = Pin::from(&Recipient::Session(examiner));
+        assert_eq!(
+            pin_after_go(for_examiner, &ended, &dean),
+            Pin::from(&Recipient::Session(dean.clone()))
+        );
+        let for_tutor = Pin::from(&Recipient::Session(tutor));
+        assert_eq!(pin_after_go(for_tutor.clone(), &ended, &dean), for_tutor);
+        assert_eq!(pin_after_go(None, &ended, &dean), None);
+    }
+
+    #[test]
+    fn the_box_area_says_who_closed_and_who_is_next() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-23T09:00:00Z");
+        let mut tutor_next = tutor("t1", "2026-11-24T17:30:00Z");
+        let ended = Ended {
+            id: "t2".into(),
+            run: examiner.run,
+            role: Role::Examiner,
+            gone_on: false,
+        };
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-23T09:05:00Z"),
+            message("m2", &examiner, Kind::Say, "2026-11-24T17:20:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-24T17:25:00Z"),
+        ];
+        let next = Recipient::Session(dean.clone());
+        let shown = handoff(&ended, &next, &messages, None);
+        assert_eq!(
+            shown.words,
+            "The examiner has closed. The dean is open and has written."
+        );
+        assert_eq!(shown.go.label(), "Go to the dean");
+        let quiet = handoff(&ended, &next, &messages[..2], None);
+        assert_eq!(quiet.words, "The examiner has closed. The dean is open.");
+        tutor_next.status = Some(crate::views::Status::Working);
+        let opening = handoff(&ended, &Recipient::Session(tutor_next), &messages, None);
+        assert_eq!(
+            opening.words,
+            "The examiner has closed. The tutor is opening."
+        );
+        assert_eq!(opening.go.label(), "Go to the tutor");
+        let none = handoff(&ended, &Recipient::NewDean, &messages, None);
+        assert_eq!(none.words, "The examiner has closed.");
+        assert_eq!(none.go, Go::Dean);
+        assert_eq!(none.go.label(), "Write to the dean");
     }
 
     #[test]

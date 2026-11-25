@@ -4,6 +4,7 @@
 use crate::views::{Kind, Message, Role, Session, Step, StepStatus, Today};
 
 use super::Views;
+use super::chapters::chapter_key;
 use super::recipient::own;
 
 /// Whether an examiner's run is still examining: what opsi says, which is true until the
@@ -40,6 +41,15 @@ fn examined_work_open(today: &Today, examiner: &Session) -> bool {
             && step.nodes.iter().any(|n| !graded.contains(&n.as_str()))
             && (step.status != StepStatus::Beyond || graded.is_empty())
     })
+}
+
+/// The chapter the thread lands at when the room the learner was in, `was`'s, has just
+/// closed because the exam ended: that run's, so its results card shows. The one time the
+/// app moves the learner by itself.
+pub fn closed_room(was: Option<&Session>, room: Option<&Room>) -> Option<String> {
+    let was = was?;
+    let open = room.is_some_and(|room| room.examiner.id == was.id && room.examiner.run == was.run);
+    (!open).then(|| chapter_key(&was.id, was.run, false))
 }
 
 /// The exam room: the open examiner's current question, the learner's answer to it, and
@@ -162,6 +172,34 @@ mod tests {
                 Block::Prose("When does it peak?".into()),
             ]
         );
+    }
+
+    #[test]
+    fn a_room_that_closes_under_the_learner_lands_the_thread_at_its_results() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [examiner.clone()];
+        let open = room(views(&messages, &sessions, Some(&plan)));
+        assert_eq!(
+            closed_room(Some(&examiner), open.as_ref()),
+            None,
+            "still open"
+        );
+        assert_eq!(
+            closed_room(Some(&examiner), None),
+            Some(super::super::chapters::chapter_key(
+                &examiner.id,
+                examiner.run,
+                false
+            )),
+        );
+        assert_eq!(closed_room(None, None), None, "the learner was not in it");
     }
 
     #[test]
