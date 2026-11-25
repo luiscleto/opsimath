@@ -22,7 +22,8 @@ pub enum Part {
         text: String,
     },
     /// A fenced or indented code block, with the info string after its opening fence as
-    /// written, empty when there is none.
+    /// written, empty when there is none. A formula between lines of `$$`, or between `$$`
+    /// on a line of its own, is one with the info string `math`, as a fenced `math` block is.
     Code {
         info: String,
         text: String,
@@ -182,8 +183,11 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// a line at a time as CommonMark reads code blocks, quotes and list items. A fence of
 /// three or more backticks or tildes opens a block that a fence of at least as many of the
 /// same character closes. Lines indented four spaces or a tab after a blank line are code,
-/// unless they continue a list item. A placing line is `![caption](name)` after at most
-/// three spaces, with only spaces after it, outside a quote or a list item.
+/// unless they continue a list item. Outside a quote or a list item, a line that is `$$`
+/// opens a formula that the next such line closes, and a line that is `$$`, a formula and
+/// `$$` is one; each is code with the info string `math`, and a `$$` that nothing closes is
+/// prose. A placing line is `![caption](name)` after at most three spaces, with only spaces
+/// after it, outside a quote or a list item.
 fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
     let mut out = Vec::new();
     // The first line with words of the prose being read; blank lines before it go with
@@ -198,7 +202,22 @@ fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
     let mut previous_blank = false;
     let mut in_list = false;
     let mut in_quote = false;
-    for (index, (_, line)) in lines(text).enumerate() {
+    let all: Vec<&str> = lines(text).map(|(_, line)| line).collect();
+    // A formula between lines of two dollars: its first line and its lines so far.
+    let mut math: Option<(usize, Vec<&str>)> = None;
+    for (index, line) in all.iter().copied().enumerate() {
+        if let Some((_, formula)) = &mut math {
+            if line.trim() == "$$" {
+                if let Some((first, formula)) = math.take() {
+                    out.push((first, math_piece(formula.join("\n"))));
+                }
+                after_break = true;
+                previous_blank = false;
+            } else {
+                formula.push(line);
+            }
+            continue;
+        }
         if let Some(block) = &mut fenced {
             if closes(line.trim(), block.mark, block.count) {
                 if let Some(block) = fenced.take() {
@@ -268,6 +287,19 @@ fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
             });
             continue;
         }
+        if !in_list && !in_quote && indent(line) < 4 {
+            if let Some(formula) = one_line_formula(line) {
+                flush(&mut prose, &mut out);
+                out.push((index, math_piece(formula.to_string())));
+                after_break = true;
+                continue;
+            }
+            if line.trim() == "$$" && all[index + 1..].iter().any(|later| later.trim() == "$$") {
+                flush(&mut prose, &mut out);
+                math = Some((index, Vec::new()));
+                continue;
+            }
+        }
         if !in_list
             && !in_quote
             && let Some((caption, name)) = placement(line)
@@ -294,6 +326,20 @@ fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
     }
     flush(&mut prose, &mut out);
     out
+}
+
+/// A formula on its own line, given as a fenced block with the info string `math` gives it.
+fn math_piece<'t>(formula: String) -> Piece<'t> {
+    Piece::Code {
+        info: "math".to_string(),
+        text: formula,
+    }
+}
+
+/// The formula of a line that is `$$`, the formula, and `$$`, with nothing else on it.
+fn one_line_formula(line: &str) -> Option<&str> {
+    let formula = line.trim().strip_prefix("$$")?.strip_suffix("$$")?.trim();
+    (!formula.is_empty() && !formula.contains("$$")).then_some(formula)
 }
 
 /// A fenced code block being read: its first line, its fence's character and how many of
@@ -483,6 +529,88 @@ mod tests {
             "a fence line with words after it does not close the block"
         );
         assert_eq!(parts("~~~\n```\n~~~", &[]), [code("", "```")]);
+    }
+
+    #[test]
+    fn a_formula_between_lines_of_two_dollars_is_a_math_block() {
+        let body = "The roots:\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\nSo two.";
+        assert_eq!(
+            parts(body, &[]),
+            [
+                prose("The roots:"),
+                code("math", "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"),
+                prose("So two."),
+            ]
+        );
+        let aligned =
+            "Then\n  $$  \n\\begin{aligned}\na &= b \\\\\n  &= c\n\\end{aligned}\n$$\nhence";
+        assert_eq!(
+            parts(aligned, &[]),
+            [
+                prose("Then"),
+                code(
+                    "math",
+                    "\\begin{aligned}\na &= b \\\\\n  &= c\n\\end{aligned}"
+                ),
+                prose("hence"),
+            ],
+            "the lines between are the formula as written"
+        );
+    }
+
+    #[test]
+    fn two_dollars_around_a_formula_on_one_line_are_a_math_block() {
+        assert_eq!(
+            parts("Energy:\n$$ E = mc^2 $$\nand more.", &[]),
+            [
+                prose("Energy:"),
+                code("math", "E = mc^2"),
+                prose("and more.")
+            ]
+        );
+        let inline = "Use $$E = mc^2$$ inline.\n$$a$$ and $$b$$\n$$ $$";
+        assert_eq!(
+            parts(inline, &[]),
+            [prose(inline)],
+            "only a line that is the formula and nothing else"
+        );
+    }
+
+    #[test]
+    fn a_fenced_math_block_and_a_dollar_block_are_the_same_block() {
+        let fenced = session("```math\n\\sum_{i=1}^n i\n```", &[]);
+        let dollars = session("$$\n\\sum_{i=1}^n i\n$$", &[]);
+        assert_eq!(fenced[0].part, dollars[0].part);
+        assert_eq!(dollars[0].source, "$$\n\\sum_{i=1}^n i\n$$");
+    }
+
+    #[test]
+    fn two_dollars_inside_code_are_code() {
+        let body = "```tex\n$$\nx\n$$\n```\n\nThen:\n\n    $$\n    y\n    $$";
+        assert_eq!(
+            parts(body, &[]),
+            [
+                code("tex", "$$\nx\n$$"),
+                prose("Then:"),
+                code("", "$$\ny\n$$"),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_dollars_that_never_close_are_prose() {
+        let body = "Costs:\n$$\nfive of them\n\n```sh\necho $$\n```";
+        assert_eq!(
+            parts(body, &[]),
+            [prose("Costs:\n$$\nfive of them"), code("sh", "echo $$")]
+        );
+    }
+
+    #[test]
+    fn two_dollars_in_a_quote_or_a_list_item_stay_in_it() {
+        for body in ["> $$\n> x\n> $$", "- A step\n  $$\n  x\n  $$"] {
+            assert_eq!(parts(body, &[]), [prose(body)], "{body:?}");
+        }
     }
 
     #[test]
