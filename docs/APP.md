@@ -293,8 +293,9 @@ link and nothing drawn.
 
 The parser's work grows with the square of some marks in a paragraph:
 brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars, and line
-endings. It grows the same way with quotes and lists nested in each other, and
-its depth grows with them. The app reads lines as the parser does: a line ends
+endings. The mark that opens a quote or a list item costs it about two of
+them, and counts as two. Its work grows with quotes and lists nested in each
+other too, and its depth grows with them. The app reads lines as the parser does: a line ends
 at a line feed, a carriage return and line feed, or a carriage return alone. So
 the check has limits, and prose past them shows as typed at once. Prose of at
 most 4 KB, 512 such marks and 128 line endings is checked while the window

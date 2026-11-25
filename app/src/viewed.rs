@@ -49,15 +49,14 @@ fn parse(text: &str, options: &ParseOptions) -> Option<Node> {
 }
 
 /// The marks that make the parser's work grow faster than the text: brackets, the marks of
-/// emphasis and strike-through, table pipes, runs of backticks and dollars, which the
-/// parser matches by length, and line endings. Parsing text with many of them in one
-/// paragraph takes time that grows with their count squared.
+/// emphasis and strike-through, table pipes, and runs of backticks and dollars, which the
+/// parser matches by length. Parsing text with many of them in one paragraph takes time
+/// that grows with their count squared. Line endings cost it more than the text too, and
+/// count as marks; a quote or list item's mark costs about two, and counts as two.
 fn marks(text: &str) -> usize {
-    let marks = text
-        .bytes()
+    text.bytes()
         .filter(|b| matches!(b, b'[' | b'*' | b'_' | b'~' | b'|' | b'`' | b'$'))
-        .count();
-    marks + line_endings(text)
+        .count()
 }
 
 fn line_endings(text: &str) -> usize {
@@ -103,12 +102,12 @@ pub fn check_for(text: &str) -> Check {
     if text.len() > MOST_BYTES {
         return Check::AsTyped;
     }
-    let marks = marks(text);
-    if marks > MOST_MARKS || nesting(text) > MOST_NESTING {
+    let (nesting, quotes_and_items) = containers(text);
+    let endings = line_endings(text);
+    let marks = marks(text) + endings + 2 * quotes_and_items;
+    if marks > MOST_MARKS || nesting > MOST_NESTING {
         Check::AsTyped
-    } else if text.len() <= WAITED_BYTES
-        && marks <= WAITED_MARKS
-        && line_endings(text) <= WAITED_LINE_ENDINGS
+    } else if text.len() <= WAITED_BYTES && marks <= WAITED_MARKS && endings <= WAITED_LINE_ENDINGS
     {
         Check::Waiting
     } else {
@@ -116,14 +115,14 @@ pub fn check_for(text: &str) -> Check {
     }
 }
 
-/// At most how deep quotes and lists nest in `text`, read without parsing it, line by line
-/// as the parser reads lines. Before its first other character, a line holds quote marks,
+/// At most how deep quotes and lists nest in `text`, and how many quote and list marks it
+/// holds, read without parsing it, line by line as the parser reads lines. Before its first other character, a line holds quote marks,
 /// list marks and indentation. Each container it carries on takes a `>` or two columns of
 /// indentation besides the space after a mark, and each it opens takes a mark. A line that
 /// carries on fewer, and opens none, may still lie in all the containers open above it, as
 /// a lazy line of their paragraph or a blank line in their list.
-fn nesting(text: &str) -> usize {
-    let mut open = 0;
+fn containers(text: &str) -> (usize, usize) {
+    let (mut open, mut all_marks) = (0, 0);
     for line in lines(text) {
         let bytes = line.as_bytes();
         let (mut marks, mut columns, mut spaced_marks, mut at) = (0, 0, 0, 0);
@@ -155,8 +154,9 @@ fn nesting(text: &str) -> usize {
         }
         let indented = (columns - spaced_marks) / 2;
         open = (open + marks).min(open.max(marks + indented));
+        all_marks += marks;
     }
-    open
+    (open, all_marks)
 }
 
 /// Prose as the view is given it. In each round the text is parsed, and every picture the
@@ -1167,7 +1167,7 @@ mod tests {
             "lines" => "a\n".repeat(marks),
             "+ items" | "> quotes" | "1. items" => {
                 let mark = shape.split(' ').next().unwrap_or_default();
-                format!("{}a\n", format!("{mark} ").repeat(16)).repeat(marks / 17)
+                format!("{}a\n", format!("{mark} ").repeat(16)).repeat(marks / 33)
             }
             "[*\r" => "[*\r".repeat(marks / 3),
             "prices" => "$5 ".repeat(marks),
@@ -1177,7 +1177,7 @@ mod tests {
             "nested lists" => (0..12)
                 .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
                 .collect::<String>()
-                .repeat(marks / 12),
+                .repeat(marks / 36),
             _ => unreachable!("{shape}"),
         };
         while text.len() < bytes {
@@ -1218,9 +1218,15 @@ mod tests {
                 text = worst(shape, WAITED_LINE_ENDINGS, WAITED_BYTES);
             }
             assert_eq!(check_for(&text), Check::Waiting, "{shape}");
-            let start = std::time::Instant::now();
-            let _ = escaped(&text, WAITED_PARSES);
-            let took = start.elapsed();
+            // The fastest of three, so the other tests running beside this one do not count.
+            let took = (0..3)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    let _ = escaped(&text, WAITED_PARSES);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap_or_default();
             assert!(took < ms(5), "{shape} while the window waits took {took:?}");
             println!("{shape}: {took:?} while the window waits");
             let text = worst(shape, MOST_MARKS, MOST_BYTES);
@@ -1490,7 +1496,7 @@ mod tests {
         assert_eq!(check_for(&marked), Check::Away);
         assert_eq!(check_for(&"word ".repeat(1000)), Check::Away);
         for mark in ["+ ", "> ", "1. "] {
-            let items = format!("{}a\n", mark.repeat(16)).repeat(100);
+            let items = format!("{}a\n", mark.repeat(16)).repeat(40);
             assert_eq!(check_for(&items), Check::Away, "{mark:?}");
         }
     }
