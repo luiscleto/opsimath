@@ -179,6 +179,22 @@ pub fn escaped_for_view(text: &str) -> String {
     escaped(text, usize::MAX).unwrap_or_else(|| plain_as_markdown(text))
 }
 
+/// A piece of what the view is given, and whether the view may parse it while the window
+/// waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub waited: bool,
+}
+
+/// What the view is given for `given`, in pieces.
+pub fn pieces(given: &str) -> Vec<Piece> {
+    vec![Piece {
+        text: given.to_string(),
+        waited: true,
+    }]
+}
+
 /// `escaped_for_view` of `text` when it settles within `WAITED_PARSES` parses, kept as
 /// `keep` keeps it; none when it needs more, to be checked away from the window.
 pub fn waited(text: &str) -> Option<Rc<str>> {
@@ -743,8 +759,9 @@ fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
 mod tests {
     use super::{
         Away, Check, MOST_BYTES, MOST_MARKS, WAITED_BYTES, WAITED_LINE_ENDINGS, WAITED_MARKS,
-        WAITED_PARSES, as_written, check_for, escaped, escaped_for_view, tree, waited,
+        WAITED_PARSES, as_written, check_for, escaped, escaped_for_view, pieces, tree, waited,
     };
+    use crate::markdown::is_plain;
     use crate::markdown::plain_as_markdown;
     use crate::math::formula_at;
     use markdown::mdast::Node;
@@ -1487,6 +1504,152 @@ mod tests {
             slowest = slowest.max(took);
         }
         println!("slowest: {slowest:?}");
+    }
+
+    /// What the view's own parse does with `text`: the parser with the view's options, and
+    /// the formula plugins' layouts.
+    fn view_parse(text: &str) {
+        let Some(root) = tree(text) else {
+            return;
+        };
+        let mut found = Vec::new();
+        nodes(&root, &mut found);
+        for node in &found {
+            match node {
+                Node::InlineMath(_) => {
+                    let (start, end) = span(node);
+                    formula_at(text, start, end);
+                }
+                Node::Math(math) => {
+                    crate::math::lay_out(&math.value, true);
+                }
+                Node::Code(code) if code.lang.as_deref() == Some("math") => {
+                    crate::math::lay_out(&code.value, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Prose past every limit: a compiler's log, short lines, marks on one line, one long
+    /// line of words, and lines of spaces, at the sizes the view sees.
+    fn past_the_limits() -> Vec<(String, String)> {
+        let log = "error[E0308]: mismatched types\n --> src/main.rs:4:18\n  |\n4 |     let x: u8 = \"a\";\n  |            --   ^^^ expected `u8`, found `&str`\n  |\n";
+        let mut out = Vec::new();
+        for bytes in [WAITED_BYTES, MOST_BYTES, 1024 * 1024] {
+            for (name, unit) in [
+                ("log", log),
+                ("log \\r\\n", &log.replace('\n', "\r\n")),
+                ("short lines", "a\n"),
+                ("bare returns", "a\r"),
+                ("marks", "[*`$|_~"),
+                ("words", "word "),
+                ("spaces", "a                b\n"),
+            ] {
+                let text = unit.repeat(bytes / unit.len() + 1);
+                out.push((format!("{name} at {bytes} B"), text[..bytes].to_string()));
+            }
+        }
+        out
+    }
+
+    /// Prose and what the view is given for it on each way there: as typed, and as the
+    /// check gives it while the window waits and away from it.
+    fn given_on_every_way(text: &str) -> Vec<(&'static str, String)> {
+        let mut out = vec![("as typed", plain_as_markdown(text))];
+        if check_for(text) != Check::AsTyped {
+            out.push(("checked away", escaped_for_view(text)));
+        }
+        if let Some(given) = waited(text) {
+            out.push(("checked while waiting", given.to_string()));
+        }
+        out
+    }
+
+    /// The view parses a piece it may parse while the window waits there, and every other
+    /// piece away from it, on a thread with a smaller stack than the view's parser has.
+    #[test]
+    fn the_view_parses_every_piece_quickly_and_waits_for_little() {
+        let slower = if cfg!(debug_assertions) { 25 } else { 1 };
+        let waited_bound = std::time::Duration::from_millis(2 * slower);
+        let away_bound = std::time::Duration::from_millis(100 * slower);
+        let mut texts = past_the_limits();
+        texts.extend(deepest());
+        for shape in SHAPES {
+            for (marks, bytes) in [(WAITED_MARKS, WAITED_BYTES), (MOST_MARKS, MOST_BYTES)] {
+                texts.push((format!("{shape} at {bytes} B"), worst(shape, marks, bytes)));
+            }
+        }
+        let (mut slowest_waited, mut slowest_away) = Default::default();
+        let mut parsed = std::collections::HashSet::new();
+        for (name, text) in texts {
+            for (way, given) in given_on_every_way(&text) {
+                let pieces = pieces(&given);
+                let words = |text: &str| text.replace("\\\n", "");
+                let joined: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+                assert_eq!(
+                    words(&joined),
+                    words(&given),
+                    "{name} {way} keeps every word"
+                );
+                let waited = pieces.iter().filter(|piece| piece.waited).count();
+                assert!(
+                    waited <= 1,
+                    "{name} {way}: {waited} pieces parsed while waiting"
+                );
+                for piece in pieces {
+                    if !parsed.insert(piece.text.clone()) {
+                        continue;
+                    }
+                    let label = format!("{name} {way}, a piece of {} B", piece.text.len());
+                    if piece.waited {
+                        assert_eq!(check_for(&piece.text), Check::Waiting, "{label}");
+                        let took = (0..3)
+                            .map(|_| {
+                                let start = std::time::Instant::now();
+                                view_parse(&piece.text);
+                                start.elapsed()
+                            })
+                            .min()
+                            .unwrap_or_default();
+                        assert!(took < waited_bound, "{label} took {took:?} while waiting");
+                        slowest_waited = (took, label).max(slowest_waited);
+                        continue;
+                    }
+                    let (send, took) = std::sync::mpsc::channel();
+                    let text = piece.text;
+                    let read = std::thread::Builder::new()
+                        .stack_size(1024 * 1024)
+                        .spawn(move || {
+                            let start = std::time::Instant::now();
+                            view_parse(&text);
+                            let _ = send.send(start.elapsed());
+                        })
+                        .expect("a thread starts");
+                    let took = took
+                        .recv_timeout(away_bound)
+                        .unwrap_or_else(|_| panic!("{label} took longer than {away_bound:?}"));
+                    read.join().expect("the view's parse returns");
+                    slowest_away = (took, label).max(slowest_away);
+                }
+            }
+        }
+        println!("slowest while waiting: {slowest_waited:?}");
+        println!("slowest away: {slowest_away:?}");
+    }
+
+    #[test]
+    fn prose_as_typed_is_never_typed_again() {
+        for (name, text) in past_the_limits() {
+            let given = plain_as_markdown(&text);
+            for piece in pieces(&given) {
+                assert!(
+                    is_plain(&piece.text),
+                    "{name}: {:?}",
+                    &piece.text[..40.min(piece.text.len())]
+                );
+            }
+        }
     }
 
     #[test]

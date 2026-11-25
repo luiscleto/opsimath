@@ -178,6 +178,11 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Whether `text` is words as `plain_as_markdown` gives them.
+pub fn is_plain(_text: &str) -> bool {
+    false
+}
+
 /// The learner's words, shown exactly as typed: every character Markdown could read as
 /// markup is escaped, and each line break is kept.
 pub fn plain_as_markdown(text: &str) -> String {
@@ -209,7 +214,8 @@ pub fn plain_as_markdown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Block, Callout, Hint, Part, copied_text, figures, message_blocks, plain_as_markdown,
+        Block, Callout, Hint, Part, copied_text, figures, is_plain, message_blocks,
+        plain_as_markdown,
     };
     use crate::viewed::escaped_for_view;
     use crate::views::{Message, TextBlock};
@@ -473,5 +479,35 @@ mod tests {
         let tree = crate::viewed::tree(&given).expect("the view's parser reads it");
         let root = tree.children().expect("a root holds blocks");
         assert_eq!(root.len(), 1, "{given:?} reads as one paragraph: {root:?}");
+    }
+
+    #[test]
+    fn words_as_typed_are_plain_and_markdown_is_not() {
+        for typed in [
+            "",
+            "a",
+            "error[E0308]: mismatched types\n --> src/main.rs:4:5\n  |\n4 |     let x: u8 = \"a\";\n  |            --   ^^^ expected `u8`",
+            "> [!note]\n> $x$ and ![a](b.png)",
+            "  indented\n\n\tand a tab",
+            "a\r\nb\rc\\",
+            "\\",
+            "1. one\n- two\n***\n<b>x</b>\n    code",
+        ] {
+            let plain = plain_as_markdown(typed);
+            assert!(is_plain(&plain), "{typed:?} as typed is {plain:?}");
+        }
+        for markdown in [
+            "*a*",
+            "  a",
+            "a\nb",
+            "a\\\n  b",
+            "[x](https://example.com)",
+            "\\a",
+            "a\\",
+            "$x$",
+            "a\r\\b",
+        ] {
+            assert!(!is_plain(markdown), "{markdown:?}");
+        }
     }
 }
