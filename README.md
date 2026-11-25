@@ -176,6 +176,9 @@ opsimath up when you ask.
                                           in a vault, write hc templates, so
                                           `hc run opsi-tutor` starts a role by hand
     opsi start dean [--dry-run]           open the dean, or show it if open
+    opsi start dean <topic> <node> [--dry-run]
+                                          the same, for the placement check of
+                                          that lesson's part
     opsi start <role> [topic] [node] [--dry-run] [--with A]
                                           open a session; the examiner's topic is
                                           optional, and a scout's [node] is a module

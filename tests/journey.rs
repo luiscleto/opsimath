@@ -555,7 +555,8 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
 /// in `locked` each it runs while the sends lock is held, and
 /// records `hc run`, `hc kill` and `hc send` there (a send to a
 /// terminal with a `hold-<id>` file waits that many seconds first, as hc does for a
-/// draft), and a
+/// draft; `hc get` waits as many seconds as the file `get-sleep` says, and notes the
+/// terminal it was asked about in `got`), and a
 /// stand-in `herdr-app` that records its calls, fails the first renames while
 /// `rename-fails` counts down, finds no pane for a terminal with a `no-pane-<id>` file, and
 /// answers `status` from the file `status` and `ls` from the file `app-ls`.
@@ -597,6 +598,8 @@ connect)
   printf '{{"id":1,"jsonrpc":"2.0","result":%s}}\n' "$(cat "$dir/ls")"
   if [ -f "$dir/ls-later" ]; then mv "$dir/ls-later" "$dir/ls"; fi ;;
 get)
+  echo "$2" >> "$dir/got"
+  if [ -f "$dir/get-sleep" ]; then sleep "$(cat "$dir/get-sleep")"; fi
   if [ -f "$dir/get-$2" ]; then cat "$dir/get-$2"
   elif listed=$(grep -o "{{\"address\":\"$2\"[^}}]*}}" "$dir/ls" 2>/dev/null); then echo "$listed"
   else echo '{{"error":{{"kind":"not_found"}}}}'; echo "hc: no terminal $2" >&2; exit 3; fi ;;
@@ -1127,10 +1130,327 @@ fn the_dean_is_one_per_vault_and_hands_off() {
         format!("do tab.rename --id {tab} --name Dean\ndo tab.select --id {tab}\n")
     );
 
-    let topic = fake_refused(vault, "t4", &["start", "dean", "rust"]);
-    assert!(topic.contains("the dean takes no subject"), "{topic}");
     let no_topic = fake_refused(vault, "t4", &["start", "tutor"]);
     assert!(no_topic.contains("tutor needs a subject"), "{no_topic}");
+}
+
+/// Starts the part of `rust` that `r1.1` belongs to, so it needs no placement check.
+fn part_started(vault: &Path) {
+    let line = r#"{"ts":"2026-11-14T09:00:00+00:00","node":"r1.1","kind":"lesson","grader":"tutor","session":"tutor-1"}"#;
+    let log = vault.join("rust").join("log.jsonl");
+    std::fs::write(&log, read(&log) + line + "\n").unwrap();
+}
+
+/// What `opsi start --json` printed from outside any session, which must be one object.
+fn start_json(vault: &Path, args: &[&str]) -> serde_json::Value {
+    let mut full = vec!["start", "--json"];
+    full.extend(args);
+    let output = fake_opsi(vault, "", &full);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn a_placement_checks_start_names_its_lesson_and_the_dean_takes_no_subject_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let today: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["today", "--json"])).unwrap();
+    let check = today["agenda"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["kind"] == "diagnostic")
+        .unwrap();
+    assert_eq!(check["start"], serde_json::json!(["dean", "rust", "r1.1"]));
+
+    let alone = fake_refused(vault, "", &["start", "dean", "rust"]);
+    assert!(
+        alone.contains(
+            "the dean takes a subject only with a lesson whose placement check the learner \
+             asks for: `opsi start dean <topic> <node>`, or `opsi start dean`"
+        ),
+        "{alone}"
+    );
+    let output = fake_opsi(vault, "", &["start", "dean", "rust", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let refused: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refused["title"], "Dean");
+    let unknown = fake_refused(vault, "", &["start", "dean", "rust", "r9"]);
+    assert!(
+        unknown.contains("subject rust has no lesson \"r9\""),
+        "{unknown}"
+    );
+    let nowhere = fake_refused(vault, "", &["start", "dean", "go", "g1"]);
+    assert!(nowhere.contains("go"), "{nowhere}");
+}
+
+#[test]
+fn a_dean_started_for_a_placement_check_is_told_which_in_its_first_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // No dean is open.
+    let path = vault.join(".opsimath").join("sessions.json");
+    let registry = read(&path).replace(
+        r#"  {"id": "t5", "name": "opsi-dean", "role": "dean", "started": "2026-11-14T17:00:00+00:00"},
+"#,
+        "",
+    );
+    std::fs::write(&path, registry).unwrap();
+    set_live(&fake, &[("t1", "opsi-tutor-rust", Some("idle"))]);
+
+    let started = start_json(vault, &["dean", "rust", "r1.2"]);
+    assert_eq!(started["started"], true);
+    assert_eq!(started["title"], "Dean");
+    assert_eq!(started["warnings"], serde_json::json!([]));
+    let run_args = read(&fake.join("run-args"));
+    assert!(
+        run_args.contains(
+            "You are the dean of this opsimath vault. Run `opsi role show dean` and follow it \
+             exactly before doing anything else. Then start with the placement check for the \
+             part `r1` (Ownership) of the subject `rust` (rust), which the lesson `r1.2` belongs \
+             to."
+        ),
+        "{run_args}"
+    );
+    assert!(
+        registered(vault).contains(&"t13z opsi-dean dean".to_string()),
+        "the dean is the vault's, with no subject: {:?}",
+        registered(vault)
+    );
+    assert!(!fake.join("sent").exists(), "a new dean hears it only once");
+
+    // Once the part has started, the plan lists no placement check for it. The dean just
+    // started is not in the stand-in host's list, so it counts as closed.
+    clear(&fake);
+    part_started(vault);
+    let started = start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(started["started"], true);
+    let run_args = read(&fake.join("run-args"));
+    assert!(run_args.contains("You are the dean of this opsimath vault."));
+    assert!(!run_args.contains("placement"), "{run_args}");
+}
+
+#[test]
+fn a_new_dean_stops_asking_hc_where_the_vaults_sessions_are_once_its_time_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // No dean, and four sessions in no herdr-app space, each slow to describe.
+    let registry = r#"[
+  {"id": "t1", "name": "opsi-tutor-rust", "role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00"},
+  {"id": "t2", "name": "opsi-examiner-rust", "role": "examiner", "started": "2026-11-14T18:10:00+00:00"},
+  {"id": "t3", "name": "opsi-builder-rust", "role": "builder", "topic": "rust", "started": "2026-11-14T18:20:00+00:00"},
+  {"id": "t4", "name": "opsi-scout-rust", "role": "scout", "topic": "rust", "started": "2026-11-14T18:30:00+00:00"}
+]
+"#;
+    std::fs::write(vault.join(".opsimath").join("sessions.json"), registry).unwrap();
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("idle")),
+            ("t2", "opsi-examiner-rust", None),
+            ("t3", "opsi-builder-rust", None),
+            ("t4", "opsi-scout-rust", None),
+        ],
+    );
+    for name in ["get-t1", "get-t4", "get-t5"] {
+        std::fs::remove_file(fake.join(name)).unwrap();
+    }
+    std::fs::write(fake.join("get-sleep"), "2").unwrap();
+
+    let started = start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(started["started"], true);
+    let gets = read(&fake.join("calls"))
+        .lines()
+        .filter(|call| *call == "get")
+        .count();
+    assert!(gets <= 2, "asked hc about {gets} of 4 sessions");
+}
+
+#[test]
+fn a_new_dean_asks_where_the_sessions_that_talk_to_the_learner_are_before_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    // No dean; a builder and a scout, in no herdr-app space, started after the tutor and
+    // the examiner.
+    let registry = r#"[
+  {"id": "t1", "name": "opsi-tutor-rust", "role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00"},
+  {"id": "t2", "name": "opsi-examiner-rust", "role": "examiner", "started": "2026-11-14T18:10:00+00:00"},
+  {"id": "t3", "name": "opsi-builder-rust", "role": "builder", "topic": "rust", "started": "2026-11-14T18:20:00+00:00"},
+  {"id": "t4", "name": "opsi-scout-rust", "role": "scout", "topic": "rust", "started": "2026-11-14T18:30:00+00:00"}
+]
+"#;
+    std::fs::write(vault.join(".opsimath").join("sessions.json"), registry).unwrap();
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("idle")),
+            ("t2", "opsi-examiner-rust", None),
+            ("t3", "opsi-builder-rust", None),
+            ("t4", "opsi-scout-rust", None),
+        ],
+    );
+    std::fs::remove_file(fake.join("get-t4")).unwrap();
+
+    let started = start_json(vault, &["dean"]);
+    assert_eq!(started["started"], true);
+    let got = read(&fake.join("got"));
+    assert!(got.starts_with("t2\nt1\n"), "{got}");
+    assert!(read(&fake.join("run-args")).contains("\nherdr.space=sp7\n"));
+}
+
+#[test]
+fn a_placement_checks_start_reaches_an_open_dean_through_the_learners_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+
+    let shown = start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(shown["id"], "t5");
+    assert_eq!(shown["run"], "2026-11-14T17:00:00Z");
+    assert_eq!(shown["started"], false);
+    assert_eq!(shown["warnings"], serde_json::json!([]));
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t5 untagged if=idle\n[tell] Start the placement check for Ownership in rust.\n--\n"
+    );
+    assert!(!fake.join("run-args").exists(), "nothing new was started");
+    assert!(
+        !read(&fake.join("herdr-app")).contains("pane.focus"),
+        "it stays behind the learner's tab"
+    );
+    // Logged as a send is, just before it starts and again with how it went.
+    let told = message_lines(vault);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1]["id"], told[0]["id"]);
+    assert_eq!(told[1]["kind"], "tell");
+    assert_eq!(told[1]["session"], "t5");
+    assert_eq!(told[1]["role"], "dean");
+    assert_eq!(told[1]["run"], "2026-11-14T17:00:00Z");
+    assert_eq!(
+        told[1]["text"],
+        "Start the placement check for Ownership in rust."
+    );
+    assert_eq!(told[1]["delivered"], true);
+    clear(&fake);
+
+    // Not delivered: the start still worked, and says why in plain words.
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("idle")),
+            ("t5", "opsi-dean", Some("blocked")),
+        ],
+    );
+    let blocked = start_json(vault, &["dean", "rust", "r1.2"]);
+    assert_eq!(blocked["id"], "t5");
+    assert_eq!(blocked["reason"], serde_json::Value::Null);
+    assert_eq!(
+        blocked["warnings"],
+        serde_json::json!([
+            "the dean did not get your request to start the placement check for Ownership in \
+             rust: the dean is waiting on a prompt in its own terminal; answer that there first"
+        ])
+    );
+    assert!(!fake.join("sent").exists());
+    let told = message_lines(vault);
+    assert_eq!(told.len(), 3, "logged as the learner's, delivered or not");
+    assert_eq!(
+        told[2]["text"],
+        "Start the placement check for Ownership in rust."
+    );
+    assert_eq!(told[2]["delivered"], false);
+    let output = fake_opsi(vault, "", &["start", "dean", "rust", "r1.2"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "warning: the dean did not get your request to start the placement check for \
+             Ownership in rust: "
+        ),
+        "{output:?}"
+    );
+
+    // A lesson whose part needs no placement check passes nothing on.
+    set_live(
+        &fake,
+        &[
+            ("t1", "opsi-tutor-rust", Some("idle")),
+            ("t5", "opsi-dean", Some("idle")),
+        ],
+    );
+    part_started(vault);
+    let plain = start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(plain["id"], "t5");
+    assert_eq!(plain["warnings"], serde_json::json!([]));
+    assert!(!fake.join("sent").exists());
+    assert_eq!(message_lines(vault).len(), 4);
+}
+
+#[test]
+fn a_placement_checks_start_from_inside_a_session_puts_no_words_in_the_learners_mouth() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+
+    let from_tutor = with_fake_hc(vault, "t1", &["start", "dean", "rust", "r1.1"]);
+    assert_eq!(
+        from_tutor,
+        "dean is already open: opsi-dean\n\
+         it stays behind the learner's tab; they reach it through the channel, or with `opsi \
+         sessions focus opsi-dean`\n\
+         this session closes now\n"
+    );
+    assert_eq!(read(&fake.join("killed")), "t1\n", "the tutor hands off");
+    assert!(!fake.join("sent").exists());
+    assert!(message_lines(vault).is_empty());
+
+    let dry = with_fake_hc(vault, "t2", &["start", "dean", "rust", "r1.1", "--dry-run"]);
+    assert!(!dry.contains("would tell"), "{dry}");
+}
+
+#[test]
+fn with_the_channel_off_a_placement_checks_start_brings_the_dean_forward_and_types_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    set_live(&fake, &[("t5", "opsi-dean", Some("idle"))]);
+
+    let shown = start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(shown["id"], "t5");
+    assert_eq!(shown["shown"], true);
+    assert_eq!(shown["warnings"], serde_json::json!([]));
+    assert_eq!(
+        read(&fake.join("herdr-app")),
+        "do pane.focus --terminal t5\n"
+    );
+    assert!(!fake.join("sent").exists());
+    assert!(message_lines(vault).is_empty());
+}
+
+#[test]
+fn a_part_with_a_blank_title_goes_by_its_id_in_a_placement_checks_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let graph = GRAPH.replace("title = \"Ownership\"", "title = \"  \"");
+    std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+
+    start_json(vault, &["dean", "rust", "r1.1"]);
+    assert_eq!(
+        read(&fake.join("sent")),
+        "t5 untagged if=idle\n[tell] Start the placement check for r1 in rust.\n--\n"
+    );
 }
 
 #[test]

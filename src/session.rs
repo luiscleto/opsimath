@@ -67,11 +67,48 @@ pub fn continues(role: &str) -> bool {
     role == DEAN || role == TUTOR
 }
 
-pub fn first_message(role: &str, topic: Option<&str>, node: Option<&str>) -> String {
+/// The placement check the dean is asked to start: the part it checks, by the ids commands
+/// take and the titles the learner reads, and the lesson it was asked for by.
+pub struct Placement {
+    pub topic: String,
+    pub topic_title: String,
+    pub module: String,
+    pub module_title: String,
+    pub node: String,
+}
+
+impl Placement {
+    /// The learner's words that ask an open dean for the check.
+    pub fn request(&self) -> String {
+        format!(
+            "Start the placement check for {} in {}.",
+            self.module_title, self.topic_title
+        )
+    }
+}
+
+pub fn first_message(
+    role: &str,
+    topic: Option<&str>,
+    node: Option<&str>,
+    placement: Option<&Placement>,
+) -> String {
     let follow =
         format!("Run `opsi role show {role}` and follow it exactly before doing anything else.");
     let Some(topic) = topic else {
-        return format!("You are the {role} of this opsimath vault. {follow}");
+        let mut message = format!("You are the {role} of this opsimath vault. {follow}");
+        if let Some(placement) = placement {
+            message.push_str(&format!(
+                " Then start with the placement check for the part `{}` ({}) of the subject \
+                 `{}` ({}), which the lesson `{}` belongs to.",
+                placement.module,
+                placement.module_title,
+                placement.topic,
+                placement.topic_title,
+                placement.node
+            ));
+        }
+        return message;
     };
     // A scout drafts a module; the others work on a lesson.
     let part = if role == "scout" { "module" } else { "lesson" };
@@ -487,7 +524,7 @@ mod tests {
     #[test]
     fn the_argv_carries_the_first_message() {
         let config = configured("claude --model opus");
-        let message = first_message("tutor", Some("rust"), Some("r1.3"));
+        let message = first_message("tutor", Some("rust"), Some("r1.3"), None);
         let argv = argv(&config, "tutor", &message).unwrap();
         assert_eq!(
             shell_line(&argv),
@@ -502,8 +539,29 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_off_for_a_placement_check_names_the_lesson_and_has_an_open_dean_asked() {
+        for role in [TUTOR, EXAMINER] {
+            let text = role_text(role).unwrap();
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                words.contains(
+                    "placement check: `opsi start dean <topic> <node>`, naming the lesson"
+                ),
+                "{role}"
+            );
+            assert!(
+                words.contains(
+                    "one already open is not, so tell the learner to ask the dean for that \
+                     placement check"
+                ),
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
     fn the_dean_has_no_topic() {
-        let message = first_message(DEAN, None, None);
+        let message = first_message(DEAN, None, None, None);
         let argv = argv(&configured("claude --model opus"), DEAN, &message).unwrap();
         assert_eq!(
             shell_line(&argv),
@@ -517,8 +575,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dean_started_for_a_placement_check_is_told_which_one() {
+        let placement = Placement {
+            topic: "ai".to_string(),
+            topic_title: "AI models and training".to_string(),
+            module: "m1".to_string(),
+            module_title: "Neural network foundations".to_string(),
+            node: "nn1".to_string(),
+        };
+        assert_eq!(
+            first_message(DEAN, None, None, Some(&placement)),
+            "You are the dean of this opsimath vault. Run `opsi role show dean` and follow it \
+             exactly before doing anything else. Then start with the placement check for the \
+             part `m1` (Neural network foundations) of the subject `ai` (AI models and \
+             training), which the lesson `nn1` belongs to."
+        );
+        assert_eq!(
+            placement.request(),
+            "Start the placement check for Neural network foundations in AI models and training."
+        );
+    }
+
+    #[test]
     fn a_session_needs_an_agent_and_may_take_its_message_by_flag() {
-        let message = first_message(DEAN, None, None);
+        let message = first_message(DEAN, None, None, None);
         let none = argv(&Config::default(), DEAN, &message);
         let err = format!("{:#}", none.err().unwrap());
         assert!(err.contains("run `opsi config`"), "{err}");
@@ -720,13 +800,15 @@ mod tests {
     #[test]
     fn a_scout_is_told_its_module() {
         assert_eq!(
-            first_message("scout", Some("rust"), Some("r2")),
+            first_message("scout", Some("rust"), Some("r2"), None),
             "You are the scout for the subject `rust`, module `r2` in this opsimath vault. \
              Run `opsi role show scout` and follow it exactly before doing anything else."
         );
-        assert!(first_message("tutor", Some("rust"), Some("r1.2")).contains(", lesson `r1.2`"));
         assert!(
-            first_message("examiner", None, None)
+            first_message("tutor", Some("rust"), Some("r1.2"), None).contains(", lesson `r1.2`")
+        );
+        assert!(
+            first_message("examiner", None, None, None)
                 .starts_with("You are the examiner of this opsimath vault.")
         );
     }

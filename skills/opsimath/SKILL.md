@@ -210,6 +210,9 @@ counts once, so a rerun gives feedback but adds nothing.
                                           write hc templates for the roles, from
                                           inside a vault
     opsi start dean [--dry-run]           open the dean, or show it if open
+    opsi start dean <topic> <node> [--dry-run]
+                                          the same, for the placement check of
+                                          that lesson's part
     opsi start <role> [topic] [node] [--dry-run] [--with A]
                                           a tutor or builder for a node, a scout for
                                           a module; the vault's one examiner takes

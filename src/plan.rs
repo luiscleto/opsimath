@@ -379,6 +379,23 @@ pub fn focus(topics: &[Topic], state: &State, config: &Config) -> Option<Focus> 
     None
 }
 
+/// Whether the day lists a placement check, now, for the part that lesson `key` belongs to.
+pub fn placement_listed(
+    topics: &[Topic],
+    state: &State,
+    config: &Config,
+    now: Time,
+    key: &str,
+) -> bool {
+    let Some((topic, node)) = find_node(topics, key) else {
+        return false;
+    };
+    let part = node_key(&topic.name, &node.module);
+    focus_by_topic(&vault::unheld(topics, now), state, config)
+        .iter()
+        .any(|focus| matches!(focus, Focus::Diagnostic { module, .. } if *module == part))
+}
+
 /// Each topic's own focus, in turn: the topic whose last lesson, practice or lab is oldest
 /// first, and before those the topics never taught, by name.
 pub fn focus_by_topic(topics: &[Topic], state: &State, config: &Config) -> Vec<Focus> {
@@ -997,6 +1014,12 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
     let mut examiner_started = false;
     let mut steps = done;
     for mut step in fits.into_iter().chain(beyond) {
+        let on_lesson = |role: &str| {
+            step.nodes
+                .first()
+                .and_then(|node| node.split_once('/'))
+                .map(|(topic, id)| vec![role.to_string(), topic.to_string(), id.to_string()])
+        };
         step.start = match step.kind {
             kind if kind.examined() => {
                 if examiner_started {
@@ -1006,12 +1029,8 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
                     Some(vec!["examiner".to_string()])
                 }
             }
-            StepKind::Lesson => step
-                .nodes
-                .first()
-                .and_then(|node| node.split_once('/'))
-                .map(|(topic, id)| vec!["tutor".to_string(), topic.to_string(), id.to_string()]),
-            _ => Some(vec!["dean".to_string()]),
+            StepKind::Lesson => on_lesson("tutor"),
+            _ => on_lesson("dean"),
         };
         steps.push(step);
     }
@@ -2116,6 +2135,60 @@ requires = ["a"]
         assert_eq!(today.minutes_done, 0);
         assert_eq!(today.agenda[2].topic.as_deref(), Some("u"));
         assert_eq!(today.agenda[0].topic, None);
+    }
+
+    #[test]
+    fn a_placement_check_starts_the_dean_on_the_lesson_whose_part_it_checks() {
+        let topics = vec![
+            named_topic("t", &graph(&[("m", &["a", "b"])]), Vec::new()),
+            named_topic(
+                "u",
+                &graph(&[("m", &["x"])]),
+                vec![rec("2026-11-02T09:00:00+00:00", "x", Kind::Lesson, None)],
+            ),
+        ];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 120).unwrap();
+        assert_eq!(
+            steps(&today),
+            vec![
+                "diagnostic today 15 t/a dean t a",
+                "lesson today 30 u/x tutor u x"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_part_the_day_lists_a_placement_check_for_takes_one() {
+        let held = format!(
+            "hold = {{ until = \"2026-12-01\" }}\n{}",
+            graph(&[("m", &["h"])])
+        );
+        let topics = vec![
+            named_topic(
+                "t",
+                &graph(&[("m", &["a", "b"]), ("n", &["c"])]),
+                Vec::new(),
+            ),
+            named_topic(
+                "u",
+                &graph(&[("m", &["x"])]),
+                vec![rec("2026-11-02T09:00:00+00:00", "x", Kind::Lesson, None)],
+            ),
+            named_topic("w", &held, Vec::new()),
+        ];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let listed = |key| placement_listed(&topics, &state, &config, now, key);
+        assert!(listed("t/a"));
+        assert!(listed("t/b"), "a lesson of the part the check places");
+        assert!(!listed("t/c"), "a part that waits its turn");
+        assert!(!listed("u/x"), "a part already started");
+        assert!(!listed("w/h"), "a subject on hold");
+        assert!(!listed("t/z"));
     }
 
     #[test]

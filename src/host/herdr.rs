@@ -40,13 +40,29 @@ const AFTER_EXIT: Duration = Duration::from_millis(500);
 const AFTER_DEADLINE: Duration = Duration::from_millis(100);
 /// The most a call to hc may run past its limit: the last wait for it to exit, killing it,
 /// and `AFTER_DEADLINE`.
-const OVERRUN: Duration = Duration::from_millis(200);
+pub const OVERRUN: Duration = Duration::from_millis(200);
 /// The longest a list of terminals takes, or a kill.
 pub const LIST: Duration = ANSWER_LIMIT.saturating_add(OVERRUN);
 /// The longest closing a session takes: a last look and a kill.
 pub const CLOSE: Duration = LIST.saturating_mul(2);
 /// The longest starting a session takes: `hc run`.
 pub const RUN: Duration = RUN_LIMIT.saturating_add(OVERRUN);
+/// How long opsi goes on asking hc which herdr-app space the vault's sessions are in. Past
+/// it, the space the learner was last in is as good a guess, and much quicker to find.
+const SPACE_SEARCH: Duration = ANSWER_LIMIT;
+/// The longest finding where a new session opens takes, from outside any session: asking
+/// about the vault's sessions until `SPACE_SEARCH` has passed, plus the last answer, then
+/// herdr-app's two. Inside a session, opsi first asks hc which terminal it runs in, and
+/// searches as from outside when hc cannot say, so it may take `LIST` longer.
+pub const PLACE: Duration = SPACE_SEARCH.saturating_add(LIST.saturating_mul(3));
+/// How long opsi tries to name a new tab, and how long it pauses between tries.
+const NAMING: Duration = Duration::from_secs(2);
+const NAMING_STEP: Duration = Duration::from_millis(100);
+/// The longest showing a new session takes: naming its tab, whose last try may begin a
+/// step after `NAMING` has passed, then selecting the tab.
+pub const PRESENT: Duration = NAMING
+    .saturating_add(NAMING_STEP)
+    .saturating_add(LIST.saturating_mul(2));
 /// The longest opsi holds the sends lock for calls to this host. Closing a session, and a
 /// fresh list when the kill fails, is longer than a start's list and `hc run`, and than a
 /// send, which ends by its deadline.
@@ -389,9 +405,14 @@ fn learner_space(cwd: &Path, beside: &[String]) -> Option<String> {
     }
 }
 
-/// The herdr-app space of the first of these sessions that has one.
+/// The herdr-app space of the first of these sessions that has one, asked about until
+/// `SPACE_SEARCH` has passed.
 fn vault_space(ids: &[String]) -> Option<String> {
+    let until = Instant::now() + SPACE_SEARCH;
     for id in ids {
+        if Instant::now() >= until {
+            break;
+        }
         if let Some(space) = hc_get(id)
             .ok()
             .and_then(|terminal| terminal.label(SPACE_LABEL).map(str::to_string))
@@ -878,12 +899,12 @@ fn herdr_app_run(args: &[&str]) -> Result<(), String> {
 /// Names a new tab. herdr-app learns of the tab only once it sees the new terminal, so the
 /// rename is retried for a short while.
 fn name_tab(tab: &str, title: &str) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + NAMING;
     while herdr_app_run(&["tab.rename", "--id", tab, "--name", title]).is_err() {
         if Instant::now() >= deadline {
             break;
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(NAMING_STEP);
     }
 }
 

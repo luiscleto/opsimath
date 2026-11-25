@@ -26,7 +26,7 @@ const POKE_UNASKED: &str = "[poke] The learner pressed poke because they see not
 Tell them where things stand with `opsi say`, and if you need an answer, end with `opsi ask`.";
 
 /// How often `opsi reply --wait` asks the host whether the session has stopped working.
-const WAIT_STEP: Duration = Duration::from_millis(250);
+pub const WAIT_STEP: Duration = Duration::from_millis(250);
 
 /// What a send may take beyond `--wait`: `reply`, `tell` and `poke` return within their
 /// wait plus this, whatever the host does. It covers waiting for the sends lock while
@@ -420,7 +420,7 @@ pub fn reply(
         };
         let ask = &log[index];
         if lock.is_none() {
-            return log_reply(root, ask, text, &attached, Some(busy("answer")), now);
+            return log_reply(root, ask, text, &attached, Some(busy(Retry::Answer)), now);
         }
         let refusal = match recipient(root, host, &log, index, now) {
             Ok((host, entry, seen)) => {
@@ -432,6 +432,7 @@ pub fn reply(
                     entry: &entry,
                     seen: &seen,
                     deadline,
+                    retry: Retry::Answer,
                 };
                 let reply = deliver(root, sending, reply, attached.as_mut())?;
                 return Ok(delivery(&reply));
@@ -441,7 +442,7 @@ pub fn reply(
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
-            Err(Refusal::Working(who)) => Some(still_working(&who, wait, "answer")),
+            Err(Refusal::Working(who)) => Some(still_working(&who, wait, Retry::Answer)),
             Err(Refusal::Silent(reason) | Refusal::Other(reason)) => Some(reason),
         };
         return log_reply(root, ask, text, &attached, refusal, now);
@@ -455,6 +456,7 @@ struct Sending<'a> {
     entry: &'a Entry,
     seen: &'a str,
     deadline: Instant,
+    retry: Retry,
 }
 
 /// Logs `message` as pending, with its files `staged` placed in its folder, types it into
@@ -472,12 +474,10 @@ fn deliver(
         entry,
         seen,
         deadline,
+        retry,
     } = sending;
-    let what = match message.kind {
-        Kind::Reply => "answer",
-        Kind::Poke => "poke",
-        _ => "message",
-    };
+    let what = retry.noun();
+    let again = retry.again();
     let who = who(&entry.role);
     message.pending = true;
     let copies = match staged.as_deref_mut() {
@@ -488,17 +488,15 @@ fn deliver(
     let typed = typed_text(&copy_paths_only(message.clone()));
     let refusal = match host.send(entry.terminal(), &typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
-        Ok(Sent::Replaced) => Some(format!("{who} has closed")),
+        Ok(Sent::Replaced) => Some(closed(&entry.role)),
         Ok(Sent::Held(held)) if held >= QUIET => Some(format!(
-            "there is unsent text in {who}'s terminal; send or clear it there, then send your \
-             {what} again"
+            "there is unsent text in {who}'s terminal; send or clear it there, then {again}"
         )),
-        Ok(Sent::Held(_)) => Some(format!(
-            "{who} did not take your {what} in time; send it again"
-        )),
-        Err(_) => Some(format!(
-            "{who} could not be reached; send your {what} again shortly"
-        )),
+        Ok(Sent::Held(_)) => Some(match retry {
+            Retry::Start => format!("{who} did not take your {what} in time; {again}"),
+            _ => format!("{who} did not take your {what} in time; send it again"),
+        }),
+        Err(_) => Some(format!("{who} could not be reached; {again} shortly")),
     };
     message.pending = false;
     message.delivered = Some(refusal.is_none());
@@ -515,6 +513,18 @@ fn deliver(
     append_checked(root, message, None, copies)
 }
 
+impl Delivery {
+    /// Whether it was not delivered because the session, of this role, had closed.
+    pub fn found_closed(&self, role: &str) -> bool {
+        self.reason.as_deref() == Some(closed(role).as_str())
+    }
+}
+
+/// Why a send did not reach a session of this role that has closed.
+fn closed(role: &str) -> String {
+    format!("{} has closed", who(role))
+}
+
 fn delivery(message: &Message) -> Delivery {
     Delivery {
         delivered: message.delivered == Some(true),
@@ -522,9 +532,41 @@ fn delivery(message: &Message) -> Delivery {
     }
 }
 
-/// Why a `what` did not get its turn to be sent.
-fn busy(what: &str) -> String {
-    format!("opsi is busy with another session; send your {what} again shortly")
+/// What the learner does again when a send of theirs is refused: send their answer, message
+/// or poke, or press Start, which made a request for them.
+#[derive(Clone, Copy)]
+enum Retry {
+    Answer,
+    Message,
+    Poke,
+    Start,
+}
+
+impl Retry {
+    fn noun(self) -> &'static str {
+        match self {
+            Retry::Answer => "answer",
+            Retry::Message => "message",
+            Retry::Poke => "poke",
+            Retry::Start => "request",
+        }
+    }
+
+    /// The advice that ends a refusal, such as "send your answer again".
+    fn again(self) -> String {
+        match self {
+            Retry::Start => "press Start again".to_string(),
+            _ => format!("send your {} again", self.noun()),
+        }
+    }
+}
+
+/// Why a send did not get its turn.
+fn busy(retry: Retry) -> String {
+    format!(
+        "opsi is busy with another session; {} shortly",
+        retry.again()
+    )
 }
 
 /// A session as the learner knows it: by its role, such as "the tutor".
@@ -550,10 +592,56 @@ pub fn tell(
     host: Option<&dyn Host>,
     target: Target,
     text: &str,
-    mut attached: Option<Staged>,
+    attached: Option<Staged>,
     wait: Duration,
     now: Time,
 ) -> Result<Delivery> {
+    let words = Words {
+        text,
+        attached,
+        retry: Retry::Message,
+    };
+    tell_words(root, host, target, words, wait, now)
+}
+
+/// Delivers what a press of Start asks a session for, in the learner's words, as `tell` does.
+/// A refusal tells the learner to press Start again, since they wrote nothing to send again.
+pub fn tell_for_start(
+    root: &Path,
+    host: &dyn Host,
+    target: Target,
+    text: &str,
+    wait: Duration,
+    now: Time,
+) -> Result<Delivery> {
+    let words = Words {
+        text,
+        attached: None,
+        retry: Retry::Start,
+    };
+    tell_words(root, Some(host), target, words, wait, now)
+}
+
+/// What the learner says unasked, with its files, and what a refusal tells them to do again.
+struct Words<'a> {
+    text: &'a str,
+    attached: Option<Staged>,
+    retry: Retry,
+}
+
+fn tell_words(
+    root: &Path,
+    host: Option<&dyn Host>,
+    target: Target,
+    words: Words,
+    wait: Duration,
+    now: Time,
+) -> Result<Delivery> {
+    let Words {
+        text,
+        mut attached,
+        retry,
+    } = words;
     let text = check_words(text, &attached)?;
     let Some(host) = host else {
         return Ok(Delivery {
@@ -572,11 +660,11 @@ pub fn tell(
         let lock = registry::try_hold(root)?;
         let deadline = Instant::now() + registry::SEND_HOLD;
         let status = if lock.is_none() {
-            Err(Refusal::Other(busy("message")))
+            Err(Refusal::Other(busy(retry)))
         } else if !still_registered(root, host, &entry) {
-            Err(Refusal::Other(format!("{} has closed", who(&entry.role))))
+            Err(Refusal::Other(closed(&entry.role)))
         } else if note::LEARNER_ROLES.contains(&entry.role.as_str()) {
-            ready(host, &entry, "message", now)
+            ready(host, &entry, retry, now)
         } else {
             Err(Refusal::Other(format!(
                 "{} does not take messages from you",
@@ -591,6 +679,7 @@ pub fn tell(
                     entry: &entry,
                     seen: &seen,
                     deadline,
+                    retry,
                 };
                 let told = deliver(root, sending, message, attached.as_mut())?;
                 return Ok(delivery(&told));
@@ -600,7 +689,7 @@ pub fn tell(
                 std::thread::sleep(WAIT_STEP);
                 continue;
             }
-            Err(Refusal::Working(who)) => Some(still_working(&who, wait, "message")),
+            Err(Refusal::Working(who)) => Some(still_working(&who, wait, retry)),
             Err(Refusal::Silent(reason) | Refusal::Other(reason)) => Some(reason),
         };
         let mut message = Message::new(&entry, Kind::Tell, text, now);
@@ -642,13 +731,14 @@ fn still_registered(root: &Path, host: &dyn Host, entry: &Entry) -> bool {
     registry::entry(root, host.name(), &entry.id).is_ok_and(|now| now.as_ref() == Some(entry))
 }
 
-/// Why a `what` did not reach a session that kept working.
-fn still_working(who: &str, wait: Duration, what: &str) -> String {
+/// Why a send did not reach a session that kept working.
+fn still_working(who: &str, wait: Duration, retry: Retry) -> String {
+    let again = retry.again();
     if wait.is_zero() {
-        format!("{who} is still working; send your {what} again shortly")
+        format!("{who} is still working; {again} shortly")
     } else {
         format!(
-            "{who} was still working after {} s; send your {what} again shortly",
+            "{who} was still working after {} s; {again} shortly",
             wait.as_secs()
         )
     }
@@ -813,22 +903,21 @@ fn recipient<'h>(
             who(&ask.role)
         )));
     };
-    let seen = ready(host, &entry, "answer", now)?;
+    let seen = ready(host, &entry, Retry::Answer, now)?;
     Ok((host, entry, seen))
 }
 
-/// The status a live session waits in, if it is idle or done and so can take the learner's
-/// `what`; otherwise why not.
-fn ready(host: &dyn Host, entry: &Entry, what: &str, now: Time) -> Result<String, Refusal> {
+/// The status a live session waits in, if it is idle or done and so can take what the learner
+/// sends; otherwise why not.
+fn ready(host: &dyn Host, entry: &Entry, retry: Retry, now: Time) -> Result<String, Refusal> {
+    let again = retry.again();
     let who = who(&entry.role);
-    let live = host.live().map_err(|_| {
-        Refusal::Other(format!(
-            "{who} could not be checked on; send your {what} again shortly"
-        ))
-    })?;
+    let live = host
+        .live()
+        .map_err(|_| Refusal::Other(format!("{who} could not be checked on; {again} shortly")))?;
     // A terminal that only holds the id now is another session.
     let Some(session) = entry.terminal().in_list(&live) else {
-        return Err(Refusal::Other(format!("{who} has closed")));
+        return Err(Refusal::Other(closed(&entry.role)));
     };
     match session.status.as_deref() {
         Some(status @ ("idle" | "done")) => Ok(status.to_string()),
@@ -837,11 +926,11 @@ fn ready(host: &dyn Host, entry: &Entry, what: &str, now: Time) -> Result<String
         ))),
         Some("working") => Err(Refusal::Working(who)),
         Some(status) => Err(Refusal::Other(format!(
-            "{who} is not waiting for you right now ({status}); send your {what} again shortly"
+            "{who} is not waiting for you right now ({status}); {again} shortly"
         ))),
         None if may_be_starting(entry, now) => Err(Refusal::Silent(format!(
-            "{who} has not said yet when it is waiting, as it may still be starting; send your \
-             {what} again in a moment"
+            "{who} has not said yet when it is waiting, as it may still be starting; {again} in \
+             a moment"
         ))),
         None => Err(Refusal::Other(format!(
             "{who} does not say when it is waiting, so it cannot take messages from you"
@@ -886,13 +975,13 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     // Held through the send, as `reply` and `tell` hold it, so a poke cannot land in the
     // middle of another message being typed into the same session.
     let Some(_lock) = registry::try_hold(root)? else {
-        bail!("{}", busy("poke"));
+        bail!("{}", busy(Retry::Poke));
     };
     let deadline = Instant::now() + registry::SEND_HOLD;
     if !still_registered(root, host, &entry) {
-        bail!("{} has closed", who(&entry.role));
+        bail!("{}", closed(&entry.role));
     }
-    let seen = match ready(host, &entry, "poke", now) {
+    let seen = match ready(host, &entry, Retry::Poke, now) {
         Ok(status) => status,
         Err(Refusal::Working(who)) => {
             bail!("{who} is still working; it writes to you when it has something")
@@ -909,6 +998,7 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
         entry: &entry,
         seen: &seen,
         deadline,
+        retry: Retry::Poke,
     };
     let poke = deliver(root, sending, message, None)?;
     if let Some(reason) = &poke.reason {
@@ -1416,6 +1506,31 @@ mod tests {
         drop(sending);
         poke(root, Some(&host), "t1", at(2)).unwrap();
         assert_eq!(texts(&host).len(), 1);
+    }
+
+    #[test]
+    fn a_request_a_press_of_start_made_says_to_press_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "dean"), None).unwrap();
+        let host = host_with(&["t1"], Some("working"));
+        let busy = tell_for_start(
+            root,
+            &host,
+            to("t1"),
+            "Start the placement check for Ownership in Rust.",
+            Duration::ZERO,
+            at(2),
+        )
+        .unwrap();
+        assert_eq!(
+            busy.reason.as_deref(),
+            Some("the dean is still working; press Start again shortly")
+        );
+        let log = read(root).unwrap();
+        assert_eq!(log[0].kind, Kind::Tell);
+        assert_eq!(log[0].reason, busy.reason, "the log gives the same advice");
+        assert!(texts(&host).is_empty());
     }
 
     #[test]

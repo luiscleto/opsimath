@@ -371,6 +371,9 @@ pub fn lock(root: &Path, name: &str) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// How long `lock_by` waits before it tries a held lock again.
+pub const LOCK_POLL: Duration = Duration::from_millis(50);
+
 /// Like `lock`, but gives up at the deadline and then gives None.
 pub fn lock_by(root: &Path, name: &str, deadline: Instant) -> Result<Option<std::fs::File>> {
     let dir = root.join(".opsimath");
@@ -382,7 +385,7 @@ pub fn lock_by(root: &Path, name: &str, deadline: Instant) -> Result<Option<std:
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(LOCK_POLL);
             }
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(err)) => {

@@ -301,7 +301,9 @@ be started. The open steps then fill what is left in order: a step that fits is
 for today, one that does not is beyond today's time and uses nothing, so a
 shorter step after it can still fit. The agenda lists done steps, then today's,
 then the rest. Only the first open examiner step carries the `opsi start`
-arguments, since the same session takes the others. The first open examiner
+arguments, since the same session takes the others. A lesson's are
+`tutor <topic> <node>`, and a diagnostic's `dean <topic> <node>`, with the
+lesson whose module it places. The first open examiner
 step for today, and the first beyond today's time, count what the session takes
 with it in `takes`: the reviews, gates and teach checks of that status, which a
 surface can show without naming the nodes.
@@ -394,6 +396,32 @@ to the next. The examiner, like the dean, is one per vault whatever the topic,
 since it takes every topic's queue. A caller stays open when only an attach line
 was printed, to pass it on. A scout's third argument is the module it drafts.
 `opsi start dean` opens or shows the vault's one dean, for planning.
+`opsi start dean <topic> <node>` does the same and asks the dean for the
+diagnostic of that lesson's module, when `today` lists one for it now; for any
+other lesson it asks for nothing. The dean still takes no topic of its own, so
+`opsi start dean <topic>` is refused. A dean it starts is told in its first
+message to start with that diagnostic, by the module's id and title, the
+topic's, and the lesson's id. With the channel on, a dean already open stays
+behind the learner's tab. When the command runs outside any session, as a
+surface runs it when the learner presses Start, that dean hears the request
+through the learner's channel: opsi sends a tell in the learner's words, with
+titles, such as "Start the placement check for Ownership in Rust
+programming.", logged and delivered as any tell is, and waits up to 15
+seconds for a working dean to stop. The tell is timed from when it is sent, so
+a dean another start has just opened counts as starting. A dean that has
+closed by then leaves the start undone: `reason` says the dean has just closed
+and to press Start again. Any other tell that is not delivered leaves the
+start succeeded, with the reason in `warnings`, which ends by saying to press
+Start again where it says anything to do. Run inside a session, as a tutor or
+examiner hands off, the command puts no words in the learner's mouth, so an
+open dean gets no tell. With the channel off nothing is typed into the dean:
+its terminal comes forward, and the learner asks it there. Run by a surface,
+even when other starts open or close the dean meanwhile,
+`opsi start dean <topic> <node>` waits at most 78 seconds on hc, herdr-app and
+the lock, besides reading and writing the vault's own files, so it ends within
+the 90 seconds a surface gives a start. Handed off from inside a session it
+may wait up to 82 seconds, since it first asks hc which session it runs in and
+last closes that session.
 Run from outside any session, as a surface runs it, `opsi start` closes no
 caller and shows a tutor or examiner already open for the same work instead of
 starting another. The new tab opens in the herdr-app space of the vault's live
@@ -465,9 +493,13 @@ own there, named after it. The herdr-core host keeps `.opsimath/herdr-core.json`
 whose `learner_space` is the herdr-app space a learner-facing session last
 started in or the dean was last claimed in. A learner-facing session opens in
 the caller's space; with no caller, in the space of another live session of the
-vault; then in the remembered space, if `herdr-app ls` still lists it; then in
-the space the window shows. So a learner looking at another project's space
-when a surface starts their session still finds it with the vault's others.
+vault, asking hc first about those that talk to the learner, since only they
+open in a space, then about builders and scouts, newest first in each. It asks
+nothing new after 3 seconds, so the search ends within 6.2 seconds, the last
+answer included. Then it opens in the remembered space, if `herdr-app ls`
+still lists it; then in the space the window shows. So a learner looking at
+another project's space when a surface starts their session still finds it
+with the vault's others.
 A missing, unreadable or stale file only skips that step.
 A registered session is live only while the terminal under its id is the one
 it registered. Where the entry and the live terminal both state an `instance`,
@@ -533,7 +565,10 @@ it again for that. A command that cannot take the lock within 11 seconds says
 opsi is busy with another session and to try again. Work that only finds
 where a new session should open, and naming its tab and bringing it to the
 front, wait on hc and the learner's window, so they come before the lock and
-after the session is registered. A session that
+after the session is registered. A start looks for where to open only when a
+first look finds no open session to show instead; if that session closes
+before the look under the lock, the start lets go of the lock, looks, and
+takes it again. A session that
 closes its own terminal leaves the registry first, since closing the terminal
 may end `opsi` itself. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began

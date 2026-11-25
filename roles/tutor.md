@@ -163,8 +163,11 @@ Otherwise end with one command, last, because it closes this session:
     `opsi start dean` opens `Dean`, which rules on it first
   - reviews, exams or teach-backs ready: `opsi start examiner` opens
     `Examiner`
-  - the next lesson's part waiting for its placement check: `opsi start dean`
-    opens `Dean`
+  - the next lesson's part waiting for its placement check:
+    `opsi start dean <topic> <node>`, naming the lesson `today` shows with
+    the check, opens `Dean`; a dean that starts is told which check, but one
+    already open is not, so tell the learner to ask the dean for that
+    placement check if it does not begin it
   - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 - To stop, or when `today` has nothing to do now (no reviews, no new
   lessons left today), do not stay open to wait. Say what to read before

@@ -71,7 +71,10 @@ waits for your ruling, or the learner wants to plan or change the course.
 
 Keep at most `max_active_modules` parts started and unfinished in each subject.
 Every open part adds reviews, and `opsi today` warns when there are too many. Before the first
-lesson in a part, run its placement check. Tell the learner it is three to five
+lesson in a part, run its placement check. A request to start a placement
+check, in your first message or in the learner's, names the part to check next.
+Run that check, or tell the learner why it has to wait, such as an appeal to
+rule on first or a subject with too many parts open. Tell the learner it is three to five
 questions and that you will not teach during it. Ask them one at a time, from
 easy to hard. Right after the last answer, before you say anything else, place
 each lesson the answers tell you about with

@@ -135,8 +135,8 @@ pub trait Host {
     fn command(&self, session: &NewSession, place: &Place) -> Vec<String>;
     /// Where `start` will open a session in the vault at `cwd`. One the learner works with
     /// goes where they can reach it: started from outside any session, as from a surface,
-    /// where `beside`, the vault's live sessions newest first, are. Finding it may take a
-    /// while, so it is done before the sends lock is taken.
+    /// where `beside`, the vault's live sessions in the order to ask about them, are.
+    /// Finding it may take a while, so it is done before the sends lock is taken.
     fn place(&self, cwd: &Path, learner_facing: bool, beside: &[String]) -> Place;
     /// Opens the session's terminal at `place`, and nothing that only concerns how it is
     /// shown, so that it can be registered at once. Within a time limit.

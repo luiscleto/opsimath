@@ -283,12 +283,15 @@ enum Command {
     /// Install herdr-core templates for the roles
     #[command(subcommand)]
     Roles(RolesCommand),
-    /// Start an agent session through hc; the dean takes no topic and the examiner needs none
+    /// Start an agent session through hc; the dean takes a topic only for a placement check,
+    /// and the examiner needs none
     Start {
         role: String,
-        /// The subject; the dean takes none, and the examiner may take none: it takes every subject's queue
+        /// The subject; the examiner may take none: it takes every subject's queue. The dean
+        /// takes one only with a lesson whose part's placement check the learner asks for
         topic: Option<String>,
-        /// The lesson for a tutor or builder; for a scout, the module to draft
+        /// The lesson for a tutor, builder, or the dean's placement check; for a scout, the
+        /// module to draft
         node: Option<String>,
         #[arg(long)]
         dry_run: bool,
@@ -2240,6 +2243,50 @@ impl StartView {
     }
 }
 
+/// The placement check `opsi start dean <topic> <node>` asks for, if the day lists one for
+/// that lesson's part now. Any other lesson asks for nothing, as `opsi start dean` does.
+fn asked_placement(
+    vault: &Vault,
+    topic: Option<&str>,
+    node: Option<&str>,
+    now: Time,
+) -> Result<Option<session::Placement>> {
+    let Some(topic) = topic else {
+        return Ok(None);
+    };
+    let Some(node) = node else {
+        bail!(
+            "the dean takes a subject only with a lesson whose placement check the learner asks \
+             for: `opsi start dean <topic> <node>`, or `opsi start dean`"
+        );
+    };
+    let named = vault.load_topic(topic)?;
+    let Some(lesson) = named.graph.node(node) else {
+        bail!("subject {topic} has no lesson {node:?}");
+    };
+    let topics = vault.load_topics()?;
+    let state = state::derive(&topics, &vault.config, now);
+    let key = graph::node_key(topic, node);
+    if !plan::placement_listed(&topics, &state, &vault.config, now, &key) {
+        return Ok(None);
+    }
+    let module_title = named
+        .graph
+        .modules
+        .iter()
+        .find(|module| module.id == lesson.module)
+        .map(|module| module.title.trim())
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&lesson.module);
+    Ok(Some(session::Placement {
+        topic: topic.to_string(),
+        topic_title: named.title().to_string(),
+        module: lesson.module.clone(),
+        module_title: module_title.to_string(),
+        node: node.to_string(),
+    }))
+}
+
 /// Refuses to start a session with the learner on a topic that is on hold.
 fn refuse_held(topic: &Topic, now: Time) -> Result<()> {
     if let Some(hold) = topic.hold(now) {
@@ -2278,10 +2325,9 @@ fn start(
     }
     config.command_for(role)?;
     let now = clock::now()?;
+    let mut placement = None;
     if role == session::DEAN {
-        if topic.is_some() {
-            bail!("the dean takes no subject: run `opsi start dean`");
-        }
+        placement = asked_placement(vault, topic, node, now)?;
     } else if role == session::EXAMINER {
         // Held subjects drop out of the examiner's queue; only a queue left empty by
         // holds refuses.
@@ -2322,8 +2368,14 @@ fn start(
             _ => {}
         }
     }
+    // The dean is the vault's whatever check it is asked for, so it keeps no subject.
+    let (topic, node) = if role == session::DEAN {
+        (None, None)
+    } else {
+        (topic, node)
+    };
     let root = absolute(&vault.root)?;
-    let mut message = session::first_message(role, topic, node);
+    let mut message = session::first_message(role, topic, node, placement.as_ref());
     let lesson = session::lesson(role, node);
 
     let Some(host) = host::find() else {
@@ -2346,37 +2398,62 @@ fn start(
     let host = host.as_ref();
     let caller = host.current()?.map(|terminal| terminal.id);
     let learner_facing = session::talks_to_learner(role);
+    let channel = vault.config.learner.channel;
     // Where a new session would open takes the host a while to find, so it is found before
-    // the lock, from a first look.
-    let looked = Sessions::load(&vault.root, host)?;
-    let mut newest = looked.entries.clone();
-    newest.sort_by_key(|entry| std::cmp::Reverse(entry.started));
-    let beside: Vec<String> = newest.into_iter().map(|entry| entry.id).collect();
-    let place = host.place(&root, learner_facing, &beside);
-    // Whether to start, and under what name, is decided under the lock, so two starts at
-    // once cannot both open a session of one kind or take one name.
-    let (held, sessions) = if dry_run {
-        (None, looked)
-    } else {
-        let held = registry::hold(&vault.root)?;
-        let sessions = Sessions::load(&vault.root, host)?;
-        sessions.drop_gone(&held, now)?;
-        (Some(held), sessions)
-    };
-    let to_front = !vault.config.learner.channel;
-    let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
-    let retire = match decision {
-        Decision::Start(retire) => retire,
-        Decision::Show { open, caller } => {
-            drop(held);
-            let shown = Shown {
-                to_front,
-                dry_run,
-                json,
-            };
-            return show_open(&vault.root, host, &open, caller.as_ref(), shown, now);
+    // the lock, and only when a look finds no open session to show instead.
+    let mut looked = Sessions::load(&vault.root, host)?;
+    let mut place = None;
+    let (held, sessions, retire, place) = loop {
+        let first = session::decide(role, topic, lesson, &looked.entries, caller.as_deref());
+        if place.is_none() && matches!(first, Decision::Start(_)) {
+            // Only sessions that talk to the learner open in a space, so they are asked
+            // about first.
+            let mut newest = looked.entries.clone();
+            newest.sort_by_key(|entry| {
+                let background = !session::talks_to_learner(&entry.role);
+                (background, std::cmp::Reverse(entry.started))
+            });
+            let beside: Vec<String> = newest.into_iter().map(|entry| entry.id).collect();
+            place = Some(host.place(&root, learner_facing, &beside));
+        }
+        // Whether to start, and under what name, is decided under the lock, so two starts at
+        // once cannot both open a session of one kind or take one name.
+        let (held, sessions) = if dry_run {
+            (None, looked)
+        } else {
+            let held = registry::hold(&vault.root)?;
+            let sessions = Sessions::load(&vault.root, host)?;
+            sessions.drop_gone(&held, now)?;
+            (Some(held), sessions)
+        };
+        let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
+        match (decision, place.take()) {
+            (
+                Decision::Show {
+                    open,
+                    caller: handing_off,
+                },
+                _,
+            ) => {
+                drop(held);
+                let shown = Shown {
+                    to_front: !channel,
+                    dry_run,
+                    json,
+                    // Only a press on a surface, outside any session, is the learner's.
+                    placement: placement.as_ref().filter(|_| channel && caller.is_none()),
+                };
+                return show_open(&vault.root, host, &open, handing_off.as_ref(), shown, now);
+            }
+            (Decision::Start(retire), Some(place)) => break (held, sessions, retire, place),
+            // What was open at the first look has closed since.
+            (Decision::Start(_), None) => {
+                drop(held);
+                looked = sessions;
+            }
         }
     };
+    let to_front = !channel;
     let runs = runs::all(&vault.root)?;
     let followed = followed(vault, &runs, role, topic, lesson);
     if let Some(run) = followed {
@@ -2392,7 +2469,6 @@ fn start(
             runs::end(&runs, run)
         };
         message.push(' ');
-        let channel = vault.config.learner.channel;
         message.push_str(&session::takeover_line(role, topic, channel, ended, now));
     }
     let argv = session::argv(&config, role, &message)?;
@@ -2637,16 +2713,17 @@ fn say(json: bool, line: &str) {
     }
 }
 
-/// The work is open already: brings its session to the front, unless the learner talks
-/// to sessions through a surface, and hands off to it.
-/// How `show_open` shows the work: to the front or not, for real or as a dry run, and in
-/// what output.
-struct Shown {
+/// How `show_open` shows the work: to the front or not, for real or as a dry run, in what
+/// output, and the placement check the learner asks the dean for through the channel.
+struct Shown<'a> {
     to_front: bool,
     dry_run: bool,
     json: bool,
+    placement: Option<&'a session::Placement>,
 }
 
+/// The work is open already: brings its session to the front, unless the learner talks
+/// to sessions through a surface, and hands off to it.
 fn show_open(
     root: &Path,
     host: &dyn Host,
@@ -2659,12 +2736,16 @@ fn show_open(
         to_front,
         dry_run,
         json,
+        placement,
     } = shown;
     say(
         json,
         &format!("{} is already open: {}", open.role, open.name),
     );
     if dry_run {
+        if let Some(placement) = placement {
+            println!("would tell {}: {}", open.name, placement.request());
+        }
         if let Some(caller) = caller {
             println!("would close {}", caller.name);
         }
@@ -2679,8 +2760,7 @@ fn show_open(
             Ok(Showed::Front) => view.shown = true,
             Ok(Showed::Gone) => {
                 let reason = format!("{} has just closed; start it again", open.name);
-                say(json, &reason);
-                view.reason = Some(reason);
+                undone(reason, &mut view, json);
             }
             Ok(Showed::Nowhere) => say(
                 json,
@@ -2701,6 +2781,9 @@ fn show_open(
             ),
         );
     }
+    if let Some(placement) = placement {
+        ask_for_placement(root, host, open, placement, &mut view, json)?;
+    }
     let leaving = if view.shown || !to_front {
         caller_leaving(root, caller, now, &mut view, json)
     } else {
@@ -2713,6 +2796,70 @@ fn show_open(
         close_caller(host, caller, held, json);
     }
     Ok(0)
+}
+
+/// How long a start waits for an open dean that is working to stop, before it gives up
+/// passing on the learner's request: short enough that the start, with all else it may wait
+/// for, stays within the 90 s a surface allows it.
+const PLACEMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The session the start found open has gone, so the start did not work.
+fn undone(reason: String, view: &mut StartView, json: bool) {
+    say(json, &reason);
+    view.reason = Some(reason);
+}
+
+/// Asks the open dean, in the learner's words and as a tell from them, for the placement
+/// check. A dean that has closed since it was found leaves the start undone; one that is
+/// open but does not take the request leaves it succeeded, with a warning.
+fn ask_for_placement(
+    root: &Path,
+    host: &dyn Host,
+    dean: &Entry,
+    placement: &session::Placement,
+    view: &mut StartView,
+    json: bool,
+) -> Result<()> {
+    let target = channel::Target {
+        session: &dean.id,
+        run: Some(dean.started),
+    };
+    let request = placement.request();
+    // Another start may have opened the dean since this command began. Timed from then, the
+    // dean would seem to start in the future, and so would not count as still starting.
+    let now = clock::now()?;
+    let told = channel::tell_for_start(root, host, target, &request, PLACEMENT_WAIT, now);
+    let failed = |why: String| {
+        format!(
+            "{} did not get your request to start the placement check for {} in {}: {why}",
+            channel::who(&dean.role),
+            placement.module_title,
+            placement.topic_title
+        )
+    };
+    match told {
+        Ok(delivery) if delivery.delivered => {
+            say(
+                json,
+                &format!("told {}: {request}", channel::who(&dean.role)),
+            );
+        }
+        Ok(delivery) if delivery.found_closed(&dean.role) => {
+            let reason = format!(
+                "{} has just closed; press Start again",
+                channel::who(&dean.role)
+            );
+            undone(reason, view, json);
+        }
+        Ok(delivery) => {
+            let why = delivery
+                .reason
+                .unwrap_or_else(|| "opsi gave no reason".to_string());
+            view.warn(json, failed(why));
+        }
+        Err(err) => view.warn(json, failed(format!("{err:#}"))),
+    }
+    Ok(())
 }
 
 fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> Result<i32> {
@@ -3252,7 +3399,7 @@ mod tests {
     use super::{Closing, close_registered, close_unstarted};
     use crate::clock::Time;
     use crate::host::fake::{FakeHost, on_herdr};
-    use crate::host::herdr::LONGEST_HOLD;
+    use crate::host::herdr::{self, LONGEST_HOLD};
     use crate::registry::{self, Entry};
 
     fn at(text: &str) -> Time {
@@ -3283,6 +3430,118 @@ mod tests {
             live[0].made = Some(made);
         }
         host
+    }
+
+    fn dean(started: Time) -> Entry {
+        Entry {
+            id: "t5".to_string(),
+            host: "fake".to_string(),
+            name: "name-t5".to_string(),
+            role: "dean".to_string(),
+            topic: None,
+            node: None,
+            started,
+            instance: None,
+            claimed: false,
+        }
+    }
+
+    fn ownership() -> crate::session::Placement {
+        crate::session::Placement {
+            topic: "rust".to_string(),
+            topic_title: "Rust".to_string(),
+            module: "r1".to_string(),
+            module_title: "Ownership".to_string(),
+            node: "r1.1".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_dean_that_closed_before_the_request_reached_it_is_a_start_that_did_not_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let open = dean(at("2026-11-14T17:00:00Z"));
+        registry::add(&registry::hold(root).unwrap(), open.clone(), None).unwrap();
+        let host = FakeHost::new(&[], None);
+        let mut view = super::StartView::new("dean", None, None);
+        super::ask_for_placement(root, &host, &open, &ownership(), &mut view, true).unwrap();
+        assert_eq!(
+            view.reason.as_deref(),
+            Some("the dean has just closed; press Start again")
+        );
+        assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+    }
+
+    #[test]
+    fn a_placement_request_is_timed_from_when_it_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Another start registered the dean after this one began.
+        let began = at("2026-11-14T18:00:00Z");
+        let open = dean(crate::clock::now().unwrap());
+        registry::add(&registry::hold(root).unwrap(), open.clone(), None).unwrap();
+        let host = FakeHost::new(&["t5"], None);
+        host.live.borrow_mut()[0].status = Some("blocked".to_string());
+        let shown = super::Shown {
+            to_front: false,
+            dry_run: false,
+            json: true,
+            placement: Some(&ownership()),
+        };
+        super::show_open(root, &host, &open, None, shown, began).unwrap();
+        let log = crate::channel::read(root).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(
+            log[0].ts >= open.started,
+            "{} < {}",
+            log[0].ts,
+            open.started
+        );
+    }
+
+    #[test]
+    fn a_placement_checks_start_ends_within_the_time_a_surface_gives_it() {
+        use std::time::Duration;
+        // What the first look found closes before the lock, so a second round looks for a
+        // place, takes the lock and looks again.
+        let before = herdr::LIST + 2 * (registry::LOCK_WAIT + herdr::LIST) + herdr::PLACE;
+        // The tell's last try begins just before its wait is over.
+        let tell = super::PLACEMENT_WAIT
+            + crate::channel::WAIT_STEP
+            + registry::LOCK_WAIT
+            + registry::SEND_HOLD
+            + herdr::OVERRUN;
+        let failed_start = herdr::RUN + registry::LOCK_WAIT + herdr::LIST + herdr::CLOSE;
+        let started = herdr::RUN + herdr::PRESENT;
+        // Each of the three waits for the lock may end one poll late.
+        let polls = 3 * crate::vault::LOCK_POLL;
+        assert_eq!(before + tell + polls, Duration::from_millis(77_800));
+        assert!(failed_start < tell);
+        assert!(started < tell);
+        // The surfaces stop a start after 90 s; the rest is for opsi's files and processes.
+        assert!(before + tell + polls <= Duration::from_secs(78));
+    }
+
+    #[test]
+    fn a_hand_off_to_the_dean_ends_within_the_time_the_docs_give_it() {
+        use std::time::Duration;
+        // Asking hc which terminal the caller is, then two rounds as from a surface, where
+        // looking for a place asks again and, when hc cannot say, searches as a surface does.
+        let current = herdr::LIST;
+        let place = herdr::LIST + herdr::PLACE;
+        let before = current + herdr::LIST + 2 * (registry::LOCK_WAIT + herdr::LIST) + place;
+        let shown = 3 * herdr::LIST;
+        let failed_start = herdr::RUN + registry::LOCK_WAIT + herdr::LIST + herdr::CLOSE;
+        let started = herdr::RUN + herdr::PRESENT;
+        // The caller leaves the registry under the lock, then closes.
+        let leaving = registry::LOCK_WAIT + herdr::CLOSE;
+        let polls = 3 * crate::vault::LOCK_POLL;
+        assert_eq!(
+            before + started + leaving + polls,
+            Duration::from_millis(81_850)
+        );
+        assert!(shown < started && failed_start < started + leaving);
+        assert!(before + started + leaving + polls <= Duration::from_secs(82));
     }
 
     #[test]
