@@ -90,9 +90,17 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/confine.rs       where a file or folder opsi names really is, and whether it
                          lies inside the vault
     src/picture.rs       whether the window may draw a picture: a raster, by its own
-                         bytes and the size its header gives
+                         bytes and the size its header gives, and a GIF or WebP only
+                         when its blocks or chunks read whole as its decoder reads
+                         them; a file's stamp, and the pictures the window keeps
+                         drawn and when it lets them go
+    src/picture/
+      moving.rs          tests that GIFs and WebPs are judged as `image` decodes them
+                         and as opsi's walk reads them
     src/viewed.rs        prose as the text view is given it, checked with the view's
-                         own Markdown parser: no picture, and only formulas that pass
+                         own Markdown parser: no picture, and only formulas that pass;
+                         the limits that keep the check cheap, and the prose waiting
+                         to be checked away from the window
     src/files.rs         draws files: chips, the "+" attach button, the learner's
                          files, a session's files at their place, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder

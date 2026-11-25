@@ -222,16 +222,25 @@ not the file's name or what the log says. Then it decodes those same bytes and
 draws them. It never reads the file again to draw it, so a file changed after
 it was judged is not drawn. It draws a picture only when the file is at most
 64 MB and its header gives a size of no more than 4096 pixels on either side,
-and more than none. A GIF or WebP of more than one frame is decoded whole
-before it shows, so it is drawn only when frames times width times height is
-at most 16,000,000 pixels, counted from the file without decoding it. The app
-never draws an SVG, whoever sent it: an SVG is a program for whatever draws
-it. A picture it does not draw is a row that says why: "too large to show
+and more than none. It draws a GIF or WebP only when it reads all of the file
+as the decoder that draws it does, by the rules opsi walks it by (see
+`docs/DESIGN.md`): every block or chunk one the format defines, nothing after
+the end, and each frame inside the picture at the size its own header gives.
+GIF's decoder reads some broken files for ever, so a stray byte, an unknown
+block or a file cut short is not drawn. A GIF or WebP of more than one frame
+is decoded whole before it shows, so it is drawn only when frames times width
+times height is at most 16,000,000 pixels, counted from the file without
+decoding it. The app never draws an SVG, whoever sent it: an SVG is a program
+for whatever draws it. A picture it does not draw is a row that says why: "too large to show
 here", "pictures of this kind are not shown here" for an SVG, or "cannot be
 shown here". Only a drawn picture opens in the viewer. The app keeps at most
 32 decoded pictures, or 256 MB of them, and lets go first of those drawn
 longest ago, their textures on the GPU too. A frame that draws more keeps all
-it draws. A picture is drawn at its pixel size
+it draws. A frame of prose that draws none of them, such as a chapter of text
+or the home page, lets go of them all. A chip's picture follows its file: the
+app looks at the file's length and time written at most once a second while
+the chip shows, away from the window, and reads the picture again when either
+changed. A picture is drawn at its pixel size
 divided by the `scale` opsi gives (1, 2 or 3, from a name such as
 `circuit@2x.png`; 1 when opsi gives none), so a picture made at twice the size
 is sharp on a dense screen and the size its maker meant on any. Neither the
@@ -267,18 +276,29 @@ learner can select and copy any text, and copied code stays plain text.
 Nothing in prose draws a picture or loads an address. A picture arrives only
 as a file of its message. Before a session's prose reaches the text view, the
 app checks it with the same Markdown parser and options the view uses, in at
-most six rounds. Each round escapes the brackets of every picture the parser
+most six rounds. Each round escapes every mark of every picture the parser
 finds, so it reads as the text it is, and turns to text every formula that
 fails the rule below. When a round finds nothing to change, the app compares
 the result with the text as written, read with no formulas. No picture may be
 left, every formula must pass the rule, every link must go to an address that
 a link in the text as written went to, and every piece of code must be as
-written. Prose that fails that check, has not settled in six rounds, or is
-over 64 KB shows as typed, as the learner's own words do: every word is
-there, with no formula, no link and nothing drawn. Prose up to 4 KB, the most
-the text view itself parses while the window waits, is checked while it
-waits. Longer prose is checked away from the window and shows as typed until
-that is done. So `![a](b)` shows as written wherever it is: in a sentence, a
+written. Prose that fails that check or has not settled in six rounds shows as
+typed, as the learner's own words do: every word is there, with no formula, no
+link and nothing drawn.
+
+The parser's work grows with the square of some marks in a paragraph:
+brackets, `*`, `_`, `~`, table pipes, and runs of backticks and dollars. It
+grows the same way with quotes and lists nested in each other. So the check
+has limits, and prose past them shows as typed at once. Prose of at most 4 KB
+and 512 such marks is checked while the window waits when it settles within
+four parses, which take a few milliseconds at most. Any other prose of at most
+64 KB and 2,048 such marks is checked away from the window, in a few hundred
+milliseconds at most, and shows as typed until that is done. One such check
+runs at a time, for the prose the window drew last, and its result is kept
+with the other checked prose, at most 512 texts and 8 MB. Prose over 64 KB or
+2,048 such marks shows as typed, and so does prose with a line that starts
+more than 16 levels deep, counting each quote or list mark and every two
+spaces before the text. So `![a](b)` shows as written wherever it is: in a sentence, a
 quote, a list item, a callout, a hint, an older message or the learner's
 words. Raw HTML such as `<img>` or `<b>` shows as written too. Copy gives the
 text as written. Should a picture get past all that, the view is told to load
@@ -316,12 +336,18 @@ text's size and wrapping with the line, when the parser reads it as math and
 it passes pandoc's rule and GitHub's together. No letter, digit or backslash
 comes just before the opening dollar, and no space just after it. No space
 comes just before the closing dollar, and no letter or digit just after it.
-No backtick is inside, and RaTeX parses it. A span that fails has its opening
-dollars escaped. That can change how the parser pairs the dollars after it in
-its paragraph, so a later span there whose opening dollar could not open a
-formula, or that lies in code as written, waits for the next round. Every
-other dollar shows as written, so `$PATH is set to "$HOME/bin"`, `$5 ($x = 1$)` and a
-price beside a link or in a table read as written, and `\$` is a dollar sign.
+No backtick is inside, and RaTeX parses it. In the first round, every run of
+dollars outside code and outside a formula that passes is escaped at once
+when it can neither open a formula nor close one: a letter or digit comes
+before it, or a space, a digit or nothing after it, and a space or nothing
+comes before it, or a letter or digit after it. So a shell prompt `$ ls`, a
+price `$5` and `a$b` read as written however many share a paragraph. A span
+that fails has its opening dollars escaped. That can change how the parser
+pairs the dollars after it in its paragraph, so a later span there whose
+opening dollar could not open a formula, or that lies in code as written,
+waits for the next round. Every other dollar shows as written, so `$PATH is
+set to "$HOME/bin"`, `$5 ($x = 1$)` and a price beside a link or in a table
+read as written, and `\$` is a dollar sign.
 `$\text{cost } \$5$` is a formula: the app gives it two dollars each side,
 the form the parser reads past a dollar in. Selecting and copying an inline formula gives its
 source, dollars included. A formula that does not parse, or whose picture
@@ -333,12 +359,13 @@ Anywhere else, `$$x$$` on one line shows as written. Inside prose, as in a
 callout, an opened hint, a quote or a list item, a formula on its own lines is
 typeset centred in the box, and scrolls sideways when wider than it. That is a
 formula between lines of `$$`, or a `math` fence. One that does not parse, or
-that would be over 4096 device pixels on a side at four device pixels to a
-logical one, shows as a code block. A formula on its own line takes one of a
+whose picture would be over 4096 pixels on a side on a screen four times as
+dense as a plain one, shows as a code block. A formula on its own line takes one of a
 few sizes as the window narrows, so resizing draws few pictures. The app keeps
 the layouts and pictures of at most 400 formulas, and lets go first of those
 drawn longest ago, in GPUI's store and on the GPU too. A frame that draws more
-keeps all it draws. The learner's own words are never read for formulas.
+keeps all it draws, and a frame of prose that draws no formula lets go of them
+all. The learner's own words are never read for formulas.
 
 **The day column.** Beside the thread in a wide window, a column shows the
 day: the time picked for today, the steps in order, "If you have more time",
@@ -412,8 +439,7 @@ the same box and goes where the first goes. The box holds an appeal while the
 first words of any appeal in it are still there.
 Once the examiner's chapter has ended, the card ends with the next step and
 its Start button, or, when nothing is left within today's time, "Done for
-today. If you have more time:" and the first step beyond it. Under the level, each result says what examines it next, and "is open now"
-once that has opened. The reply box under the
+today. If you have more time:" and the first step beyond it. The reply box under the
 card sends to the examiner, so the learner can ask about any result with the
 card still in view.
 

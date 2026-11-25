@@ -736,11 +736,21 @@ header without decoding the picture, and its `scale`: 2 or 3 when the copy's
 name ends its stem in `@2x` or `@3x`, 1 otherwise. A surface draws the picture
 at `width` and `height` divided by `scale`, so a picture rendered at twice its
 size is sharp on a dense screen and the right size on any. A header that gives
-a side of 0 pixels gives no size. For an animated GIF or WebP the line also
-holds `frames`, how many frames it has, counted by walking the GIF's blocks or
-the WebP's chunks without decoding a frame. A WebP is animated when its `VP8X`
-chunk says so, and a frame cut short by the end of the file counts. A picture
-of one frame has no `frames`. `opsi messages --json` gives these as
+a side of 0 pixels gives no size. A GIF or WebP is one only when opsi's walk
+reads all of it as the decoders that draw it read it, without decoding a frame.
+A GIF holds its header, screen and colour table, then only the extension
+blocks the format defines and frames, each inside the screen, with a colour
+table and LZW codes that end once they give all its pixels, then the trailer
+and nothing after it. A WebP's RIFF size is the file's, and its chunks fill it
+exactly, each padded to an even length. Its first chunk decides its kind: a
+lone `VP8 ` or `VP8L` picture, or a `VP8X` header of ten bytes followed by one
+picture, or by `ANIM` and its `ANMF` frames in a row. No chunk but `ANMF`
+comes twice, and every picture's own header gives the size it is drawn at.
+GIF's decoder reads some broken blocks for ever, and both decoders make room
+for the size a frame's header gives, so a file they could read otherwise is
+not a picture: its type is `application/octet-stream`. For an animated GIF or
+WebP the line also holds `frames`, how many frames the walk counted. A
+picture of one frame has no `frames`. `opsi messages --json` gives these as
 logged; a line written before opsi kept them has none of them, and a surface
 reads the picture's size from the file. opsi gives a path from the log, in `opsi messages` and
 what it types, only in the form it writes, the message's own folder and a name
@@ -787,8 +797,9 @@ receives can run as a program.
   what its extension says ("plot.png is not a PNG: it reads as text"), which
   is what a renderer that failed leaves behind.
 - A picture must give its size in its header, or it is refused the same way.
-  It is refused when a side is over 4096 pixels, since some GPUs hold no
-  larger picture. An animated GIF or WebP is refused when its frames hold over
+  A GIF or WebP that the walk above does not read whole is refused as bytes
+  that are not what its name says. A picture is refused when a side is over
+  4096 pixels, since some GPUs hold no larger picture. An animated GIF or WebP is refused when its frames hold over
   16,000,000 pixels together, its frame count times its width times its
   height, since a surface decodes every frame into memory at once. The reason
   gives the count and the size, and says to make it shorter or smaller.
