@@ -1,7 +1,8 @@
-//! Whether the window may draw a picture, read from the file itself before anything decodes
-//! it: a PNG, JPEG, GIF or WebP, by its own bytes, of a size its header gives. The window
-//! draws no other kind, SVG least of all: an SVG is a program for whatever draws it. A
-//! vault is data anyone may have shaped, whatever its log says of a file.
+//! Whether the window may draw a picture, judged from the bytes it draws: a PNG, JPEG, GIF
+//! or WebP, by its own bytes, of a size its header gives, and, when it moves, of few
+//! enough frames. The window draws no other kind, SVG least of all: an SVG is a program for
+//! whatever draws it. A vault is data anyone may have shaped, whatever its log says of a
+//! file. Also how many pictures the window keeps drawn, and which it lets go. No GPUI here.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -13,7 +14,8 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Draw,
-    /// Over `MOST_PIXELS` on a side.
+    /// Over `MOST_PIXELS` on a side, over `MOST_FRAME_PIXELS` in all its frames, or over
+    /// `MOST_BYTES` as a file.
     TooLarge,
     /// Not a picture the window draws, or one of no pixels, whatever its name or the log
     /// says.
@@ -24,20 +26,162 @@ pub enum Verdict {
 /// in one texture, and some hold no more than this.
 pub const MOST_PIXELS: u32 = 4096;
 
-/// How much of a picture's start its header lies in, extra segments of a JPEG included.
-const HEADER_BYTES: u64 = 256 * 1024;
+/// The most pixels a moving picture may hold in all its frames together. The window decodes
+/// every frame before it shows the first, four bytes to a pixel.
+pub const MOST_FRAME_PIXELS: u64 = 16_000_000;
 
-/// Whether the window may draw the file at `path`, from its bytes alone: a PNG, JPEG, GIF or
-/// WebP whose header gives its size. Reads the file, so it runs away from the window.
-pub fn verdict(path: &Path) -> Verdict {
-    let mut head = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut head));
-    match read.ok().and_then(|_| pixel_size(&head)) {
-        Some((width, height)) if width.min(height) == 0 => Verdict::Unreadable,
-        Some((width, height)) if width.max(height) > MOST_PIXELS => Verdict::TooLarge,
-        Some(_) => Verdict::Draw,
-        None => Verdict::Unreadable,
+/// The largest file the window reads as a picture.
+pub const MOST_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The kinds of picture the window draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+/// A picture's file read once: what the window may do with it, and, when it may draw it,
+/// the very bytes that were judged, for the window to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub verdict: Verdict,
+    pub picture: Option<(Kind, Vec<u8>)>,
+}
+
+/// Reads the file at `path` once and judges what it read: see `judge`. A file that does not
+/// start as a picture is not read further. Reads the disk, so it runs away from the window.
+pub fn read(path: &Path) -> Checked {
+    let refused = |verdict| Checked {
+        verdict,
+        picture: None,
+    };
+    let Ok(file) = File::open(path) else {
+        return refused(Verdict::Unreadable);
+    };
+    let mut bytes = Vec::new();
+    let mut file = file.take(MOST_BYTES + 1);
+    if (&mut file).take(16).read_to_end(&mut bytes).is_err() || kind(&bytes).is_none() {
+        return refused(Verdict::Unreadable);
     }
+    if file.read_to_end(&mut bytes).is_err() {
+        return refused(Verdict::Unreadable);
+    }
+    if bytes.len() as u64 > MOST_BYTES {
+        return refused(Verdict::TooLarge);
+    }
+    match (judge(&bytes), kind(&bytes)) {
+        (Verdict::Draw, Some(kind)) => Checked {
+            verdict: Verdict::Draw,
+            picture: Some((kind, bytes)),
+        },
+        (verdict, _) => refused(verdict),
+    }
+}
+
+/// What the window may do with a picture's bytes: draw a PNG, JPEG, GIF or WebP whose
+/// header gives a size of at most `MOST_PIXELS` on a side and, when it has more than one
+/// frame, at most `MOST_FRAME_PIXELS` in all of them, counted without decoding any.
+pub fn judge(bytes: &[u8]) -> Verdict {
+    let Some((width, height)) = pixel_size(bytes) else {
+        return Verdict::Unreadable;
+    };
+    if width.min(height) == 0 {
+        return Verdict::Unreadable;
+    }
+    let frames = match kind(bytes) {
+        Some(Kind::Gif) => gif_frames(bytes),
+        Some(Kind::Webp) => webp_frames(bytes),
+        _ => 1,
+    };
+    let all = u64::from(width) * u64::from(height) * frames;
+    if width.max(height) > MOST_PIXELS || (frames > 1 && all > MOST_FRAME_PIXELS) {
+        Verdict::TooLarge
+    } else {
+        Verdict::Draw
+    }
+}
+
+/// The kind of picture `bytes` start as, by its signature.
+fn kind(bytes: &[u8]) -> Option<Kind> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(Kind::Png)
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some(Kind::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(Kind::Gif)
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(Kind::Webp)
+    } else {
+        None
+    }
+}
+
+/// How many frames a GIF holds: its image descriptors, read past its colour tables and
+/// the blocks of data after each. Each frame is decoded as large as the whole picture.
+fn gif_frames(bytes: &[u8]) -> u64 {
+    let table = |flags: u8| {
+        if flags & 0x80 == 0 {
+            0
+        } else {
+            3 << ((flags & 7) + 1)
+        }
+    };
+    let mut frames = 0;
+    let Some(&flags) = bytes.get(10) else {
+        return frames;
+    };
+    let mut at = 13 + table(flags);
+    // Data comes in blocks, each its length and then that many bytes, until one of none.
+    let past_blocks = |mut at: usize| loop {
+        match bytes.get(at) {
+            Some(0) => return Some(at + 1),
+            Some(&length) => at += 1 + usize::from(length),
+            None => return None,
+        }
+    };
+    loop {
+        match bytes.get(at) {
+            Some(0x21) => match past_blocks(at + 2) {
+                Some(next) => at = next,
+                None => return frames,
+            },
+            Some(0x2c) => {
+                frames += 1;
+                let Some(&flags) = bytes.get(at + 9) else {
+                    return frames;
+                };
+                match past_blocks(at + 10 + table(flags) + 1) {
+                    Some(next) => at = next,
+                    None => return frames,
+                }
+            }
+            _ => return frames,
+        }
+    }
+}
+
+/// How many frames a WebP holds: one, or, when its header says it moves, its frame
+/// chunks. Each frame is decoded as large as the whole picture.
+fn webp_frames(bytes: &[u8]) -> u64 {
+    let moves = bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|f| f & 2 != 0);
+    if !moves {
+        return 1;
+    }
+    let mut frames = 0;
+    let mut at = 12;
+    while let (Some(name), Some(size)) = (bytes.get(at..at + 4), bytes.get(at + 4..at + 8)) {
+        let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
+        if name == b"ANMF" {
+            frames += 1;
+        }
+        at = at
+            .saturating_add(8)
+            .saturating_add(size)
+            .saturating_add(size % 2);
+    }
+    frames
 }
 
 /// The width and height a PNG, JPEG, GIF or WebP gives in its header, told apart by its
@@ -188,8 +332,12 @@ impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, Verdict, verdict};
-    use std::path::PathBuf;
+    use super::{Kept, Kind, MOST_BYTES, Verdict, read};
+    use std::path::{Path, PathBuf};
+
+    fn verdict(path: &Path) -> Verdict {
+        read(path).verdict
+    }
 
     fn file(name: &str, bytes: &[u8]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("opsimath-picture-{}", std::process::id()));
@@ -295,6 +443,88 @@ mod tests {
             kept.end_frame().is_empty(),
             "a picture kept again weighs once"
         );
+    }
+
+    /// A GIF `width` by `height` of `frames` frames, each with a control block before it,
+    /// and with a colour table when `table`.
+    fn gif(width: u16, height: u16, frames: usize, table: bool) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(&[if table { 0x81 } else { 0 }, 0, 0]);
+        if table {
+            bytes.extend_from_slice(&[0; 12]);
+        }
+        bytes.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
+        for _ in 0..frames {
+            bytes.extend_from_slice(b"\x21\xf9\x04\x00\x0a\x00\x00\x00");
+            bytes.push(0x2c);
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(&width.to_le_bytes());
+            bytes.extend_from_slice(&height.to_le_bytes());
+            bytes.extend_from_slice(&[0x80, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+            bytes.extend_from_slice(&[2, 3, 0x44, 0x01, 0x01, 0]);
+        }
+        bytes.push(0x3b);
+        bytes
+    }
+
+    /// A WebP `width` by `height` that moves when `frames` is some, with that many frames.
+    fn webp(width: u32, height: u32, frames: Option<usize>) -> Vec<u8> {
+        let mut body = b"WEBPVP8X\x0a\x00\x00\x00".to_vec();
+        body.push(if frames.is_some() { 0x02 } else { 0 });
+        body.extend_from_slice(&[0; 3]);
+        body.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(b"ANIM\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        for _ in 0..frames.unwrap_or(0) {
+            body.extend_from_slice(b"ANMF\x11\x00\x00\x00");
+            body.extend_from_slice(&[0; 18]);
+        }
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+
+    #[test]
+    fn a_moving_picture_is_drawn_only_when_its_frames_hold_few_enough_pixels() {
+        for (name, bytes, expected) in [
+            ("eight.gif", gif(4096, 4096, 8, false), Verdict::TooLarge),
+            ("wave.gif", gif(800, 500, 60, true), Verdict::TooLarge),
+            ("short.gif", gif(800, 500, 40, true), Verdict::Draw),
+            ("still.gif", gif(4096, 4000, 1, false), Verdict::Draw),
+            ("many.webp", webp(1000, 1000, Some(20)), Verdict::TooLarge),
+            ("few.webp", webp(1000, 1000, Some(16)), Verdict::Draw),
+            ("still.webp", webp(4000, 4000, None), Verdict::Draw),
+        ] {
+            assert_eq!(verdict(&file(name, &bytes)), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_bytes_judged_are_the_bytes_handed_back_to_draw() {
+        let bytes = gif(20, 10, 2, true);
+        let checked = read(&file("two.gif", &bytes));
+        assert_eq!(checked.verdict, Verdict::Draw);
+        assert_eq!(checked.picture, Some((Kind::Gif, bytes)));
+        let refused = read(&file("many.gif", &gif(4096, 4096, 8, false)));
+        assert_eq!(
+            refused.picture, None,
+            "nothing is kept of a refused picture"
+        );
+    }
+
+    #[test]
+    fn a_file_too_large_to_read_is_not_drawn() {
+        let path = file("huge.png", &png(10, 10));
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MOST_BYTES + 1)
+            .unwrap();
+        assert_eq!(verdict(&path), Verdict::TooLarge);
     }
 
     #[test]

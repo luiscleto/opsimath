@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result};
 
-use crate::picture::{self, Verdict};
 use crate::views::Limits;
 
 /// A box that sends to a session.
@@ -30,9 +29,6 @@ pub struct Attached {
     /// The name the chip shows: the file's own.
     pub name: String,
     pub size: u64,
-    /// A picture the chip can show small: one the window may draw, by its bytes. Reading
-    /// them is why a file is put in a box away from the window.
-    pub image: bool,
     /// The app wrote it, from a pasted picture, and removes it once it is sent or taken
     /// off.
     pub temporary: bool,
@@ -47,7 +43,6 @@ impl Attached {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
         Attached {
-            image: picture::verdict(&path) == Verdict::Draw,
             name,
             size,
             temporary,
@@ -336,30 +331,6 @@ mod tests {
     };
 
     #[test]
-    fn a_chip_shows_a_picture_only_when_its_bytes_make_one_the_window_may_draw() {
-        let dir = std::env::temp_dir().join(format!("opsimath-chips-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = |width: u32, height: u32| {
-            let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
-            bytes.extend_from_slice(&width.to_be_bytes());
-            bytes.extend_from_slice(&height.to_be_bytes());
-            bytes
-        };
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image href="/etc/passwd"/></svg>"#;
-        for (name, bytes, shown) in [
-            ("shot.png", png(800, 600), true),
-            ("panorama.png", png(20_000, 1_000), false),
-            ("screenshot", png(800, 600), true),
-            ("linked.png", svg.to_vec(), false),
-            ("notes.png", b"just words".to_vec(), false),
-        ] {
-            let path = dir.join(name);
-            std::fs::write(&path, bytes).unwrap();
-            assert_eq!(Attached::new(path, 1, false).image, shown, "{name}");
-        }
-    }
-
-    #[test]
     fn each_file_goes_to_opsi_as_it_is() {
         let mut draft = Draft::default();
         assert!(draft.begin_send().is_empty());
@@ -371,10 +342,6 @@ mod tests {
                 PathBuf::from("/tmp/a b.png"),
                 PathBuf::from("/home/x/notes.txt")
             ]
-        );
-        assert!(
-            !draft.files[0].image,
-            "a file that cannot be read shows no picture"
         );
         assert!(
             !draft.add(file("/tmp/a b.png", 10), None),

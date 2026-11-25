@@ -25,22 +25,13 @@ use super::{CTRL_ENTER_SENDS, ENTER_SENDS, Workspace, page_frame, remember};
 pub(super) const NARROW: f32 = 1000.;
 /// The narrowest the thread gets beside the lab drawer.
 const LEAST_THREAD: f32 = 560.;
-/// How many pictures stay decoded before the window lets go of them all.
-const KEPT_PICTURES: usize = 32;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Each picture read stays decoded until let go of: past a few dozen, start again.
-        self.images.update(cx, |images, cx| {
-            if images.len() > KEPT_PICTURES {
-                images.clear(window, cx);
-            }
-        });
         let viewer = self.viewing.as_ref().map(|viewing| {
             let entity = cx.entity();
             files::viewer(
                 viewing,
-                &self.images,
                 Rc::new(move |_, cx| {
                     entity.update(cx, |this, cx| {
                         this.viewing = None;

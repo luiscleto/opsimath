@@ -19,7 +19,6 @@ impl Workspace {
         let viewer = cx.entity();
         Some(Shelf {
             files: self.attachment_files.clone(),
-            images: self.images.clone(),
             on_view: Rc::new(move |path, file, _, cx| {
                 viewer.update(cx, |this, cx| {
                     this.viewing = Some((path.to_path_buf(), file.clone()));
@@ -44,7 +43,6 @@ impl Workspace {
         let drop = cx.entity();
         Some(Tray {
             id,
-            images: self.images.clone(),
             draft: self.drafts.get(&which).cloned().unwrap_or_default(),
             on_remove: Rc::new(move |index, _, cx| {
                 remove.update(cx, |this, cx| this.remove_file(which, index, cx))

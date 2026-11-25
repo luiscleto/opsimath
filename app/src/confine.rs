@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use crate::picture::{self, Verdict};
-use crate::views::Message;
+use crate::views::{Attachment, Message};
 
 /// The lab folder opsi named, as the system names it, when it is a folder inside the
 /// vault.
@@ -48,23 +47,21 @@ pub type Found = HashMap<String, Vec<Option<FoundFile>>>;
 pub struct FoundFile {
     /// Where it is, as the system names it.
     pub path: PathBuf,
-    /// For a file logged as a picture, whether the window may draw it, from its bytes.
-    pub picture: Option<Verdict>,
-    /// As a session's file, whether the system's opener may have it: see
-    /// `Attachment::system_opens`.
-    pub opens: bool,
+    /// As a session's file, whether the system's opener may have it by its name: see
+    /// `Attachment::system_may_open`. Its bytes are checked as it is opened.
+    pub may_open: bool,
 }
 
-/// The first bytes of the file at `path`, enough for any type's signature.
-fn head(path: &Path) -> Vec<u8> {
+/// Whether the system's opener may have a session's file at `path` now, by its name and
+/// its first bytes as they are when asked: see `Attachment::system_opens`.
+pub fn system_opens(file: &Attachment, path: &Path) -> bool {
     let mut head = Vec::new();
-    let _ = std::fs::File::open(path).and_then(|file| file.take(64).read_to_end(&mut head));
-    head
+    let read = std::fs::File::open(path).and_then(|opened| opened.take(64).read_to_end(&mut head));
+    read.is_ok() && file.system_opens(path, &head)
 }
 
 /// Where the files of `messages` are, each only when it is a plain file in its message's
-/// folder of the vault, and whether the window may draw each picture. Reads the disk, so
-/// it runs away from the window.
+/// folder of the vault. Reads the disk, so it runs away from the window.
 pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>) -> Found {
     let (Some(vault), Ok(messages)) = (vault, messages) else {
         return HashMap::new();
@@ -75,16 +72,8 @@ pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>
         .map(|message| {
             let paths = message.attachments.iter().map(|file| {
                 let path = attachment(vault, &message.id, file.path.as_deref()?)?;
-                let picture = file
-                    .media
-                    .starts_with("image/")
-                    .then(|| picture::verdict(&path));
-                let opens = file.system_opens(&path, &head(&path));
-                Some(FoundFile {
-                    path,
-                    picture,
-                    opens,
-                })
+                let may_open = file.system_may_open(&path);
+                Some(FoundFile { path, may_open })
             });
             (message.id.clone(), paths.collect())
         })
@@ -93,7 +82,8 @@ pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>
 
 #[cfg(test)]
 mod tests {
-    use super::{attachment, lab_folder};
+    use super::{attachment, lab_folder, system_opens};
+    use crate::views::Attachment;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
 
@@ -167,6 +157,25 @@ mod tests {
             None,
             "the message's folder itself leads out"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_files_bytes_are_checked_when_it_is_opened() {
+        let (root, vault) = vault("opened");
+        let path = vault.join(".opsimath/attachments/m8/notes.pdf");
+        let file = Attachment {
+            name: "notes.pdf".into(),
+            path: None,
+            size: 1,
+            media: "application/pdf".into(),
+            scale: None,
+        };
+        std::fs::write(&path, "%PDF-1.7\n").unwrap();
+        assert!(system_opens(&file, &path));
+        std::fs::write(&path, "#!/bin/sh\nrm -rf ~\n").unwrap();
+        assert!(!system_opens(&file, &path), "the bytes as they are now");
+        assert!(file.system_may_open(&path), "its name alone still may");
         std::fs::remove_dir_all(root).unwrap();
     }
 

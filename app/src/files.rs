@@ -1,7 +1,9 @@
 //! Draws files: the chips of what waits in a box, its attach button and drop target, the
 //! files under the learner's message, a session's files where its words place them, and a
-//! picture opened larger.
+//! picture opened larger. Every picture is drawn from the bytes `picture::read` judged.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,9 +15,9 @@ use gpui_kit::*;
 use gpui_kit::component::tooltip::Tooltip;
 
 use crate::confine::{self, FoundFile};
-use crate::drafts::{self, Draft};
+use crate::drafts::{self, Attached, Draft};
 use crate::model;
-use crate::picture::Verdict;
+use crate::picture::{self, Kept, Kind, Verdict};
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
 
@@ -28,8 +30,6 @@ pub type OnNothing = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 pub struct Tray {
     /// Names the box's elements apart from another box's.
     pub id: &'static str,
-    /// Where its pictures are kept once read: see `Shelf::images`.
-    pub images: Entity<RetainAllImageCache>,
     pub draft: Draft,
     pub on_remove: OnIndex,
     pub on_pick: OnNothing,
@@ -43,23 +43,75 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
     if draft.files.is_empty() && draft.refused.is_none() {
         return None;
     }
-    let chips = draft.files.iter().enumerate().map(|(index, file)| {
-        let on_remove = tray.on_remove.clone();
+    let chips = draft
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| DraftChip {
+            id: SharedString::from(format!("{}-remove-{index}", tray.id)),
+            index,
+            file: file.clone(),
+            sending: draft.sending(index),
+            on_remove: tray.on_remove.clone(),
+            p,
+        });
+    Some(
+        v_flex()
+            .mb(px(8.))
+            .gap(px(6.))
+            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
+            .when_some(draft.refused.clone(), |el, why| {
+                el.child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(relative(1.4))
+                        .text_color(p.ink2)
+                        .child(format!("Not attached: {why}")),
+                )
+            }),
+    )
+}
+
+/// One file waiting in a box: its name, size and a remove button, and a picture shown
+/// small when the window may draw it.
+#[derive(IntoElement)]
+struct DraftChip {
+    id: SharedString,
+    index: usize,
+    file: Attached,
+    sending: bool,
+    on_remove: OnIndex,
+    p: Palette,
+}
+
+impl RenderOnce for DraftChip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let DraftChip {
+            id,
+            index,
+            file,
+            sending,
+            on_remove,
+            p,
+        } = self;
+        let picture = match shown(&file.path, window, cx) {
+            Shown::Drawn(image) => Some(image),
+            Shown::Reading | Shown::Refused(_) => None,
+        };
         h_flex()
             .max_w(px(260.))
             .gap(px(8.))
             .items_center()
-            .pl(px(if file.image { 4. } else { 10. }))
+            .pl(px(if picture.is_some() { 4. } else { 10. }))
             .pr(px(4.))
             .py(px(4.))
             .rounded(px(8.))
             .border_1()
             .border_color(p.rule2)
             .bg(p.raised)
-            .when(file.image, |el| {
+            .when_some(picture, |el, image| {
                 el.child(
-                    img(file.path.clone())
-                        .image_cache(&tray.images)
+                    img(image)
                         .flex_none()
                         .size(px(32.))
                         .rounded(px(5.))
@@ -87,10 +139,10 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
                     ),
             )
             // A file on its way to opsi stays until the send is done.
-            .when(!draft.sending(index), |el| {
+            .when(!sending, |el| {
                 el.child(
                     div()
-                        .id(SharedString::from(format!("{}-remove-{index}", tray.id)))
+                        .id(id)
                         .flex_none()
                         .size(px(22.))
                         .flex()
@@ -108,22 +160,108 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
                         .child("×"),
                 )
             })
+    }
+}
+
+/// A picture as the window draws it: still being read, refused with why, or decoded from
+/// the very bytes that were judged.
+enum Shown {
+    Reading,
+    Refused(Verdict),
+    Drawn(Arc<RenderImage>),
+}
+
+/// A picture read and decoded, or why it is not drawn.
+type Read = Result<Arc<RenderImage>, Verdict>;
+
+/// How many pictures stay decoded once a frame draws fewer, and how many bytes of them.
+const KEPT_PICTURES: usize = 32;
+const KEPT_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
+
+thread_local! {
+    static PICTURES: RefCell<Kept<PathBuf, Read>> =
+        RefCell::new(Kept::new(KEPT_PICTURES, KEPT_PICTURE_BYTES));
+    static READING: RefCell<HashSet<PathBuf>> = RefCell::default();
+}
+
+/// The picture at `path` as the window draws it. Its file is read once, away from the
+/// window, judged by `picture::read`, and decoded from those same bytes, which are kept
+/// decoded while they are drawn. GPUI's own loaders read a path again when they decode it,
+/// so a file changed after it was judged would be drawn unjudged.
+fn shown(path: &Path, window: &mut Window, cx: &mut App) -> Shown {
+    end_frame_once_drawn(window, cx);
+    let key = path.to_path_buf();
+    if let Some(read) = PICTURES.with(|all| all.borrow_mut().get(&key)) {
+        return match read {
+            Ok(image) => Shown::Drawn(image),
+            Err(verdict) => Shown::Refused(verdict),
+        };
+    }
+    if READING.with(|reading| reading.borrow_mut().insert(key.clone())) {
+        let renderer = cx.svg_renderer();
+        let path = key.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { decoded(&path, renderer) });
+        window
+            .spawn(cx, async move |cx| {
+                let read = read.await;
+                let weight = read.as_ref().map_or(0, |image| decoded_bytes(image));
+                READING.with(|reading| reading.borrow_mut().remove(&key));
+                PICTURES.with(|all| all.borrow_mut().keep(key, read, weight));
+                let _ = cx.update(|window, _| window.refresh());
+            })
+            .detach();
+    }
+    Shown::Reading
+}
+
+/// The picture at `path` read and judged, and decoded from the bytes judged.
+fn decoded(path: &Path, renderer: SvgRenderer) -> Read {
+    let checked = picture::read(path);
+    let (kind, bytes) = checked.picture.ok_or(checked.verdict)?;
+    let format = match kind {
+        Kind::Png => ImageFormat::Png,
+        Kind::Jpeg => ImageFormat::Jpeg,
+        Kind::Gif => ImageFormat::Gif,
+        Kind::Webp => ImageFormat::Webp,
+    };
+    let image = Image::from_bytes(format, bytes)
+        .to_image_data(renderer)
+        .map_err(|_| Verdict::Unreadable)?;
+    let size = image.size(0);
+    if size.width.0 <= 0 || size.height.0 <= 0 {
+        return Err(Verdict::Unreadable);
+    }
+    Ok(image)
+}
+
+/// How many bytes a decoded picture holds, all its frames together.
+fn decoded_bytes(image: &RenderImage) -> u64 {
+    (0..image.frame_count())
+        .filter_map(|frame| image.as_bytes(frame))
+        .map(|bytes| bytes.len() as u64)
+        .sum()
+}
+
+/// Once the frame being drawn is done, lets go of the pictures no recent frame drew, and
+/// takes each out of the window's textures, where GPUI keeps it until told.
+fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
+    if !PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        let gone = PICTURES.with(|all| all.borrow_mut().end_frame());
+        for image in gone.into_iter().flatten() {
+            cx.drop_image(image, Some(window));
+        }
     });
-    Some(
-        v_flex()
-            .mb(px(8.))
-            .gap(px(6.))
-            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
-            .when_some(draft.refused.clone(), |el, why| {
-                el.child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.4))
-                        .text_color(p.ink2)
-                        .child(format!("Not attached: {why}")),
-                )
-            }),
-    )
+}
+
+/// A picture's size in pixels, as decoded.
+fn pixels(image: &RenderImage) -> (f32, f32) {
+    let size = image.size(0);
+    (size.width.0 as f32, size.height.0 as f32)
 }
 
 /// A one-line text field's height: the field's 20 px line with 8 px above and below.
@@ -267,10 +405,6 @@ pub struct Shelf {
     /// Each message's files, by its id, in its order: where each really is, when it is a
     /// plain file in that message's folder of the vault, else none.
     pub files: Rc<confine::Found>,
-    /// Where pictures are kept once read, which the window empties when it holds many and
-    /// lets go of with the vault, rather than GPUI's own store, which keeps every picture
-    /// for good.
-    pub images: Entity<RetainAllImageCache>,
     /// Opens a picture larger.
     pub on_view: OnView,
     /// Opens a file with the system's opener.
@@ -292,47 +426,32 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     }
     let found = shelf.files.get(id);
     let full = |index: usize| found.and_then(|paths| paths.get(index)).cloned().flatten();
-    let drawn = |index: usize| full(index).is_some_and(|file| file.picture == Some(Verdict::Draw));
-    let pictures = (0..files.len()).filter(|index| drawn(*index));
-    let others = files.iter().enumerate().filter(|(index, _)| !drawn(*index));
-    let pictures = pictures.filter_map(|index| {
-        let path = full(index)?.path;
-        let key = path.clone();
-        let file = files.get(index)?.clone();
-        let on_view = shelf.on_view.clone();
-        Some(
-            div()
-                .id(SharedString::from(format!("{id}-picture-{index}")))
-                .flex_none()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.rule2)
-                .overflow_hidden()
-                .cursor_pointer()
-                .hover(|el| el.border_color(p.ink2))
-                .on_click(move |_, window, cx| on_view(&key, &file, window, cx))
-                .bg(p.sunk)
-                .child(
-                    img(path)
-                        .image_cache(&shelf.images)
-                        .w(px(180.))
-                        .h(px(120.))
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-    });
+    let picture = |index: usize| {
+        let file = files.get(index)?;
+        let found = full(index)?;
+        file.media.starts_with("image/").then(|| LearnerPicture {
+            id: id.to_string(),
+            index,
+            path: found.path,
+            file: file.clone(),
+            shelf: shelf.clone(),
+            p,
+        })
+    };
+    let pictures = (0..files.len()).filter_map(picture);
+    let others = files
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| picture(*index).is_none());
     let rows = others.map(|(index, file)| {
-        let found = full(index);
-        let note = found
-            .as_ref()
-            .and_then(|found| not_shown(found.picture, &file.media));
+        let path = full(index).map(|found| found.path);
         h_flex().child(file_row(
             id,
             index,
             file,
-            found.map(|found| found.path),
-            Some(&shelf.on_open),
-            note,
+            path,
+            Some(shelf.on_open.clone()),
+            None,
             p,
         ))
     });
@@ -345,10 +464,64 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     )
 }
 
+/// A picture under the learner's message: small, opening larger; a row that says why when
+/// the window may not draw it.
+#[derive(IntoElement)]
+struct LearnerPicture {
+    id: String,
+    index: usize,
+    path: PathBuf,
+    file: Attachment,
+    shelf: Shelf,
+    p: Palette,
+}
+
+impl RenderOnce for LearnerPicture {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = self.p;
+        let frame = div()
+            .id(SharedString::from(format!(
+                "{}-picture-{}",
+                self.id, self.index
+            )))
+            .flex_none()
+            .w(px(180.))
+            .h(px(120.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.rule2)
+            .overflow_hidden()
+            .bg(p.sunk);
+        match shown(&self.path, window, cx) {
+            Shown::Drawn(image) => {
+                let on_view = self.shelf.on_view.clone();
+                let (path, file) = (self.path, self.file);
+                frame
+                    .cursor_pointer()
+                    .hover(|el| el.border_color(p.ink2))
+                    .on_click(move |_, window, cx| on_view(&path, &file, window, cx))
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element()
+            }
+            Shown::Reading => frame.into_any_element(),
+            Shown::Refused(verdict) => file_row(
+                &self.id,
+                self.index,
+                &self.file,
+                Some(self.path),
+                Some(self.shelf.on_open.clone()),
+                not_shown(verdict, &self.file.media),
+                p,
+            )
+            .into_any_element(),
+        }
+    }
+}
+
 /// Why a picture shows as a row, in words, by what the window found in its bytes and the
 /// kind opsi logged it as.
-fn not_shown(picture: Option<Verdict>, media: &str) -> Option<&'static str> {
-    match picture? {
+fn not_shown(verdict: Verdict, media: &str) -> Option<&'static str> {
+    match verdict {
         Verdict::TooLarge => Some("too large to show here"),
         Verdict::Unreadable if media == "image/svg+xml" => {
             Some("pictures of this kind are not shown here")
@@ -364,12 +537,12 @@ fn file_row(
     index: usize,
     file: &Attachment,
     path: Option<PathBuf>,
-    on_open: Option<&OnPath>,
+    on_open: Option<OnPath>,
     note: Option<&str>,
     p: Palette,
 ) -> Stateful<Div> {
     let lost = path.is_none();
-    let opens = path.zip(on_open.cloned());
+    let opens = path.zip(on_open);
     h_flex()
         .id(SharedString::from(format!("{id}-file-{index}")))
         .max_w(px(360.))
@@ -473,37 +646,15 @@ pub fn session_file(
     }
 }
 
-/// A picture's size in pixels, once it is read. Only a picture whose verdict is `Draw`
-/// comes here, since reading it decodes it.
-fn picture_size(
-    path: &Path,
-    images: &Entity<RetainAllImageCache>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Result<Size<f32>, ()>> {
-    let resource = Resource::Path(Arc::from(path));
-    let loaded = images.update(cx, |cache, cx| cache.load(&resource, window, cx))?;
-    let Ok(image) = loaded else {
-        return Some(Err(()));
-    };
-    let size = image.size(0);
-    let (width, height) = (size.width.0 as f32, size.height.0 as f32);
-    Some(if width > 0. && height > 0. {
-        Ok(Size { width, height })
-    } else {
-        Err(())
-    })
-}
-
 impl RenderOnce for SessionFile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Palette::get(cx);
         let room = (f32::from(self.widths.widest) - 2. * PLATE_INSET).max(0.);
-        let size = match &self.found {
-            Some(found) if found.picture == Some(Verdict::Draw) => {
-                picture_size(&found.path, &self.shelf.images, window, cx)
+        let shown = match &self.found {
+            Some(found) if self.file.media.starts_with("image/") => {
+                Some(shown(&found.path, window, cx))
             }
-            _ => Some(Err(())),
+            _ => None,
         };
         let caption = (!self.caption.is_empty()).then(|| {
             div()
@@ -515,14 +666,13 @@ impl RenderOnce for SessionFile {
                 .child(self.caption.clone())
         });
         let path = self.found.as_ref().map(|found| found.path.clone());
-        match (size, path) {
-            (Some(Ok(size)), Some(path)) => {
+        match (shown, path) {
+            (Some(Shown::Drawn(image)), Some(path)) => {
                 let tallest = f32::from(window.viewport_size().height) - PANE_CHROME;
                 let (width, height) = model::fit(
-                    self.file.drawn_size((size.width, size.height)),
+                    self.file.drawn_size(pixels(&image)),
                     (room, tallest.max(SHORTEST) - 2. * PLATE_INSET),
                 );
-                let key = path.clone();
                 let file = self.file.clone();
                 let on_view = self.shelf.on_view.clone();
                 v_flex()
@@ -542,18 +692,13 @@ impl RenderOnce for SessionFile {
                             .bg(p.plate)
                             .cursor_pointer()
                             .hover(|el| el.border_color(p.ink2))
-                            .on_click(move |_, window, cx| on_view(&key, &file, window, cx))
-                            .child(
-                                img(path)
-                                    .image_cache(&self.shelf.images)
-                                    .w(px(width))
-                                    .h(px(height)),
-                            ),
+                            .on_click(move |_, window, cx| on_view(&path, &file, window, cx))
+                            .child(img(image).w(px(width)).h(px(height))),
                     )
                     .children(caption.map(|caption| caption.text_center()))
             }
             // Still being read: as tall as a short picture, so the words below move little.
-            (None, Some(_)) => v_flex()
+            (Some(Shown::Reading), Some(_)) => v_flex()
                 .w(self.widths.widest)
                 .my(px(14.))
                 .items_center()
@@ -564,12 +709,20 @@ impl RenderOnce for SessionFile {
                         .rounded(px(8.))
                         .bg(p.sunk),
                 ),
-            (_, path) => {
-                let opens = self.found.as_ref().is_some_and(|found| found.opens);
-                let note = self
-                    .found
-                    .as_ref()
-                    .and_then(|found| not_shown(found.picture, &self.file.media));
+            (shown, path) => {
+                let may_open = self.found.as_ref().is_some_and(|found| found.may_open);
+                let note = match shown {
+                    Some(Shown::Refused(verdict)) => not_shown(verdict, &self.file.media),
+                    _ => None,
+                };
+                let file = self.file.clone();
+                let on_open = self.shelf.on_open.clone();
+                // Its bytes are checked as it is opened, not when the thread was read.
+                let opens: OnPath = Rc::new(move |path, window, cx| {
+                    if confine::system_opens(&file, path) {
+                        on_open(path, window, cx)
+                    }
+                });
                 v_flex()
                     .w(self.widths.widest)
                     .my(px(10.))
@@ -583,7 +736,7 @@ impl RenderOnce for SessionFile {
                                 self.index,
                                 &self.file,
                                 path,
-                                opens.then_some(&self.shelf.on_open),
+                                may_open.then_some(opens),
                                 note,
                                 p,
                             ))
@@ -600,19 +753,13 @@ impl RenderOnce for SessionFile {
 pub struct Viewer {
     path: PathBuf,
     file: Attachment,
-    images: Entity<RetainAllImageCache>,
     on_close: OnNothing,
 }
 
-pub fn viewer(
-    (path, file): &(PathBuf, Attachment),
-    images: &Entity<RetainAllImageCache>,
-    on_close: OnNothing,
-) -> Viewer {
+pub fn viewer((path, file): &(PathBuf, Attachment), on_close: OnNothing) -> Viewer {
     Viewer {
         path: path.clone(),
         file: file.clone(),
-        images: images.clone(),
         on_close,
     }
 }
@@ -626,12 +773,12 @@ impl RenderOnce for Viewer {
         let viewport = window.viewport_size();
         let room_w = f32::from(viewport.width) - 2. * (VIEWER_MARGIN + PLATE_INSET);
         let room_h = f32::from(viewport.height) - 2. * (VIEWER_MARGIN + PLATE_INSET);
-        let shown = match picture_size(&self.path, &self.images, window, cx) {
-            Some(Ok(size)) => Some(model::fit(
-                self.file.drawn_size((size.width, size.height)),
-                (room_w, room_h),
-            )),
-            _ => None,
+        let shown = match shown(&self.path, window, cx) {
+            Shown::Drawn(image) => {
+                let size = model::fit(self.file.drawn_size(pixels(&image)), (room_w, room_h));
+                Some((image, size))
+            }
+            Shown::Reading | Shown::Refused(_) => None,
         };
         let on_close = self.on_close;
         div()
@@ -648,13 +795,12 @@ impl RenderOnce for Viewer {
             .occlude()
             .cursor_pointer()
             .on_click(move |_, window, cx| on_close(window, cx))
-            .children(shown.map(|(width, height)| {
-                div().p(px(PLATE_INSET)).rounded(px(8.)).bg(p.plate).child(
-                    img(self.path.clone())
-                        .image_cache(&self.images)
-                        .w(px(width))
-                        .h(px(height)),
-                )
+            .children(shown.map(|(image, (width, height))| {
+                div()
+                    .p(px(PLATE_INSET))
+                    .rounded(px(8.))
+                    .bg(p.plate)
+                    .child(img(image).w(px(width)).h(px(height)))
             }))
     }
 }

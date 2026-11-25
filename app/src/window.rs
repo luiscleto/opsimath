@@ -131,9 +131,6 @@ pub struct Workspace {
 
     /// The files waiting in each box.
     drafts: HashMap<Which, Draft>,
-    /// The pictures of messages, chips and the viewer, once read; let go of with the
-    /// workspace.
-    images: Entity<RetainAllImageCache>,
     /// A picture of a message opened larger.
     viewing: Option<(PathBuf, Attachment)>,
 
@@ -345,7 +342,6 @@ impl Workspace {
             sending_box: None,
             notices: send::Notices::default(),
             drafts: HashMap::new(),
-            images: RetainAllImageCache::new(cx),
             viewing: None,
             left_room: None,
             in_room: None,

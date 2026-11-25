@@ -249,22 +249,27 @@ impl Attachment {
     }
 
     /// A session's file that the system's opener may have, at `copy`, whose first bytes are
-    /// `head`: logged as audio, video or a PDF, with an extension of that type, by the table
-    /// opsi checks a session's files against, and bytes that start as that type's do, by
+    /// `head`: one it `may_open` by its name, and bytes that start as that type's do, by
     /// the signatures opsi reads. A session's words are not the learner's, and an opener
     /// may run a file by its name or by its bytes, so anything else opens, if at all, only
     /// in the app.
     pub fn system_opens(&self, copy: &Path, head: &[u8]) -> bool {
+        self.system_may_open(copy) && opened_type(head) == Some(self.media.as_str())
+    }
+
+    /// A session's file the system's opener may have by its name, at `copy`: logged as
+    /// audio, video or a PDF, with an extension of that type, by the table opsi checks a
+    /// session's files against. Its bytes are checked as it is opened: see `system_opens`.
+    pub fn system_may_open(&self, copy: &Path) -> bool {
         let extension = copy
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase);
         let opened = OPENED.iter().find(|(media, _)| *media == self.media);
-        let named = match (opened, extension) {
+        match (opened, extension) {
             (Some((_, extensions)), Some(extension)) => extensions.contains(&extension.as_str()),
             _ => false,
-        };
-        named && opened_type(head) == Some(self.media.as_str())
+        }
     }
 }
 
