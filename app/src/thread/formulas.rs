@@ -17,15 +17,20 @@ use gpui_kit::*;
 
 use crate::markdown::Part;
 use crate::math::{self, Laid};
+use crate::theme::SANS;
 
 use super::Frame;
-use super::figures::{CopyButton, FIGURE, Figure, code_figure};
+use super::figures::{COPY_WIDTH, CopyButton, FIGURE, Figure, code_figure};
 use super::prose::Voice;
 
 /// A formula's size beside the text around it. One in a sentence matches the text's
 /// capitals; one on its own line is a little larger, as display math is.
 const INLINE_SCALE: f32 = 1.;
 const DISPLAY_SCALE: f32 = 1.15;
+
+/// How tall the Copy button over a formula is, with the gap under it: its 14 px line and
+/// its padding.
+const COPY_HEIGHT: f32 = 24.;
 
 /// A session's formula on its own line in the thread, centred in the column.
 pub(super) fn formula_row(id: &str, formula: &str, frame: &Frame) -> AnyElement {
@@ -103,11 +108,13 @@ impl RenderOnce for FormulaFigure {
         // At its floor and still too wide, it sits on a figure's ground and fades at the
         // right edge, as code that scrolls does, so the cut shows there is more.
         let scrolls = px(drawn.width) > look.widest;
+        let above = math::room_above(drawn.width, f32::from(width), (COPY_WIDTH, COPY_HEIGHT));
         div()
             .group(FIGURE)
             .relative()
             .w(width)
             .flex_none()
+            .pt(px(above))
             .when(scrolls, |el| {
                 el.rounded(px(9.)).overflow_hidden().bg(look.code)
             })
@@ -141,13 +148,22 @@ impl RenderOnce for FormulaFigure {
                     ),
                 ))
             })
-            .child(div().absolute().top_0().right_0().child(CopyButton {
-                id: SharedString::from(format!("{id}-copy")),
-                text: formula.trim().to_string().into(),
-                ground: look.code,
-                ink: look.ink,
-                hover: look.rule,
-            }))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .font_family(SANS)
+                    .text_size(px(11.5))
+                    .line_height(px(14.))
+                    .child(CopyButton {
+                        id: SharedString::from(format!("{id}-copy")),
+                        text: formula.trim().to_string().into(),
+                        ground: look.code,
+                        ink: look.ink,
+                        hover: look.rule,
+                    }),
+            )
             .into_any_element()
     }
 }
@@ -227,7 +243,7 @@ impl MarkdownPlugin for DisplayFormula {
     }
 }
 
-/// Claims `$…$` in a session's prose, as `math::escape_stray_dollars` leaves it, and draws
+/// Claims `$…$` in a session's prose, as `math::escaped_for_view` leaves it, and draws
 /// it on the line's baseline. A span whose formula does not parse stays the text it was.
 /// Selecting and copying it gives its source, dollars included.
 pub struct InlineFormula;

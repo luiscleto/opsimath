@@ -1,5 +1,6 @@
-//! Formulas in what a session wrote: which dollars in its prose mark one, and a formula's
-//! LaTeX typeset by RaTeX into a picture with its baseline. No GPUI here.
+//! Formulas in what a session wrote: which dollars in its prose mark one, which marks of a
+//! picture it must read as text, and a formula's LaTeX typeset by RaTeX into a picture
+//! with its baseline. No GPUI here.
 
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_render::{RenderOptions, render_to_png};
@@ -7,14 +8,17 @@ use ratex_types::color::Color;
 use ratex_types::display_item::DisplayList;
 use ratex_types::math_style::MathStyle;
 
-/// Prose with every dollar that marks no formula escaped, so the Markdown reader pairs only
-/// the dollars of real ones. A formula in a sentence is `$…$` as pandoc reads it: no space
-/// just inside either dollar, no digit or dollar right after the closing one, no blank line
-/// or `\$` inside. Code spans, autolinks, code fenced inside a list or quote, and escaped
-/// characters stay as written. So does a formula on lines of its own between lines that
-/// are `$$`, as in a callout or a hint; one between `$$` and `$$` on a line alone is set
-/// out on three such lines, the form the Markdown reader takes as a formula on its own.
-pub fn escape_stray_dollars(text: &str) -> String {
+/// Prose as the Markdown reader is given it. Each `![` that would open a picture is escaped,
+/// so `![a](b)` reads as the text it is: a picture in a message arrives only as one of its
+/// files, and the reader would load any address one names. Every dollar that marks no
+/// formula is escaped too, so the reader pairs only the dollars of real ones. A formula in
+/// a sentence is `$…$` as pandoc reads it: no space just inside either dollar, no digit or
+/// dollar right after the closing one, no blank line or `\$` inside. Code spans,
+/// autolinks, fenced code, indented code (in a list item too), and escaped characters stay
+/// as written. So does a formula on lines of its own between lines that are `$$`, as in a
+/// callout or a hint; one between `$$` and `$$` on a line alone is set out on three such
+/// lines, the form the Markdown reader takes as a formula on its own.
+pub fn escaped_for_view(text: &str) -> String {
     let kept = kept_lines(text);
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len() + 8);
@@ -31,6 +35,11 @@ pub fn escape_stray_dollars(text: &str) -> String {
             continue;
         }
         let kept = match bytes[at] {
+            b'!' if bytes.get(at + 1) == Some(&b'[') => {
+                out.push_str("!\\[");
+                at += 2;
+                continue;
+            }
             b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) => Some(at + 2),
             b'`' => Some(code_span_end(text, at)),
             b'<' => autolink_end(text, at),
@@ -57,6 +66,18 @@ pub fn escape_stray_dollars(text: &str) -> String {
         at = end;
     }
     out
+}
+
+/// The room a formula on its own line keeps above it for the Copy button at its box's top
+/// right, `button` wide and tall: none when the formula, centred in the box, ends left of
+/// the button.
+pub fn room_above(formula_width: f32, box_width: f32, button: (f32, f32)) -> f32 {
+    let right_edge = (box_width + formula_width) / 2.;
+    if right_edge > box_width - button.0 {
+        button.1
+    } else {
+        0.
+    }
 }
 
 /// The formula an inline math span draws, given with its dollars: one that one dollar
@@ -183,10 +204,11 @@ struct Kept {
     written: Option<String>,
 }
 
-/// Code fenced within prose, as in a list item or a quote, fences included; a formula
-/// between lines that are `$$`, those lines included; and a line that is `$$`, a formula
-/// and `$$`, set out on three lines. A line is read without the spaces, tabs and `>` that
-/// open it.
+/// Code fenced within prose, as in a list item or a quote, fences included; each line of
+/// code indented four columns past its list item's content, or past the margin outside a
+/// list, after a blank line or another such line; a formula between lines that are `$$`,
+/// those lines included; and a line that is `$$`, a formula and `$$`, set out on three
+/// lines. A line is read without the spaces, tabs and `>` that open it.
 fn kept_lines(text: &str) -> Vec<Kept> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -198,6 +220,10 @@ fn kept_lines(text: &str) -> Vec<Kept> {
     let mut out = Vec::new();
     let mut fence: Option<(usize, u8, usize)> = None;
     let mut formula: Option<usize> = None;
+    // The column the content of the open list item starts at, and what the line before was.
+    let mut list: Option<usize> = None;
+    let mut previous_blank = true;
+    let mut previous_code = false;
     for (index, &(start, line, bare)) in lines.iter().enumerate() {
         let end = start + line.len();
         if let Some(from) = formula {
@@ -209,6 +235,32 @@ fn kept_lines(text: &str) -> Vec<Kept> {
                 formula = None;
             }
             continue;
+        }
+        if fence.is_none() {
+            let blank = line.trim().is_empty();
+            let column = indent(line);
+            let code =
+                !blank && column >= list.unwrap_or(0) + 4 && (previous_blank || previous_code);
+            if !blank && !code {
+                match list_content(line).filter(|_| column < 4 || list.is_some()) {
+                    Some(content) => list = Some(content),
+                    None if list.is_some_and(|content| column < content && previous_blank) => {
+                        list = None
+                    }
+                    None => {}
+                }
+            }
+            previous_blank = blank;
+            if !blank {
+                previous_code = code;
+            }
+            if code {
+                out.push(Kept {
+                    range: start..end,
+                    written: None,
+                });
+                continue;
+            }
         }
         let mark = bare.bytes().next().filter(|c| *c == b'`' || *c == b'~');
         let run = mark.map_or(0, |mark| run_length(bare.as_bytes(), 0, mark));
@@ -254,6 +306,33 @@ fn kept_lines(text: &str) -> Vec<Kept> {
         });
     }
     out
+}
+
+/// How far a line is indented, a tab reaching the next multiple of four.
+fn indent(line: &str) -> usize {
+    let mut column = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += 4 - column % 4,
+            _ => break,
+        }
+    }
+    column
+}
+
+/// The column a list item's content starts at, when the line starts one: past its marker,
+/// `-`, `*`, `+` or a number and `.` or `)`, and the space or tab after it.
+fn list_content(line: &str) -> Option<usize> {
+    let words = line.trim_start();
+    let digits = words.chars().take_while(char::is_ascii_digit).count();
+    let width = match words.chars().next()? {
+        '-' | '*' | '+' => 1,
+        _ if (1..=9).contains(&digits) && words[digits..].starts_with(['.', ')']) => digits + 1,
+        _ => return None,
+    };
+    let rest = &words[width..];
+    (rest.trim().is_empty() || rest.starts_with([' ', '\t'])).then_some(indent(line) + width + 1)
 }
 
 /// The formula of a line that is `$$`, the formula and `$$`, with nothing else on it.
@@ -349,8 +428,7 @@ fn formula_end(text: &str, at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FLOOR, PAD, drawn_inline, escape_stray_dollars, fitted_size, inline_formula, lay_out,
-        typeset,
+        FLOOR, PAD, drawn_inline, escaped_for_view, fitted_size, inline_formula, lay_out, typeset,
     };
 
     #[test]
@@ -361,7 +439,7 @@ mod tests {
             "Ohm: $V = IR$, so $\\theta_t$ follows.",
             "Over two lines: $a +\nb$ here.",
         ] {
-            assert_eq!(escape_stray_dollars(text), text, "{text:?}");
+            assert_eq!(escaped_for_view(text), text, "{text:?}");
         }
     }
 
@@ -386,18 +464,18 @@ mod tests {
             ("$a\n\nb$", "\\$a\n\nb\\$"),
         ];
         for (text, escaped) in cases {
-            assert_eq!(escape_stray_dollars(text), escaped, "{text:?}");
+            assert_eq!(escaped_for_view(text), escaped, "{text:?}");
         }
     }
 
     #[test]
     fn a_stray_dollar_before_a_formula_does_not_swallow_it() {
         assert_eq!(
-            escape_stray_dollars("It costs $5, and $V = IR$ holds."),
+            escaped_for_view("It costs $5, and $V = IR$ holds."),
             "It costs \\$5, and $V = IR$ holds."
         );
         assert_eq!(
-            escape_stray_dollars("format!(\"${}\", x); and $x$."),
+            escaped_for_view("format!(\"${}\", x); and $x$."),
             "format!(\"\\${}\", x); and $x$."
         );
     }
@@ -405,7 +483,7 @@ mod tests {
     #[test]
     fn two_dollars_in_a_sentence_stay_as_written() {
         assert_eq!(
-            escape_stray_dollars("Use $$E = mc^2$$ inline."),
+            escaped_for_view("Use $$E = mc^2$$ inline."),
             "Use \\$\\$E = mc^2\\$\\$ inline."
         );
     }
@@ -420,10 +498,10 @@ mod tests {
             "- Run:\n\n  ```sh\n  echo $HOME\n  ```",
             "> ~~~\n> cost $5\n> ~~~",
         ] {
-            assert_eq!(escape_stray_dollars(text), text, "{text:?}");
+            assert_eq!(escaped_for_view(text), text, "{text:?}");
         }
         assert_eq!(
-            escape_stray_dollars("An `unclosed $x"),
+            escaped_for_view("An `unclosed $x"),
             "An `unclosed \\$x",
             "a backtick that closes nothing opens no code"
         );
@@ -436,10 +514,10 @@ mod tests {
             "Try this:\n\n$$\n\\sum_i x_i\n$$\n\nthen sum.",
             "- A step\n\n  $$\n  x^2\n  $$",
         ] {
-            assert_eq!(escape_stray_dollars(text), text, "{text:?}");
+            assert_eq!(escaped_for_view(text), text, "{text:?}");
         }
         assert_eq!(
-            escape_stray_dollars("> $$\n> costs $5\n> more"),
+            escaped_for_view("> $$\n> costs $5\n> more"),
             "> \\$\\$\n> costs \\$5\n> more",
             "two dollars that nothing closes are text"
         );
@@ -448,12 +526,12 @@ mod tests {
     #[test]
     fn a_formula_between_two_dollars_on_one_line_becomes_a_block_for_the_view() {
         assert_eq!(
-            escape_stray_dollars("> [!note]\n> $$ E = mc^2 $$\n> Then."),
+            escaped_for_view("> [!note]\n> $$ E = mc^2 $$\n> Then."),
             "> [!note]\n> $$\n> E = mc^2\n> $$\n> Then."
         );
-        assert_eq!(escape_stray_dollars("$$x$$"), "$$\nx\n$$");
+        assert_eq!(escaped_for_view("$$x$$"), "$$\nx\n$$");
         assert_eq!(
-            escape_stray_dollars("Use $$x$$ here."),
+            escaped_for_view("Use $$x$$ here."),
             "Use \\$\\$x\\$\\$ here.",
             "only a line that is the formula alone"
         );
@@ -461,7 +539,7 @@ mod tests {
 
     #[test]
     fn an_escaped_dollar_inside_a_formula_leaves_it_as_written() {
-        assert_eq!(escape_stray_dollars("$a\\$b$"), "\\$a\\$b\\$");
+        assert_eq!(escaped_for_view("$a\\$b$"), "\\$a\\$b\\$");
     }
 
     #[test]
@@ -517,5 +595,64 @@ mod tests {
         let fitted = fitted_size(25., 20., 400.);
         assert!(fitted < 20. && fitted * 25. + 2. * PAD <= 400.01);
         assert_eq!(fitted_size(100., 20., 400.), 20. * FLOOR);
+    }
+
+    #[test]
+    fn a_formula_keeps_room_above_only_where_the_copy_button_would_cover_it() {
+        let button = (52., 24.);
+        assert_eq!(super::room_above(300., 640., button), 0.);
+        assert_eq!(
+            super::room_above(536., 640., button),
+            0.,
+            "it ends where the button starts"
+        );
+        assert_eq!(super::room_above(560., 640., button), 24.);
+        assert_eq!(
+            super::room_above(640., 640., button),
+            24.,
+            "as wide as the column"
+        );
+    }
+
+    #[test]
+    fn code_inside_a_list_item_keeps_its_dollars() {
+        let indented = "- Run it:\n\n      echo $HOME\n      echo $PATH\n\nIt costs $5.";
+        assert_eq!(
+            escaped_for_view(indented),
+            "- Run it:\n\n      echo $HOME\n      echo $PATH\n\nIt costs \\$5."
+        );
+        let top = "Run:\n\n    echo $HOME\n\nThen $5\n    $6 more";
+        assert_eq!(
+            escaped_for_view(top),
+            "Run:\n\n    echo $HOME\n\nThen \\$5\n    \\$6 more",
+            "a line indented after words continues them"
+        );
+        let numbered = "1. Step\n\n       let s = \"$x\";";
+        assert_eq!(escaped_for_view(numbered), numbered);
+    }
+
+    #[test]
+    fn a_picture_written_in_prose_goes_to_the_view_as_its_text() {
+        let data = "data:image/png;base64,iVBORw0KGgo=";
+        for (text, given) in [
+            (
+                "See ![x](y.png) here.",
+                "See !\\[x](y.png) here.".to_string(),
+            ),
+            (&format!("![d]({data})") as &str, format!("!\\[d]({data})")),
+            ("> ![q][ref]", "> !\\[q][ref]".to_string()),
+            ("[![a](b.png)](c)", "[!\\[a](b.png)](c)".to_string()),
+        ] {
+            assert_eq!(escaped_for_view(text), given, "{text:?}");
+        }
+        for kept in [
+            "`![x](y.png)`",
+            "```md\n![x](y.png)\n```",
+            "Run:\n\n    ![x](y.png)",
+            "Wow! [a link](b)",
+            "\\![x](y.png)",
+        ] {
+            assert_eq!(escaped_for_view(kept), kept, "{kept:?}");
+        }
     }
 }

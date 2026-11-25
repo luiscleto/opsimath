@@ -217,6 +217,12 @@ share one block, which grows past the text column when its lines are long.
 Past its widest, it scrolls sideways in its own box. It never wraps. The
 learner can select and copy any text, and copied code stays plain text.
 
+Nothing in prose draws a picture or loads an address. A picture arrives only
+as a file of its message. `![a](b)` left in prose, in a sentence, a quote, a
+list item, a callout, a hint, an older message or the learner's words, shows
+as the text it is, and so does raw HTML such as `<img>` or `<b>`. Copy gives
+that text.
+
 A session's prose may hold callouts. A quote whose first line is `[!note]`,
 `[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
 with its kind named at the top and a quiet colour of its own: blue for a

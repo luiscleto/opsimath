@@ -184,6 +184,10 @@ fn refuse_picture(file: &Attachment, bytes: &[u8], what: &str) -> Option<String>
             "{name} is over {} MB, more than a drawing needs; render it as PNG and attach that",
             SVG_MOST_BYTES / 1_000_000
         )),
+        "image/svg+xml" if svg_runs_script(bytes) => Some(format!(
+            "{name} holds a script, a foreignObject element or an attribute such as onload, \
+             which a browser showing it would run; render it as PNG and attach that"
+        )),
         "image/svg+xml" if svg_reaches_out(bytes) => Some(format!(
             "{name} could pull in other files, through an image or feImage element or an XML \
              entity; render it as PNG and attach that"
@@ -817,6 +821,83 @@ pub fn svg_reaches_out(svg: &[u8]) -> bool {
     entity || (0..svg.len()).any(|at| svg[at] == b'<' && tag_named(at))
 }
 
+/// Whether an SVG could run a script where a browser shows it: it holds a `script` or
+/// `foreignObject` element, under any prefix and in any case, or an attribute whose name,
+/// without its prefix, starts with `on`, such as `onload`.
+pub fn svg_runs_script(svg: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(found) = svg[at..].iter().position(|b| *b == b'<') {
+        let start = at + found + 1;
+        let Some(tag) = svg.get(start..) else {
+            break;
+        };
+        let end = tag_end(tag);
+        let inside = &tag[..end];
+        let name_end = inside
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || *b == b'/')
+            .unwrap_or(inside.len());
+        let name = local(&inside[..name_end]);
+        if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"foreignobject") {
+            return true;
+        }
+        if !inside.starts_with(b"!") && !inside.starts_with(b"?") && handler(&inside[name_end..]) {
+            return true;
+        }
+        at = start + end;
+    }
+    false
+}
+
+/// Where a tag that starts `tag`, after its `<`, ends: at its `>` outside quotes.
+fn tag_end(tag: &[u8]) -> usize {
+    let mut quote = None;
+    for (at, byte) in tag.iter().enumerate() {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (Some(open), _) if open == *byte => quote = None,
+            (None, b'>') => return at,
+            _ => {}
+        }
+    }
+    tag.len()
+}
+
+/// A name without its namespace prefix.
+fn local(name: &[u8]) -> &[u8] {
+    match name.iter().rposition(|b| *b == b':') {
+        Some(colon) => &name[colon + 1..],
+        None => name,
+    }
+}
+
+/// Whether the attributes of a tag hold one whose name starts with `on`.
+fn handler(attributes: &[u8]) -> bool {
+    let mut at = 0;
+    while at < attributes.len() {
+        let byte = attributes[at];
+        if byte == b'"' || byte == b'\'' {
+            let closing = attributes[at + 1..].iter().position(|b| *b == byte);
+            at += closing.map_or(attributes.len(), |closing| closing + 2);
+            continue;
+        }
+        if byte.is_ascii_whitespace() || byte == b'/' || byte == b'=' {
+            at += 1;
+            continue;
+        }
+        let length = attributes[at..]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'"' | b'\''))
+            .unwrap_or(attributes.len() - at);
+        let name = local(&attributes[at..at + length]);
+        if name.len() >= 2 && name[..2].eq_ignore_ascii_case(b"on") {
+            return true;
+        }
+        at += length;
+    }
+    false
+}
+
 /// Whether `head` starts with the frame header of an MPEG layer III sound, as an MP3 file
 /// without an ID3 tag does: eleven set bits, a known version, and layer III.
 fn is_mp3_frame(head: &[u8]) -> bool {
@@ -1419,6 +1500,27 @@ mod tests {
             "<svg><imageset/><g id='image'/></svg>",
         ] {
             assert!(!svg_reaches_out(svg.as_bytes()), "{svg}");
+        }
+    }
+
+    #[test]
+    fn an_svg_that_could_run_a_script_is_told_apart() {
+        for svg in [
+            "<svg><script>alert(1)</script></svg>",
+            "<svg><s:SCRIPT href='x.js'/></svg>",
+            "<svg><foreignObject><div/></foreignObject></svg>",
+            "<svg onload='alert(1)'><path/></svg>",
+            "<svg><rect\n  x='0'\n  ONCLICK=\"go()\"/></svg>",
+            "<svg><a xlink:onmouseover='x'/></svg>",
+        ] {
+            assert!(svg_runs_script(svg.as_bytes()), "{svg}");
+        }
+        for svg in [
+            "<svg><path d='M0 0' opacity='0.5' orient='auto' offset='1'/></svg>",
+            "<svg><text>onload= is only text here</text><desc>a script</desc></svg>",
+            "<svg><g id='onion'/></svg>",
+        ] {
+            assert!(!svg_runs_script(svg.as_bytes()), "{svg}");
         }
     }
 

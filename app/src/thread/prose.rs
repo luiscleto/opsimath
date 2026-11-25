@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
-use crate::math::escape_stray_dollars;
+use crate::math::escaped_for_view;
 use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
 
@@ -57,10 +57,11 @@ impl Voice {
 }
 
 /// Markdown in a voice, selectable, with inline code in the mono face and a session's `$…$`
-/// formulas typeset.
+/// formulas typeset. Nothing in it draws a picture or loads an address: `![a](b)` and HTML
+/// read as the text they are.
 pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let text = escape_stray_dollars(&text);
+    let text = escaped_for_view(&text);
     let inline = StyleRefinement::default()
         .bg(voice.code)
         .rounded(px(4.))
@@ -90,7 +91,12 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
                 .style(code_in_prose(style))
                 .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
                 .inline_code_style(inline)
-                .markdown_extensions(with_callouts(MarkdownExtensions::default(), voice))
+                // Raw HTML shows as the text it is written as and loads nothing: a session's
+                // `<img>` would draw an address of its own choosing.
+                .markdown_extensions(with_callouts(
+                    MarkdownExtensions::default().raw_html(false),
+                    voice,
+                ))
                 .plugin(InlineFormula)
                 .plugin(DisplayFormula {
                     size: voice.size,

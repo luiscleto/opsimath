@@ -757,14 +757,25 @@ same way, and it is refused when a side is over 4096 pixels, since some GPUs
 hold no larger picture. An SVG is refused when it holds an `image` or
 `feImage` element, under any prefix or case, or declares an XML entity: the
 SVG renderer reads any file such an element names, and an entity can expand
-into one. An SVG over 8 MB is refused too. Its name may hold only ASCII letters, digits, `.`, `-` and `_`, or the
+into one. An SVG that holds a `script` or `foreignObject` element, or an
+attribute whose name starts with `on`, such as `onload`, is refused too: a
+surface may hand a picture to the system's viewer, which can be a browser
+that runs it. Each of these reasons says to render the drawing as PNG. An SVG
+over 8 MB is refused too. Its name may hold only ASCII letters, digits, `.`, `-` and `_`, or the
 reason gives the name to use ("rename my plot.png to my_plot.png"). The name
 in the text is thus always the copy's name, and no two of a session's names
 differ only in how an accent is written. A session's message still needs words, and files
 alone are refused with a reason that says to say what each file shows. A
 placing line is at most three spaces, `![`, the caption, `](`, the name,
 `)`, then only spaces, outside code, quotes and list items. The caption runs
-to the last `](` on the line, so it may hold brackets. It places the file of
+to the first `](` on the line, so it may hold brackets but not `](`, and the
+name holds only ASCII letters, digits, `.`, `-` and `_`. Any other line, such
+as two pictures on one line or a picture followed by a link, is prose, and
+`say` and `ask` do not refuse it. A list item or a quote ends where Markdown
+ends it: at a blank line followed by a line less indented than the item's
+content, or at a fence, heading, rule or `$$` line, so a placing line after
+one of those places its file. A line of words right after an item or a quote
+continues it. It places the file of
 that name there, with the caption under it; a file the text does not place
 shows after the words, in the order attached. opsi refuses a `say` or `ask`
 whose text places a file it does not attach or places one file twice, and
@@ -781,7 +792,10 @@ only the blank lines around the text. In order, a block is
 `{"kind": "prose", "text"}`; `{"kind": "code", "info", "text"}`, a fenced
 code block, or lines indented four spaces or a tab that start the message or
 follow a blank line, a code block or a placing line, outside a list item,
-with the info string after the fence as written; or a formula on its own
+even when they start with a list marker, with the info string after the fence
+as written. A fence opens and closes only after at most three spaces, and the
+code loses as much indentation as its opening fence had. A fence inside a
+list item stays in the item's prose; or a formula on its own
 line, as a `code` block with the info string `math`, whether it is written as
 a fenced `math` block, between two lines that are `$$`, or as `$$`, the
 formula and `$$` on one line. Outside a quote or a list item, a `$$` that

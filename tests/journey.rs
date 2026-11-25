@@ -11782,7 +11782,7 @@ fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
     channel_world(vault);
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
-    let files: [(&str, Vec<u8>); 7] = [
+    let files: [(&str, Vec<u8>); 9] = [
         (
             "linked.svg",
             br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="/etc/passwd"/></svg>"#.to_vec(),
@@ -11802,6 +11802,14 @@ fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
             br#"<!DOCTYPE svg [<!ENTITY i "&#60;image href='/etc/passwd'/>">]><svg xmlns="http://www.w3.org/2000/svg">&i;</svg>"#
                 .to_vec(),
         ),
+        (
+            "scripted.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>"#.to_vec(),
+        ),
+        (
+            "foreign.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>"#.to_vec(),
+        ),
         ("wide.png", png(5000, 10)),
         ("header.png", b"\x89PNG\r\n\x1a\nno header".to_vec()),
         ("plot.png", png(4096, 4096)),
@@ -11812,11 +11820,15 @@ fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
     let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
     let links = "could pull in other files, through an image or feImage element or an XML \
                  entity; render it as PNG and attach that";
+    let scripts = "holds a script, a foreignObject element or an attribute such as onload, \
+                   which a browser showing it would run; render it as PNG and attach that";
     let refusals = [
         ("linked.svg", format!("linked.svg {links}")),
         ("prefixed.svg", format!("prefixed.svg {links}")),
         ("filtered.svg", format!("filtered.svg {links}")),
         ("entity.svg", format!("entity.svg {links}")),
+        ("scripted.svg", format!("scripted.svg {scripts}")),
+        ("foreign.svg", format!("foreign.svg {scripts}")),
         (
             "wide.png",
             "wide.png is 5000 by 10 pixels, over 4096 on a side; scale it down and attach it \

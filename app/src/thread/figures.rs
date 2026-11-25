@@ -243,7 +243,7 @@ impl RenderOnce for CopyButton {
 /// The label and Copy button in a part's top right corner, with their gaps, so a figure
 /// can be wide enough that its first line ends before them. The label is set at 11.5 px,
 /// about 0.55 em a character, and the button fits "Copied".
-const COPY_WIDTH: f32 = 52.;
+pub(super) const COPY_WIDTH: f32 = 52.;
 
 fn corner_width(part: &Part) -> f32 {
     let label = match part.label.as_str() {

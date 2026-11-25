@@ -190,7 +190,7 @@ mod tests {
     use super::{
         Block, Callout, Hint, Part, copied_text, figures, message_blocks, plain_as_markdown,
     };
-    use crate::math::escape_stray_dollars;
+    use crate::math::escaped_for_view;
     use crate::views::{Message, TextBlock};
 
     fn code(info: &str, text: &str) -> TextBlock {
@@ -364,7 +364,7 @@ mod tests {
                 "{markdown:?}"
             );
             assert_eq!(
-                escape_stray_dollars(&markdown),
+                escaped_for_view(&markdown),
                 markdown,
                 "every dollar is escaped"
             );
