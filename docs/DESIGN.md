@@ -700,7 +700,9 @@ letters and digits of any script with their accents, `.`, `-` and `_` stay,
 each run of anything else between them becomes one `_`, and a leading `.` or
 `-` goes. An empty result is `file`. A name over 100 bytes is cut to 100,
 keeping its extension. A second file of the same name in the message, in any
-case, gets `-2` within the same 100 bytes. The session reads the copy, so a
+case, gets `-2` within the same 100 bytes, and so does a file whose name the
+file system already holds, as one that counts two Unicode forms of a name as
+one name does; `-3` and so on follow. The session reads the copy, so a
 file the learner changes or deletes afterwards does not change what was sent.
 What opsi types for a message with files starts with a head of its own,
 `[m4; message m7 has 2 files]` for an answer to m4 or
@@ -716,12 +718,15 @@ path, size, media type and SHA-256, so a grade that rests on the message rests
 on those exact bytes. opsi gives a path from the log, in `opsi messages` and
 what it types, only in the form it writes, the message's own folder and a name
 it could have made, from the text alone; any other path shows as a file not
-kept, with a warning naming the message. The type says what the bytes are: an image, PDF,
-archive, audio or video type only from that format's signature in the first
-bytes, with the extension choosing only among zip containers (docx, xlsx,
-pptx, odt, epub); a text type, chosen by extension, only for bytes that read
-as UTF-8 without NUL; and `application/octet-stream`, not known, for anything
-else. The copy and the message's line succeed or fail together, under the
+kept, with a warning naming the message. The type says what the bytes are.
+A raster picture, PDF, archive, audio or video type comes only from that
+format's signature at the start of the file, such as an MPEG frame header
+for an MP3 without an ID3 tag, or the `DocType` of a Matroska or WebM file;
+the extension chooses only among zip containers (docx, xlsx, pptx, odt,
+epub). SVG comes from a `.svg` file whose text, after any XML declaration,
+comments and document type, starts with an `svg` element. A text type,
+chosen by extension, comes only from bytes that read as UTF-8 without NUL.
+Anything else is `application/octet-stream`, not known. The copy and the message's line succeed or fail together, under the
 lock that orders the log: opsi copies the files to a staging folder first,
 moves them to the message's folder as it writes the pending line and removes
 them if that line cannot be written. If the send fails, it writes the outcome
@@ -735,20 +740,27 @@ to 10,000, in units of 1,000,000 bytes), or the message has more than
 `[learner]`. Sessions on another machine than the vault cannot read
 attachments.
 `opsi say` and `opsi ask` take `--attach <path>` too, so a tutor can show a
-circuit diagram or a plot and an examiner can ask about one. The files go
-through the same code as the learner's: one open, the copy, the names, the
-type, the limits, the refusals and the fields on the log line. A session's
-file is held to more, since a click on it hands it to the system's opener and
-a session's words are not the learner's. Its type, from its bytes, must be a
-picture every surface draws (PNG, JPEG, GIF, WebP, SVG), audio, video or PDF;
-anything else is refused with what to do instead, such as putting text in a
-code block or converting a picture. Its extension must belong to that type,
-so a PNG named `plot.desktop` is refused. An empty file is refused by name,
-and so is one whose bytes are not what its extension says ("plot.png is not
-a PNG: it reads as text"), which is what a renderer that failed leaves
-behind. Its name must be one opsi keeps as it is, or the reason gives the
-name to use ("rename my plot.png to my_plot.png"), so the name in the text is
-always the copy's name. A session's message still needs words, and files
+circuit diagram or a plot and an examiner can ask about one. These files are
+copied, named, typed, limited and logged exactly as the learner's are. A
+session's files must also pass stricter checks. The learner chooses what
+they send, but a session's file is shown to the learner without their
+choosing it, and a file the system's opener receives can run as a program.
+Its type, from its bytes, must be a picture every surface draws (PNG, JPEG,
+GIF, WebP, SVG), audio, video or PDF; anything else is refused with what to
+do instead, such as putting text in a code block or converting a picture.
+Its extension must belong to that type, so a PNG named `plot.desktop` is
+refused. An empty file is refused by name, and so is one whose bytes are not
+what its extension says ("plot.png is not a PNG: it reads as text"), which
+is what a renderer that failed leaves behind. A PNG, JPEG, GIF or WebP must
+give its size in its header, read without decoding it, or it is refused the
+same way, and it is refused when a side is over 4096 pixels, since some GPUs
+hold no larger picture. An SVG is refused when it holds an `image` or
+`feImage` element, under any prefix or case, or declares an XML entity: the
+SVG renderer reads any file such an element names, and an entity can expand
+into one. An SVG over 8 MB is refused too. Its name may hold only ASCII letters, digits, `.`, `-` and `_`, or the
+reason gives the name to use ("rename my plot.png to my_plot.png"). The name
+in the text is thus always the copy's name, and no two of a session's names
+differ only in how an accent is written. A session's message still needs words, and files
 alone are refused with a reason that says to say what each file shows. A
 placing line is at most three spaces, `![`, the caption, `](`, the name,
 `)`, then only spaces, outside code, quotes and list items. The caption runs
@@ -763,24 +775,29 @@ session's files as it shows the learner's, with the path of each copy, so
 another session, such as the dean on an appeal, can open what the learner
 saw.
 `opsi messages --json` gives each message `blocks`, worked out when asked
-and never stored: the log keeps the text as written. In order, a block is
+and never stored: the log keeps the text as written. opsi keeps the
+indentation of a session's first line, which can make it code, and drops
+only the blank lines around the text. In order, a block is
 `{"kind": "prose", "text"}`; `{"kind": "code", "info", "text"}`, a fenced
-code block, or lines indented four spaces after a blank line outside a list,
+code block, or lines indented four spaces or a tab that start the message or
+follow a blank line, a code block or a placing line, outside a list item,
 with the info string after the fence as written; or
 `{"kind": "file", "file", "caption"}`, a file by its place among the
 message's files. Every block also gives `source`, its part of the text
 exactly as written, blank lines after it included; the sources in order give
 back the text, and a file the text does not place has an empty one. A
 session's placed files come where the text places them, then those it does
-not place, with no caption. The learner's message is one
-`prose` block of their words as written, then its files. The same code makes
+not place, with no caption. The learner's message is a `prose` block of
+their words as written, when they wrote any, then a `file` block for each of
+its files. The same code makes
 the blocks and decides what `say` and `ask` refuse, so a surface never reads
 a message's text for its structure. `opsi lab --json` gives the worked
-example's `example_blocks` the same way. A surface draws a block it has no
-drawing of its own for by what it is: a `code` block as code whatever its
-info string, a file by its type, and a block of a kind it does not know as
-its `source`, in prose. Nothing in opsi names a language or a tool, and new
-kinds of material follow the same rule.
+example's `example_blocks` the same way. A surface may draw some kinds of
+code specially, such as a `math` fence as a formula. Any other `code` block
+it draws as plain code, whatever its info string, and a file by its type. A
+block of a kind it does not know at all it shows as its `source`, in prose.
+opsi itself treats no language or tool specially, so a new kind of material
+needs no change to opsi to show.
 Sessions write a formula as `$…$` in prose or in a `math` fence, a callout as
 a quote starting `> [!note]`, `> [!tip]` or `> [!warning]`, and a hint as a
 `hint` fence, in lessons only, since a grade cannot show whether the learner

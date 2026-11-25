@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
+use crate::picture::{self, Verdict};
 use crate::views::Message;
 
 /// The lab folder opsi named, as the system names it, when it is a folder inside the
@@ -39,10 +40,20 @@ fn attachment(vault: &Path, message: &str, path: &str) -> Option<PathBuf> {
 }
 
 /// Each message's files, by message id, where they are found: see `attachment`.
-pub type Found = HashMap<String, Vec<Option<PathBuf>>>;
+pub type Found = HashMap<String, Vec<Option<FoundFile>>>;
+
+/// A message's file in its folder of the vault.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundFile {
+    /// Where it is, as the system names it.
+    pub path: PathBuf,
+    /// For a file logged as a picture, whether the window may draw it, from its bytes.
+    pub picture: Option<Verdict>,
+}
 
 /// Where the files of `messages` are, each only when it is a plain file in its message's
-/// folder of the vault. Reads the disk, so it runs away from the window.
+/// folder of the vault, and whether the window may draw each picture. Reads the disk, so
+/// it runs away from the window.
 pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>) -> Found {
     let (Some(vault), Ok(messages)) = (vault, messages) else {
         return HashMap::new();
@@ -52,8 +63,12 @@ pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>
         .filter(|message| !message.attachments.is_empty())
         .map(|message| {
             let paths = message.attachments.iter().map(|file| {
-                let path = file.path.as_deref()?;
-                attachment(vault, &message.id, path)
+                let path = attachment(vault, &message.id, file.path.as_deref()?)?;
+                let picture = file
+                    .media
+                    .starts_with("image/")
+                    .then(|| picture::verdict(&path, &file.media));
+                Some(FoundFile { path, picture })
             });
             (message.id.clone(), paths.collect())
         })

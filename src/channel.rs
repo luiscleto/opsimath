@@ -284,12 +284,16 @@ pub fn open_question(log: &[Message], run: &Entry) -> Option<String> {
     }
 }
 
+/// A session's text without the blank lines around it, and with the indentation of its
+/// first line, which can make that line code.
 fn check_text(text: &str) -> Result<&str> {
-    let text = text.trim();
+    let text = text.trim_end();
     if text.is_empty() {
         bail!("the message is empty; give it as an argument or on stdin");
     }
-    Ok(text)
+    let words = text.len() - text.trim_start().len();
+    let first_line = text[..words].rfind('\n').map_or(0, |at| at + 1);
+    Ok(&text[first_line..])
 }
 
 /// The learner's text, which may be empty when they attach files.
@@ -345,6 +349,14 @@ fn post_message(
         .as_ref()
         .map(Staged::attachments)
         .unwrap_or_default();
+    if let Some(reason) = attached
+        .as_ref()
+        .map(Staged::refused_for_session)
+        .transpose()?
+        .flatten()
+    {
+        bail!("{reason}");
+    }
     let text = check_placed(text, &files)?;
     let Some(host) = host else {
         bail!(
@@ -395,9 +407,6 @@ fn post_message(
 /// A session's text, which says what its `files` show and places each at most once, by a
 /// name only one of them has.
 fn check_placed<'t>(text: &'t str, files: &[Attachment]) -> Result<&'t str> {
-    if let Some(reason) = files.iter().find_map(crate::attach::refuse_for_session) {
-        bail!("{reason}");
-    }
     let text = match files.first() {
         Some(first) if text.trim().is_empty() => bail!(
             "the message has files but no words; say what each file shows, and place it with \

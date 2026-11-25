@@ -11210,7 +11210,7 @@ fn a_session_sends_files_with_its_words_and_places_them() {
                    <path d=\"M0 10h40\" stroke=\"black\"/></svg>\n";
     std::fs::write(mine.join("circuit.svg"), drawing).unwrap();
     std::fs::write(mine.join("notes.pdf"), b"%PDF-1.7\n").unwrap();
-    std::fs::write(mine.join("plot.png"), b"\x89PNG\r\n\x1a\nplot").unwrap();
+    std::fs::write(mine.join("plot.png"), png(640, 480)).unwrap();
     let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
 
     let said = fake_at_ok(
@@ -11291,7 +11291,7 @@ fn a_session_sends_files_with_its_words_and_places_them() {
     assert!(
         read_by_dean.ends_with(
             "ask (open), 1 file\n\
-             \x20   [attachment] .opsimath/attachments/m2/plot.png (image/png, 12 B)\n\
+             \x20   [attachment] .opsimath/attachments/m2/plot.png (image/png, 33 B)\n\
              \x20   ![The plot of current against time](plot.png)\n\
              \n\
              \x20   When does the current peak?\n"
@@ -11311,8 +11311,8 @@ fn a_sessions_files_are_refused_when_its_words_cannot_place_them() {
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
     std::fs::create_dir_all(mine.join("old")).unwrap();
-    std::fs::write(mine.join("plot.png"), b"\x89PNG\r\n\x1a\nplot").unwrap();
-    std::fs::write(mine.join("old").join("plot.png"), b"\x89PNG\r\n\x1a\nold").unwrap();
+    std::fs::write(mine.join("plot.png"), png(640, 480)).unwrap();
+    std::fs::write(mine.join("old").join("plot.png"), png(320, 240)).unwrap();
     let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
     let (plot, old) = (path("plot.png"), path("old/plot.png"));
 
@@ -11415,8 +11415,11 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
     channel_world(vault);
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
-    let png = b"\x89PNG\r\n\x1a\nplot".as_slice();
-    let files: [(&str, &[u8]); 12] = [
+    let png = png(640, 480);
+    let png = png.as_slice();
+    let files: [(&str, &[u8]); 14] = [
+        ("caf\u{e9}.png", png),
+        ("cafe\u{301}.png", png),
         ("notes.txt", b"some notes\n"),
         ("photo.heic", b"\x00\x00\x00\x18ftypheic\x00\x00"),
         ("bundle.zip", b"PK\x03\x04rest"),
@@ -11462,8 +11465,18 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
         ),
         (
             vec!["my plot.png"],
-            "rename my plot.png to my_plot.png, the name opsi keeps for it, and attach it \
-             again",
+            "rename my plot.png to my_plot.png: a session's file name holds only ASCII \
+             letters, digits, '.', '-' and '_'",
+        ),
+        (
+            vec!["caf\u{e9}.png"],
+            "rename caf\u{e9}.png to caf.png: a session's file name holds only ASCII \
+             letters, digits, '.', '-' and '_'",
+        ),
+        (
+            vec!["cafe\u{301}.png"],
+            "rename cafe\u{301}.png to cafe.png: a session's file name holds only ASCII \
+             letters, digits, '.', '-' and '_'",
         ),
         (
             vec!["plot.png", "PLOT.png"],
@@ -11751,4 +11764,101 @@ fn reading_instructions_leaves_the_conversation_and_the_learners_tell_working() 
     );
     let registry = read(&vault.join(".opsimath").join("sessions.json"));
     assert!(!registry.contains("hash"), "{registry}");
+}
+
+/// The start of a PNG of this size: its signature and its header chunk.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
+#[test]
+fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let desk = tempfile::tempdir().unwrap();
+    let mine = desk.path();
+    let files: [(&str, Vec<u8>); 7] = [
+        (
+            "linked.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="/etc/passwd"/></svg>"#.to_vec(),
+        ),
+        (
+            "prefixed.svg",
+            br#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:IMAGE href="a.png"/></s:svg>"#
+                .to_vec(),
+        ),
+        (
+            "filtered.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><filter><feimage href="b.png"/></filter></svg>"#
+                .to_vec(),
+        ),
+        (
+            "entity.svg",
+            br#"<!DOCTYPE svg [<!ENTITY i "&#60;image href='/etc/passwd'/>">]><svg xmlns="http://www.w3.org/2000/svg">&i;</svg>"#
+                .to_vec(),
+        ),
+        ("wide.png", png(5000, 10)),
+        ("header.png", b"\x89PNG\r\n\x1a\nno header".to_vec()),
+        ("plot.png", png(4096, 4096)),
+    ];
+    for (name, bytes) in &files {
+        std::fs::write(mine.join(name), bytes).unwrap();
+    }
+    let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
+    let links = "could pull in other files, through an image or feImage element or an XML \
+                 entity; render it as PNG and attach that";
+    let refusals = [
+        ("linked.svg", format!("linked.svg {links}")),
+        ("prefixed.svg", format!("prefixed.svg {links}")),
+        ("filtered.svg", format!("filtered.svg {links}")),
+        ("entity.svg", format!("entity.svg {links}")),
+        (
+            "wide.png",
+            "wide.png is 5000 by 10 pixels, over 4096 on a side; scale it down and attach it \
+             again"
+                .to_string(),
+        ),
+        (
+            "header.png",
+            "header.png is not a PNG: its header gives no picture size".to_string(),
+        ),
+    ];
+    for (name, reason) in refusals {
+        let refused = fake_at_refused(
+            vault,
+            "t1",
+            &at_minute(1),
+            &["say", "Look at this.", "--attach", &path(name)],
+        );
+        assert_eq!(refused, format!("error: {reason}\n"), "{name}");
+    }
+    assert_eq!(kept_copies(vault), (Vec::new(), 0));
+    fake_at_ok(
+        vault,
+        "t1",
+        &at_minute(2),
+        &["say", "A square plot.", "--attach", &path("plot.png")],
+    );
+}
+
+#[test]
+fn a_sessions_message_keeps_the_indentation_of_its_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    fake_at_ok(
+        vault,
+        "t1",
+        &at_minute(1),
+        &["say", "\n    let x = 1;\n\nThat binds x.\n"],
+    );
+    let say = message(&messages_json(vault), "m1").clone();
+    assert_eq!(say["text"], "    let x = 1;\n\nThat binds x.");
+    assert_eq!(say["blocks"][0]["kind"], "code");
+    assert_eq!(say["blocks"][0]["text"], "let x = 1;");
 }

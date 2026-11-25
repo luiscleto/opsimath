@@ -260,6 +260,7 @@ pub fn size_words(bytes: u64) -> String {
 /// A media type in the learner's words: "PNG image", "text", or the type itself.
 pub fn type_words(media: &str) -> String {
     match media.split_once('/') {
+        Some(("image", "svg+xml")) => "SVG image".to_string(),
         Some(("image", kind)) => format!("{} image", kind.to_ascii_uppercase()),
         Some(("text", _)) => "text".to_string(),
         Some(("application", "pdf")) => "PDF".to_string(),
@@ -437,6 +438,7 @@ mod tests {
         assert_eq!(size_words(2_450_000), "2.5 MB");
         assert_eq!(size_words(20_000_000), "20 MB");
         assert_eq!(type_words("image/png"), "PNG image");
+        assert_eq!(type_words("image/svg+xml"), "SVG image");
         assert_eq!(type_words("text/plain"), "text");
         assert_eq!(type_words("application/octet-stream"), "file");
         assert_eq!(type_words("application/zip"), "application/zip");

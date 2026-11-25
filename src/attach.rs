@@ -119,14 +119,16 @@ const SESSION_TYPES: [(&str, &[&str], &str); 15] = [
     ("video/x-matroska", &["mkv"], "a Matroska"),
 ];
 
-/// Why a session may not send `file`, copied from its own: a name opsi keeps as it is,
-/// bytes, a type of `SESSION_TYPES` and an extension of that type.
-pub fn refuse_for_session(file: &Attachment) -> Option<String> {
+/// Why a session may not send `file`, whose copy holds `bytes`: it needs a name opsi keeps
+/// as it is, bytes, a type of `SESSION_TYPES` and an extension of that type, and a picture
+/// small enough to draw that reads no other file.
+fn refuse_for_session(file: &Attachment, bytes: &[u8]) -> Option<String> {
     let name = one_line(&file.name);
-    let kept = safe_name(&file.name);
+    let kept = ascii_name(&file.name);
     if kept != file.name {
         return Some(format!(
-            "rename {name} to {kept}, the name opsi keeps for it, and attach it again"
+            "rename {name} to {kept}: a session's file name holds only ASCII letters, digits, \
+             '.', '-' and '_'"
         ));
     }
     if file.size == 0 {
@@ -140,7 +142,7 @@ pub fn refuse_for_session(file: &Attachment) -> Option<String> {
         .iter()
         .find(|(media_type, _, _)| *media_type == file.media_type);
     match (named, found) {
-        (Some(named), Some(found)) if named.0 == found.0 => None,
+        (Some(named), Some(found)) if named.0 == found.0 => refuse_picture(file, bytes, found.2),
         (Some((_, _, expected)), found) => {
             let read_as = match found {
                 Some((_, _, what)) => what.to_string(),
@@ -173,6 +175,35 @@ pub fn refuse_for_session(file: &Attachment) -> Option<String> {
     }
 }
 
+/// Why a session's picture of a type opsi allows, `what` in words, may not go: an SVG that
+/// could read other files, or a raster picture with no size in its header or too large.
+fn refuse_picture(file: &Attachment, bytes: &[u8], what: &str) -> Option<String> {
+    let name = one_line(&file.name);
+    match file.media_type.as_str() {
+        "image/svg+xml" if bytes.len() as u64 > SVG_MOST_BYTES => Some(format!(
+            "{name} is over {} MB, more than a drawing needs; render it as PNG and attach that",
+            SVG_MOST_BYTES / 1_000_000
+        )),
+        "image/svg+xml" if svg_reaches_out(bytes) => Some(format!(
+            "{name} could pull in other files, through an image or feImage element or an XML \
+             entity; render it as PNG and attach that"
+        )),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+            match pixel_size(bytes, &file.media_type) {
+                None => Some(format!(
+                    "{name} is not {what}: its header gives no picture size"
+                )),
+                Some((width, height)) if width.max(height) > MOST_PIXELS => Some(format!(
+                    "{name} is {width} by {height} pixels, over {MOST_PIXELS} on a side; scale \
+                     it down and attach it again"
+                )),
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// A type that `media_type` gives only to bytes that read as text.
 fn is_text(media_type: &str) -> bool {
     media_type.starts_with("text/")
@@ -193,6 +224,25 @@ pub struct Staged {
 }
 
 impl Staged {
+    /// Why a session may not send these files, read from the copies, if it may not.
+    pub fn refused_for_session(&self) -> Result<Option<String>> {
+        for (name, file) in &self.files {
+            let copy = self.dir.join(name);
+            let most = match file.media_type.as_str() {
+                "image/svg+xml" => SVG_MOST_BYTES + 1,
+                _ => HEADER_BYTES,
+            };
+            let mut bytes = Vec::new();
+            File::open(&copy)
+                .and_then(|opened| opened.take(most).read_to_end(&mut bytes))
+                .with_context(|| format!("reading {}", copy.display()))?;
+            if let Some(reason) = refuse_for_session(file, &bytes) {
+                return Ok(Some(reason));
+            }
+        }
+        Ok(None)
+    }
+
     /// The attachments, with no path while the copies are not placed.
     pub fn attachments(&self) -> Vec<Attachment> {
         self.files.iter().map(|(_, file)| file.clone()).collect()
@@ -294,10 +344,10 @@ pub fn stage(
     };
     for (path, source) in paths.iter().zip(sources) {
         let original = original_name(path);
-        let taken: Vec<&str> = staged.files.iter().map(|(name, _)| name.as_str()).collect();
-        let name = unique_name(&safe_name(&original), &taken);
-        let to = staged.dir.join(&name);
-        match copy(source, &shown(path), &to, &original, limits.max_mb)? {
+        let taken: Vec<String> = staged.files.iter().map(|(name, _)| name.clone()).collect();
+        let (name, target) = new_copy(&staged.dir, &safe_name(&original), &taken)
+            .with_context(|| format!("copying {} into the vault", shown(path)))?;
+        match copy(source, &shown(path), target, &original, limits.max_mb)? {
             Ok(attachment) => staged.files.push((name, attachment)),
             Err(reason) => return Ok(Err(reason)),
         }
@@ -419,13 +469,12 @@ fn remove_stale(incoming: &Path) {
 fn copy(
     mut source: File,
     shown: &str,
-    to: &Path,
+    mut target: File,
     name: &str,
     max_mb: u64,
 ) -> Result<Result<Attachment, String>> {
     let max_bytes = max_mb.saturating_mul(1_000_000);
     let into = || format!("copying {shown} into the vault");
-    let mut target = File::create_new(to).with_context(into)?;
     let mut hasher = Sha256::new();
     let mut head = Vec::new();
     let mut size: u64 = 0;
@@ -474,6 +523,37 @@ fn original_name(path: &Path) -> String {
     match path.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
         None => "file".to_string(),
+    }
+}
+
+/// A new file in `dir` for a copy named `name`, or with `-2`, `-3` and so on when the
+/// message has a file of that name, in `taken`, or the file system holds one already, as
+/// one that counts two Unicode forms of a name as one does.
+fn new_copy(dir: &Path, name: &str, taken: &[String]) -> Result<(String, File)> {
+    let mut tried: Vec<String> = Vec::new();
+    loop {
+        let names: Vec<&str> = taken.iter().chain(&tried).map(String::as_str).collect();
+        let candidate = unique_name(name, &names);
+        match File::create_new(dir.join(&candidate)) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => tried.push(candidate),
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// The name a session's file must have: `safe_name` with every character that is not
+/// ASCII left out, so no two of a session's names differ only by how an accent is written.
+fn ascii_name(original: &str) -> String {
+    let ascii: String = original
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { ' ' })
+        .collect();
+    let (stem, extension) = stem_and_extension(&ascii);
+    if stem.chars().any(|c| c.is_ascii_alphanumeric()) {
+        safe_name(&ascii)
+    } else {
+        safe_name(&format!("file{extension}"))
     }
 }
 
@@ -612,7 +692,7 @@ fn size_past(bytes: u64, max_mb: u64) -> String {
 }
 
 /// How much of the start of a file the media type is read from.
-const SNIFF_BYTES: usize = 8 * 1024;
+const SNIFF_BYTES: usize = 64 * 1024;
 
 /// The media type the file's first bytes show. An image, PDF, archive, audio or video type
 /// comes only from that format's signature in the bytes, and a text type only from bytes
@@ -631,9 +711,8 @@ fn media_type(head: &[u8], name: &str) -> &'static str {
     if !text || head.contains(&0) {
         return "application/octet-stream";
     }
-    let drawing = head.windows(4).any(|window| window == b"<svg");
     match extension.as_str() {
-        "svg" if drawing => "image/svg+xml",
+        "svg" if is_svg(head) => "image/svg+xml",
         "md" => "text/markdown",
         "csv" => "text/csv",
         "html" | "htm" => "text/html",
@@ -655,6 +734,181 @@ fn media_type(head: &[u8], name: &str) -> &'static str {
     }
 }
 
+/// Whether text is an SVG drawing: after any byte order mark, XML declaration, comments,
+/// processing instructions and document type, its first element is `svg`, in any case and
+/// with any namespace prefix.
+fn is_svg(head: &[u8]) -> bool {
+    let mut rest = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    loop {
+        rest = rest.trim_ascii_start();
+        let skipped = if rest.starts_with(b"<?") {
+            after(rest, b"?>")
+        } else if rest.starts_with(b"<!--") {
+            after(rest, b"-->")
+        } else if starts_with_ignoring_case(rest, b"<!doctype") {
+            after_doctype(rest)
+        } else {
+            break;
+        };
+        match skipped {
+            Some(next) => rest = next,
+            None => return false,
+        }
+    }
+    let Some(tag) = rest.strip_prefix(b"<") else {
+        return false;
+    };
+    let end = tag
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+        .unwrap_or(tag.len());
+    let name = &tag[..end];
+    let local = match name.iter().rposition(|b| *b == b':') {
+        Some(colon) => &name[colon + 1..],
+        None => name,
+    };
+    end < tag.len() && local.eq_ignore_ascii_case(b"svg")
+}
+
+/// What follows the first `end` in `text`.
+fn after<'t>(text: &'t [u8], end: &[u8]) -> Option<&'t [u8]> {
+    let at = text.windows(end.len()).position(|window| window == end)?;
+    Some(&text[at + end.len()..])
+}
+
+/// What follows a document type declaration, whose internal subset in brackets may hold `>`.
+fn after_doctype(text: &[u8]) -> Option<&[u8]> {
+    let mut depth = 0;
+    for (at, byte) in text.iter().enumerate() {
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            b'>' if depth <= 0 => return Some(&text[at + 1..]),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn starts_with_ignoring_case(text: &[u8], start: &[u8]) -> bool {
+    text.len() >= start.len() && text[..start.len()].eq_ignore_ascii_case(start)
+}
+
+/// Whether an SVG could make a renderer read another file: it holds an `image` or `feImage`
+/// element, under any prefix and in any case, or declares an XML entity, whose text could
+/// become such an element only once expanded.
+pub fn svg_reaches_out(svg: &[u8]) -> bool {
+    let tag_named = |at: usize| {
+        let tag = &svg[at + 1..];
+        let end = tag
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+            .unwrap_or(tag.len());
+        let name = &tag[..end];
+        let local = match name.iter().rposition(|b| *b == b':') {
+            Some(colon) => &name[colon + 1..],
+            None => name,
+        };
+        local.eq_ignore_ascii_case(b"image") || local.eq_ignore_ascii_case(b"feimage")
+    };
+    let entity = svg
+        .windows(8)
+        .any(|window| window.eq_ignore_ascii_case(b"<!entity"));
+    entity || (0..svg.len()).any(|at| svg[at] == b'<' && tag_named(at))
+}
+
+/// Whether `head` starts with the frame header of an MPEG layer III sound, as an MP3 file
+/// without an ID3 tag does: eleven set bits, a known version, and layer III.
+fn is_mp3_frame(head: &[u8]) -> bool {
+    let [0xff, second, ..] = head else {
+        return false;
+    };
+    let version = (second >> 3) & 0b11;
+    let layer = (second >> 1) & 0b11;
+    second & 0xe0 == 0xe0 && version != 0b01 && layer == 0b01
+}
+
+/// The document type an EBML header names, `matroska` or `webm`, from its `DocType` element.
+fn doc_type(head: &[u8]) -> Option<&[u8]> {
+    let header = &head[..head.len().min(64)];
+    let at = header
+        .windows(2)
+        .position(|window| window == [0x42, 0x82])?;
+    let size = *header.get(at + 2)?;
+    if size & 0x80 == 0 {
+        return None;
+    }
+    let length = usize::from(size & 0x7f);
+    header.get(at + 3..at + 3 + length)
+}
+
+/// The width and height a PNG, JPEG, GIF or WebP gives in its header, read without decoding
+/// the picture. None when the bytes hold no such header.
+pub fn pixel_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
+    let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+    let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+    let le24 = |at: usize| {
+        Some(u32::from_le_bytes([
+            *bytes.get(at)?,
+            *bytes.get(at + 1)?,
+            *bytes.get(at + 2)?,
+            0,
+        ]))
+    };
+    match media_type {
+        "image/png" => {
+            if bytes.get(12..16)? != b"IHDR" {
+                return None;
+            }
+            let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+            let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+            Some((width, height))
+        }
+        "image/gif" => Some((u32::from(le16(6)?), u32::from(le16(8)?))),
+        "image/webp" => match bytes.get(12..16)? {
+            b"VP8 " if bytes.get(23..26)? == [0x9d, 0x01, 0x2a] => {
+                Some((u32::from(le16(26)? & 0x3fff), u32::from(le16(28)? & 0x3fff)))
+            }
+            b"VP8L" if *bytes.get(20)? == 0x2f => {
+                let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+            }
+            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
+            _ => None,
+        },
+        "image/jpeg" => {
+            let mut at = 2;
+            loop {
+                if *bytes.get(at)? != 0xff {
+                    return None;
+                }
+                let marker = *bytes.get(at + 1)?;
+                match marker {
+                    0xff => at += 1,
+                    0x01 | 0xd0..=0xd7 => at += 2,
+                    0xd9 | 0xda => return None,
+                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                        return Some((u32::from(be16(at + 7)?), u32::from(be16(at + 5)?)));
+                    }
+                    _ => at += 2 + usize::from(be16(at + 2)?),
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// How much of a picture's start its header lies in, extra segments of a JPEG included.
+const HEADER_BYTES: u64 = 256 * 1024;
+
+/// The largest SVG a session sends, in bytes: the whole of one is read to check it, and
+/// the app reads no more to draw one.
+const SVG_MOST_BYTES: u64 = 8_000_000;
+
+/// The largest side, in pixels, of a picture a session sends: GPUs keep a picture in one
+/// texture, and some hold no more than this.
+pub const MOST_PIXELS: u32 = 4096;
+
 /// The type of a binary format whose signature starts `head`.
 fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
     let signatures: [(&[u8], &str); 10] = [
@@ -673,7 +927,7 @@ fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
         if !head.starts_with(signature) {
             continue;
         }
-        if media_type == "video/x-matroska" && head.windows(4).any(|window| window == b"webm") {
+        if media_type == "video/x-matroska" && doc_type(head) == Some(b"webm".as_slice()) {
             return Some("video/webm");
         }
         return Some(media_type);
@@ -691,6 +945,9 @@ fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
         return Some(container);
     }
     if head.len() >= 5 && head.starts_with(b"ID3") && (2..=4).contains(&head[3]) && head[4] == 0 {
+        return Some("audio/mpeg");
+    }
+    if is_mp3_frame(head) {
         return Some("audio/mpeg");
     }
     if head.len() < 12 {
@@ -1066,7 +1323,7 @@ mod tests {
         let grown = copy(
             File::open(&notes).unwrap(),
             "/desk/notes.txt",
-            &dir.path().join("copy-1"),
+            File::create_new(dir.path().join("copy-1")).unwrap(),
             "notes.txt",
             1,
         )
@@ -1081,7 +1338,7 @@ mod tests {
         let failed = copy(
             unreadable,
             "/desk/notes.txt",
-            &dir.path().join("copy-2"),
+            File::create_new(dir.path().join("copy-2")).unwrap(),
             "notes.txt",
             1,
         )
@@ -1117,6 +1374,114 @@ mod tests {
         assert_eq!(size_past(20_400_000, 20), "20.4 MB");
         assert_eq!(size_past(1_000_001, 1), "1.000001 MB");
         assert_eq!(size_past(2_300_000_000, 20), "2300 MB");
+    }
+
+    #[test]
+    fn a_pictures_size_comes_from_its_header() {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0, 10]);
+        assert_eq!(pixel_size(&png, "image/png"), Some((5000, 10)));
+        assert_eq!(pixel_size(b"\x89PNG\r\n\x1a\nIHDR", "image/png"), None);
+        assert_eq!(
+            pixel_size(b"GIF89a\x40\x01\xf0\x00", "image/gif"),
+            Some((320, 240))
+        );
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02,
+            0x58, 0x03, 0x20,
+        ];
+        assert_eq!(pixel_size(&jpeg, "image/jpeg"), Some((800, 600)));
+        assert_eq!(pixel_size(&jpeg[..12], "image/jpeg"), None);
+        let lossy =
+            b"RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00\x00\x00\x00\x9d\x01\x2a\x80\x02\xe0\x01";
+        assert_eq!(pixel_size(lossy, "image/webp"), Some((640, 480)));
+        let lossless = b"RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00\x2f\x3f\xc0\x77\x00";
+        assert_eq!(pixel_size(lossless, "image/webp"), Some((64, 480)));
+        let extended =
+            b"RIFF\x00\x00\x00\x00WEBPVP8X\x00\x00\x00\x00\x00\x00\x00\x00\x87\x13\x00\x09\x00\x00";
+        assert_eq!(pixel_size(extended, "image/webp"), Some((5000, 10)));
+    }
+
+    #[test]
+    fn an_svg_that_could_read_other_files_is_told_apart() {
+        for svg in [
+            "<svg><image href='/etc/passwd'/></svg>",
+            "<svg><IMAGE/></svg>",
+            "<s:svg><s:image\nhref='a'/></s:svg>",
+            "<svg><filter><feImage href='b.png'/></filter></svg>",
+            "<svg><FEIMAGE></FEIMAGE></svg>",
+            "<!DOCTYPE svg [<!ENTITY i 'x'>]><svg>&i;</svg>",
+        ] {
+            assert!(svg_reaches_out(svg.as_bytes()), "{svg}");
+        }
+        for svg in [
+            "<svg><path d='M0 0'/><text>an image of a circuit</text></svg>",
+            "<svg><imageset/><g id='image'/></svg>",
+        ] {
+            assert!(!svg_reaches_out(svg.as_bytes()), "{svg}");
+        }
+    }
+
+    #[test]
+    fn the_type_reads_mp3_matroska_and_svg_from_what_starts_them() {
+        assert_eq!(
+            media_type(b"\xff\xfb\x90\x64\x00", "tone.mp3"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            media_type(b"\xff\xf3\x40\xc4\x00", "tone.mp3"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            media_type(b"\xff\xd8\xff\xe0", "tone.mp3"),
+            "image/jpeg",
+            "not mistaken for a frame of sound"
+        );
+        let matroska =
+            b"\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska\x42\x87\x81\x04 title: webm notes";
+        assert_eq!(media_type(matroska, "film.mkv"), "video/x-matroska");
+        let webm = b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm\x42\x87\x81\x04";
+        assert_eq!(media_type(webm, "film.webm"), "video/webm");
+        let late = format!(
+            "<?xml version='1.0'?>\n<!-- {} -->\n<!DOCTYPE svg>\n<SVG xmlns='http://www.w3.org/2000/svg'/>",
+            "x".repeat(20_000)
+        );
+        assert_eq!(media_type(late.as_bytes(), "late.svg"), "image/svg+xml");
+        assert_eq!(
+            media_type(b"\xef\xbb\xbf<svg:svg xmlns:svg='x'/>", "bom.svg"),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            media_type(b"#!/bin/sh\necho '<svg>'\n", "script.svg"),
+            "text/plain",
+            "text that merely holds <svg"
+        );
+        assert_eq!(media_type(b"<svgfoo/>", "odd.svg"), "text/plain");
+    }
+
+    #[test]
+    fn a_copy_takes_the_next_name_when_the_file_system_holds_one_already() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("caf\u{e9}.png"), "there first").unwrap();
+        let (name, _) = new_copy(dir.path(), "caf\u{e9}.png", &[]).unwrap();
+        assert_eq!(name, "caf\u{e9}-2.png");
+        std::fs::write(dir.path().join("caf\u{e9}-3.png"), "also there").unwrap();
+        let (name, _) = new_copy(
+            dir.path(),
+            "caf\u{e9}.png",
+            &["caf\u{e9}-2.png".to_string()],
+        )
+        .unwrap();
+        assert_eq!(name, "caf\u{e9}-4.png");
+    }
+
+    #[test]
+    fn a_sessions_name_keeps_only_ascii_letters_digits_and_marks() {
+        assert_eq!(ascii_name("plot.png"), "plot.png");
+        assert_eq!(ascii_name("my plot.png"), "my_plot.png");
+        assert_eq!(ascii_name("r\u{e9}sum\u{e9} v2.pdf"), "r_sum_v2.pdf");
+        assert_eq!(ascii_name("cafe\u{301}.png"), "cafe.png");
+        assert_eq!(ascii_name("\u{3c0}.svg"), "file.svg");
     }
 
     #[test]

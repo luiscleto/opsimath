@@ -14,6 +14,7 @@ mod lab;
 mod markdown;
 mod model;
 mod opsi;
+mod picture;
 mod room;
 mod send;
 mod settings;

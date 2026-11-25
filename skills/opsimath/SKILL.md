@@ -125,7 +125,8 @@ counts once, so a rerun gives feedback but adds nothing.
   part of that answer.
 - `opsi say` and `opsi ask` take `--attach <path>` too, under the same limits,
   for a PNG, JPEG, GIF, WebP or SVG picture, audio, video or a PDF, with an
-  extension of its type and a name opsi keeps as it is. A line of its own
+  extension of its type and a name of only ASCII letters, digits, `.`, `-`
+  and `_`. A line of its own
   `![caption](name)` places the file named `name` there. opsi refuses files
   without words, a line that places a file not attached or one placed twice,
   and two attached files of one name.

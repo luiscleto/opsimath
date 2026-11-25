@@ -178,7 +178,16 @@ app removes once it is sent or taken off. In the thread, a message's files
 show under its words: pictures small, which open larger on a click, and other
 files as a row with name, type and size, which open with the system's opener.
 A file shows and opens only from its own message's folder in the vault, links
-followed; any other is a row that opens nothing.
+followed; any other is a row that opens nothing. Before it draws a picture,
+the app reads the file, away from the window, whatever the log says of it. It
+draws a PNG, JPEG, GIF or WebP only when the file's header gives its size
+and neither side is over 4096 pixels, and an SVG only when its text starts
+with an `svg` element, holds no `image` or `feImage` element and declares no
+XML entity, and the file is no larger than 8 MB. Any other picture is a row
+that says why it is not shown ("too large to show here", "not shown: it
+links to other files", "cannot be shown here"), and only a drawn picture
+opens in the viewer. The viewer shows a picture as large as the window
+allows, up to its own size.
 
 A session's files are part of what it says. The app draws the `blocks` opsi
 gives each message, so a file stands where the session's words place it and
@@ -189,11 +198,13 @@ the muted colour. Every such picture
 sits on a light plate, white in the light theme and a pale warm grey in the
 dark one, so a drawing of dark lines on a transparent ground stays readable;
 the plate shows around an opaque picture as a thin frame. A click opens the
-picture larger, on the same plate, in the app's own viewer; a session's
-picture never goes to the system's opener. Audio, video and PDF are the row a
-file of the learner's gets, at its place, opening with the system's opener.
-Any other file of a session's, and a picture the app cannot read, is a row
-that opens nothing. The thread, the exam room's
+picture in the app's own viewer, on the same plate; a session's picture never
+goes to the system's opener. Every other file of a session's shows as a row,
+the same row a learner's file gets, at its place. The row opens with the
+system's opener only when opsi logged the file as audio, video or PDF and the
+copy's extension belongs to that type, by the table opsi checks a session's
+files against. Any other row of a session's, a picture the app does not draw
+among them, opens nothing. The thread, the exam room's
 question card, the examiner's words under it and the results message all draw
 a session's message this way. The learner's own files show as above. From an
 opsi that gives no `blocks`, a session's message is its text as prose, and
@@ -482,12 +493,12 @@ signing and updates come last.
 - `opsi messages --json` gives each file sent with a message: its name, its
   path from the vault's root, size, type and SHA-256. It gives each message
   `blocks`: prose, code with its info string, and files by their place among
-  the message's files, with a caption. The app reads no structure from a
-  message's text: it groups neighbouring code blocks into one figure and sets
-  the learner's words, and draws a block it has nothing special for by what
-  it is, a `code` block as a code figure whatever its info string and a file
-  by its type. A block of a kind it does not know shows its `source` as
-  prose, never nothing. `opsi lab --json` gives the worked example's `example_blocks`
+  the message's files, with a caption. The app does not look for structure in
+  the text itself. It puts code blocks that follow one another into one
+  figure, and shows the learner's words as they typed them. A `code` block
+  whose info string it has no special drawing for is drawn as plain code, a
+  file by its type, and a block of a kind the app does not know shows its
+  `source` as prose. `opsi lab --json` gives the worked example's `example_blocks`
   the same way. `opsi config show
   --json` gives the limits on them, `attachments`, and only an opsi that can
   attach files gives it.

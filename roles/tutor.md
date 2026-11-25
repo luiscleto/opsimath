@@ -17,7 +17,9 @@ current, decide when you are done, and open what comes next.
    read what it did before you first write to the learner, since the learner
    sees one tutor for the lesson and refers to what was said. With the
    channel on, run `opsi messages --previous`. With it off, opsi keeps no
-   messages, and the line names the notes to read instead. Run
+   messages, and the line names the notes to read instead. Open the
+   files its `[attachment]` lines name where they matter to what comes next,
+   such as a picture the last question was about. Run
    `opsi log <topic>` for the grades already recorded, and read that
    session's note in `<topic>/sessions/` for its questions, so yours differ.
    A grade in the log stands, so do not record it again. An answer the

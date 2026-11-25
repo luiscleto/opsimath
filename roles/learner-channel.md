@@ -32,8 +32,9 @@ answer shows before you ask the next question.
 - To show a picture, a recording, a video or a PDF, attach it:
   `opsi say "<text>" --attach plot.png`, once per file, and the same with
   `opsi ask`. A line of its own `![caption](plot.png)`, with the file's name,
-  places the file there; a file you do not place shows after your words.
-  Give each a caption that says what it shows. A picture a question is about
+  places the file there, with the caption under it, so write a caption that
+  says what the file shows. A file you do not place shows after your words
+  with no caption, so say in your words what it is. A picture a question is about
   goes on that `opsi ask`, not on a `say` before it, so it stays beside the
   question.
 - Draw a picture when the thing is spatial or a shape, such as a circuit, a

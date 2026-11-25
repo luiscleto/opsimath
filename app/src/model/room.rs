@@ -151,7 +151,6 @@ mod tests {
         let sessions = [examiner];
         let shown = room(views(&messages, &sessions, Some(&plan))).unwrap();
         let question = shown.question.unwrap();
-        assert!(question.attachments[0].is_picture());
         assert_eq!(
             message_blocks(&question),
             [

@@ -12,9 +12,10 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
-use crate::confine;
+use crate::confine::{self, FoundFile};
 use crate::drafts::{self, Draft};
 use crate::model;
+use crate::picture::Verdict;
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
 
@@ -289,13 +290,11 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     }
     let found = shelf.files.get(id);
     let full = |index: usize| found.and_then(|paths| paths.get(index)).cloned().flatten();
-    let picture = |(index, file): &(usize, &Attachment)| {
-        file.media.starts_with("image/") && full(*index).is_some()
-    };
-    let pictures = files.iter().enumerate().filter(picture);
-    let others = files.iter().enumerate().filter(|item| !picture(item));
-    let pictures = pictures.filter_map(|(index, _)| {
-        let path = full(index)?;
+    let drawn = |index: usize| full(index).is_some_and(|file| file.picture == Some(Verdict::Draw));
+    let pictures = (0..files.len()).filter(|index| drawn(*index));
+    let others = files.iter().enumerate().filter(|(index, _)| !drawn(*index));
+    let pictures = pictures.filter_map(|index| {
+        let path = full(index)?.path;
         let key = path.clone();
         let on_view = shelf.on_view.clone();
         Some(
@@ -320,12 +319,15 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
         )
     });
     let rows = others.map(|(index, file)| {
+        let found = full(index);
+        let note = found.as_ref().and_then(|found| not_shown(found.picture));
         h_flex().child(file_row(
             id,
             index,
             file,
-            full(index),
+            found.map(|found| found.path),
             Some(&shelf.on_open),
+            note,
             p,
         ))
     });
@@ -338,14 +340,24 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     )
 }
 
-/// A file that is not shown as a picture: a row with its name, type and size, which opens
-/// with `on_open` when it was found in the vault.
+/// Why a picture shows as a row, in words, by what the window found in its bytes.
+fn not_shown(picture: Option<Verdict>) -> Option<&'static str> {
+    match picture? {
+        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
+        Verdict::TooLarge => Some("too large to show here"),
+        Verdict::ReachesOut => Some("not shown: it links to other files"),
+    }
+}
+
+/// A file that is not shown as a picture: a row with its name, type and size, and `note`,
+/// which opens with `on_open` when it was found in the vault.
 fn file_row(
     id: &str,
     index: usize,
     file: &Attachment,
     path: Option<PathBuf>,
     on_open: Option<&OnPath>,
+    note: Option<&str>,
     p: Palette,
 ) -> Stateful<Div> {
     let lost = path.is_none();
@@ -384,10 +396,10 @@ fn file_row(
                     "{} · {}{}",
                     drafts::type_words(&file.media),
                     drafts::size_words(file.size),
-                    if lost {
-                        " · not found in the vault"
-                    } else {
-                        ""
+                    match (lost, note) {
+                        (true, _) => " · not found in the vault".to_string(),
+                        (false, Some(note)) => format!(" · {note}"),
+                        (false, None) => String::new(),
                     }
                 )),
         )
@@ -409,17 +421,17 @@ const PANE_CHROME: f32 = 220.;
 /// The shortest a picture's room gets, in a window too short for the rule above.
 const SHORTEST: f32 = 160.;
 
-/// One file of a session's message, at its place: a picture as part of what the session
-/// says, on a light plate, at its own size, made smaller to fit `widths.widest` and the
-/// pane's height, opening larger only in the app's viewer; any other file, or a picture
-/// that cannot be read, as a row, which opens with the system's opener only as audio,
-/// video or a PDF. The caption goes under it.
+/// One file of a session's message, at its place: a picture the window may draw as part of
+/// what the session says, on a light plate, at its own size, made smaller to fit
+/// `widths.widest` and the pane's height, opening larger only in the app's viewer; any
+/// other file, or a picture it may not draw, as a row, which opens with the system's opener
+/// only as audio, video or a PDF named so. The caption goes under it.
 #[derive(IntoElement)]
 pub struct SessionFile {
     id: String,
     index: usize,
     file: Attachment,
-    path: Option<PathBuf>,
+    found: Option<FoundFile>,
     caption: String,
     caption_ink: Hsla,
     widths: Widths,
@@ -435,17 +447,17 @@ pub fn session_file(
     widths: Widths,
     shelf: &Shelf,
 ) -> SessionFile {
-    let path = shelf
+    let found = shelf
         .files
         .get(id)
-        .and_then(|paths| paths.get(index))
+        .and_then(|found| found.get(index))
         .cloned()
         .flatten();
     SessionFile {
         id: id.to_string(),
         index,
         file: file.clone(),
-        path,
+        found,
         caption,
         caption_ink,
         widths,
@@ -453,7 +465,8 @@ pub fn session_file(
     }
 }
 
-/// The size a picture draws at: its own, in the window's pixels, once it is read.
+/// The size a picture draws at: its own, in the window's pixels, once it is read. Only a
+/// picture whose verdict is `Draw` comes here, since reading it decodes it.
 fn picture_size(
     path: &Path,
     images: &Entity<RetainAllImageCache>,
@@ -466,7 +479,13 @@ fn picture_size(
         return Some(Err(()));
     };
     let size = image.size(0);
-    let (width, height) = (size.width.0 as f32, size.height.0 as f32);
+    // GPUI draws an SVG at this many times its own size, for sharp edges, and keeps the
+    // scale to itself.
+    let svg = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+    let scale = if svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
+    let (width, height) = (size.width.0 as f32 / scale, size.height.0 as f32 / scale);
     Some(if width > 0. && height > 0. {
         Ok(Size { width, height })
     } else {
@@ -477,21 +496,12 @@ fn picture_size(
 impl RenderOnce for SessionFile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = Palette::get(cx);
-        let room = f32::from(self.widths.widest) - 2. * PLATE_INSET;
-        let size = match &self.path {
-            Some(path) if self.file.is_picture() => {
-                picture_size(path, &self.shelf.images, window, cx)
+        let room = (f32::from(self.widths.widest) - 2. * PLATE_INSET).max(0.);
+        let size = match &self.found {
+            Some(found) if found.picture == Some(Verdict::Draw) => {
+                picture_size(&found.path, &self.shelf.images, window, cx)
             }
             _ => Some(Err(())),
-        };
-        // GPUI draws an SVG at this many times its own size, for sharp edges, and keeps
-        // the scale to itself.
-        let size = match size {
-            Some(Ok(size)) if self.file.media == "image/svg+xml" => Some(Ok(Size {
-                width: size.width / SMOOTH_SVG_SCALE_FACTOR,
-                height: size.height / SMOOTH_SVG_SCALE_FACTOR,
-            })),
-            size => size,
         };
         let caption = (!self.caption.is_empty()).then(|| {
             div()
@@ -502,7 +512,8 @@ impl RenderOnce for SessionFile {
                 .text_color(self.caption_ink)
                 .child(self.caption.clone())
         });
-        match (size, self.path) {
+        let path = self.found.as_ref().map(|found| found.path.clone());
+        match (size, path) {
             (Some(Ok(size)), Some(path)) => {
                 let tallest = f32::from(window.viewport_size().height) - PANE_CHROME;
                 let (width, height) = model::fit(
@@ -550,29 +561,40 @@ impl RenderOnce for SessionFile {
                         .rounded(px(8.))
                         .bg(p.sunk),
                 ),
-            (_, path) => v_flex()
-                .w(self.widths.widest)
-                .my(px(10.))
-                .items_center()
-                .child(
-                    v_flex()
-                        .w(self.widths.measure)
-                        .items_start()
-                        .child(file_row(
-                            &self.id,
-                            self.index,
-                            &self.file,
-                            path,
-                            self.file.system_opens().then_some(&self.shelf.on_open),
-                            p,
-                        ))
-                        .children(caption),
-                ),
+            (_, path) => {
+                let opens = path
+                    .as_deref()
+                    .is_some_and(|path| self.file.system_opens(path));
+                let note = self
+                    .found
+                    .as_ref()
+                    .and_then(|found| not_shown(found.picture));
+                v_flex()
+                    .w(self.widths.widest)
+                    .my(px(10.))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .w(self.widths.measure)
+                            .items_start()
+                            .child(file_row(
+                                &self.id,
+                                self.index,
+                                &self.file,
+                                path,
+                                opens.then_some(&self.shelf.on_open),
+                                note,
+                                p,
+                            ))
+                            .children(caption),
+                    )
+            }
         }
     }
 }
 
-/// A picture opened larger over the window, on a light plate; a click anywhere closes it.
+/// A picture opened larger over the window, on a light plate, up to its own size; a click
+/// anywhere closes it. Only a picture the window may draw opens here.
 #[derive(IntoElement)]
 pub struct Viewer {
     path: PathBuf,
@@ -598,10 +620,7 @@ impl RenderOnce for Viewer {
         let room_w = f32::from(viewport.width) - 2. * (VIEWER_MARGIN + PLATE_INSET);
         let room_h = f32::from(viewport.height) - 2. * (VIEWER_MARGIN + PLATE_INSET);
         let shown = match picture_size(&self.path, &self.images, window, cx) {
-            Some(Ok(size)) if room_w > 0. && room_h > 0. => {
-                let scale = (room_w / size.width).min(room_h / size.height);
-                Some((size.width * scale, size.height * scale))
-            }
+            Some(Ok(size)) => Some(model::fit((size.width, size.height), (room_w, room_h))),
             _ => None,
         };
         let on_close = self.on_close;

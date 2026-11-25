@@ -18,7 +18,9 @@ waits for your ruling, or the learner wants to plan or change the course.
    earlier dean session, read what it did before you first write to the
    learner, since the learner sees one dean and refers to what they told it.
    With the channel on, run `opsi messages --previous`. With it off, opsi
-   keeps no messages, and the line names the notes to read instead. Continue
+   keeps no messages, and the line names the notes to read instead. Open the
+   files its `[attachment]` lines name where they matter to what comes next,
+   such as a picture the last question was about. Continue
    that conversation where it stopped, and do not ask again what the learner
    already answered there. When the learner refers to something you cannot
    find, read further back: `opsi messages --previous --all` when it shows

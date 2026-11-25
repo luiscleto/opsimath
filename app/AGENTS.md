@@ -83,6 +83,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          and the app's own copies of pasted pictures
     src/confine.rs       where a file or folder opsi names really is, and whether it
                          lies inside the vault
+    src/picture.rs       whether the window may draw a picture, from the file's own
+                         header or text
     src/files.rs         draws files: chips, the "+" attach button, the learner's
                          files, a session's files at their place, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
@@ -121,7 +123,7 @@ Plain Rust, written to be read by people new to Rust.
   handlers are the exception GPUI asks for.
 - Logic that needs no window lives in `model.rs` and `model/`, `views.rs` and `views/`,
   `syntax.rs`, `markdown.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`,
-  `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
+  `picture.rs`, `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

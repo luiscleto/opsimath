@@ -4,7 +4,7 @@
 /// never larger than its own.
 pub fn fit(natural: (f32, f32), most: (f32, f32)) -> (f32, f32) {
     let (width, height) = natural;
-    let scale = (most.0 / width).min(most.1 / height).min(1.);
+    let scale = (most.0 / width).min(most.1 / height).clamp(0., 1.);
     (width * scale, height * scale)
 }
 
@@ -28,5 +28,10 @@ mod tests {
         assert_eq!(fitted((1400., 320.), room), (940., 214.86), "wide");
         assert_eq!(fitted((260., 900.), room), (173.33, 600.), "tall");
         assert_eq!(fitted((2000., 2000.), room), (600., 600.), "both");
+        assert_eq!(
+            fitted((300., 200.), (-12., 400.)),
+            (0., 0.),
+            "a pane too narrow"
+        );
     }
 }

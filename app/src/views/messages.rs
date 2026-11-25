@@ -1,6 +1,8 @@
 //! `opsi messages`: what the learner and the sessions said, with each message's files,
 //! and opsi's answers to `reply`, `tell` and `start`.
 
+use std::path::Path;
+
 use serde::Deserialize;
 
 use super::{Role, Time};
@@ -125,6 +127,22 @@ impl From<RawBlock> for TextBlock {
     }
 }
 
+/// The types of a session's file the system's opener may have, with the extensions a file
+/// of each may have: opsi's table for a session's files, without the pictures, which open
+/// only in the app.
+const OPENED: [(&str, &[&str]); 10] = [
+    ("application/pdf", &["pdf"]),
+    ("audio/mpeg", &["mp3"]),
+    ("audio/wav", &["wav"]),
+    ("audio/mp4", &["m4a"]),
+    ("audio/ogg", &["ogg", "oga", "opus"]),
+    ("audio/flac", &["flac"]),
+    ("video/mp4", &["mp4", "m4v"]),
+    ("video/quicktime", &["mov"]),
+    ("video/webm", &["webm"]),
+    ("video/x-matroska", &["mkv"]),
+];
+
 /// A file sent with a message, as opsi kept it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Attachment {
@@ -146,21 +164,20 @@ impl Message {
 }
 
 impl Attachment {
-    /// A session's file that the system's opener may have: audio, video or a PDF. A
-    /// session's words are not the learner's, so anything else it sent opens, if at all,
-    /// only in the app.
-    pub fn system_opens(&self) -> bool {
-        self.media.starts_with("audio/")
-            || self.media.starts_with("video/")
-            || self.media == "application/pdf"
-    }
-
-    /// A picture the window draws: one of the types every build of it decodes.
-    pub fn is_picture(&self) -> bool {
-        matches!(
-            self.media.as_str(),
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/svg+xml"
-        )
+    /// A session's file that the system's opener may have, at `copy`: logged as audio,
+    /// video or a PDF, with an extension of that type, by the table opsi checks a session's
+    /// files against. A session's words are not the learner's, and the system's opener
+    /// runs a file by its name, so anything else opens, if at all, only in the app.
+    pub fn system_opens(&self, copy: &Path) -> bool {
+        let extension = copy
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        let opened = OPENED.iter().find(|(media, _)| *media == self.media);
+        match (opened, extension) {
+            (Some((_, extensions)), Some(extension)) => extensions.contains(&extension.as_str()),
+            _ => false,
+        }
     }
 }
 
@@ -334,51 +351,31 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_a_file_the_window_can_draw() {
+    fn a_sessions_file_opens_outside_the_app_only_as_audio_video_or_pdf_named_so() {
         let file = |media: &str| Attachment {
             name: "f".into(),
             path: None,
             size: 1,
             media: media.into(),
         };
-        for media in [
-            "image/png",
-            "image/jpeg",
-            "image/webp",
-            "image/gif",
-            "image/svg+xml",
+        for (media, copy) in [
+            ("audio/ogg", "tone.opus"),
+            ("audio/mpeg", "tone.MP3"),
+            ("video/mp4", "clip.m4v"),
+            ("application/pdf", "notes.pdf"),
         ] {
-            assert!(file(media).is_picture(), "{media}");
+            assert!(file(media).system_opens(Path::new(copy)), "{media} {copy}");
         }
-        for media in [
-            "image/heic",
-            "image/avif",
-            "application/pdf",
-            "audio/wav",
-            "video/mp4",
+        for (media, copy) in [
+            ("application/pdf", "run.desktop"),
+            ("audio/ogg", "tone.sh"),
+            ("video/mp4", "clip.mkv"),
+            ("video/mp4", "clip"),
+            ("image/png", "plot.png"),
+            ("text/html", "page.html"),
+            ("application/x-executable", "a.pdf"),
         ] {
-            assert!(!file(media).is_picture(), "{media}");
-        }
-    }
-
-    #[test]
-    fn a_sessions_file_opens_outside_the_app_only_as_audio_video_or_pdf() {
-        let file = |media: &str| Attachment {
-            name: "f".into(),
-            path: None,
-            size: 1,
-            media: media.into(),
-        };
-        for media in ["audio/ogg", "video/mp4", "application/pdf"] {
-            assert!(file(media).system_opens(), "{media}");
-        }
-        for media in [
-            "image/png",
-            "image/svg+xml",
-            "text/html",
-            "application/x-executable",
-        ] {
-            assert!(!file(media).system_opens(), "{media}");
+            assert!(!file(media).system_opens(Path::new(copy)), "{media} {copy}");
         }
     }
 }
