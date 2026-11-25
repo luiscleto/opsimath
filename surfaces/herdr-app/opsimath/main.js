@@ -1,58 +1,58 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, CalendarState } from "gpui-base";
 import Prism from "./prism.js";
-import { ROLES, plural, clock, stamp, MONTHS, runsOf, isLive, layout, runFacts, times, head, rowNote, continues, boxLine } from "./conversation.js";
+import {
+  ROLES, MONTHS, WEEKDAYS, END, plural, clock, clockWords, ms, startOf, speaks, runsOf, isLive, chapterOf, layout, closedAt,
+  follows, startOfRun, whatItWas, examined, who, continues, endLine, struckLine, sameMinute, recipient, pinOf, opened,
+  delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, cannotRun, tooOld, appealText,
+  webLink, plainError, fault, records, TOO_OLD, appealing, drafts, heldTo, pastAsked, saysClosed, tint, settle, beginRead, newest, enqueue, viewNote, capital, graded, ruling, codeColors,
+} from "./conversation.js";
 import { props, exec, watchFolder, terminals, theme, settings, notify, home, window } from "herdr";
 
-const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
 const REFRESH_MS = 60000;
+// How many past runs a read asks for at first; more while the oldest run shown is older.
+const PAST_RUNS = 20;
 // opsi writes its own bookkeeping under .opsimath on every read, so changes there must not trigger one.
 const BOOKKEEPING = /[\\/]\.opsimath([\\/]|$)/;
 const MESSAGES = /[\\/]messages\.jsonl$/;
+const SESSIONS = /[\\/]sessions\.json$/;
 const REPLY_WAIT_SECONDS = 30;
 // exec stops a program after its timeout, 30 s unless given. opsi bounds a send by --wait
 // itself, so the panel waits well past that and opsi always answers first.
 const SEND_TIMEOUT_MS = (REPLY_WAIT_SECONDS + 30) * 1000;
 const START_TIMEOUT_MS = 60000;
+// How long a box waiting for a session it asked for waits for opsi to list it.
+const OPEN_WAIT_MS = 30000;
 // Away from the window this long counts as coming back to the panel later.
 const AWAY_MS = 5 * 60000;
 
-// A failure in the learner's words, without the host's wrapping such as "Error: `herdr.exec`:".
-function plainError(e) {
-  const text = String(e?.message ?? e).replace(/^(\s*(error|uncaught)\s*:\s*|\s*`[^`]+`\s*:\s*)+/i, "").trim();
-  if (/program not found/i.test(text)) return INSTALL;
-  if (/timed? ?out/i.test(text)) return "opsi did not answer in time.";
-  return text || "opsi could not be run.";
-}
+// How often the panel looks at the terminals and the window, which change without telling it,
+// while it has something to look for.
+const TICK_MS = 1000;
+// The space under the chat's last item, below the box's conversation.
+const PAD = 8;
 
+// Arguments that come from data follow "--", so opsi never reads one as an option.
 async function call(vault, args, timeout) {
   try {
     return await exec("opsi", ["--vault", vault, ...args], timeout ? { timeout } : undefined);
   } catch (e) {
-    throw new Error(plainError(e));
+    throw new Error(plainError(e), { cause: e });
   }
 }
 
 const firstLine = (text) => text.trim().split("\n")[0].replace(/^error: /i, "");
 
-async function opsi(vault, args) {
-  const result = await call(vault, [...args, "--json"]);
+async function opsi(vault, args, data = []) {
+  const result = await call(vault, [...args, "--json", ...(data.length ? ["--", ...data] : [])]);
   if (result.code !== 0) throw new Error(firstLine(result.stderr));
   return JSON.parse(result.stdout);
 }
 
 async function sources(vault, node) {
-  const [topic, id] = node.split("/");
-  return (await opsi(vault, ["resources", topic, id])).flatMap((entry) => entry.items);
-}
-
-// Keeps the last good value of a view, so a failed refresh still shows what was there.
-async function settle(view, load) {
-  try {
-    Object.assign(view, { value: await load(), at: Date.now(), error: null });
-  } catch (e) {
-    view.error = plainError(e);
-  }
+  const [topic, id] = String(node ?? "").split("/");
+  const entries = await opsi(vault, ["resources"], [topic, id].filter(Boolean));
+  return records(entries).flatMap((entry) => records(entry.items));
 }
 
 function age(ms) {
@@ -62,7 +62,9 @@ function age(ms) {
   return `${Math.floor(minutes / 60)} h`;
 }
 
+// Only a web address opens; anything else would have the system run what it names.
 function openUrl(url) {
+  if (!webLink(url)) return;
   const platform = window()?.platform;
   const opener = platform === "macos" ? "open" : platform === "windows" ? "explorer" : "xdg-open";
   exec(opener, [url]).catch((e) => notify({ title: "Could not open the link", body: plainError(e), level: "error" }));
@@ -71,7 +73,7 @@ function openUrl(url) {
 // `sessions focus` exits 1 when it cannot show the session, and still prints why on stdout.
 async function showSession(vault, id) {
   try {
-    const result = await call(vault, ["sessions", "focus", id, "--json"]);
+    const result = await call(vault, ["sessions", "focus", "--json", "--", id]);
     if (!result.stdout.trim()) throw new Error(firstLine(result.stderr));
     const answer = JSON.parse(result.stdout);
     if (!answer.shown) notify({ title: `Could not show ${answer.name ?? id}`, body: answer.reason, level: "warning" });
@@ -94,10 +96,6 @@ function marks(t) {
   };
 }
 
-// A graded record and where it stands on appeal, in the learner's words.
-const GRADED = { review: "review", gate: "exam", teach: "teach-back" };
-const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: passed", "set-aside": "set aside" };
-const capital = (text) => text[0].toUpperCase() + text.slice(1);
 // A result worth a line: one that did not pass and can be appealed, or one appealed.
 const contested = (result) => Boolean(result.appeal) || (!result.passed && result.appealable);
 const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString();
@@ -110,12 +108,21 @@ const SAY = {
   levels: "Bars show how well you know each lesson: 1 heard of it, 2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.",
   pale: "A pale bar is a placement that a review or exam has not confirmed yet.",
 };
-const subjectOf = (key) => key.split("/")[0];
+const subjectOf = (key) => String(key ?? "").split("/")[0];
+const list = records;
+// What opsi named, as text: the first of `names` that is text, else nothing.
+const firstText = (...names) => names.find((name) => typeof name === "string") ?? "";
+// The conversation the box writes to, for sizes measured for it.
+const boxKey = (to) => (to?.session ? `${to.session.id}@${startOf(to.session)}` : null);
+// The lessons a step of the day covers, by "subject/id".
+const nodesOf = (step) => (Array.isArray(step?.nodes) ? step.nodes.filter((node) => typeof node === "string") : []);
 
-// A warning in the learner's words. A kind the panel does not know shows opsi's own text.
+// A warning in the learner's words. A kind the panel does not know shows opsi's own text,
+// and one without text shows nothing.
 function plain(warning, subject = (name) => name) {
-  if (warning.kind !== "active_modules") return warning.text;
-  return `You have ${warning.modules.length} parts of ${subject(warning.topic)} open at once. Finishing one before starting another works better.`;
+  if (warning.kind !== "active_modules") return typeof warning.text === "string" ? warning.text : null;
+  const count = Array.isArray(warning.modules) ? warning.modules.length : 0;
+  return `You have ${count} parts of ${subject(warning.topic)} open at once. Finishing one before starting another works better.`;
 }
 
 // Minutes in the learner's words: "45 min", "1 h", "1 h 30 min".
@@ -152,14 +159,14 @@ function remember(vault, open) {
 function tag(mark) {
   if (!mark) return div();
   if (!mark.pill) return div().flex_none().text_size(11).text_color(mark.color).child(mark.label);
-  return div().flex_none().px(6).h(18).rounded(5).bg(mark.color + "26").text_size(10.5).font_semibold()
+  return div().flex_none().px(6).h(18).rounded(5).bg(tint(mark.color, "26")).text_size(10.5).font_semibold()
     .text_color(mark.color).flex().items_center().child(mark.label);
 }
 
 function levelBar(node, t) {
-  const fill = node.provisional ? t.accent + "80" : t.accent;
+  const fill = node.provisional ? tint(t.accent, "80") : t.accent;
   return h_flex().flex_none().gap(2).children([1, 2, 3, 4, 5].map((step) =>
-    div().w(9).h(7).rounded(2).bg(step <= node.level ? fill : t.foreground + "1f")));
+    div().w(9).h(7).rounded(2).bg(step <= node.level ? fill : tint(t.foreground, "1f"))));
 }
 
 function heading(text, t, aside) {
@@ -174,7 +181,7 @@ function line(text, color) {
 
 function sessionStatus(status, t) {
   if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-  if (status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+  if (status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(tint(t.blocked, "26")).text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
   if (status === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(t.done);
   return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
 }
@@ -185,7 +192,6 @@ const LINE = "21px";
 // A chat session shows this many messages at first, and this many more on each request.
 const PAGE = 60;
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // Coming up shows this many dated items before "Show N more".
 const SOON = 5;
 
@@ -279,11 +285,11 @@ function proseLine(row, t, { strong = false, markdown = true, key = "" } = {}) {
   const words = [{ parts: [], space: true }];
   const next = (space = true) => words.push({ parts: [], space });
   let links = 0;
-  const link = (text, url) => div().id(`link-${key}-${links++}`).min_w(0).whitespace_normal().text_color(t.accent).cursor_pointer()
+  const link = (text, url) => !webLink(url) ? div().child(text) : div().id(`link-${key}-${links++}`).min_w(0).whitespace_normal().text_color(t.accent).cursor_pointer()
     .hover((el) => el.underline()).tooltip(url).on_click(() => openUrl(url)).child(text);
   for (const piece of pieces) {
     if (piece.code) {
-      words.at(-1).parts.push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(t.background + "99").font_family(mono()).text_size(12.5)
+      words.at(-1).parts.push(div().min_w(0).whitespace_normal().px(4).rounded(4).bg(tint(t.background, "99")).font_family(mono()).text_size(12.5)
         .child(piece.text));
       continue;
     }
@@ -413,47 +419,13 @@ function highlight(code, name) {
   return lines;
 }
 
-// Hex colours as [r, g, b], and back.
-const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
-const mix = (a, b, share) => a.map((v, i) => v + (b[i] - v) * share);
-
-function contrast(a, b) {
-  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
-  return (x + 0.05) / (y + 0.05);
-}
-
-// Code colours from the theme's terminal colours, each moved toward the text colour until it
-// reads on the code background, so light and dark themes both work. Colour only eases reading.
-let palette = { key: null, colors: null };
-function codeColors(t) {
-  const key = [t.background, t.raised, t.foreground, t.muted, t.ansi1, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6].join();
-  if (palette.key === key) return palette.colors;
-  const background = mix(rgb(t.raised), rgb(t.background), 0.6);
-  const readable = (color) => {
-    if (!/^#[\da-f]{6}/i.test(color ?? "")) return t.foreground;
-    let c = rgb(color);
-    for (let i = 0; i < 6 && contrast(c, background) < 4.5; i++) c = mix(c, rgb(t.foreground), 0.35);
-    return hex(c);
-  };
-  const colors = {
-    comment: readable(t.muted), string: readable(t.ansi2), keyword: readable(t.ansi5), type: readable(t.ansi3),
-    function: readable(t.ansi4), property: readable(t.ansi4), constant: readable(t.ansi6), attribute: readable(t.muted),
-    removed: readable(t.ansi1),
-  };
-  palette = { key, colors };
-  return colors;
-}
-
 // A block in a language Prism knows keeps its lines and scrolls sideways; any other block wraps.
 function codeBlock(body, language, t, key) {
   const box = () => v_flex().px(10).py(8).font_family(mono()).text_size(12.5).line_height("19px");
   const lines = highlight(body.replace(/\t/g, "    "), language);
-  if (!lines) return box().rounded(8).bg(t.background + "99").children(textLines(body));
+  if (!lines) return box().rounded(8).bg(tint(t.background, "99")).children(textLines(body));
   const colors = codeColors(t);
-  return div().id(`code-${key}`).w_full().min_w(0).rounded(8).bg(t.background + "99").overflow_x_scrollbar()
+  return div().id(`code-${key}`).w_full().min_w(0).rounded(8).bg(tint(t.background, "99")).overflow_x_scrollbar()
     .child(box().flex_none().children(lines.map((runs) => h_flex().flex_none().children(runs.length
       ? runs.map((run) => div().flex_none().whitespace_nowrap().when(Boolean(run.kind), (el) => el.text_color(colors[run.kind])).child(run.text))
       : [div().child(" ")]))));
@@ -488,12 +460,16 @@ function chevron(open, t) {
   return svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim);
 }
 
+// A reading whose link is not a web address shows as text.
 function links(items, t, { notes = true, key = "" } = {}) {
-  return items.map((item, i) => v_flex().id(`source-${key}${item.url ?? item.text}-${i}`).mx(-8).px(8).py(notes ? 4 : 2).gap(2).rounded(7)
-    .when(Boolean(item.url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(item.url)
-      .on_click(() => openUrl(item.url)))
-    .child(div().whitespace_normal().text_color(item.url ? t.accent : t.foreground).child(item.text))
-    .when(notes && Boolean(item.note), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(item.note))));
+  return items.map((item, i) => {
+    const url = webLink(item.url) ? item.url : null;
+    return v_flex().id(`source-${key}${url ?? item.text}-${i}`).mx(-8).px(8).py(notes ? 4 : 2).gap(2).rounded(7)
+    .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(url)
+      .on_click(() => openUrl(url)))
+    .child(div().whitespace_normal().text_color(url ? t.accent : t.foreground).child(String(item.text ?? item.url ?? "")))
+    .when(notes && Boolean(item.note), (el) => el.child(div().text_size(11.5).text_color(t.dim).whitespace_normal().child(item.note)));
+  });
 }
 
 export default class Opsimath extends View {
@@ -505,58 +481,155 @@ export default class Opsimath extends View {
     this.queues = {};
     this.starting = {};
     this.failed = {};
+    // What went wrong around a start that worked, by its button: a session it replaced that
+    // could not be closed, say.
+    this.warned = {};
     this.open = this.vault ? remembered(this.vault) : new Set();
     this.scroll = ScrollHandle.new();
     this.chat = ScrollHandle.new();
-    // How far the chat is scrolled up from its end, from the bounds wheel events report.
+    // How far the chat is scrolled up from its end, from the bounds pointer events report;
+    // the chat's height and that of the box's conversation and what follows it, from layout.
     this.away = 0;
+    this.bounds = {};
+    this.viewport = undefined;
+    this.below = undefined;
     this.shown = {};
-    // When the latest session seen under each terminal id started.
-    this.began = new Map();
+    // The session the learner chose, and, while the box has text, the run it holds to.
+    this.pick = null;
+    this.pin = null;
     this.calendar = CalendarState.new();
     this.holdBusy = {};
     this.holdFailed = {};
     this.box = TextareaState.new({ placeholder: "Write a message" });
     this.box.set_auto_grow(1, 8);
-    this.box.on("change", (_e, cx) => cx.notify());
+    this.box.on("change", (_e, cx) => this.typed(cx));
     this.box.on("submit", (event, cx) => {
       if (!event.shift) this.send(cx);
     });
-    this.box.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.box.on("focus", (_e, cx) => {
+      this.typing = true;
+      this.back(cx);
+      cx.notify();
+    });
     this.box.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.pastAsked = PAST_RUNS;
     if (!this.vault) return;
     this.watch(cx, this.vault, (paths, cx) => paths.some((path) => !BOOKKEEPING.test(path)) && this.refresh(cx));
-    // Linux skips the git-ignored .opsimath when watching the vault, so it gets its own watch.
-    this.watch(cx, `${this.vault}/.opsimath`, (paths, cx) => paths.some((path) => MESSAGES.test(path)) && this.follow(cx));
-    cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
+    // Away from the window, the minute's refresh only notes that it is due.
+    cx.timer.every(REFRESH_MS, (cx) => {
+      this.missed = true;
+      if (window()?.active === false) this.left ??= Date.now();
+      else this.back(cx);
+    });
+    this.refresh(cx);
   }
 
-  watch(cx, folder, changed) {
+  watch(cx, folder, changed, ended = () => {}) {
     cx.spawn(async (cx) => {
       try {
         for (;;) changed(await watchFolder(folder), cx);
       } catch {
         // Too large to watch, or not there yet: the timer still refreshes.
+        ended();
       }
     });
   }
 
-  // One load of a kind at a time, and one more if it was asked for again meanwhile.
-  queue(kind, cx, work) {
-    const queue = (this.queues[kind] ??= {});
-    if (queue.busy) {
-      queue.again = true;
+  // Linux skips the git-ignored .opsimath when watching the vault, so it gets its own watch.
+  // opsi makes the folder on its first read, so until it is watched, every load tries again.
+  watchOwn(cx) {
+    if (this.watchingOwn || !this.vault) return;
+    this.watchingOwn = true;
+    const folder = `${this.vault}/.opsimath`;
+    this.watch(cx, folder, (paths, cx) => {
+      // A batch that names the folder itself stands for more changes than it lists.
+      if (paths.some((path) => path.replace(/[\\/]+$/, "") === folder)) this.refresh(cx);
+      if (paths.some((path) => MESSAGES.test(path))) this.follow(cx);
+      if (paths.some((path) => SESSIONS.test(path))) this.who(cx);
+    }, () => { this.watchingOwn = false; });
+  }
+
+  // Something changes without telling the panel: the terminals of this vault's sessions,
+  // which end or start and stop working, and the window, time away from which ends a held
+  // conversation.
+  watching() {
+    return list(this.views.sessions.value).length > 0 || Boolean(this.chosen?.held);
+  }
+
+  // Looks again in a second, while there is something to look for and the window is in front.
+  wake(cx) {
+    if (this.ticking || !this.watching() || window()?.active === false) return;
+    this.ticking = true;
+    cx.timer.after(TICK_MS, (cx) => this.tick(cx));
+  }
+
+  // On finding the window in the background, it notes when the learner left and stops: what
+  // it would do waits for them to come back.
+  tick(cx) {
+    this.ticking = false;
+    if (window()?.active === false) {
+      this.left ??= Date.now();
       return;
     }
-    queue.busy = true;
-    cx.spawn(async (cx) => {
+    this.look(cx);
+    this.wake(cx);
+  }
+
+  // The learner is at the window: a refresh that came due while they were away runs, a held
+  // conversation they were away from long enough ends, and looking at the terminals resumes.
+  // Herdr tells a mod nothing when its window comes to the front, so this runs on the
+  // pointer moving over the panel, on the box taking the keyboard, and on the minute's timer.
+  back(cx) {
+    if (window()?.active === false) return;
+    const returned = this.returned();
+    if (this.missed) {
+      this.missed = false;
+      this.refresh(cx);
+    }
+    if (returned) cx.notify();
+    this.wake(cx);
+  }
+
+  // A terminal of this vault's that is gone means its session ended: opsi is read again,
+  // once for each such state. One that changed status is drawn again. Both count from the
+  // first look after who is open was read. Other terminals do not concern the panel.
+  look(cx) {
+    const ids = list(this.views.sessions.value).map((s) => s.id).filter((id) => typeof id === "string").sort();
+    const status = new Map(terminals().map((term) => [term.address, term.status]));
+    const gone = `${ids.join(" ")}|${ids.filter((id) => !status.has(id)).join(" ")}`;
+    if (!gone.endsWith("|") && gone !== this.reloadedFor) {
+      this.reloadedFor = gone;
+      this.refresh(cx);
+    }
+    const statuses = ids.map((id) => `${id}:${status.get(id) ?? ""}`).join(" ");
+    if (statuses !== this.statuses) cx.notify();
+    this.statuses = statuses;
+  }
+
+  // One load of a kind at a time, and one more if it was asked for again meanwhile. Each view
+  // is drawn as it arrives; what follows from the data is worked out once all have.
+  queue(kind, cx, work) {
+    enqueue((this.queues[kind] ??= {}), (body) => cx.spawn(body), async (cx) => {
       await work((view, read) => settle(view, read).then(() => cx.notify()));
-      queue.busy = false;
-      if (queue.again) {
-        queue.again = false;
-        this.queue(kind, cx, work);
-      }
+      this.sync();
+      this.watchOwn(cx);
+      this.reachBack(cx);
+      this.wake(cx);
+      cx.notify();
     });
+  }
+
+  // Past runs as far back as the oldest run the conversation shows, as opsi lists them
+  // newest first: while the runs asked for may leave it out, twice as many.
+  reachBack(cx) {
+    const more = pastAsked(runsOf(list(this.views.messages.value)), list(this.views.past.value), this.pastAsked);
+    if (!more || this.views.past.error) return;
+    this.pastAsked = more;
+    this.who(cx);
+  }
+
+  pastArgs() {
+    return ["sessions", "--past", "-n", String(this.pastAsked)];
   }
 
   refresh(cx) {
@@ -566,17 +639,26 @@ export default class Opsimath extends View {
         const today = views.today.value;
         if (!today) return;
         const lessons = new Set([
-          ...today.focus.filter((focus) => focus.kind === "continue").map((focus) => focus.node),
-          ...(today.agenda ?? []).filter((step) => step.kind === "lesson" && step.status !== "done").map((step) => step.nodes[0]),
-        ]);
+          ...list(today.focus).filter((focus) => focus?.kind === "continue").map((focus) => focus.node),
+          ...list(today.agenda).filter((step) => step?.kind === "lesson" && step.status !== "done").map((step) => step.nodes?.[0]),
+        ].filter(Boolean));
         return Promise.all([
           ...[...lessons].map((node) => load((this.reading[node] ??= {}), () => sources(vault, node))),
           today.channel && load(views.messages, () => opsi(vault, ["messages"])),
-          today.channel && load(views.past, () => opsi(vault, ["sessions", "--past"])),
+          today.channel && load(views.past, () => opsi(vault, this.pastArgs())),
         ]);
       }),
       load(views.map, () => opsi(vault, ["map"])),
       load(views.sessions, () => opsi(vault, ["sessions"])),
+    ]));
+  }
+
+  // Who is open, when opsi writes it down: a session that started or closed, or a role claimed.
+  who(cx) {
+    const { vault, views } = this;
+    this.queue("sessions", cx, (load) => Promise.all([
+      load(views.sessions, () => opsi(vault, ["sessions"])),
+      views.today.value?.channel && load(views.past, () => opsi(vault, this.pastArgs())),
     ]));
   }
 
@@ -590,87 +672,234 @@ export default class Opsimath extends View {
     ]));
   }
 
-  // An open question gets a reply; anything else is told to the session the box names.
-  // When opsi gives no answer, the messages it logged decide what happened to the text.
-  send(cx) {
-    const session = this.target();
-    const text = this.box.value();
-    if (this.sending || !session || !text.trim()) return;
-    this.sending = session.role;
+  // What follows from new data or a choice, outside drawing: which tab shows, the dot on
+  // Conversation, the view pulled to the end for a learner who is there, and a box waiting
+  // for a session that has now opened.
+  sync() {
+    try {
+      this.catchUp();
+    } catch (e) {
+      console.error("opsimath: the panel could not take in what opsi said", e);
+    }
+  }
+
+  catchUp() {
+    if (this.views.today.value?.channel) {
+      const basis = this.basis();
+      if (this.chosen && this.chosen.basis !== basis) this.chosen = null;
+      if (!this.chosen && basis === "plan" && this.lastTab === "conversation") this.chosen = { tab: "conversation", basis, held: true };
+    }
+    const tab = this.tab();
+    this.lastTab = tab;
+    const count = this.views.messages.value === undefined ? undefined : list(this.views.messages.value).length;
+    if (count !== undefined && this.seen === undefined) this.seen = count;
+    if (tab === "conversation" && count !== undefined) {
+      // New messages pull the view down only when the learner is at the end.
+      if (count !== this.counted) {
+        if (this.counted === undefined || this.away < END) this.toEnd();
+        else this.fresh = true;
+      }
+      this.seen = count;
+    }
+    this.counted = count;
+    const session = opened(this.pin, this.speakers());
+    if (session) this.pin = pinOf({ session }, { appeal: this.pin.appeal });
+    // A session that has just ended pulls a learner near the end down to how it ended.
+    const { view } = this.pane();
+    const over = view.held ?? view.next;
+    const key = over ? `${rowKey(over)}:${over.messages.at(-1).id}` : null;
+    if (key !== this.over) {
+      this.over = key;
+      if (key && tab === "conversation" && this.away < END) this.toEnd();
+    }
+  }
+
+  // The first character typed holds the box to whom it writes to now, and brings the view to
+  // that conversation when another is what the learner sees; an empty box follows again.
+  typed(cx) {
     this.refused = null;
     this.unconfirmed = null;
+    this.occupied = null;
+    if (!this.box.value().trim()) this.pin = null;
+    else if (!this.pin) {
+      if (this.newMessage()) this.toEnd();
+      this.pin = pinOf(this.to());
+    }
     cx.notify();
-    const before = this.views.messages.value?.length ?? 0;
-    cx.spawn(async (cx) => {
-      const how = session.question ? ["reply", session.question] : ["tell", session.id];
-      let answer = null;
-      try {
-        const result = await call(this.vault, [...how, "--wait", String(REPLY_WAIT_SECONDS), "--json", "--", text], SEND_TIMEOUT_MS);
-        if (result.stdout.trim()) answer = JSON.parse(result.stdout);
-        else if (result.code !== 0 && result.stderr.trim()) answer = { delivered: false, reason: firstLine(result.stderr) };
-      } catch {
-        // Stopped or never answered: the log below says whether the text went.
-      }
-      if (!answer || typeof answer.delivered !== "boolean") {
-        await settle(this.views.messages, () => opsi(this.vault, ["messages"]));
-        const logged = (this.views.messages.value ?? []).slice(before)
-          .findLast((m) => (m.kind === "reply" || m.kind === "tell") && m.session === session.id && m.text === text.trim());
-        answer = typeof logged?.delivered === "boolean" ? logged : null;
-      }
-      if (answer?.delivered) {
-        this.box.set_value("");
-        if (this.to?.id === session.id) this.to.after = this.views.messages.value?.length ?? before;
-        this.toEnd();
-      }
-      else if (answer) this.refused = answer.reason;
-      else this.unconfirmed = session.role;
-      this.sending = null;
+  }
+
+  // Sends the box's text to the run it is pinned to: the answer to the question that session
+  // has open now, else a tell that names the run. When opsi gives no answer, the messages it
+  // logged decide what happened. What the learner types or chooses meanwhile stays theirs.
+  send(cx) {
+    const text = this.box.value();
+    const to = this.to();
+    const session = to?.session;
+    if (this.sending || !session || !text.trim()) return;
+    const how = delivery(this.pin ?? pinOf(to), session, text);
+    this.refused = null;
+    this.unconfirmed = null;
+    this.occupied = null;
+    if (!how) {
+      this.refused = { role: session.role, reason: `opsi did not say when this ${session.role} began, so the message cannot name it`, text };
       cx.notify();
-      this.follow(cx);
+      return;
+    }
+    const messages = list(this.views.messages.value);
+    // The log records seconds; a second early leaves no doubt the send's line counts.
+    const sent = { after: messages.at(-1)?.id ?? null, since: Math.floor(Date.now() / 1000) * 1000 - 1000, session: session.id,
+      run: startOf(session), question: how.question, kind: how.kind, text };
+    this.sending = { role: session.role, id: session.id };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.deliver(sent, how, session, text);
+      } finally {
+        this.sending = null;
+        this.sync();
+        cx.notify();
+        this.follow(cx);
+      }
     });
+  }
+
+  // Runs the send and takes in what came of it. A refusal saying the session has closed
+  // closes the box at once, whether or not who is open can be read again.
+  async deliver(sent, how, session, text) {
+    let result = null;
+    let failed = null;
+    try {
+      result = await call(this.vault, [...how.command, "--wait", String(REPLY_WAIT_SECONDS), "--json", "--", how.target, text], SEND_TIMEOUT_MS);
+      if (result.code !== 0) failed = tooOld(result.stderr);
+    } catch (e) {
+      failed = cannotRun(e.cause ?? e);
+    }
+    let answer = null;
+    try {
+      if (failed) answer = null;
+      else if (result?.stdout.trim()) answer = JSON.parse(result.stdout);
+      else if (result && result.code !== 0 && result.stderr.trim()) answer = { delivered: false, reason: firstLine(result.stderr) };
+    } catch {
+      // Not opsi's answer: the log below says whether the text went.
+    }
+    if (!failed && typeof answer?.delivered !== "boolean") {
+      await settle(this.views.messages, () => opsi(this.vault, ["messages"]));
+      answer = logged(list(this.views.messages.value), sent);
+    }
+    if (answer?.delivered) {
+      // Only text still held to the run it went to can be what was sent.
+      const rest = heldTo(this.pin, session) ? afterSend(this.box.value(), text) : null;
+      if (rest !== null) {
+        this.box.set_value(rest);
+        this.pin = pinAfterSend(rest, this.pin);
+      }
+      if (this.pick?.id === session.id) this.pick.after = list(this.views.messages.value).length;
+      this.toEnd();
+    } else if (failed || answer) {
+      const reason = failed ?? answer.reason ?? "opsi did not say why";
+      this.refused = { role: session.role, reason, text };
+      if (saysClosed(reason, session.role)) this.forget(session);
+    } else this.unconfirmed = session.role;
+  }
+
+  // Drops a run opsi said has closed from who is open, until opsi lists who is open again.
+  forget(session) {
+    const view = this.views.sessions;
+    if (Array.isArray(view.value)) view.value = view.value.filter((s) => !(s?.id === session.id && startOf(s) === startOf(session)));
   }
 
   // The live sessions the learner can write to. opsi closes a session when it strikes it, so
   // none of them is struck, though an earlier session under the same id may have been.
   speakers() {
-    return (this.views.sessions.value ?? []).filter((s) => ROLES[s.role]);
+    return list(this.views.sessions.value).filter(speaks);
   }
 
-  // The session the learner picked, while it lives and no other session has spoken since.
-  // Text in the box keeps the pick, so what they are typing goes where they meant it to.
-  picked() {
-    const session = this.to && this.speakers().find((s) => s.id === this.to.id);
-    if (!session) return null;
-    const since = (this.views.messages.value ?? []).slice(this.to.after);
-    const others = since.some((m) => m.session !== session.id && !m.struck && (m.kind === "say" || m.kind === "ask"));
-    return others && !this.box.value().trim() ? null : session;
+  // Whom the box writes to.
+  to() {
+    return recipient(this.speakers(), list(this.views.messages.value), { pick: this.pick, pin: this.pin });
   }
 
-  // The session the box writes to: the picked one, else the one with an open question, else
-  // the one that spoke last, else the newest. What an earlier run under its id said is not its.
-  target() {
-    const sessions = this.speakers();
-    const picked = this.picked();
-    if (picked) return picked;
-    const messages = this.views.messages.value ?? [];
-    const own = (m, s) => m.session === s.id && !m.struck
-      && (m.run && s.run ? Date.parse(m.run) === Date.parse(s.run) : Date.parse(m.ts) >= Date.parse(s.run ?? s.started));
-    const rank = (s) => [s.question ? 1 : 0, messages.findLastIndex((m) => own(m, s)), s.started];
-    return [...sessions].sort((a, b) => {
-      const [x, y] = [rank(a), rank(b)];
-      return y[0] - x[0] || y[1] - x[1] || String(y[2]).localeCompare(String(x[2]));
-    })[0] ?? null;
+  // What the Conversation tab shows: the runs, how they stand above the box, and whom the
+  // box writes to.
+  pane() {
+    const sessions = list(this.views.sessions.value);
+    const past = list(this.views.past.value);
+    const groups = runsOf(list(this.views.messages.value));
+    const to = this.to();
+    // A box held to a session that has ended writes to no one, so the pane shows what has
+    // ended as it would with nobody open.
+    const box = to?.session ? { id: to.session.id, run: startOf(to.session) } : null;
+    return { groups, sessions, past, to, view: layout(groups, sessions, past, box, Date.now()) };
   }
 
-  // Points the box at a session and shows the conversation.
-  write(id, cx) {
-    this.to = { id, after: this.views.messages.value?.length ?? 0 };
+  // Points the box at a session and shows the conversation. With `repin`, the learner chose
+  // the session in the line above the box, so text already there goes to it too, and an
+  // appeal stays one.
+  write(id, cx, { repin = false } = {}) {
+    const session = this.speakers().find((s) => s.id === id);
+    this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
+    if (repin && session && this.box.value().trim()) this.pin = pinOf({ session }, { appeal: this.pin?.appeal ?? null });
     this.refused = null;
     this.unconfirmed = null;
+    this.occupied = null;
     this.choose("conversation");
     this.toEnd();
     this.box.focus();
+    this.sync();
     cx.notify();
+  }
+
+  // Shows the conversation of a session a button reaches. Text in the box for another
+  // session stays where it is, and the box says so; once the learner sends or clears it, the
+  // box writes to this session.
+  reach(id, cx) {
+    const to = this.to();
+    const holding = Boolean(this.box.value().trim()) && to?.session?.id !== id;
+    const session = this.speakers().find((s) => s.id === id);
+    if (!holding) {
+      this.write(id, cx);
+      return;
+    }
+    this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
+    this.refused = null;
+    this.unconfirmed = null;
+    this.occupied = this.holding(to, `write to the ${session?.role ?? "session"}`);
+    const group = session && chapterOf(this.pane().groups, session);
+    if (group && !this.open.has(rowKey(group))) {
+      this.open.add(rowKey(group));
+      remember(this.vault, this.open);
+    }
+    this.choose("conversation");
+    this.box.focus();
+    this.sync();
+    cx.notify();
+  }
+
+  // Text in the box for someone other than where the learner is going: whom it is for, and
+  // whether that session has closed, so the words never ask them to send it there.
+  holding(to, then) {
+    return { role: to?.session?.role ?? to?.closed ?? to?.waiting ?? "session", closed: !to?.session, then };
+  }
+
+  // Ask the dean: the conversation with the dean, which starts if none is open. Text in a box
+  // whose session has closed, or never opened, goes to the dean, as the line above it says.
+  askDean(cx) {
+    const dean = this.live("dean");
+    const to = this.to();
+    const stranded = Boolean(this.box.value().trim()) && Boolean(to?.closed || to?.failed);
+    const appeal = this.pin?.appeal ?? null;
+    if (dean && stranded) {
+      this.pick = { id: dean.id, run: startOf(dean), after: list(this.views.messages.value).length };
+      this.pin = pinOf({ session: dean }, { appeal });
+      this.refused = null;
+      this.unconfirmed = null;
+      this.occupied = null;
+      this.show(cx);
+    } else if (dean) this.reach(dean.id, cx);
+    else {
+      this.start("ask-dean", ["dean"], cx, stranded ? { hold: { role: "dean", appeal } } : {});
+      if (stranded) this.show(cx);
+    }
   }
 
   // Conversation while a tutor or examiner is open or a question waits, else the plan.
@@ -684,120 +913,144 @@ export default class Opsimath extends View {
   tab() {
     if (!this.views.today.value?.channel) return "plan";
     const basis = this.basis();
-    if (this.chosen && this.chosen.basis !== basis) this.chosen = null;
-    if (!this.chosen && basis === "plan" && this.lastTab === "conversation") this.chosen = { tab: "conversation", basis, held: true };
-    return this.chosen?.tab ?? basis;
+    return this.chosen && this.chosen.basis === basis ? this.chosen.tab : basis;
   }
 
   choose(tab) {
     if (!this.views.today.value?.channel) return;
     this.chosen = { tab, basis: this.basis() };
+    this.lastTab = tab;
   }
 
-  // Time away from the window ends a held conversation.
+  // Time away from the window ends a held conversation. True when that changed the tab.
+  // Only `back` asks, with the window in front.
   returned() {
-    if (window()?.active === false) {
-      this.left ??= Date.now();
-      return;
-    }
-    if (this.left !== undefined && Date.now() - this.left >= AWAY_MS && this.chosen?.held) {
-      this.chosen = null;
-      this.lastTab = null;
-    }
+    const back = this.left !== undefined && Date.now() - this.left >= AWAY_MS && Boolean(this.chosen?.held);
     this.left = undefined;
+    if (!back) return false;
+    this.chosen = null;
+    this.lastTab = null;
+    this.sync();
+    return true;
   }
 
   tabs(t) {
     const current = this.tab();
-    const count = this.views.messages.value?.length ?? 0;
+    const count = list(this.views.messages.value).length;
     const mark = current === "plan" && (this.speakers().some((s) => s.question) || count > (this.seen ?? count));
     const tab = (id, label, extra) => h_flex().id(`tab-${id}`).h_full().px(4).gap(6).items_center().border_b(2)
       .border_color(current === id ? t.accent : t.background)
       .text_size(13).text_color(current === id ? t.foreground : t.muted).when(current === id, (el) => el.font_medium())
       .when(current !== id, (el) => el.cursor_pointer().hover((h) => h.text_color(t.foreground))
-        .on_click((_e, cx) => { this.choose(id); if (id === "conversation") this.toEnd(); cx.notify(); }))
+        .on_click((_e, cx) => {
+          this.choose(id);
+          if (id === "conversation") this.toEnd();
+          this.sync();
+          cx.notify();
+        }))
       .child(label).when(Boolean(extra), (el) => el.child(extra));
     return h_flex().flex_none().h(38).px(16).gap(18).items_end().border_b_1().border_color(t.border)
       .child(tab("conversation", "Conversation", mark ? div().size(7).rounded(4).bg(t.accent) : null))
       .child(tab("plan", "Plan"));
   }
 
-  // From the top: closed sessions, together behind one row when there are several; one
-  // collapsed row per other open session; the session that has just ended, in full with its
-  // end card; and last the conversation of the session the box writes to, in full.
-  conversation(messages, t) {
+  // From the top: closed runs, together behind one row when there are several; one row per
+  // other open session; the run that has just ended, in full with how it ended; and last the
+  // conversation of the session the box writes to, in full. A run that another continues
+  // sits folded just above it.
+  conversation(pane, t) {
     const { title, subject } = this.index();
-    const sessions = this.views.sessions.value ?? [];
-    const speakers = this.speakers();
-    const target = this.target();
-    const groups = runsOf(messages, sessions, this.began);
-    const { bottom, held, closed, live } = layout(groups, speakers, target, messages);
-    const facts = runFacts(sessions, this.views.past.value);
-    const when = (g) => times(g, facts, isLive(g, sessions));
-    const work = (m) => (m.node ? title(`${m.topic}/${m.node}`) : m.role === "dean" || !m.topic ? "" : subject(m.topic));
-    const who = (m) => [ROLES[m.role] ?? m.role, work(m)].filter(Boolean).join(" · ");
-    // An ended session's card waits while a question does.
-    const quiet = Boolean(this.views.sessions.value) && !speakers.some((s) => s.question);
+    const now = Date.now();
+    const { groups, sessions, past, to, view } = pane;
+    const exact = sameMinute(groups);
+    const results = this.views.today.value?.results;
+    const what = (g) => whatItWas(g, title, subject, isLive(g, sessions) ? null : examined(g, groups, sessions, past, results));
+    const when = (g) => who(g.role, startOfRun(g), isLive(g, sessions) ? null : closedAt(g, past), now, exact.has(g));
+    const from = (g) => {
+      const earlier = follows(g, groups, sessions, past);
+      return earlier ? continues(startOfRun(earlier), startOfRun(g)) : null;
+    };
     const items = [];
-    const folded = closed.length > 1;
-    if (folded) {
-      const open = this.open.has("sessions:closed");
-      items.push(h_flex().id("sessions:closed").min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
-        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => {
-          if (open) this.looking = null;
-          this.toggle("sessions:closed", cx);
-        })
-        .child(chevron(open, t))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Earlier sessions"))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(plural(closed.length, "session", "sessions"))));
-    }
-    const hidden = folded && !this.open.has("sessions:closed");
-    for (const group of [...closed, ...live]) {
-      if (hidden && closed.includes(group)) continue;
-      const key = `session:${group.id}:${group.first.id}`;
+    // The box's own conversation is measured, to tell whether it is what the learner reads.
+    const own = [];
+    // A part that cannot be drawn is said in its place, and the rest still shows.
+    const guarded = (name, draw) => {
+      try {
+        draw();
+      } catch (e) {
+        items.push(this.faultLine(name, e, t));
+      }
+    };
+    const row = (group) => {
+      const key = rowKey(group);
       const open = this.open.has(key);
       if (group.struck) {
-        const at = group.first.ts;
-        const on = isToday(at) ? `today at ${clock(at)}` : `${calendarDay(at) === "Yesterday" ? "yesterday" : `on ${calendarDay(at)}`} at ${clock(at)}`;
-        const role = (ROLES[group.first.role] ?? group.first.role ?? "").toLowerCase();
         items.push(h_flex().flex_wrap().gap(6).items_center().px(2).text_size(12).text_color(t.dim)
-          .child(div().whitespace_normal().child(`A ${role ? `${role} ` : ""}session ${on} was struck from the record`))
+          .child(div().whitespace_normal().child(struckLine(group, now)))
           .child(div().id(key).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
-            .on_click((_e, cx) => this.look(key, cx)).child(open ? "Hide" : "Show")));
+            .on_click((_e, cx) => this.toggle(key, cx)).child(open ? "Hide" : "Show")));
         if (open) items.push(div().opacity(0.6).child(this.thread(group, t, key)));
-        continue;
+        return;
       }
-      const { start, end, follows } = when(group);
       items.push(h_flex().id(key).min_h(34).px(10).py(5).gap(8).items_center().rounded(8).border_1().border_color(t.border)
-        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.look(key, cx))
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
         .child(chevron(open, t))
         .child(v_flex().flex_1().min_w(0)
-          .child(div().truncate().text_size(12.5).child(who(group.first)))
-          .child(div().truncate().text_size(11.5).text_color(t.dim).child(rowNote(start, end, group.messages.length)))));
-      if (open) items.push(this.chapter(null, follows, this.thread(group, t, key), t));
+          .child(div().truncate().text_size(12.5).child(what(group)))
+          .child(div().truncate().text_size(11.5).text_color(t.dim)
+            .child(`${when(group)} · ${plural(group.messages.length, "message", "messages")}`))));
+      if (open) items.push(this.chapter(null, from(group), this.thread(group, t, key), t));
+      if (open && !isLive(group, sessions)) items.push(this.ended(group, false, pane, t));
+    };
+    if (folded(view)) {
+      const open = this.open.has("sessions:closed");
+      items.push(h_flex().id("sessions:closed").min_h(34).px(10).gap(8).items_center().rounded(8).border_1().border_color(t.border)
+        .cursor_pointer().hover((el) => el.bg(t.hover)).on_click((_e, cx) => this.toggle("sessions:closed", cx))
+        .child(chevron(open, t))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Earlier sessions"))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(plural(view.closed.length, "session", "sessions"))));
     }
-    if (held) {
-      const { start, end, follows } = when(held);
-      items.push(this.chapter(head(who(held.first), start, end), follows, this.thread(held, t, `chapter:${held.id}:${held.first.id}`), t, items.length > 0));
-      if (quiet) items.push(this.ended(held, t));
+    const hidden = folded(view) && !this.open.has("sessions:closed");
+    for (const group of [...view.closed, ...view.live]) {
+      if (!(hidden && view.closed.includes(group))) guarded("A conversation", () => row(group));
     }
-    if (bottom) {
-      const { start, end, follows } = when(bottom);
-      items.push(this.chapter(head(who(bottom.first), start, end), follows, this.thread(bottom, t, `chapter:${bottom.id}:${bottom.first.id}`), t, items.length > 0));
-      if (!target && quiet) items.push(this.ended(bottom, t));
-    } else if (target) {
-      const start = Date.parse(target.run ?? target.started);
-      items.push(this.chapter(head(who(target), start, null), target.follows, div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
-        .child(`Nothing said yet. Write to the ${target.role} below; it answers here.`), t, items.length > 0));
+    const session = to?.session;
+    for (const { group, how } of view.tail) {
+      if (how === "folded") {
+        guarded("A conversation", () => row(group));
+        continue;
+      }
+      const into = session && how === "bottom" ? own : items;
+      try {
+        const head = [what(group), when(group), plural(group.messages.length, "message", "messages")].join(" · ");
+        into.push(this.chapter(head, from(group), this.thread(group, t, `chapter:${rowKey(group)}`), t, items.length > 0));
+        if (!isLive(group, sessions)) into.push(this.ended(group, view.next === group, pane, t));
+      } catch (e) {
+        into.push(this.faultLine("A conversation", e, t));
+      }
+    }
+    if (session && !view.bottom) {
+      const head = `${whatItWas(session, title, subject)} · ${who(session.role, startOf(session), null, now)}`;
+      own.push(this.chapter(head, null, div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
+        .child(`Nothing said yet. Write to the ${session.role} below; it answers here.`), t, items.length > 0));
     } else if (!groups.length) {
       items.push(div().py(24).text_size(12.5).text_color(t.dim).text_center().child("No messages yet."));
+    }
+    const status = session && (new Map(terminals().map((term) => [term.address, term.status])).get(session.id) ?? session.status);
+    if (session && (this.sending || status === "working")) {
+      own.push(h_flex().gap(8).pt(6).px(4).items_center().text_size(12).text_color(t.dim)
+        .child(sessionStatus("working", t)).child(`The ${session.role} is writing`));
+    }
+    if (own.length) {
+      const key = boxKey(to);
+      items.push(v_flex().id("box-chapter").gap(6).on_size_change((size, cx) => this.measured({ below: { key, height: size.height + PAD } }, cx))
+        .children(own));
     }
     return items;
   }
 
-  // A session's messages under the divider that names it, and the run it continues, if any.
-  chapter(name, follows, body, t, gap = false) {
-    const from = continues(follows);
+  // A run's messages under the divider that names it, and the run it continues, if any.
+  chapter(name, from, body, t, gap = false) {
     return v_flex().gap(6).pt(gap && name ? 6 : 0)
       .when(Boolean(name), (el) => el.child(h_flex().gap(8).items_center()
         .child(div().flex_1().h(1).bg(t.border))
@@ -807,60 +1060,47 @@ export default class Opsimath extends View {
       .child(body);
   }
 
-  // Opening an earlier session's row puts it in view, so the line above the box says that
-  // what the learner writes goes to the session open now.
-  look(key, cx) {
-    this.looking = this.open.has(key) ? null : key;
-    this.toggle(key, cx);
-  }
-
-  // Under a session that has closed, with nothing waiting for the learner: that it is over,
-  // and the next thing the plan offers, in short. A learner at the end sees it arrive.
-  ended(group, t) {
-    const last = group.messages.at(-1);
-    const role = group.first.role;
-    const over = role === "tutor" ? "The lesson is over" : role === "examiner" ? "The examiner has finished" : `The ${role} has closed`;
-    if (this.over !== `${group.id}:${last.id}`) {
-      this.over = `${group.id}:${last.id}`;
-      if (this.away < 40) this.toEnd();
-    }
+  // Under a run that has closed: its end line, what it graded that did not pass or went to
+  // appeal and what it ruled, and, for the run that has just ended while no lesson or exam
+  // is open, the next thing the plan offers, in short.
+  ended(group, offer, pane, t) {
+    const role = group.role;
     const today = this.views.today.value;
-    // What this run graded that did not pass or went to appeal, and what it ruled: by its id
-    // between its start and the next run's. An older opsi that names no grader or no ruler
-    // leaves its time to stand in.
-    const from = Date.parse(group.first.ts);
-    const to = Date.parse(last.ts) + 60000;
-    const during = (ts) => Boolean(ts) && Date.parse(ts) >= from && Date.parse(ts) <= to;
-    const start = group.run ?? (group.earlier ? -Infinity : this.began.get(group.id) ?? -Infinity);
-    const next = Math.min(...[
-      ...(this.views.messages.value ?? []).filter((m) => m.session === group.id).map((m) => Date.parse(m.run)),
-      ...(this.views.sessions.value ?? []).filter((s) => s.id === group.id).map((s) => Date.parse(s.run ?? s.started)),
-      this.began.get(group.id),
-    ].filter((run) => run > start), Infinity);
-    const inRun = (ts) => Boolean(ts) && Date.parse(ts) >= start && Date.parse(ts) < next;
-    const graded = (today?.results ?? []).filter((r) => contested(r)
+    // What this run graded and ruled: by its id between its start and the next run's. An
+    // older opsi that names no grader or no ruler leaves its time to stand in.
+    const during = (ts) => ms(ts) >= group.first && ms(ts) <= group.last + 60000;
+    const start = startOfRun(group);
+    const runs = [
+      ...list(this.views.messages.value).filter((m) => m.session === group.id).map((m) => ms(m.run)),
+      ...[...pane.sessions, ...pane.past].filter((s) => s.id === group.id).map(startOf),
+    ].filter((run) => run > start);
+    const next = Math.min(Infinity, ...runs);
+    const inRun = (ts) => ms(ts) >= start && ms(ts) < next;
+    const marked = list(today?.results).filter((r) => contested(r)
       && ((r.session ? r.session === group.id && inRun(r.at) : during(r.at))
         || (r.ruled_by !== undefined ? r.ruled_by === group.id && inRun(r.ruled) : role === "dean" && during(r.ruled))));
     const { title } = this.index();
+    const card = Boolean(today) && (marked.length > 0 || offer);
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().h(1).bg(t.border))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(`${over} · ${stamp(last.ts)}`))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(endLine(role, closedAt(group, pane.past))))
         .child(div().flex_1().h(1).bg(t.border)))
-      .when(Boolean(today), (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
-        .when(graded.length > 0, (card) => card.child(v_flex().gap(4)
-          .children(graded.map((r) => this.result(r, t, `${capital(GRADED[r.kind])} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at) === "Yesterday" ? "yesterday" : calendarDay(r.at)}`}`, "end")))))
-        .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
-          .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
-            .on_click((_e, cx) => { this.choose("plan"); cx.notify(); }).child("Open the plan")))
-        .child(this.nextStep(today, t))
-        .when(Boolean(this.dated(today)), (el) => el.child(line(this.dated(today), t.dim)))));
+      .when(card, (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
+        .when(marked.length > 0, (c) => c.child(v_flex().gap(4)
+          .children(marked.map((r) => this.result(r, t, `${capital(graded(r.kind))} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at) === "Yesterday" ? "yesterday" : calendarDay(r.at)}`}`, "end")))))
+        .when(offer, (c) => c
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_1().text_size(12).font_medium().text_color(t.muted).child("Next"))
+            .child(div().id("open-plan").flex_none().text_size(12).text_color(t.accent).cursor_pointer().hover((h) => h.underline())
+              .on_click((_e, cx) => { this.choose("plan"); this.sync(); cx.notify(); }).child("Open the plan")))
+          .child(this.nextStep(today, t))
+          .when(Boolean(this.dated(today)), (d) => d.child(line(this.dated(today), t.dim))))));
   }
 
   // The first open step of the day, in short; past today's time, the first step beyond it.
   nextStep(today, t) {
-    const open = (today.agenda ?? []).filter((step) => step.status !== "done" && !step.daily_limit);
+    const open = list(today.agenda).filter((step) => step.status !== "done" && !step.daily_limit);
     const first = open.find((step) => step.status === "today" && !step.daily_limit);
     if (first) return this.stepCard(first, t, true);
     if (open.length) {
@@ -875,9 +1115,9 @@ export default class Opsimath extends View {
 
   // The next dated item, when the short card offers nothing to start today: "come back when".
   dated(today) {
-    const first = (today.agenda ?? []).find((step) => step.status === "today" && !step.daily_limit);
+    const first = list(today.agenda).find((step) => step.status === "today" && !step.daily_limit);
     const { title } = this.index();
-    const item = today.upcoming?.[0];
+    const item = list(today.upcoming)[0];
     if ((first && !this.waits(first)) || !item) return null;
     const what = item.kind === "gate" ? `the exam on ${title(item.node)}` : `a review of ${title(item.node)}`;
     return `Opens next: ${what}, ${opensIn(item.opens, item.kind)}.`;
@@ -897,121 +1137,206 @@ export default class Opsimath extends View {
         .child(`Show ${Math.min(hidden, PAGE)} earlier ${Math.min(hidden, PAGE) === 1 ? "message" : "messages"}`)))
       .children(shown.map((m, i) => {
         const prev = shown[i - 1];
-        const starts = !prev || speaker(prev) !== speaker(m) || Date.parse(m.ts) - Date.parse(prev.ts) > 10 * 60000;
-        return this.message(m, t, starts && speaker(m) !== "event");
+        const starts = !prev || speaker(prev) !== speaker(m) || ms(m.ts) - ms(prev.ts) > 10 * 60000;
+        return this.shielded("A message", () => this.message(m, t, starts && speaker(m) !== "event"), t);
       }));
   }
 
   message(m, t, header) {
+    const text = String(m.text ?? "");
+    const at = clockWords(ms(m.ts), Date.now());
     if (m.kind === "poke") {
       const missed = m.delivered === false ? " · not delivered" : "";
       return div().py(6).text_center().text_size(11.5).text_color(t.dim).whitespace_normal()
-        .child(`You asked the ${m.role} how it is going · ${stamp(m.ts)}${missed}`);
+        .child(`You asked the ${m.role} how it is going · ${at}${missed}`);
     }
     const mine = m.kind === "reply" || m.kind === "tell";
     const name = mine ? "You" : ROLES[m.role] ?? m.role;
     const open = m.kind === "ask" && m.state === "open" && !m.struck;
     // Long messages take the width up to about 65 characters a line; short ones fit their text.
     const bubble = v_flex().min_w(0).max_w(mine ? 440 : 520).px(14).py(10).rounded(14).line_height(LINE).text_size(13.5)
-      .when(m.text.length > 50 || m.text.includes("\n"), (el) => el.w_full());
+      .when(text.length > 50 || text.includes("\n"), (el) => el.w_full());
     const note = mine && m.delivered === false ? `Not delivered: ${m.reason}` : mine && m.delivered === null ? "Could not confirm that it arrived." : null;
     return v_flex().gap(4).pt(header ? 12 : 0).when(mine, (el) => el.items_end().pl(36)).when(!mine, (el) => el.items_start().pr(20))
       .when(header, (el) => el.child(h_flex().gap(6).px(4).items_center().text_size(11.5)
         .child(div().font_semibold().text_color(t.muted).child(name))
-        .child(div().text_color(t.dim).child(stamp(m.ts)))))
+        .child(div().text_color(t.dim).child(at))))
       .child(mine
-        ? bubble.bg(t.accent + "2e").when(m.delivered === false, (el) => el.text_color(t.muted))
-          .children(m.text.replace(/\n{3,}/g, "\n\n").split("\n").map((row, i) => proseLine(row, t, { markdown: false, key: `${m.id}-${i}` })))
-        : bubble.bg(t.raised).when(open, (el) => el.border_1().border_color(t.accent)).child(messageText(m, t)))
+        ? bubble.bg(tint(t.accent, "2e")).when(m.delivered === false, (el) => el.text_color(t.muted))
+          .children(text.replace(/\n{3,}/g, "\n\n").split("\n").map((row, i) => proseLine(row, t, { markdown: false, key: `${m.id}-${i}` })))
+        : bubble.bg(t.raised).when(open, (el) => el.border_1().border_color(t.accent)).child(messageText({ ...m, text }, t)))
       .when(open, (el) => el.child(div().px(4).text_size(11.5).text_color(t.accent).child("Waiting for your answer")))
       .when(Boolean(note), (el) => el.child(div().px(4).max_w(520).whitespace_normal().text_size(11.5).text_color(t.dim).child(note)));
   }
 
-  // One quiet line that says who the box writes to and what that session is doing, then the box.
-  composer(t) {
-    const { title } = this.index();
-    const session = this.target();
+  // One quiet line that says whom the box writes to and the state it is in, then the box.
+  // The box keeps its text when there is no one to send it to; Send waits for someone.
+  composer(pane, t) {
+    const { title, subject } = this.index();
+    const to = pane.to;
+    const session = to?.session ?? null;
     const sessions = this.speakers();
     const status = session && (new Map(terminals().map((term) => [term.address, term.status])).get(session.id) ?? session.status);
-    const { subject } = this.index();
-    const label = (s) => (s.role === "dean" ? "Dean" : [ROLES[s.role], s.node ? title(`${s.topic}/${s.node}`) : s.topic && subject(s.topic)].filter(Boolean).join(" · "));
-    const looking = Boolean(this.looking) && this.open.has(this.looking);
-    const { doing, closed = null } = boxLine(session, { status, sending: Boolean(this.sending), looking });
+    const label = (s) => {
+      if (s.role === "dean") return "Dean";
+      const topic = twin(s, sessions);
+      return [ROLES[s.role], topic && subject(topic), s.node ? title(`${s.topic}/${s.node}`) : !topic && s.topic && subject(s.topic)]
+        .filter(Boolean).join(" · ");
+    };
+    const unknown = this.views.sessions.value === undefined ? viewNote("Who is open", this.views.sessions) ?? "Loading…" : null;
+    const topic = twin(session, sessions);
+    const question = Boolean(session && delivery(this.pin ?? pinOf(to), session, this.box.value())?.question);
+    const { who: name, note, closed } = boxLine(to, {
+      question,
+      fresh: this.newMessage(),
+      blocked: status === "blocked",
+      twin: topic && subject(topic),
+      unknown,
+    });
     const chip = (s) => div().id(`to-${s.id}`).flex_none().max_w(220).h(22).px(8).flex().items_center().rounded(11).text_size(12).truncate()
-      .when(s.id === session?.id, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
-      .when(s.id !== session?.id, (el) => el.text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.write(s.id, cx)))
-      .child(s.question && s.id !== session?.id ? `${label(s)} · asked you` : label(s));
+      .when(s === session, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
+      .when(s !== session, (el) => el.text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.write(s.id, cx, { repin: true })))
+      .child(s.question && s !== session ? `${label(s)} · asked you` : label(s));
     const quiet = h_flex().flex_wrap().min_h(22).gap_x(6).gap_y(4).items_center().text_size(12).text_color(t.muted);
     const top = closed
       ? quiet.child(div().flex_1().min_w(0).whitespace_normal().child(closed))
-        .when(Boolean(session), (el) => el.child(action("show-terminal", "Show terminal", t, () => showSession(this.vault, session.id))))
       : quiet
-        .when(this.sending || status === "working", (el) => el.child(sessionStatus("working", t)))
+        .when(question || status === "blocked", (el) => el.child(div().id("to-dot").size(7).rounded(4).bg(t.accent)))
         .child("To")
-        .when(sessions.length > 1, (el) => el.children(sessions.map(chip)))
-        .when(sessions.length <= 1, (el) => el.child(div().font_medium().text_color(t.foreground).child(`the ${session.role}`)))
-        .child(div().min_w(0).whitespace_normal().text_color(t.dim).child(`· ${doing}`));
-    const empty = !this.box.value().trim();
+        .when(Boolean(session) && sessions.length > 1, (el) => el.children(sessions.map(chip)))
+        .when(!session || sessions.length <= 1, (el) => el.child(div().font_medium().text_color(t.foreground).child(name)))
+        .when(Boolean(note), (el) => el.child(div().min_w(0).whitespace_normal().text_color(status === "blocked" ? t.accent : t.dim).child(`· ${note}`)))
+        .when(status === "blocked", (el) => el.child(action("show-terminal", "Show terminal", t, () => showSession(this.vault, session.id))));
+    const ready = Boolean(session) && !this.sending && Boolean(this.box.value().trim());
     return v_flex().flex_none().w_full().max_w(720).mx_auto().px(12).pt(8).pb(10).gap(6)
       .child(div().px(4).child(top))
       .when(!closed, (el) => el.child(h_flex().gap(8).items_end()
         .child(div().id("answer").flex_1().min_w(0).px(12).py(7).rounded(10).border_1()
           .border_color(this.typing ? t.accent : t.border).bg(t.raised).cursor_text()
           .child(Textarea.new(this.box).w_full().text_size(13.5).text_color(t.foreground)))
-        .child(empty || this.sending
-          ? div().flex_none().h(36).px(14).flex().items_center().rounded(10).bg(t.raised).text_size(13).text_color(t.dim).child("Send")
-          : button("send", "Send", t, (cx) => this.send(cx)).h(36).rounded(10))))
-      .when(this.typing && !closed, (el) => el.child(div().px(4).text_size(11).text_color(t.dim).child("Enter sends. Shift+Enter starts a new line.")))
-      .when(Boolean(this.refused) && !closed, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked).child(`Not delivered: ${this.refused}`)))
+        .child(ready
+          ? button("send", "Send", t, (cx) => this.send(cx)).h(36).rounded(10)
+          : div().flex_none().h(36).px(14).flex().items_center().rounded(10).bg(t.raised).text_size(13).text_color(t.dim).child("Send"))))
+      .when(this.typing && !closed && !this.sending, (el) => el.child(div().px(4).text_size(11).text_color(t.dim).child("Enter sends. Shift+Enter starts a new line.")))
+      .when(Boolean(this.sending), (el) => el.child(div().px(4).text_size(11.5).text_color(t.dim)
+        .child(`Sending to the ${this.sending?.role}…`)))
+      .when(Boolean(this.refused) && !closed, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
+        .child(this.refusal())))
       .when(Boolean(this.unconfirmed) && !this.sending, (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
-        .child(`Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`)));
+        .child(`Could not confirm that the ${this.unconfirmed} got this. Check the conversation above before sending it again.`)))
+      .when(Boolean(this.occupied), (el) => el.child(div().px(4).whitespace_normal().text_size(12).text_color(t.blocked)
+        .child(this.occupiedWords())));
+  }
+
+  // What the box says when it holds text for someone else. A session that has closed is
+  // never one to send to.
+  occupiedWords() {
+    const { role, closed, then } = this.occupied;
+    if (closed) return `Your message to the ${role} is still in the box, and the ${role} is not open to take it. Clear it, or ask the dean to take it.`;
+    return `Your message to the ${role} is still in the box. Send it or clear it, then ${then}.`;
+  }
+
+  // A refusal names the session it came from, and says whether the box still holds that text.
+  refusal() {
+    const { role, reason, text } = this.refused;
+    const still = this.box.value().trim() === text.trim() ? " Your message is still in the box." : "";
+    return `Not delivered to the ${role}: ${String(reason).replace(/\.$/, "")}.${still}`;
+  }
+
+  // Whether what the learner types now is a new message rather than a reply to what they
+  // read, from the size measured for the conversation the box writes to now.
+  newMessage() {
+    const below = this.below?.key === boxKey(this.to()) ? this.below.height : undefined;
+    return notReply({ away: this.away, viewport: this.viewport, below });
+  }
+
+  // A size or a scroll position measured after layout. A change to what the line above the
+  // box says draws it again.
+  measured(sizes, cx) {
+    const before = this.newMessage();
+    Object.assign(this, sizes);
+    if (this.newMessage() !== before) cx.notify();
   }
 
   // The chat fills the pane: messages scroll above, the composer stays below.
   chatView(t) {
-    const { messages } = this.views;
+    const { messages, sessions, past } = this.views;
+    let pane;
+    try {
+      pane = this.pane();
+    } catch (e) {
+      return v_flex().flex_1().min_h(0).px(16).py(14).child(this.faultLine("The conversation", e, t));
+    }
     const items = messages.value === undefined
-      ? [line(messages.error ? `The conversation could not load: ${messages.error}` : "Loading…", t.dim)]
-      : this.conversation(messages.value, t);
-    const stale = messages.value !== undefined && messages.error
-      ? line(`The conversation could not refresh: ${messages.error}`, t.blocked) : null;
-    // Wheel events carry the bounds of the element they reach: the viewport and the content.
-    const measure = (which) => (event) => {
-      this[which] = event.bounds;
-      if (!this.viewport || !this.content) return;
-      const gap = this.content.y + this.content.height - (this.viewport.y + this.viewport.height);
-      this.away = Math.max(0, gap + (event.delta?.y ?? 0));
-      if (this.away < 40) {
-        this.fresh = false;
-        this.looking = null;
-      }
+      ? [line(viewNote("The conversation", messages) ?? "Loading…", t.dim)]
+      : this.shielded("The conversation", () => this.conversation(pane, t), t);
+    const notes = [
+      messages.value !== undefined && viewNote("The conversation", messages),
+      viewNote("Who is open", sessions),
+      viewNote("The times of ended sessions", past),
+    ].filter(Boolean).map((text) => line(text, t.blocked));
+    // Wheel, move and release events carry the bounds of the element they reach: the
+    // viewport and the content. The host gives no scroll position, so these are all the
+    // panel sees of where the learner has scrolled.
+    const measure = (which) => (event, cx) => {
+      if (!event?.bounds) return;
+      this.bounds[which] = event.bounds;
+      const { viewport, content } = this.bounds;
+      if (!viewport || !content) return;
+      // Herdr does not say whether a wheel event's bounds are from before its scroll or after,
+      // so only the bounds count; the next event brings them up to date.
+      const away = Math.max(0, content.y + content.height - (viewport.y + viewport.height));
+      const back = away < END && this.fresh;
+      if (back) this.fresh = false;
+      const moved = (away < END) !== (this.away < END);
+      this.measured({ away }, cx);
+      if (moved || back) cx.notify();
     };
+    const watched = (el, which) => el.on_scroll_wheel(measure(which)).on_mouse_move(measure(which)).on_mouse_up("left", measure(which));
     return v_flex().flex_1().min_h(0)
       .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("chat").size_full().overflow_y_scrollbar().track_scroll(this.chat).on_scroll_wheel(measure("viewport"))
+        .child(watched(v_flex().id("chat").size_full().overflow_y_scrollbar().track_scroll(this.chat), "viewport")
           // A resized pane or a growing box keeps a learner at the end there.
-          .on_size_change((_size, cx) => this.away < 40 && this.toEnd(cx))
-          .child(v_flex().w_full().max_w(720).mx_auto().px(16).pt(14).pb(8).gap(6).on_scroll_wheel(measure("content"))
-            .when(Boolean(stale), (el) => el.child(stale)).children(items))
+          .on_size_change((size, cx) => {
+            this.measured({ viewport: size.height }, cx);
+            if (this.away < END) this.toEnd(cx);
+          })
+          .child(watched(v_flex().id("chat-content").w_full(), "content")
+            .child(v_flex().w_full().max_w(720).mx_auto().px(16).pt(14).pb(8).gap(6).children(notes).children([items].flat())))
           .child(div().h(1)))
         .when(Boolean(this.fresh), (el) => el.child(h_flex().absolute().bottom(10).left(0).right(0).justify_center()
           .child(h_flex().id("new-messages").h(28).px(12).gap(6).items_center().rounded(14).bg(t.solid).text_color(t.solid_foreground)
             .text_size(12).font_medium().cursor_pointer().on_click((_e, cx) => this.toEnd(cx)).child("New messages ↓")))))
-      .child(div().flex_none().border_t_1().border_color(t.border).child(this.composer(t)));
+      .child(div().flex_none().border_t_1().border_color(t.border).child(this.shielded("The reply box", () => this.composer(pane, t), t)));
   }
 
   toEnd(cx) {
     this.fresh = false;
-    this.looking = null;
     this.away = 0;
     this.chat.scroll_to_item(1);
     cx?.notify();
   }
 
+  // Draws a part of the panel; what it cannot draw is said in its place, so the rest of the
+  // panel still shows.
+  shielded(name, draw, t) {
+    try {
+      return draw();
+    } catch (e) {
+      return this.faultLine(name, e, t);
+    }
+  }
+
+  // Drawing failed in the panel's own code, whatever opsi said: the console gets the stack.
+  faultLine(name, e, t) {
+    console.error(`opsimath: ${name} could not be shown`, e);
+    return line(fault(name, e), t.blocked);
+  }
+
   // A section that has never loaded says so in one line; one that failed to refresh keeps its last result.
   section(view, name, draw, t) {
     if (view.value === undefined) return view.error ? line(`${name} could not load: ${view.error}`, t.dim) : null;
-    const drawn = draw(view.value);
+    const drawn = this.shielded(name, () => draw(view.value), t);
     if (!view.error) return drawn;
     const stale = line(`${name} could not refresh: ${view.error}. Showing the result from ${age(Date.now() - view.at)} ago.`, t.blocked);
     return drawn ? v_flex().gap(6).child(stale).child(drawn) : stale;
@@ -1027,11 +1352,11 @@ export default class Opsimath extends View {
   index() {
     const titles = new Map(Object.entries(this.views.today.value?.titles ?? {}));
     const subjects = new Map(Object.entries(this.views.today.value?.topic_titles ?? {}));
-    for (const topic of this.views.map.value ?? []) {
+    for (const topic of list(this.views.map.value)) {
       if (topic.title) subjects.set(topic.name, topic.title);
-      for (const module of topic.modules) {
+      for (const module of list(topic.modules)) {
         titles.set(`${topic.name}/${module.id}`, module.title);
-        for (const node of module.nodes) titles.set(`${topic.name}/${node.id}`, node.title);
+        for (const node of list(module.nodes)) titles.set(`${topic.name}/${node.id}`, node.title);
       }
     }
     return { title: (key) => titles.get(key) ?? key, subject: (name) => subjects.get(name) ?? name };
@@ -1040,7 +1365,7 @@ export default class Opsimath extends View {
   // A vault has one dean and one examiner. A tutor is the one for this lesson: a tutor for
   // another lesson of the subject is replaced when this one starts.
   live(role, topic, node) {
-    return (this.views.sessions.value ?? []).find((s) => s.role === role && (role === "dean" || role === "examiner" || s.topic === topic)
+    return list(this.views.sessions.value).find((s) => s.role === role && (role === "dean" || role === "examiner" || s.topic === topic)
       && (role !== "tutor" || !node || s.node === node)) ?? null;
   }
 
@@ -1049,38 +1374,104 @@ export default class Opsimath extends View {
   work(t, { key, role, topic, node, args, start, short = "Start", go, always = false, brief = false, small = false }) {
     const session = this.live(role, topic, node);
     const channel = Boolean(this.views.today.value?.channel);
-    if (session && !always && channel && this.target()?.id === session.id) {
-      return line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted);
+    const failed = (!session || this.failed[key] === TOO_OLD) && this.failed[key];
+    const warnings = (this.warned[key] ?? []).map((warning) => line(warning, t.blocked));
+    if (session && !always && channel && this.to()?.session?.id === session.id) {
+      return v_flex().gap(6).items_start()
+        .child(line(brief ? `Write to the ${role} below.` : `Your ${role} is with you in the Conversation tab.`, t.muted))
+        .when(Boolean(failed), (el) => el.child(line(`Could not start: ${failed}`, t.blocked)))
+        .children(warnings);
     }
-    const failed = !session && this.failed[key];
     const press = small ? action : button;
     const control = session
-      ? press(`go-${key}`, small ? "Go to it" : go, t, (cx) => (channel ? this.write(session.id, cx) : showSession(this.vault, session.id)))
+      ? press(`go-${key}`, small ? "Go to it" : go, t, (cx) => (!channel ? showSession(this.vault, session.id)
+        : key === "ask-dean" ? this.askDean(cx) : this.reach(session.id, cx)))
       : this.starting[key]
         ? (small ? div().text_size(12).text_color(t.muted).child("Starting…") : busy("Starting…", t))
-        : press(`start-${key}`, small ? short : start, t, (cx) => this.start(key, args ?? [role, topic, node].filter(Boolean), cx));
+        : press(`start-${key}`, small ? short : start, t, (cx) => (channel && key === "ask-dean" ? this.askDean(cx)
+          : this.start(key, args ?? [role, topic, node].filter(Boolean), cx)));
     return v_flex().gap(6).items_start().child(control)
-      .when(Boolean(failed), (el) => el.child(line(`Could not start: ${failed}`, t.blocked)));
+      .when(Boolean(failed), (el) => el.child(line(`Could not start: ${failed}`, t.blocked)))
+      .children(warnings);
   }
 
-  start(key, args, cx) {
-    if (this.starting[key]) return;
-    this.starting[key] = true;
+  // Starts a session. With the channel on, what opened is shown once `sessions` lists it.
+  // Only a box that `hold`s for this start, as one holding an appeal does, writes to it: the
+  // box waits, for a bounded time, for `sessions` to list the run `opsi start` gave, with
+  // the role asked for. Text written for someone else stays theirs. An opsi whose start
+  // gives no run cannot name it in a tell, so it is too old for the panel.
+  start(key, args, cx, { hold = null } = {}) {
+    if (this.starting[key]) {
+      if (hold) this.pin = { waiting: true, ...hold, start: this.starting[key] };
+      return;
+    }
+    const token = {};
+    this.starting[key] = token;
+    if (hold) this.pin = { waiting: true, ...hold, start: token };
     delete this.failed[key];
+    delete this.warned[key];
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const result = await call(this.vault, ["start", ...args, "--json"], START_TIMEOUT_MS);
-        const answer = result.stdout.trim() ? JSON.parse(result.stdout) : { reason: firstLine(result.stderr) };
-        if (result.code !== 0 || !answer.id) this.failed[key] = answer.reason ?? firstLine(result.stderr);
-        else if (this.views.today.value?.channel) this.write(answer.id, cx);
-      } catch (e) {
-        this.failed[key] = plainError(e);
+        await this.launch(key, args, token, cx);
+      } finally {
+        delete this.starting[key];
+        this.sync();
+        cx.notify();
+        this.refresh(cx);
       }
-      delete this.starting[key];
-      cx.notify();
-      this.refresh(cx);
     });
+  }
+
+  // Runs `opsi start` and takes in what came of it. An answer with a reason did not start
+  // what was asked, though opsi exited 0 and named a session; the reason shows under the
+  // button. Warnings come with a start that worked, and show there too.
+  async launch(key, args, token, cx) {
+    let started = null;
+    try {
+      const result = await call(this.vault, ["start", "--json", "--", ...args], START_TIMEOUT_MS);
+      let answer = { reason: firstLine(result.stderr) || "opsi did not say why." };
+      try {
+        if (result.stdout.trim()) answer = JSON.parse(result.stdout);
+      } catch {
+        // Not opsi's answer: its error output says why.
+      }
+      if (result.code !== 0 || typeof answer?.id !== "string" || typeof answer.reason === "string") {
+        this.failed[key] = answer?.reason ?? firstLine(result.stderr);
+      } else started = answer;
+      if (started && Number.isNaN(ms(started.run))) this.failed[key] = TOO_OLD;
+      const warnings = (Array.isArray(started?.warnings) ? started.warnings : []).filter((w) => typeof w === "string" && w.trim());
+      if (warnings.length) this.warned[key] = warnings;
+    } catch (e) {
+      this.failed[key] = plainError(e);
+    }
+    const opened = started && !this.failed[key];
+    const waiting = this.pin?.waiting && this.pin.start === token ? this.pin : null;
+    if (waiting && opened) {
+      this.pin = { ...waiting, id: started.id, run: ms(started.run) };
+      cx.timer.after(OPEN_WAIT_MS, (cx) => this.gaveUp(token, cx));
+    } else if (waiting) this.pin = { ...waiting, failed: this.failed[key] };
+    if (opened && this.views.today.value?.channel) {
+      await settle(this.views.sessions, () => opsi(this.vault, ["sessions"]));
+      if (this.pin?.waiting && this.pin.start === token) this.show(cx);
+      else if (!waiting) this.reach(started.id, cx);
+    }
+  }
+
+  // A box still waiting for the session `token` started stops waiting, and keeps its text.
+  gaveUp(token, cx) {
+    if (!this.pin?.waiting || this.pin.start !== token || this.pin.failed) return;
+    this.pin = { ...this.pin, failed: `opsi did not list it within ${OPEN_WAIT_MS / 1000} seconds` };
+    cx.notify();
+  }
+
+  // The Conversation tab, at its end, with the box ready to type in.
+  show(cx) {
+    this.choose("conversation");
+    this.toEnd();
+    this.box.focus();
+    this.sync();
+    cx.notify();
   }
 
   // A lesson or placement check: what it is, what to read first, and how to start it.
@@ -1098,7 +1489,7 @@ export default class Opsimath extends View {
     const reading = brief ? null : this.section(this.reading[focus.node] ?? {}, "Reading", (items) => (items.length
       ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t))
       : null), t);
-    const step = (today.agenda ?? []).find((s) => s.kind === "lesson" && s.nodes[0] === focus.node);
+    const step = list(today.agenda).find((s) => s.kind === "lesson" && nodesOf(s)[0] === focus.node);
     const waits = Boolean(step?.daily_limit);
     return v_flex().gap(10)
       .child(v_flex().gap(2)
@@ -1107,24 +1498,25 @@ export default class Opsimath extends View {
       .when(Boolean(reading), (el) => el.child(reading))
       .child(waits
         ? line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted)
-        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: focus.node.split("/")[1],
+        : this.work(t, { key: `tutor:${subject}`, role: "tutor", topic: subject, node: String(focus.node ?? "").split("/")[1],
           start: step?.started ? "Continue lesson" : "Start lesson", go: "Go to lesson", brief }));
   }
 
   // What one step of the day's agenda is, in the learner's words.
   describe(step) {
     const { title, subject } = this.index();
-    const node = step.nodes[0];
+    const nodes = nodesOf(step);
+    const node = nodes[0];
     const named = step.topic ? subject(step.topic) : "";
     if (step.kind === "reviews") {
       const counts = new Map();
-      step.nodes.forEach((n) => counts.set(subjectOf(n), (counts.get(subjectOf(n)) ?? 0) + 1));
+      nodes.forEach((n) => counts.set(subjectOf(n), (counts.get(subjectOf(n)) ?? 0) + 1));
       const several = counts.size > 1;
       return {
         what: "Reviews", label: "Start reviews", go: "Go to the reviews", say: SAY.review,
         title: several ? [...counts].map(([name, count]) => `${subject(name)} ${count}`).join(" · ")
-          : `${plural(step.nodes.length, "lesson", "lessons")} in ${subject([...counts.keys()][0])}`,
-        done: `Reviews · ${plural(step.nodes.length, "lesson", "lessons")}`,
+          : `${plural(nodes.length, "lesson", "lessons")} in ${subject([...counts.keys()][0])}`,
+        done: `Reviews · ${plural(nodes.length, "lesson", "lessons")}`,
       };
     }
     if (step.kind === "gate") return { what: `Exam · ${named}`, title: title(node), label: "Start exam", go: "Go to the exam", say: SAY.exam };
@@ -1148,7 +1540,7 @@ export default class Opsimath extends View {
     if (this.waits(step)) {
       return line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit. This one waits for tomorrow.`, t.muted);
     }
-    if (!step.start) return line("In the same session as above.", t.dim);
+    if (!Array.isArray(step.start)) return line("In the same session as above.", t.dim);
     const [role, topic, node] = step.start;
     const key = role === "tutor" ? `step:${step.start.join(" ")}` : `step:${role}`;
     return this.work(t, { key, role, topic: role === "tutor" ? topic : undefined, node, args: step.start,
@@ -1159,7 +1551,7 @@ export default class Opsimath extends View {
   // its first line closes it again.
   stepCard(step, t, brief = false, fold = null) {
     const { what, title, say } = this.describe(step);
-    const node = step.nodes[0];
+    const node = nodesOf(step)[0];
     const reading = brief || step.kind !== "lesson" ? null : this.section(this.reading[node] ?? {}, "Reading", (items) => (items.length
       ? v_flex().gap(2).child(kicker("Read first", t)).children(links(items, t, { key: `${step.status}-` }))
       : null), t);
@@ -1190,7 +1582,7 @@ export default class Opsimath extends View {
   // An open step of the day: a row that opens into its card. The first step of today starts
   // open; what the learner opens or closes is remembered like the other rows.
   stepItem(step, mark, t, first = false) {
-    const key = `step:${step.kind}:${step.nodes.join(",")}`;
+    const key = `step:${step.kind}:${nodesOf(step).join(",")}`;
     const open = first ? !this.open.has(`fold:${key}`) : this.open.has(key);
     const flip = (cx) => this.toggle(first ? `fold:${key}` : key, cx);
     // A numbered step keeps its number in the left column; a step beyond today or waiting for
@@ -1222,7 +1614,7 @@ export default class Opsimath extends View {
   doneRow(step, t) {
     const { what, title, done } = this.describe(step);
     const results = this.results(step);
-    const several = step.nodes.length > 1;
+    const several = nodesOf(step).length > 1;
     return v_flex()
       .child(h_flex().h(24).gap(10).items_center().text_color(t.dim)
         .child(div().flex_none().w(18).text_size(12).child("✓"))
@@ -1235,12 +1627,12 @@ export default class Opsimath extends View {
   // The contested results a done step took today.
   results(step) {
     const kind = step.kind === "reviews" ? "review" : step.kind;
-    return (this.views.today.value?.results ?? []).filter((r) => r.kind === kind && step.nodes.includes(r.node) && contested(r) && isToday(r.at));
+    return list(this.views.today.value?.results).filter((r) => r.kind === kind && nodesOf(step).includes(r.node) && contested(r) && isToday(r.at));
   }
 
   // One result: "not passed" with the way to appeal it, or where its appeal stands.
   result(result, t, label, where) {
-    const said = result.appeal ? RULINGS[result.appeal] : "not passed";
+    const said = result.appeal ? ruling(result.appeal) : "not passed";
     const open = !result.appeal && !result.passed && result.appealable;
     const failed = open && this.failed.appeal;
     return v_flex().gap(4)
@@ -1255,6 +1647,8 @@ export default class Opsimath extends View {
 
   // An appeal is the learner's to write: the box gets a draft addressed to the examiner, or
   // the dean when no examiner is open, and the session files it once the learner sends it.
+  // It goes as a message, never as the answer to a question. With no one to take it, a dean
+  // starts, and the box sends nothing until that dean is open.
   appeal(result, cx) {
     const session = this.live("examiner") ?? this.live("dean");
     if (!this.views.today.value?.channel) {
@@ -1262,20 +1656,43 @@ export default class Opsimath extends View {
       else this.start("appeal", ["dean"], cx);
       return;
     }
-    const draft = `I want to appeal the result of the ${GRADED[result.kind]} on ${this.index().title(result.node)}: `;
-    const typed = this.box.value().trim();
-    const text = typed ? `${typed}\n\n${draft}` : draft;
+    const draft = `I want to appeal the result of the ${graded(result.kind)} on ${this.index().title(result.node)}: `;
+    const already = appealing(this.pin, this.box.value());
+    const text = appealText(this.box.value(), draft, already);
+    if (text === null) {
+      this.occupied = this.holding(this.to(), "appeal");
+      this.choose("conversation");
+      this.box.focus();
+      this.sync();
+      cx.notify();
+      return;
+    }
     this.box.set_value(text);
     this.box.set_selected_range({ start: text.length, end: text.length });
-    if (session) this.write(session.id, cx);
-    else this.start("appeal", ["dean"], cx);
+    this.refused = null;
+    this.unconfirmed = null;
+    this.occupied = null;
+    // An appeal joins the one in the box, and goes where that one goes.
+    if (already) {
+      this.pin = { ...this.pin, appeal: [...drafts(this.pin), draft] };
+      this.show(cx);
+      return;
+    }
+    if (session) {
+      this.pick = { id: session.id, run: startOf(session), after: list(this.views.messages.value).length };
+      this.pin = pinOf({ session }, { appeal: [draft] });
+      this.show(cx);
+      return;
+    }
+    this.start("appeal", ["dean"], cx, { hold: { role: "dean", appeal: [draft] } });
+    this.show(cx);
   }
 
   // An appeal the dean has not ruled on: what was graded, the learner's objection, who rules.
   appealed(item, t) {
     const { title } = this.index();
-    return v_flex().gap(4).p(12).rounded(8).bg(t.raised + "80")
-      .child(kicker(`Under appeal · ${capital(GRADED[item.kind])} · ${title(item.node)}`, t))
+    return v_flex().gap(4).p(12).rounded(8).bg(tint(t.raised, "80"))
+      .child(kicker(`Under appeal · ${capital(graded(item.kind))} · ${title(item.node)}`, t))
       .when(Boolean(item.objection), (el) => el.child(div().text_size(13).whitespace_normal().child(item.objection)))
       .child(line("The dean rules on it.", t.dim));
   }
@@ -1283,9 +1700,9 @@ export default class Opsimath extends View {
   // An appeal ruled today on a result of an earlier day: what was graded, the ruling, why.
   ruled(result, t) {
     const { title } = this.index();
-    return v_flex().gap(4).p(12).rounded(8).bg(t.raised + "80")
-      .child(kicker(`Appeal · ${capital(GRADED[result.kind])} · ${title(result.node)}`, t))
-      .child(div().text_size(13).whitespace_normal().child(capital(RULINGS[result.appeal])))
+    return v_flex().gap(4).p(12).rounded(8).bg(tint(t.raised, "80"))
+      .child(kicker(`Appeal · ${capital(graded(result.kind))} · ${title(result.node)}`, t))
+      .child(div().text_size(13).whitespace_normal().child(capital(ruling(result.appeal))))
       .when(Boolean(result.reason), (el) => el.child(line(`The dean: ${result.reason}`, t.dim)));
   }
 
@@ -1314,14 +1731,17 @@ export default class Opsimath extends View {
     this.dayFailed = null;
     cx.notify();
     cx.spawn(async (cx) => {
+      const began = beginRead();
       try {
         const result = await call(this.vault, ["today", "--minutes", String(minutes), "--json"]);
         if (result.code !== 0) throw new Error(firstLine(result.stderr));
-        Object.assign(this.views.today, { value: JSON.parse(result.stdout), at: Date.now(), error: null });
+        const value = JSON.parse(result.stdout);
+        if (newest(this.views.today, began)) Object.assign(this.views.today, { value, at: Date.now(), error: null, began });
       } catch (e) {
         this.dayFailed = plainError(e);
       }
       this.choosing = null;
+      this.sync();
       cx.notify();
       this.refresh(cx);
     });
@@ -1334,11 +1754,12 @@ export default class Opsimath extends View {
       return v_flex().gap(8).child(heading("Today", t)).child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.noSubjects(t)));
     }
     const { subject } = this.index();
-    const agenda = today.agenda ?? [];
+    const agenda = list(today.agenda);
     const done = agenda.filter((step) => step.status === "done");
     const due = agenda.filter((step) => step.status === "today" && !step.daily_limit);
     const waiting = agenda.filter((step) => step.status !== "done" && step.daily_limit);
-    const rulings = (today.results ?? []).filter((r) => r.ruled && isToday(r.ruled) && !isToday(r.at));
+    const rulings = list(today.results).filter((r) => r.ruled && isToday(r.ruled) && !isToday(r.at));
+    const each = (name, draw) => (item, i) => this.shielded(name, () => draw(item, i), t);
     const beyond = agenda.filter((step) => step.status === "beyond");
     const budget = today.budget_minutes;
     const spent = today.minutes_done ?? 0;
@@ -1371,34 +1792,34 @@ export default class Opsimath extends View {
         .child(div().text_size(12).text_color(t.muted).child(progress))
         .child(div().h(3).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(t.accent).w(`${Math.min(100, Math.round(100 * spent / Math.max(1, budget)))}%`))))
       .when(Boolean(this.dayFailed), (el) => el.child(line(`Could not change today's time: ${this.dayFailed}`, t.blocked)))
-      .children((today.appeals ?? []).map((item) => this.appealed(item, t)))
-      .children(rulings.map((result) => this.ruled(result, t)))
+      .children(list(today.appeals).map(each("An appeal", (item) => this.appealed(item, t))))
+      .children(rulings.map(each("A ruling", (result) => this.ruled(result, t))))
       .when(done.length > 0, (el) => el.child(v_flex()
-        .when(!showDone, (list) => list.children(marked.map((step) => this.doneRow(step, t)))
+        .when(!showDone, (list) => list.children(marked.map(each("A step done today", (step) => this.doneRow(step, t))))
           .when(done.length > marked.length, (l) => l.child(more("done-today", false,
             `${plural(done.length - marked.length, marked.length ? "more step" : "step", marked.length ? "more steps" : "steps")} done today`))))
-        .when(showDone, (list) => list.children(done.map((step) => this.doneRow(step, t)))
+        .when(showDone, (list) => list.children(done.map(each("A step done today", (step) => this.doneRow(step, t))))
           .when(done.length > 3, (l) => l.child(more("done-today", true, "Fold the steps done today"))))))
       .when(Boolean(finished), (el) => el.child(finished))
-      .when(due.length > 0, (el) => el.child(v_flex().gap(12).children(due.map((step, i) => this.stepItem(step, due.length > 1 ? String(i + 1) : "", t, i === 0)))))
+      .when(due.length > 0, (el) => el.child(v_flex().gap(12).children(due.map(each("A step", (step, i) => this.stepItem(step, due.length > 1 ? String(i + 1) : "", t, i === 0))))))
       .when(beyond.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
         .child(div().text_size(12).font_medium().text_color(t.muted).child("If you have more time"))
-        .children(showBeyond.map((step) => this.stepItem(step, "", t)))
+        .children(showBeyond.map(each("A step", (step) => this.stepItem(step, "", t))))
         .when(beyond.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
           this.open.has("beyond") ? "Show fewer" : `Show ${beyond.length - 3} more`)))))
       .when(waiting.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
         .child(v_flex().gap(2)
           .child(div().text_size(12).font_medium().text_color(t.muted).child("Waits for tomorrow"))
           .child(line(`You have started ${plural(today.new_today, "new lesson", "new lessons")} today, your daily limit.`, t.dim)))
-        .children(waiting.map((step) => this.stepItem(step, "", t)))))
-      .children((today.warning_items ?? []).map((w) => line(plain(w, subject), t.muted)))
-      .when((today.held ?? []).length > 0, (el) => el.child(line(`On hold: ${today.held.map((h) => (h.until
+        .children(waiting.map(each("A step", (step) => this.stepItem(step, "", t))))))
+      .children(list(today.warning_items).filter((w) => plain(w, subject)).map(each("A warning", (w) => line(plain(w, subject), t.muted))))
+      .when(list(today.held).length > 0, (el) => el.child(line(`On hold: ${list(today.held).map((h) => (h.until
         ? `${subject(h.topic)} until ${calendarDay(localDay(h.until)).replace(/^Tomorrow/, "tomorrow")}` : subject(h.topic))).join(", ")}.`, t.dim)));
   }
 
   // Reviews and exams that open in the next two weeks, earliest first.
   comingUp(today, t) {
-    const items = today.upcoming ?? [];
+    const items = list(today.upcoming);
     if (!items.length) return null;
     const { title, subject } = this.index();
     const several = (this.views.map.value?.length ?? 0) > 1;
@@ -1406,14 +1827,14 @@ export default class Opsimath extends View {
     const hidden = items.length - SOON;
     return v_flex().gap(8)
       .child(heading("Coming up", t))
-      .child(v_flex().children((open ? items : items.slice(0, SOON)).map((item) => {
+      .child(v_flex().children((open ? items : items.slice(0, SOON)).map((item) => this.shielded("An item coming up", () => {
         const what = `${item.kind === "gate" ? "Exam" : "Review"} · ${title(item.node)}`;
         return h_flex().id(`soon-${item.kind}-${item.node}`).h(26).gap(10).items_center().tooltip(what)
           .child(div().flex_none().w(136).text_color(t.muted).child(opensAt(item.opens, item.kind)))
           .child(div().flex_1().min_w(0).truncate().child(what))
           .when(several, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(12).text_color(t.dim)
             .child(subject(subjectOf(item.node)))));
-      })))
+      }, t))))
       .when(hidden > 0, (el) => el.child(h_flex().id("coming-up").h(24).mx(-6).px(6).gap(8).items_center().rounded(7)
         .cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.toggle("coming-up", cx))
         .child(chevron(open, t))
@@ -1421,21 +1842,22 @@ export default class Opsimath extends View {
       .child(line("The earliest each one opens, not a deadline: nothing is lost by coming later.", t.dim));
   }
 
-  subjects(topics, t) {
+  subjects(value, t) {
+    const topics = list(value).filter((topic) => typeof topic.name === "string");
     if (!topics.length) return null;
     const ordered = [...topics.filter((topic) => !topic.hold), ...topics.filter((topic) => topic.hold)];
     return v_flex().gap(6)
       .child(heading("Subjects", t))
-      .children(ordered.map((topic) => this.subject(topic, t)));
+      .children(ordered.map((topic) => this.shielded("A subject", () => this.subject(topic, t), t)));
   }
 
   // Puts a subject on hold for today, until a day, or until resumed, with `opsi topic hold`.
-  hold(topic, args, cx) {
-    this.change(topic, ["topic", "hold", topic, ...args, "--json"], cx);
+  hold(topic, flags, cx) {
+    this.change(topic, ["topic", "hold", ...flags, "--json", "--", topic], cx);
   }
 
   resume(topic, cx) {
-    this.change(topic, ["topic", "resume", topic, "--json"], cx);
+    this.change(topic, ["topic", "resume", "--json", "--", topic], cx);
   }
 
   change(topic, args, cx) {
@@ -1447,7 +1869,7 @@ export default class Opsimath extends View {
       try {
         const result = await call(this.vault, args);
         if (result.code !== 0) throw new Error(firstLine(result.stderr));
-        this.holding = null;
+        this.pausing = null;
       } catch (e) {
         this.holdFailed[topic] = plainError(e);
       }
@@ -1460,12 +1882,12 @@ export default class Opsimath extends View {
   // A quiet link that opens the hold choices for a subject, here.
   holdLink(topic, where, label, t) {
     const key = `${topic}:${where}`;
-    const open = this.holding?.key === key;
+    const open = this.pausing?.key === key;
     return div().id(`hold-${key}`).flex_none().text_size(12).text_color(open ? t.foreground : t.dim).cursor_pointer()
       .hover((h) => h.text_color(t.foreground))
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.holding = open ? null : { key, topic, picking: false };
+        this.pausing = open ? null : { key, topic, picking: false };
         cx.notify();
       })
       .child(label);
@@ -1474,21 +1896,21 @@ export default class Opsimath extends View {
   // Four choices on one line, and a month to pick a day from.
   holdChoices(topic, where, t) {
     const key = `${topic}:${where}`;
-    if (this.holding?.key !== key) return null;
+    if (this.pausing?.key !== key) return null;
     const { subject } = this.index();
     const week = dayFromNow(7);
     const chip = (id, label, run) => div().id(`hold-${key}-${id}`).flex_none().h(24).px(7).flex().items_center().rounded(6)
-      .bg(id === "pick" && this.holding.picking ? t.selected : t.raised).text_size(11.5).cursor_pointer().hover((el) => el.bg(t.hover))
+      .bg(id === "pick" && this.pausing.picking ? t.selected : t.raised).text_size(11.5).cursor_pointer().hover((el) => el.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); run(cx); })
       .child(label);
-    return v_flex().gap(8).px(8).py(10).rounded(8).bg(t.raised + "80")
+    return v_flex().gap(8).px(8).py(10).rounded(8).bg(tint(t.raised, "80"))
       .child(div().text_size(12).text_color(t.muted).child(`Pause ${subject(topic)}`))
       .child(h_flex().flex_wrap().gap(4)
         .child(chip("today", "Not today", (cx) => this.hold(topic, ["--today"], cx)))
         .child(chip("week", "Next week", (cx) => this.hold(topic, ["--until", week], cx)).tooltip(`Back on ${calendarDay(localDay(week))}`))
-        .child(chip("pick", "Pick a date…", (cx) => { this.holding.picking = !this.holding.picking; cx.notify(); }))
+        .child(chip("pick", "Pick a date…", (cx) => { this.pausing.picking = !this.pausing.picking; cx.notify(); }))
         .child(chip("hold", "On hold", (cx) => this.hold(topic, [], cx))))
-      .when(this.holding.picking, (el) => el.child(this.month(t)))
+      .when(this.pausing.picking, (el) => el.child(this.month(t)))
       .when(Boolean(this.holdBusy[topic]), (el) => el.child(line("Pausing…", t.muted)))
       .when(Boolean(this.holdFailed[topic]), (el) => el.child(line(`Could not pause it: ${this.holdFailed[topic]}`, t.blocked)));
   }
@@ -1507,7 +1929,7 @@ export default class Opsimath extends View {
       return div().id(`day-${day}`).w(32).h(26).flex().items_center().justify_center().rounded(6).text_size(12)
         .text_color(!here || !open ? t.dim : t.foreground)
         .when(open, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.calendar.set_value(day); this.hold(this.holding.topic, ["--until", day], cx); }))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.calendar.set_value(day); this.hold(this.pausing.topic, ["--until", day], cx); }))
         .child(String(Number(day.slice(8))));
     };
     return v_flex().gap(4).items_start()
@@ -1525,32 +1947,33 @@ export default class Opsimath extends View {
     const { title } = this.index();
     const key = `subject:${topic.name}`;
     const open = this.open.has(key);
-    const focus = today?.focus.find((f) => subjectOf(f.node) === topic.name);
+    const focus = list(today?.focus).find((f) => subjectOf(f.node) === topic.name);
     const next = !focus ? "Nothing new open" : focus.kind === "diagnostic" ? `Next: placement check, ${title(focus.module)}` : `Next: ${title(focus.node)}`;
     // The lesson that leads the day is not shown twice.
-    const first = today?.agenda?.find((step) => step.status === "today" && !step.daily_limit);
+    const first = list(today?.agenda).find((step) => step.status === "today" && !step.daily_limit);
     const inCard = Boolean(first) && ["lesson", "diagnostic"].includes(first.kind) && first.topic === topic.name;
-    const notes = today?.resumes?.find((r) => r.topic === topic.name)?.lines ?? [];
-    const resume = notes.filter((text) => text.trim() && !text.startsWith("#"));
-    const pale = topic.modules.some((module) => module.nodes.some((node) => node.provisional));
+    const notes = list(today?.resumes).find((r) => r.topic === topic.name)?.lines;
+    const resume = (Array.isArray(notes) ? notes : []).filter((text) => typeof text === "string" && text.trim() && !text.startsWith("#"));
+    const pale = list(topic.modules).some((module) => list(module.nodes).some((node) => node.provisional));
     const held = topic.hold;
+    const percent = Number.isFinite(topic.percent) ? Math.max(0, Math.min(100, Math.round(topic.percent))) : 0;
     return v_flex().rounded(8).border_1().border_color(open ? t.border : t.background)
       .child(v_flex().id(key).px(10).py(8).gap(5).rounded(8).cursor_pointer().hover((el) => el.bg(t.hover))
         .on_click((_e, cx) => this.toggle(key, cx))
         .child(h_flex().gap(8).items_center()
           .child(chevron(open, t))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().when(Boolean(held), (el) => el.text_color(t.muted)).child(topic.title ?? topic.name))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().when(Boolean(held), (el) => el.text_color(t.muted)).child(firstText(topic.title, topic.name)))
           .when(Boolean(held), (el) => el.child(this.holdBusy[topic.name]
             ? div().text_size(12).text_color(t.muted).child("Resuming…")
             : div().id(`resume-${topic.name}`).flex_none().h(22).px(8).flex().items_center().rounded(6).bg(t.raised).text_size(12)
               .cursor_pointer().hover((h) => h.bg(t.hover))
               .on_click((_e, cx) => { cx.stop_propagation(); this.resume(topic.name, cx); }).child("Resume")))
-          .child(div().flex_none().text_size(12).text_color(t.muted).child(`${topic.percent}%`)))
-        .child(div().ml(20).h(4).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(held ? t.dim : t.accent).w(`${topic.percent}%`)))
+          .child(div().flex_none().text_size(12).text_color(t.muted).child(`${percent}%`)))
+        .child(div().ml(20).h(4).rounded(2).bg(t.raised).child(div().h_full().rounded(2).bg(held ? t.dim : t.accent).w(`${percent}%`)))
         .child(div().ml(20).text_size(12).text_color(held ? t.dim : t.muted).truncate().child(held ? holdText(held) : next))
         .when(Boolean(held && this.holdFailed[topic.name]), (el) => el.child(div().ml(20).child(line(`Could not resume it: ${this.holdFailed[topic.name]}`, t.blocked)))))
       .when(open, (el) => el.child(v_flex().px(10).pb(10).pt(4).gap(14)
-        .when(Boolean(focus) && !inCard && !held, (body) => body.child(v_flex().p(12).rounded(8).bg(t.raised + "80").child(this.lesson(today, focus, t))))
+        .when(Boolean(focus) && !inCard && !held, (body) => body.child(v_flex().p(12).rounded(8).bg(tint(t.raised, "80")).child(this.lesson(today, focus, t))))
         .child(v_flex().gap(4)
           .child(line(SAY.levels, t.dim))
           .when(pale, (body) => body.child(line(SAY.pale, t.dim))))
@@ -1565,26 +1988,26 @@ export default class Opsimath extends View {
     const m = marks(t);
     // A result of an earlier day that did not pass and can still be appealed sits under its
     // lesson; today's are under Today.
-    const older = new Map((this.views.today.value?.results ?? [])
+    const older = new Map(list(this.views.today.value?.results)
       .filter((r) => !r.passed && r.appealable && !r.appeal && !isToday(r.at)).map((r) => [r.node, r]));
     const when = (ts) => (calendarDay(ts) === "Yesterday" ? "yesterday" : `on ${calendarDay(ts)}`);
-    return v_flex().gap(10).children(topic.modules.map((module) => v_flex()
+    return v_flex().gap(10).children(list(topic.modules).map((module) => v_flex()
       .child(h_flex().h(24).gap(8).items_center().text_size(12.5)
-        .text_color(module.nodes.length ? t.muted : t.dim).font_medium()
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(module.id))
-        .child(div().flex_1().min_w(0).truncate().child(module.title)))
-      .children(module.nodes.map((node) => {
+        .text_color(list(module.nodes).length ? t.muted : t.dim).font_medium()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(firstText(module.id)))
+        .child(div().flex_1().min_w(0).truncate().child(firstText(module.title, module.id))))
+      .children(list(module.nodes).map((node) => {
         const waits = node.gate_opens && Date.parse(node.gate_opens) > Date.now();
         const result = older.get(`${topic.name}/${node.id}`);
         return h_flex().min_h(28).mx(-6).px(6).py(waits || result ? 4 : 0).gap(10).items_center().rounded(7)
           .when(node.focus, (el) => el.bg(t.selected))
           .child(levelBar(node, t))
           .child(v_flex().flex_1().min_w(0)
-            .child(div().truncate().text_color(node.unlocked ? t.foreground : t.dim).child(node.title))
+            .child(div().truncate().text_color(node.unlocked ? t.foreground : t.dim).child(firstText(node.title, node.id)))
             .when(waits, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
               .child(`Exam ${opensIn(node.gate_opens, "gate")}`)))
             .when(Boolean(result), (el) => el.child(div().pt(3)
-              .child(this.result(result, t, `${capital(GRADED[result?.kind] ?? "")} ${result ? when(result.at) : ""}`, "subject")))))
+              .child(this.result(result, t, `${capital(graded(result?.kind))} ${result ? when(result.at) : ""}`, "subject")))))
           .child(tag(m[node.annotation]));
       }))));
   }
@@ -1604,24 +2027,25 @@ export default class Opsimath extends View {
 
   // Who is around: the dean, tutors and examiners by name of their work; helpers in one line.
   people(running, t) {
+    running = list(running);
     if (!running.length) return null;
     const { title } = this.index();
     const live = new Map(terminals().map((term) => [term.address, term.status]));
-    const front = running.filter((s) => ROLES[s.role]);
+    const front = running.filter(speaks);
     const back = running.length - front.length;
     const { subject } = this.index();
     const on = (s) => (s.role === "dean" ? "your whole plan" : s.node ? title(`${s.topic}/${s.node}`) : s.topic ? subject(s.topic) : "");
     return v_flex().gap(2)
       .child(heading("Who is here", t))
-      .children(front.map((s) => h_flex().h(32).gap(8).items_center()
+      .children(front.map((s) => this.shielded("A session", () => h_flex().h(32).gap(8).items_center()
         .child(sessionStatus(live.get(s.id) ?? s.status, t))
         .child(div().flex_none().font_medium().child(ROLES[s.role]))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(on(s)))
-        .child(action(`show-${s.id}`, "Show", t, () => showSession(this.vault, s.id)))))
+        .child(action(`show-${s.id}`, "Show", t, () => showSession(this.vault, s.id))), t)))
       .when(back > 0, (el) => el.child(line(`${back} preparing material`, t.dim)));
   }
 
-  // With the channel on and nobody live, the last conversation stays one click away.
+  // Ask the dean, always at the bottom of both tabs.
   footer(t) {
     if (!this.views.today.value) return null;
     return v_flex().flex_none().px(16).py(10).gap(6).border_t_1().border_color(t.border).bg(t.background)
@@ -1634,7 +2058,7 @@ export default class Opsimath extends View {
     const { today, map, sessions } = this.views;
     return [
       this.section(today, "Today", (value) => this.today(value, t), t),
-      today.value ? this.comingUp(today.value, t) : null,
+      today.value ? this.shielded("Coming up", () => this.comingUp(today.value, t), t) : null,
       this.section(map, "Subjects", (value) => this.subjects(value, t), t),
       this.section(sessions, "Who is here", (value) => this.people(value, t), t),
     ].filter(Boolean);
@@ -1648,38 +2072,27 @@ export default class Opsimath extends View {
     return line(views.find((view) => view.error)?.error ?? "Loading…", t.dim);
   }
 
-  render(cx) {
-    const addresses = terminals().map((term) => term.address).join(" ");
-    if (this.vault && addresses !== this.addresses) {
-      this.addresses = addresses;
-      this.refresh(cx);
-    }
+  // Drawing reads state and changes none of it: what new data or a choice changes is done
+  // by `sync`, `tick` and the handlers.
+  render() {
     const t = theme();
-    const root = v_flex().id("opsimath").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13);
-    const waiting = this.waiting(t);
-    if (waiting) return root.child(div().px(16).py(14).child(waiting));
-    const channel = Boolean(this.views.today.value?.channel);
-    this.returned();
-    const tab = this.tab();
-    this.lastTab = tab;
-    const count = this.views.messages.value?.length;
-    if (count !== undefined && this.seen === undefined) this.seen = count;
-    if (tab === "conversation" && count !== undefined) {
-      // New messages pull the view down only when the learner is at the end.
-      if (count !== this.counted) {
-        if (this.counted === undefined || this.away < 40) this.toEnd();
-        else this.fresh = true;
-      }
-      this.seen = count;
+    const root = () => v_flex().id("opsimath").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
+      .on_mouse_move((_e, cx) => this.back(cx));
+    try {
+      const waiting = this.waiting(t);
+      if (waiting) return root().child(div().px(16).py(14).child(waiting));
+      const channel = Boolean(this.views.today.value?.channel);
+      const tab = this.tab();
+      const footer = this.shielded("Ask the dean", () => this.footer(t), t);
+      return root()
+        .when(channel, (el) => el.child(this.tabs(t)))
+        .child(tab === "conversation"
+          ? this.chatView(t)
+          : v_flex().id("opsimath-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
+            .px(16).py(14).gap(24).children(this.plan(t)))
+        .when(Boolean(footer), (el) => el.child(footer));
+    } catch (e) {
+      return root().child(div().px(16).py(14).child(this.faultLine("The panel", e, t)));
     }
-    this.counted = count;
-    const footer = this.footer(t);
-    return root
-      .when(channel, (el) => el.child(this.tabs(t)))
-      .child(tab === "conversation"
-        ? this.chatView(t)
-        : v_flex().id("opsimath-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
-          .px(16).py(14).gap(24).children(this.plan(t)))
-      .when(Boolean(footer), (el) => el.child(footer));
   }
 }

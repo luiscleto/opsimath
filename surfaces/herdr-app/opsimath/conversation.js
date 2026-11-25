@@ -1,137 +1,552 @@
-// What the Conversation tab shows and the words it uses, apart from drawing, so that node can
-// check them: surfaces/herdr-app/conversation.test.mjs.
+// What the Conversation tab shows, whom its box writes to, and the words it uses, apart from
+// drawing, so that node can check them: surfaces/herdr-app/conversation.test.mjs. What
+// depends on the day takes `now`, in milliseconds.
 
 export const ROLES = { dean: "Dean", tutor: "Tutor", examiner: "Examiner" };
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
-export function clock(ts) {
+// How close to its end, in pixels, the chat counts as at its end.
+export const END = 40;
+
+// A time as opsi writes it, in milliseconds, or NaN when it is missing or not a time.
+export const ms = (ts) => (typeof ts === "string" || typeof ts === "number" ? new Date(ts).getTime() : NaN);
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// "09:50", or "09:50:12" to tell apart two runs that began in one minute.
+export function clock(ts, seconds = false) {
   const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return seconds ? `${hm}:${pad(d.getSeconds())}` : hm;
 }
 
-export function day(ts) {
-  const d = new Date(ts);
-  return d.toDateString() === new Date().toDateString() ? "today" : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+export function sameDay(a, b) {
+  return new Date(a).toDateString() === new Date(b).toDateString();
 }
 
-export const stamp = (ts) => (day(ts) === "today" ? clock(ts) : `${day(ts)} ${clock(ts)}`);
+// "Mon 23 Nov, 09:50".
+export function dated(ts, seconds = false) {
+  const d = new Date(ts);
+  return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}, ${clock(ts, seconds)}`;
+}
 
-const startOf = (session) => Date.parse(session.run ?? session.started);
-const learner = (m) => m.kind === "reply" || m.kind === "tell";
+// "19:22" today, "Mon 23 Nov, 19:22" on another day.
+export const clockWords = (ts, now) => (sameDay(ts, now) ? clock(ts) : dated(ts));
 
-// Messages by run, in the order the runs first spoke: a run is one session id from its start
-// to its close, and a terminal id comes back for a later session. A message whose run opsi
-// does not give goes by the start of the latest session seen under its id: what was said
-// before it belongs to an earlier one. What a struck run said is a group of its own.
-// `began` keeps those starts between calls, since a closed session leaves `sessions`.
-export function runsOf(messages, sessions, began) {
-  for (const s of sessions) began.set(s.id, startOf(s));
-  const groups = new Map();
-  const struck = new Map();
-  for (const message of messages) {
-    const run = message.run ? Date.parse(message.run) : null;
-    const earlier = !run && Date.parse(message.ts) < began.get(message.session);
-    const at = run ? `${message.session}@${run}` : earlier ? `${message.session}:earlier` : message.session;
-    const key = !message.struck ? at
-      : run ? `${at}:struck` : struck.get(message.session) ?? `${message.session}:struck:${message.id}`;
-    struck.set(message.session, message.struck ? key : null);
-    if (!groups.has(key)) groups.set(key, { id: message.session, run, first: message, messages: [], struck: Boolean(message.struck), earlier });
-    groups.get(key).messages.push(message);
+// The items of a list from opsi that are records. Anything else is left out, so one odd
+// item never keeps the rest from showing.
+export const records = (value) =>
+  (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object" && !Array.isArray(item)) : []);
+
+export const startOf = (session) => ms(session?.run ?? session?.started);
+const KINDS = new Set(["say", "ask", "reply", "tell", "poke"]);
+export const speaks = (session) => Boolean(ROLES[session?.role]);
+export const byLearner = (m) => m.kind === "reply" || m.kind === "tell";
+
+// What was said, by run, as opsi names each message's run. A message opsi gives no run
+// belongs to no run: it joins what its session said that day without one. What a struck run
+// said is a group of its own. Builders and scouts, kinds this panel does not know and
+// messages without a time are left out.
+export function runsOf(messages) {
+  const groups = [];
+  for (const m of records(messages)) {
+    const ts = ms(m.ts);
+    if (!ROLES[m.role] || !KINDS.has(m.kind) || Number.isNaN(ts)) continue;
+    const named = ms(m.run);
+    const run = Number.isNaN(named) ? null : named;
+    const struck = Boolean(m.struck);
+    const found = groups.findLast((g) => g.id === m.session && g.run === run && g.struck === struck && g.role === m.role
+      && (run !== null || sameDay(g.last, ts)));
+    if (found) {
+      found.topic ??= m.topic ?? null;
+      found.node ??= m.node ?? null;
+      found.messages.push(m);
+      found.last = ts;
+    } else {
+      groups.push({ id: m.session, run, role: m.role, topic: m.topic ?? null, node: m.node ?? null, first: ts, last: ts, messages: [m], struck });
+    }
   }
-  return [...groups.values()];
+  return groups;
+}
+
+export const startOfRun = (group) => group.run ?? group.first;
+
+// The run of session `id` that began at `run`, open or closed. A group without a run is
+// none.
+export function isRun(group, id, run) {
+  return group.run !== null && group.id === id && group.run === run;
 }
 
 // A run is live while opsi lists its session under the same start.
 export function isLive(group, sessions) {
-  return !group.struck && !group.earlier
-    && sessions.some((s) => s.id === group.id && (!group.run || group.run === startOf(s)));
+  return !group.struck && records(sessions).some((s) => speaks(s) && isRun(group, s.id, startOf(s)));
 }
 
-// A live session's own run, else the latest run of its id. None while it has said nothing.
+// What a live session has said in its own run. None while it has said nothing.
 export function chapterOf(groups, session) {
-  const runs = groups.filter((g) => g.id === session.id && !g.struck && !g.earlier);
-  return (session.run ? runs.find((g) => g.run === startOf(session)) : runs.at(-1)) ?? null;
+  return groups.find((g) => !g.struck && isRun(g, session.id, startOf(session))) ?? null;
 }
 
-// What the pane shows, from the top: the closed runs, the other live ones, the run that has
-// just ended, and last `bottom`, the conversation of the session the box writes to. `bottom`
-// is null while that session has said nothing. With no session to write to, the closed run
-// that spoke last is the bottom.
+// The last thing said in a run, leaving out what the learner sent that never arrived.
+function spoke(group) {
+  const said = group.messages.filter((m) => !(byLearner(m) && m.delivered === false));
+  return said.length ? ms(said.at(-1).ts) : -Infinity;
+}
+
+// When a closed run ended: when opsi closed it, else its last message.
+export function closedAt(group, past) {
+  const known = records(past).find((p) => isRun(group, p.id, ms(p.run)));
+  const closed = ms(known?.closed);
+  return closed >= group.last ? closed : group.last;
+}
+
+// The run a run continues, when opsi says so and that run is shown and not struck.
+export function follows(group, groups, sessions, past) {
+  const said = records([...records(sessions), ...records(past)].filter((s) => isRun(group, s.id, startOf(s))).map((s) => s.follows))
+    .find((f) => typeof f.id === "string");
+  if (!said) return null;
+  return records(groups).find((g) => !g.struck && isRun(g, said.id, ms(said.run))) ?? null;
+}
+
+// What the pane shows, from the top. `closed` and `live` are the other runs, each a folded
+// row: closed runs, then the rows of open sessions. `tail` is what stands above the box, in
+// order: the run that has just ended (`held`), then the box's own (`bottom`). Wherever a run
+// and the run it continues are both shown, the earlier sits just above the later. `box` is
+// the open run the box writes to, { id, run }; with nobody to write to it is null, and the
+// run that has just ended, else the closed run that spoke last, is the bottom.
 //
-// The closed run that spoke last stays open above the bottom, so its last words can be read,
-// until the learner writes to anyone or starts the next step: a tutor or examiner that
-// begins after its last message. A dean begun then is who the learner turns to next.
-export function layout(groups, sessions, target, messages) {
-  const order = new Map(messages.map((m, i) => [m, i]));
-  const end = (g) => order.get(g.messages.at(-1)) ?? -1;
-  const closed = groups.filter((g) => !g.struck && !isLive(g, sessions)).sort((a, b) => end(a) - end(b));
-  const latest = closed.at(-1) ?? null;
-  const bottom = target ? chapterOf(groups, target) : latest;
-  let held = null;
-  if (target && latest) {
-    const last = Date.parse(latest.messages.at(-1).ts);
-    const wrote = messages.slice(end(latest) + 1).some(learner);
-    const started = sessions.some((s) => s.role !== "dean" && startOf(s) > last);
-    if (!wrote && !started) held = latest;
+// The run that has just ended stays open while it ended today, nothing has been said since
+// and no session has started since; a learner's message that was struck or never arrived
+// is not something said. It proposes the next step, `next`, only while no tutor or
+// examiner is open.
+export function layout(groups, sessions, past, box, now) {
+  const speakers = records(sessions).filter(speaks);
+  const live = (g) => isLive(g, speakers);
+  const current = box ? groups.find((g) => !g.struck && isRun(g, box.id, box.run)) ?? null : null;
+  const latest = Math.max(-Infinity, ...groups.filter((g) => !g.struck).map(spoke));
+  const ended = groups.find((g) => !g.struck && !live(g) && (sameDay(g.last, now) || g.last > now)
+    && latest > -Infinity && spoke(g) === latest && !speakers.some((s) => startOf(s) > g.last)) ?? null;
+  const closedLast = groups.filter((g) => !g.struck && !live(g)).sort((a, b) => a.last - b.last).at(-1) ?? null;
+  const bottom = box ? current : ended ?? closedLast;
+  const held = box && ended !== current ? ended : null;
+  const studying = speakers.some((s) => s.role === "tutor" || s.role === "examiner");
+  const tail = [];
+  if (held) tail.push({ group: held, how: "held" });
+  if (bottom) tail.push({ group: bottom, how: "bottom" });
+  const placed = new Set(tail.map((entry) => entry.group));
+  for (const entry of [...tail]) {
+    const earlier = follows(entry.group, groups, speakers, past);
+    if (earlier && !placed.has(earlier)) {
+      tail.splice(tail.indexOf(entry), 0, { group: earlier, how: "folded" });
+      placed.add(earlier);
+    }
   }
-  const rest = groups.filter((g) => g !== bottom && g !== held);
+  const rest = groups.filter((g) => !placed.has(g));
+  const closed = rest.filter((g) => !live(g));
+  const open = rest.filter(live);
+  for (const later of [...closed, ...open]) {
+    const earlier = follows(later, groups, speakers, past);
+    if (!earlier || earlier === later || placed.has(earlier)) continue;
+    for (const rows of [closed, open]) if (rows.includes(earlier)) rows.splice(rows.indexOf(earlier), 1);
+    const rows = open.includes(later) ? open : closed;
+    rows.splice(rows.indexOf(later), 0, earlier);
+  }
   return {
+    closed,
+    live: open,
+    tail,
     bottom,
     held,
-    closed: rest.filter((g) => !isLive(g, sessions)),
-    live: rest.filter((g) => isLive(g, sessions)),
+    next: !studying && ended && (ended === held || (!box && ended === bottom)) ? ended : null,
   };
 }
 
-// What opsi says of each run, by session id and start: when it closed and which run it
-// continues. `past` is `opsi sessions --past`, and may be missing.
-export function runFacts(sessions, past) {
-  const facts = new Map();
-  for (const r of past ?? []) facts.set(`${r.id}@${Date.parse(r.run)}`, { closed: r.closed ?? null, follows: r.follows ?? null });
-  for (const s of sessions) facts.set(`${s.id}@${startOf(s)}`, { closed: null, follows: s.follows ?? null });
-  return facts;
+// "Lesson: Lifetimes", "An exam and two reviews", "Planning". `kinds`: what an examiner's
+// run graded, when that is known; else it is an "Exam".
+export function whatItWas(group, title, subject, kinds = null) {
+  if (group.role === "tutor") {
+    if (group.topic && group.node) return `Lesson: ${title(`${group.topic}/${group.node}`)}`;
+    return group.topic ? `Lesson: ${subject(group.topic)}` : "Lesson";
+  }
+  if (group.role === "examiner") return examinedTitle(kinds ?? []) || "Exam";
+  if (group.role === "dean") return "Planning";
+  return "Session";
 }
 
-// When a run began, and when it ended or null while it is live. A run opsi does not name
-// goes by its first and last messages.
-export function times(group, facts, live) {
-  const known = group.run ? facts.get(`${group.id}@${group.run}`) : undefined;
-  const closed = known?.closed ? Date.parse(known.closed) : Date.parse(group.messages.at(-1).ts);
-  return { start: group.run ?? Date.parse(group.first.ts), end: live ? null : closed, follows: known?.follows ?? null };
+// "the tutor · 13:05 · now", "the dean · 09:50 to 14:30 · ended", with the day for a run
+// that began on another day. `exact` adds seconds, for two runs that began in one minute.
+export function who(role, start, end, now, exact = false) {
+  const when = sameDay(start, now) ? clock(start, exact) : dated(start, exact);
+  if (end === null) return `the ${role} · ${when} · now`;
+  const until = sameDay(end, start) ? clock(end, exact) : dated(end, exact);
+  return `the ${role} · ${when} to ${until} · ended`;
 }
 
-// "09:50 to 10:40", "23 Nov 09:50 to 10:40", "09:50 to now": runs of one role on one day
-// differ by it.
-export function span(start, end) {
-  if (end === null) return `${stamp(start)} to now`;
-  return `${stamp(start)} to ${day(end) === day(start) ? clock(end) : stamp(end)}`;
+const NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+// "An exam and two reviews", from the kinds of result a run gave.
+export function examinedTitle(kinds) {
+  const parts = [["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"], ["review", "a review", "reviews"]]
+    .map(([kind, one, many]) => [kinds.filter((k) => k === kind).length, one, many])
+    .filter(([count]) => count > 0)
+    .map(([count, one, many]) => (count === 1 ? one : `${NUMBERS[count] ?? count} ${many}`));
+  return capital(parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
 }
 
-// The divider over a run: who, when, and whether it ended.
-export function head(who, start, end) {
-  return [who, span(start, end), end !== null && "ended"].filter(Boolean).join(" · ");
+// The kinds of result a closed examiner's run gave: as opsi lists them under the run, else
+// those of `results`, today's, it gave from its start until its session's next run or its
+// close.
+export function examined(group, groups, sessions, past, results) {
+  if (group.role !== "examiner" || group.run === null) return null;
+  const start = startOfRun(group);
+  const known = records(past).find((p) => isRun(group, p.id, ms(p.run)));
+  if (Array.isArray(known?.results)) return records(known.results).map((r) => r.kind);
+  const later = [
+    ...records(groups).filter((g) => g.id === group.id).map(startOfRun),
+    ...[...records(sessions), ...records(past)].filter((s) => s.id === group.id).map(startOf),
+    ms(known?.closed),
+  ].filter((at) => at > start);
+  const end = Math.min(Infinity, ...later);
+  return records(results).filter((r) => r.session === group.id && ms(r.at) >= start && ms(r.at) < end).map((r) => r.kind);
 }
 
-// The quiet half of a folded run's row.
-export function rowNote(start, end, count) {
-  return [span(start, end), end !== null && "ended", plural(count, "message", "messages")].filter(Boolean).join(" · ");
+// "continues the conversation from 09:50", or from "Mon 23 Nov, 09:50" when that was on
+// another day than `start`, the run that continues it.
+export function continues(from, start) {
+  if (typeof from !== "number" || Number.isNaN(from)) return null;
+  return `continues the conversation from ${sameDay(from, start) ? clock(from) : dated(from)}`;
 }
 
-export function continues(follows) {
-  return follows ? `Continues the conversation from ${stamp(follows.run)}` : null;
+// "The lesson ended at 13:42."
+export function endLine(role, closed) {
+  const what = { tutor: "The lesson", examiner: "The exam", dean: "The session with the dean" }[role] ?? "The session";
+  return `${what} ended at ${clock(closed)}.`;
 }
 
-// The line above the box, after "To" and who: what that session is doing. `looking` is an
-// earlier conversation the learner opened and reads, so the line says the box starts a new
-// message to the one open now. `closed` replaces the line and the box when nothing can be sent.
-export function boxLine(session, { status, sending = false, looking = false } = {}) {
-  if (!session) return { closed: "Nobody is open. Ask the dean, or start a lesson from the plan." };
-  if (sending) return { doing: "sending, waiting while it works" };
-  if (status === "blocked") return { closed: `The ${session.role} needs you in its terminal.` };
-  let doing = "waiting for you";
-  if (session.question) doing = status === "working" ? "asked you a question, still working" : "asked you a question";
-  else if (status === "working") doing = "working; your message waits for it";
-  if (!looking) return { doing };
-  return { doing: `${doing === "waiting for you" ? "open now" : doing} · a new message, not a reply to the conversation above` };
+// "A tutor session today at 18:52 was struck from the record."
+export function struckLine(group, now) {
+  const start = startOfRun(group);
+  const d = new Date(start);
+  const when = sameDay(start, now) ? "today" : `on ${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return `A ${group.role} session ${when} at ${clock(start)} was struck from the record.`;
+}
+
+// The runs that began in the same minute as another of `groups`; their heads give seconds.
+export function sameMinute(groups) {
+  const minute = (g) => Math.floor(startOfRun(g) / 60000);
+  const counts = new Map();
+  for (const g of groups) counts.set(minute(g), (counts.get(minute(g)) ?? 0) + 1);
+  return new Set(groups.filter((g) => counts.get(minute(g)) > 1));
+}
+
+// Whether `session` is the run `run`. A session opsi gives no valid start is its id's only
+// run, so it is never taken for one that has closed.
+const sameRun = (session, run) => (Number.isNaN(run) ? Number.isNaN(startOf(session)) : startOf(session) === run);
+
+// Whom the box writes to: { session }; { closed: role } when the run it was pinned to has
+// ended; { waiting: role } while the session it waits for starts; or null with nobody open.
+//
+// From the first character typed, `pin` holds the box to one run of one session, so another
+// session speaking or asking does not take the learner's text. With an empty box, `pick`,
+// the session the learner chose, holds while no other session has spoken since; otherwise
+// the session whose question waits, else the one that spoke last in its own run, else the
+// newest.
+export function recipient(sessions, messages, { pick = null, pin = null } = {}) {
+  const speakers = records(sessions).filter(speaks);
+  if (pin?.waiting) return { waiting: pin.role, failed: pin.failed ?? null };
+  if (pin) {
+    const session = speakers.find((s) => s.id === pin.id && sameRun(s, pin.run));
+    return session ? { session } : { closed: pin.role };
+  }
+  if (pick && !lapsed(pick, messages)) {
+    const session = speakers.find((s) => s.id === pick.id && (pick.run === undefined || sameRun(s, pick.run)));
+    if (session) return { session };
+  }
+  const own = (m, s) => m.session === s.id && !m.struck && ms(m.run) === startOf(s);
+  const rank = (s) => [s.question ? 1 : 0, records(messages).findLastIndex((m) => own(m, s)), startOf(s) || 0];
+  const best = [...speakers].sort((a, b) => {
+    const [x, y] = [rank(a), rank(b)];
+    return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
+  })[0];
+  return best ? { session: best } : null;
+}
+
+// Another session has spoken since the learner picked, so the pick no longer holds.
+export function lapsed(pick, messages) {
+  return (Array.isArray(messages) ? messages.slice(pick.after) : []).some((m) => m && typeof m === "object"
+    && m.session !== pick.id && !m.struck && (m.kind === "say" || m.kind === "ask"));
+}
+
+// The pin for a box that now holds text: the run it writes to, and the first words of each
+// appeal it holds, if it holds any.
+export function pinOf(to, { appeal = null } = {}) {
+  const session = to?.session;
+  if (!session) return null;
+  return { id: session.id, run: startOf(session), role: session.role, appeal };
+}
+
+// The box still holds an appeal it was given: the first words of one are still in `text`.
+export const appealing = (pin, text) => drafts(pin).some((draft) => String(text).includes(draft.trim()));
+
+// The first words of the appeals the box was given.
+export const drafts = (pin) => [pin?.appeal ?? []].flat().filter((draft) => typeof draft === "string");
+
+// The refusal says the session it was sent to has closed, in opsi's words.
+export const saysClosed = (reason, role) => reason === `the ${role} has closed` || reason === `the ${role} that asked has closed`;
+
+// The box is held to the run of `session`, as it was when its text was sent there.
+export const heldTo = (pin, session) => Boolean(pin) && !pin.waiting && pin.id === session.id && sameRun(session, pin.run);
+
+// The session a box waiting for a start now writes to: the run `opsi start` named, by id
+// and start, of the role asked for.
+export function opened(pin, sessions) {
+  if (!pin?.waiting || !pin.id) return null;
+  return records(sessions).find((s) => s.id === pin.id && s.role === pin.role && startOf(s) === pin.run) ?? null;
+}
+
+// How many past runs to ask opsi for, when the `asked` it gave may leave out the oldest run
+// shown: twice as many. Null when they reach it, or are all opsi has.
+export function pastAsked(groups, past, asked) {
+  const oldest = Math.min(Infinity, ...records(groups).filter((g) => g.run !== null).map((g) => g.run));
+  const runs = records(past).map((p) => ms(p.run)).filter((run) => !Number.isNaN(run));
+  if (oldest === Infinity || runs.length < asked || Math.min(...runs) <= oldest) return null;
+  return asked * 2;
+}
+
+// A run's start exactly as `opsi sessions` prints it in `run`, which `opsi tell --run` takes back.
+const runText = (session) => (typeof session.run === "string" && !Number.isNaN(ms(session.run)) ? session.run : null);
+
+// How `text` goes, decided when it is sent: as the answer to the question the session has
+// open then, else as a tell to its run. An appeal is always told, while it is one. Null when
+// the run cannot be named, as opsi will not tell a session without it.
+export function delivery(pin, session, text) {
+  const question = !appealing(pin, text) && typeof session.question === "string" ? session.question : null;
+  if (question) return { kind: "reply", command: ["reply"], target: question, question };
+  const run = runText(session);
+  return run ? { kind: "tell", command: ["tell", "--run", run], target: session.id, question: null } : null;
+}
+
+// What the box holds once `sent` has arrived: empty, or what the learner added after it
+// while it was on its way. Null when they changed the text itself, which then stays.
+export function afterSend(current, sent) {
+  const text = current.trimStart();
+  if (!text.startsWith(sent.trim())) return null;
+  const rest = text.slice(sent.trim().length);
+  return rest && !/^\s/.test(rest) ? null : rest.trim();
+}
+
+// The pin once a send has arrived: none for an empty box, else the one the rest was typed for.
+export const pinAfterSend = (rest, pin) => (rest.trim() ? pin : null);
+
+// The subject to name beside an open session when another open session has its role.
+export function twin(session, sessions) {
+  if (!session?.topic) return null;
+  return records(sessions).some((s) => s !== session && s.id !== session.id && s.role === session.role) ? session.topic : null;
+}
+
+// The line above the box: `who` and the one state the box is in, or `closed` alone when
+// there is no one to write to. `question`: what is typed answers a question. `fresh`: an
+// earlier conversation is in view, so what is typed is a new message. `twin`: the subject,
+// when another open session has the same role. `unknown`: why opsi could not say who is open.
+export function boxLine(to, { question = false, fresh = false, blocked = false, twin = null, unknown = null } = {}) {
+  if (!to) return { closed: unknown ?? "Nobody is open. Ask the dean, or start a lesson from the plan." };
+  const role = to.session?.role ?? to.closed ?? to.waiting ?? "session";
+  const who = twin ? `the ${role} (${twin})` : `the ${role}`;
+  if (to.closed) return { who, note: "closed. Your message stays here: clear the box, or ask the dean." };
+  if (to.waiting) {
+    return { who, note: to.failed ? `did not open: ${to.failed}. Your message stays here.` : "starting. You can send once it is open." };
+  }
+  if (blocked) return { who, note: "waiting on a prompt in its own terminal" };
+  if (question) return { who, note: fresh ? "open now, answering its question, not the conversation above" : "answering the question above" };
+  return { who, note: fresh ? "open now; a new message, not a reply to the conversation above" : null };
+}
+
+// The key a run's row is remembered by while it is open.
+export const rowKey = (group) => `session:${group.id}:${group.messages[0].id}`;
+
+// Closed runs sit together behind one row, "Earlier sessions", when there are several.
+export const folded = (view) => view.closed.length > 1;
+
+// What is typed is a new message rather than a reply to what the learner reads: the view is
+// scrolled up, `away` pixels from its end, far enough that what stands above the box's
+// conversation reaches the top of the view. `viewport` is the view's height and `below`
+// the height of the box's conversation and what follows it. With either unknown, it is not.
+export function notReply({ away, viewport, below }) {
+  if (![away, viewport, below].every(Number.isFinite)) return false;
+  return away >= END && away + viewport - below >= END;
+}
+
+// The outcome the log holds of the reply or tell `sent`, for a send opsi gave no answer to.
+// Only what came after `after`, the newest message read before sending, counts.
+export function logged(messages, sent) {
+  const list = records(messages);
+  const start = sent.after ? list.findIndex((m) => m.id === sent.after) + 1 : 0;
+  if (sent.after && start === 0) return null;
+  const found = list.slice(start).findLast((m) => m.kind === sent.kind
+    && m.session === sent.session
+    && ms(m.ts) >= sent.since
+    && ms(m.run) === sent.run
+    && (m.answers ?? null) === sent.question
+    && String(m.text ?? "").trim() === sent.text.trim());
+  return typeof found?.delivered === "boolean" ? { delivered: found.delivered, reason: found.reason ?? null } : null;
+}
+
+// Why a send could not be made at all, when opsi could not be run; null when it ran or
+// may have, as after a timeout, so the log decides.
+export function cannotRun(error) {
+  if (!error || /timed? ?out/i.test(String(error?.message ?? error))) return null;
+  const reason = plainError(error);
+  return reason === INSTALL ? reason : `opsi could not be run: ${reason}`;
+}
+
+// What the box holds after "Appeal this result": the appeal's first words, after an appeal
+// already there. Null when it holds a message to someone else, which stays as it is.
+export function appealText(typed, draft, appealing) {
+  const text = typed.trim();
+  if (!text) return draft;
+  return appealing ? `${text}\n\n${draft}` : null;
+}
+
+// A link the panel may open: a web address with a site and nothing unprintable in it. The
+// system's opener would run whatever another scheme or a file names.
+export function webLink(url) {
+  if (typeof url !== "string" || /[\s\p{Cc}]/u.test(url)) return false;
+  const match = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(url);
+  if (!match || !["http", "https"].includes(match[1].toLowerCase()) || match[2].startsWith("/")) return false;
+  return Boolean(match[2].split(/[/?#]/)[0].replace(/^www\./, ""));
+}
+
+export const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
+export const TOO_OLD = "opsi is too old for this panel, which names the run each message is for. Update it with: cargo install --git https://github.com/luiscleto/opsimath";
+
+// TOO_OLD when opsi refused a send for not knowing the flag that names the run.
+export const tooOld = (stderr) => (/unexpected argument '--run'/.test(String(stderr ?? "")) ? TOO_OLD : null);
+
+// A part of the panel that its own code could not draw, in words that do not blame opsi.
+export function fault(name, e) {
+  const said = String(e?.message ?? e ?? "").trim();
+  return `${name} could not be shown: a fault in the panel${said ? ` (${said})` : ""}.`;
+}
+
+// A failure in the learner's words, without the host's wrapping such as "Error: `herdr.exec`:".
+export function plainError(e) {
+  const text = String(e?.message ?? e).replace(/^(\s*(error|uncaught)\s*:\s*|\s*`[^`]+`\s*:\s*)+/i, "").trim();
+  if (/program not found/i.test(text)) return INSTALL;
+  if (/timed? ?out/i.test(text)) return "opsi did not answer in time.";
+  return text || "opsi could not be run.";
+}
+
+// Reads are numbered as they begin, so one that began earlier never replaces one that
+// began later.
+let reads = 0;
+export const beginRead = () => ++reads;
+export const newest = (view, began) => (view.began ?? 0) <= began;
+
+// Keeps the last good value of a view, so a failed refresh still shows what was there.
+export async function settle(view, load, now = Date.now) {
+  const began = beginRead();
+  try {
+    const value = await load();
+    if (newest(view, began)) Object.assign(view, { value, at: now(), error: null, began });
+  } catch (e) {
+    if (newest(view, began)) Object.assign(view, { error: plainError(e), began });
+  }
+}
+
+// One run of `work` at a time per queue, and one more if it was asked for meanwhile. A run
+// that throws still frees the queue.
+export function enqueue(queue, spawn, work) {
+  if (queue.busy) {
+    queue.again = true;
+    return;
+  }
+  queue.busy = true;
+  try {
+    spawn(async (cx) => {
+      try {
+        await work(cx);
+      } finally {
+        queue.busy = false;
+        if (queue.again) {
+          queue.again = false;
+          enqueue(queue, spawn, work);
+        }
+      }
+    });
+  } catch (e) {
+    queue.busy = false;
+    throw e;
+  }
+}
+
+// What a view that failed says where its data would have been.
+export function viewNote(name, view) {
+  if (!view?.error) return null;
+  return view.value === undefined ? `${name} could not load: ${view.error}` : `${name} could not refresh: ${view.error}`;
+}
+
+// A graded record and where it stands on appeal, in the learner's words. A kind or ruling
+// from a newer opsi shows as opsi names it.
+const GRADED = { review: "review", gate: "exam", teach: "teach-back" };
+const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: passed", "set-aside": "set aside" };
+const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
+export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");
+export const graded = (kind) => GRADED[kind] ?? named(kind, "result");
+export const ruling = (appeal) => RULINGS[appeal] ?? named(appeal, "appealed");
+
+// Hex colours as [r, g, b], and back.
+const isHex = (color) => /^#[\da-f]{6}$/i.test(color ?? "");
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const hex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+const mix = (a, b, share) => a.map((v, i) => v + (b[i] - v) * share);
+
+function contrast(a, b) {
+  const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// A theme colour made `alpha` ("26") as transparent again: "#rrggbb" takes it, "#rrggbbaa"
+// keeps its own and multiplies it, "#rgb" is spelled out first. Anything else stays as it is.
+export function tint(color, alpha) {
+  if (typeof color !== "string") return color;
+  const short = /^#([\da-f])([\da-f])([\da-f])$/i.exec(color);
+  const full = short ? `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}` : color;
+  if (/^#[\da-f]{6}$/i.test(full)) return full + alpha;
+  if (!/^#[\da-f]{8}$/i.test(full)) return color;
+  const both = Math.round((parseInt(full.slice(7), 16) * parseInt(alpha, 16)) / 255);
+  return full.slice(0, 7) + both.toString(16).padStart(2, "0");
+}
+
+// Code colours by theme, as every code block of every redraw asks for them.
+const palettes = new Map();
+
+// Code colours from the theme's terminal colours, each moved toward the text colour until it
+// reads on the code background, so light and dark themes both work. Colour only eases
+// reading: with a theme colour that is not "#rrggbb", code takes the text colour.
+export function codeColors(t) {
+  const key = ["raised", "background", "foreground", "muted", "ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6"].map((name) => t[name]).join(" ");
+  if (!palettes.has(key)) {
+    if (palettes.size >= 8) palettes.clear();
+    palettes.set(key, palette(t));
+  }
+  return palettes.get(key);
+}
+
+function palette(t) {
+  const base = isHex(t.raised) && isHex(t.background) ? mix(rgb(t.raised), rgb(t.background), 0.6) : null;
+  const readable = (color) => {
+    if (!isHex(color) || !base || !isHex(t.foreground)) return t.foreground;
+    let c = rgb(color);
+    for (let i = 0; i < 6 && contrast(c, base) < 4.5; i++) c = mix(c, rgb(t.foreground), 0.35);
+    return hex(c);
+  };
+  return {
+    comment: readable(t.muted), string: readable(t.ansi2), keyword: readable(t.ansi5), type: readable(t.ansi3),
+    function: readable(t.ansi4), property: readable(t.ansi4), constant: readable(t.ansi6), attribute: readable(t.muted),
+    removed: readable(t.ansi1),
+  };
 }
