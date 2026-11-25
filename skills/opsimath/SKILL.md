@@ -124,12 +124,14 @@ counts once, so a rerun gives feedback but adds nothing.
   line per file, then the learner's words. A file attached to an answer is
   part of that answer.
 - `opsi say` and `opsi ask` take `--attach <path>` too, under the same limits,
-  for a PNG, JPEG, GIF, WebP or SVG picture, audio, video or a PDF, with an
-  extension of its type and a name of only ASCII letters, digits, `.`, `-`
-  and `_`. A line of its own
-  `![caption](name)` places the file named `name` there. opsi refuses files
-  without words, a line that places a file not attached or one placed twice,
-  and two attached files of one name.
+  for a PNG, JPEG, GIF or WebP picture up to 4096 pixels on a side, audio,
+  video or a PDF, with an extension of its type and a name of only ASCII
+  letters, digits, `.`, `-` and `_`. opsi refuses SVG. A picture rendered at
+  twice or three times its size is named `<name>@2x.png` or `<name>@3x.png`,
+  and `opsi messages --json` gives each picture's `width`, `height` and
+  `scale`. A line of its own `![caption](name)` places the file named `name`
+  there. opsi refuses files without words, a line that places a file not
+  attached or one placed twice, and two attached files of one name.
 - In what a session says or asks, a formula is `$…$` inside a sentence, or a
   block between two `$$` lines or in a fence tagged `math`; a callout is a
   quote starting `> [!note]`, `> [!tip]` or `> [!warning]`; and a fence

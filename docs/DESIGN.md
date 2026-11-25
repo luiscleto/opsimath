@@ -394,11 +394,12 @@ strikes are not study.
 `opsi role show <role>` prints a role's prompt. For the dean, tutor and
 examiner it adds the words the learner knows, and with the channel on, how to
 talk to the learner. `opsi role show drawing` prints how to render a picture
-to attach, with a recipe per kind. A session reads it only when it is about
-to draw, so the prompt it reads at every start stays short. A scout drafting a
-topic taught with pictures renders a test picture with each tool the topic
-needs and lists the commands that worked under `## Drawing` in `brief.md`,
-which every session reads at its start.
+to attach, with a recipe per kind, each ending in a PNG at twice its size. A
+session reads it only when it is about to draw, so the prompt it reads at
+every start stays short. With the channel on, a scout drafting a topic taught
+with pictures renders a test picture with each tool the topic needs and lists
+the commands that worked under `## Drawing` in `brief.md`, which every
+session reads at its start.
 
 `opsi start <role> [topic] [node]` opens a session through the session host,
 herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
@@ -715,7 +716,15 @@ the message's head line and the file lines before the text. A name of a file
 not kept shows its control characters escaped, so no name breaks a line. The
 message's line in the log lists each file's name as the learner had it, its
 path, size, media type and SHA-256, so a grade that rests on the message rests
-on those exact bytes. opsi gives a path from the log, in `opsi messages` and
+on those exact bytes. For a PNG, JPEG, GIF or WebP whose header gives its
+size, the line also holds its `width` and `height` in pixels, read from the
+header without decoding the picture, and its `scale`: 2 or 3 when the copy's
+name ends its stem in `@2x` or `@3x`, 1 otherwise. A surface draws the picture
+at `width` and `height` divided by `scale`, so a picture rendered at twice its
+size is sharp on a dense screen and the right size on any. A header that gives
+a side of 0 pixels gives no size. `opsi messages --json` gives these three as
+logged; a line written before opsi kept them has none of them, and a surface
+reads the picture's size from the file. opsi gives a path from the log, in `opsi messages` and
 what it types, only in the form it writes, the message's own folder and a name
 it could have made, from the text alone; any other path shows as a file not
 kept, with a warning naming the message. The type says what the bytes are.
@@ -741,86 +750,108 @@ to 10,000, in units of 1,000,000 bytes), or the message has more than
 attachments.
 `opsi say` and `opsi ask` take `--attach <path>` too, so a tutor can show a
 circuit diagram or a plot and an examiner can ask about one. These files are
-copied, named, typed, limited and logged exactly as the learner's are. A
-session's files must also pass stricter checks. The learner chooses what
-they send, but a session's file is shown to the learner without their
-choosing it, and a file the system's opener receives can run as a program.
-Its type, from its bytes, must be a picture every surface draws (PNG, JPEG,
-GIF, WebP, SVG), audio, video or PDF; anything else is refused with what to
-do instead, such as putting text in a code block or converting a picture.
-Its extension must belong to that type, so a PNG named `plot.desktop` is
-refused. An empty file is refused by name, and so is one whose bytes are not
-what its extension says ("plot.png is not a PNG: it reads as text"), which
-is what a renderer that failed leaves behind. A PNG, JPEG, GIF or WebP must
-give its size in its header, read without decoding it, or it is refused the
-same way, and it is refused when a side is over 4096 pixels, since some GPUs
-hold no larger picture. An SVG is refused when it holds an `image` or
-`feImage` element, under any prefix or case, or declares an XML entity: the
-SVG renderer reads any file such an element names, and an entity can expand
-into one. An SVG that holds a `script` or `foreignObject` element, or an
-attribute whose name starts with `on`, such as `onload`, is refused too: a
-surface may hand a picture to the system's viewer, which can be a browser
-that runs it. Each of these reasons says to render the drawing as PNG. An SVG
-over 8 MB is refused too. Its name may hold only ASCII letters, digits, `.`, `-` and `_`, or the
-reason gives the name to use ("rename my plot.png to my_plot.png"). The name
-in the text is thus always the copy's name, and no two of a session's names
-differ only in how an accent is written. A session's message still needs words, and files
-alone are refused with a reason that says to say what each file shows. A
-placing line is at most three spaces, `![`, the caption, `](`, the name,
-`)`, then only spaces, outside code, quotes and list items. The caption runs
-to the first `](` on the line, so it may hold brackets but not `](`, and the
-name holds only ASCII letters, digits, `.`, `-` and `_`. Any other line, such
+copied, typed, limited and logged as the learner's are, and must pass
+stricter checks. The learner chooses what they send, but a session's file is
+shown to the learner without their choosing it, and a file the system's opener
+receives can run as a program.
+
+- Its type, from its bytes, must be a raster picture every surface draws
+  (PNG, JPEG, GIF or WebP), audio, video or PDF. Anything else is refused with
+  what to do instead, such as putting text in a code block or converting a
+  picture.
+- An SVG is refused whatever it holds, with the reason to render it as a PNG
+  at twice its size named `<name>@2x.png`. An SVG is a program for whatever
+  opens it: it can name other files to read and scripts to run, and no scan
+  of its text settles what a renderer or a browser will do with it.
+- Its extension must belong to its type, so a PNG named `plot.desktop` is
+  refused. An empty file is refused by name, and so is one whose bytes are not
+  what its extension says ("plot.png is not a PNG: it reads as text"), which
+  is what a renderer that failed leaves behind.
+- A picture must give its size in its header, or it is refused the same way.
+  It is refused when a side is over 4096 pixels, since some GPUs hold no
+  larger picture.
+- Its name may hold only ASCII letters, digits, `.`, `-` and `_`, and may end
+  its stem in `@2x` or `@3x`, as in `circuit@2x.png`; `@` goes nowhere else.
+  Otherwise the reason gives the name to use ("rename my plot.png to
+  my_plot.png"). The copy keeps that name, so the name in the text is always
+  the copy's, and no two of a session's names differ only in how an accent is
+  written. A learner's copy follows the learner's rules, in which `@` becomes
+  `_`, so its scale is 1.
+- Its message needs words. Files alone are refused with a reason that says to
+  say what each file shows.
+
+The text places a file with a placing line: at most three spaces, `![`, the
+caption, `](`, the name, `)`, then only spaces, on a line outside code,
+quotes and list items. The caption runs to the first `](` on the line, so it
+may hold brackets but not `](`. The name holds only ASCII letters, digits,
+`.`, `-` and `_`, may end its stem in `@2x` or `@3x`, and starts with neither
+`.` nor `-`, so `.`, `..` and an option are never names. A placing line puts
+the file of that name there, with the caption under it. Any other line, such
 as two pictures on one line or a picture followed by a link, is prose, and
-`say` and `ask` do not refuse it. A list item or a quote ends where Markdown
-ends it: at a blank line followed by a line less indented than the item's
-content, or at a fence, heading, rule or `$$` line, so a placing line after
-one of those places its file. A line of words right after an item or a quote
-continues it. It places the file of
-that name there, with the caption under it; a file the text does not place
-shows after the words, in the order attached. opsi refuses a `say` or `ask`
-whose text places a file it does not attach or places one file twice, and
-one with two attached files whose names differ at most in case, since the
-text could not tell them apart; each reason names the file. A line that
-places nothing, in an older message or the learner's, reads as prose. Nothing in the learner's words places a file. `opsi messages` shows a
-session's files as it shows the learner's, with the path of each copy, so
-another session, such as the dean on an appeal, can open what the learner
-saw.
-`opsi messages --json` gives each message `blocks`, worked out when asked
-and never stored: the log keeps the text as written. opsi keeps the
-indentation of a session's first line, which can make it code, and drops
-only the blank lines around the text. In order, a block is
-`{"kind": "prose", "text"}`; `{"kind": "code", "info", "text"}`, a fenced
-code block, or lines indented four spaces or a tab that start the message or
-follow a blank line, a code block or a placing line, outside a list item,
-even when they start with a list marker, with the info string after the fence
-as written. A fence opens and closes only after at most three spaces, and the
-code loses as much indentation as its opening fence had. A fence inside a
-list item stays in the item's prose; or a formula on its own
-line, as a `code` block with the info string `math`, whether it is written as
-a fenced `math` block, between two lines that are `$$`, or as `$$`, the
-formula and `$$` on one line. Outside a quote or a list item, a `$$` that
-nothing closes is prose, and inside code `$$` is code; opsi refuses no
-formula, and one that does not parse is the surface's to show; or
-`{"kind": "file", "file", "caption"}`, a file by its place among the
-message's files. Every block also gives `source`, its part of the text
-exactly as written, blank lines after it included; the sources in order give
-back the text, and a file the text does not place has an empty one. A
-session's placed files come where the text places them, then those it does
-not place, with no caption. The learner's message is a `prose` block of
-their words as written, when they wrote any, then a `file` block for each of
-its files. The same code makes
-the blocks and decides what `say` and `ask` refuse, so a surface never reads
-a message's text for its structure. `opsi lab --json` gives the worked
-example's `example_blocks` the same way. A surface may draw some kinds of
-code specially, such as a `math` fence as a formula. Any other `code` block
-it draws as plain code, whatever its info string, and a file by its type. A
-block of a kind it does not know at all it shows as its `source`, in prose.
-opsi itself treats no language or tool specially, so a new kind of material
-needs no change to opsi to show.
-Sessions write a formula as `$…$` in prose or in a `math` fence, a callout as
-a quote starting `> [!note]`, `> [!tip]` or `> [!warning]`, and a hint as a
-`hint` fence, in lessons only, since a grade cannot show whether the learner
-opened one. A surface that does not draw one shows its source.
+`say` and `ask` do not refuse it. A file the text does not place shows after
+the words, in the order attached. opsi refuses a `say` or `ask` whose text
+places a file it does not attach or places one file twice, and one with two
+attached files whose names differ at most in case, since the text could not
+tell them apart. Each reason names the file. A line that places nothing, in
+an older message or the learner's, reads as prose, and nothing in the
+learner's words places a file. `opsi messages` shows a session's files as it
+shows the learner's, with the path of each copy, so another session, such as
+the dean on an appeal, can open what the learner saw.
+
+`opsi messages --json` gives each message `blocks`, worked out when asked and
+never stored: the log keeps the text as written. opsi keeps the indentation
+of a session's first line, which can make it code, and drops only the blank
+lines around the text. Blocks come in the order the text gives them, each one
+of three kinds:
+
+- `{"kind": "code", "info", "text"}` is a code block or a formula. A fenced
+  block opens and closes with a fence after at most three spaces, gives the
+  info string after its opening fence as written, and loses as much
+  indentation as that fence had. Outside a list item or a quote, lines indented four
+  spaces or a tab are code when they follow anything but a paragraph, even
+  when they start with a list marker. A formula is a `code` block with the info string `math`, whether it
+  is written as a fenced `math` block, between two lines that are `$$`, or as
+  `$$`, the formula and `$$` on one line.
+- `{"kind": "file", "file", "caption"}` is a file, by its place among the
+  message's files.
+- `{"kind": "prose", "text"}` is everything else.
+
+A `$$` line opens a formula only outside quotes and list items, and only when
+the next `$$` line is outside code, reading the lines between as prose would
+be read. A `$$` that nothing closes is prose, so a fence after it is still a
+fence, and a `$$` inside code is code. opsi refuses no formula: one that does
+not parse is the surface's to show.
+
+A list item and a quote end where CommonMark ends them. Everything in one is
+prose, its fences, formulas and placing lines too, so a placing line in a
+list item places nothing. An item holds the lines indented to its content,
+items nest, and a line of words that continues an item's or a quote's
+paragraph stays in it. A line less indented that continues no paragraph ends
+it, and so does a quote, fence, heading, rule or formula line. A fence in an
+item ends with the item, so a fence at the margin after it opens a block of
+its own. Only a bulleted item or one numbered 1 starts in the middle of a
+paragraph. Messages that nest lists or quotes inside a quote are read less
+exactly than CommonMark reads them.
+
+Every block also gives `source`, its part of the text exactly as written,
+blank lines after it included. The sources in order give back the text, and
+a file the text does not place has an empty one. A session's placed files
+come where the text places them, then those it does not place, with no
+caption. The learner's message is a `prose` block of their words as written,
+when they wrote any, then a `file` block for each of its files. The same code
+makes the blocks and decides what `say` and `ask` refuse, so a surface never
+reads a message's text for its structure. `opsi lab --json` gives the worked
+example's `example_blocks` the same way.
+
+A surface draws a `code` block with the info string `math` as a formula, and
+any other `code` block as plain code, whatever its info string. It draws a
+`file` block by its type, and a block of a kind it does not know as its
+`source`, in prose. Beyond `$$` formulas, opsi treats no language or tool
+specially, so a new kind of material needs no change to opsi to show. Within
+prose, sessions write a formula as `$…$`, a callout as a quote starting
+`> [!note]`, `> [!tip]` or `> [!warning]`, and a hint as a fenced block tagged
+`hint`, in lessons only, since a grade cannot show whether the learner opened
+one. A surface that does not draw one of these shows its source.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer. When opsi stays busy with

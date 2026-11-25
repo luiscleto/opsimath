@@ -182,6 +182,38 @@ mod tests {
     }
 
     #[test]
+    fn what_needs_the_channel_is_said_only_with_it_on() {
+        for role in ["dean", "tutor", "examiner"] {
+            let off = text(role, false).unwrap();
+            for needs in ["`hint`", "--attach", "`$$`", "[!warning]", "SVG"] {
+                assert!(
+                    !off.contains(needs),
+                    "{role} says {needs} with the channel off"
+                );
+            }
+            let on = text(role, true).unwrap();
+            assert!(on.contains("`$\\text{cost } \\$5$`"), "{role}");
+            assert!(on.contains("never SVG"), "{role}");
+        }
+    }
+
+    #[test]
+    fn every_drawing_recipe_ends_in_a_picture_at_twice_its_size() {
+        let recipes = session::DRAWING_TEXT.split("## Recipes").nth(1).unwrap();
+        let blocks: Vec<&str> = recipes.split("\n**").skip(1).collect();
+        assert!(blocks.len() >= 8);
+        for block in blocks {
+            let code: Vec<&str> = block
+                .lines()
+                .filter(|line| line.starts_with("    "))
+                .collect();
+            let last = code.last().unwrap();
+            assert!(last.contains("@2x.png\"") || last.trim() == "EOF", "{last}");
+            assert!(code.iter().any(|line| line.contains("@2x.")), "{block}");
+        }
+    }
+
+    #[test]
     fn a_run_is_told_until_it_reads_what_role_show_prints_now() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

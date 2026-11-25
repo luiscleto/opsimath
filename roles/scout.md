@@ -68,8 +68,10 @@ Run `opsi graph lint <topic>` and fix every error. Warnings about a missing
 ## Settle the drawing tools
 
 Some subjects are taught with pictures, such as plots, circuits, timing
-diagrams or state machines. Settle their tools once, here, so later sessions
-draw without trial and error. Run `opsi role show drawing`, choose the
+diagrams or state machines. Pictures reach the learner only through the
+learner channel, so skip this section unless `opsimath.toml` sets
+`channel = true` under `[learner]`. Settle the tools once, here, so later
+sessions draw without trial and error. Run `opsi role show drawing`, choose the
 recipes this subject needs, and render one small test picture with each, as
 that text shows. Look at each one. Then add a `## Drawing` section at the end
 of `brief.md`, or extend the one there, with one bullet per kind: what it

@@ -86,8 +86,6 @@ what the picture showed, such as "current through the lamp, switch open, 9 V
 loop", so two questions about different circuits stay two questions.
 
 Add `--assisted` if any hint or explanation came between question and answer.
-A `hint` block you sent counts whether or not the learner opened it, since
-you cannot tell.
 Only different questions count toward level 3, so vary them.
 
 If the lesson has a `check_cmd`, assign the task in

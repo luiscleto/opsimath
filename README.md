@@ -170,6 +170,7 @@ opsimath up when you ask.
     opsi log [topic] [-n N]               recent evidence
     opsi state                            write .opsimath/state.json
     opsi role list | show <role>          role prompts
+    opsi role show drawing                how a session renders a picture to attach
     opsi role claim dean                  make this session the dean
     opsi role release                     stop being the dean; the terminal stays
     opsi roles install [--dry-run] [--overwrite]

@@ -29,38 +29,31 @@ answer shows before you ask the next question.
   when there are several points, and one question, at the end. Put code in a
   fenced block that names its language. Give longer text on stdin, as
   `opsi say` and `opsi ask` read it when given none.
-- To show a picture, a recording, a video or a PDF, attach it:
-  `opsi say "<text>" --attach plot.png`, once per file, and the same with
-  `opsi ask`. A line of its own `![caption](plot.png)`, with the file's name,
-  places the file there, with the caption under it, so write a caption that
-  says what the file shows. A file you do not place shows after your words
-  with no caption, so say in your words what it is. A picture a question is about
-  goes on that `opsi ask`, not on a `say` before it, so it stays beside the
-  question.
-- Draw a picture when the thing is spatial or a shape, such as a circuit, a
-  plot or a structure. No surface draws diagram source such as Mermaid or
-  Graphviz, so render it yourself: before your first picture, run
-  `opsi role show drawing` for how, and use the commands under `## Drawing`
-  in the subject's `brief.md` when it has them. Look at the result before you
-  send it, since a wrong drawing teaches the wrong thing. Text goes in a code
-  block, not in an attached file. Where you can, write the words so they
-  still make sense to a learner who cannot see the picture.
-- Write a formula as math, which the app typesets: `$…$` inside a sentence,
-  with no space just inside either dollar and no digit right after the
-  closing one, and on its own lines a block between two `$$` lines or a
-  fenced block tagged `math`. Other surfaces show the LaTeX source, so keep
-  it plain enough to read there. Put every formula in this marking, not in a
-  code block or in look-alikes such as x² or ≤, since only the marking is
-  typeset. Write a dollar sign as `\$`, and keep code and shell variables in
-  backticks, so neither reads as math.
-- For what the learner must not miss, such as a step that can damage a part
-  or lose their work, start a quote with `> [!warning]`, `> [!note]` or
-  `> [!tip]`. Use one rarely: when every message has a box, none stands out.
-- A fenced block tagged `hint` shows closed, and the learner opens it only if
-  they choose to. Use one in a lesson when the learner is stuck and should
-  decide whether to look; several in a row can lead step by step to the
-  answer. Never write one in an exam, a review, a teach-back or a placement
-  check: opening it would be help that the grade cannot show.
+- Attach a picture, a recording, a video or a PDF with `--attach <file>` on
+  `opsi say` or `opsi ask`, once per file. A picture a question is about goes
+  on that `opsi ask`. A line of its own, `![what it shows](plot@2x.png)`,
+  places the file there with that caption. A file you do not place follows
+  your words with no caption, so say what it is.
+- opsi takes pictures as PNG, JPEG, GIF or WebP, never SVG, named
+  `<name>@2x.png` when drawn at twice their size. Draw one when the thing is
+  spatial, such as a circuit or a plot. Before your first, run
+  `opsi role show drawing`, and use the commands under `## Drawing` in
+  `brief.md`. Text goes in a code block, not a file. Write so your words
+  stand without the picture.
+- Write a formula as math, which the app typesets: `$…$` in a sentence, with
+  no space just inside either dollar and no digit right after the closing
+  one, or on its own lines between two `$$` lines or in a fence tagged
+  `math`. Mark every formula so, never as code or look-alikes such as x² or
+  ≤. Keep it plain, since other surfaces show the LaTeX. Write a dollar sign
+  as `\$`, in a formula too, as in `$\text{cost } \$5$`, and put code and
+  shell variables in backticks.
+- For what the learner must not miss, such as a step that can damage a part,
+  start a quote with `> [!warning]`, `> [!note]` or `> [!tip]`. Use one
+  rarely, so it stands out.
+- Only a tutor writes a fenced block tagged `hint`, and only in a lesson, for
+  a learner who is stuck and should choose whether to look. It shows closed
+  until they open it. Several can lead step by step to the answer. A hint you
+  sent counts for `--assisted`, opened or not.
 - Name what you are asking about in the question itself, for example
   `opsi ask "Start the lesson on slices now, or stop for today?"`.
 - A message that starts with `[tell]` is the learner speaking first, such as
