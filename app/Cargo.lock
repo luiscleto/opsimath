@@ -4822,6 +4822,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
+ "image",
  "markdown",
  "notify",
  "ratex-layout",

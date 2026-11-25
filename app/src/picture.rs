@@ -82,21 +82,25 @@ pub fn read(path: &Path) -> Checked {
 
 /// What the window may do with a picture's bytes: draw a PNG, JPEG, GIF or WebP whose
 /// header gives a size of at most `MOST_PIXELS` on a side and, when it has more than one
-/// frame, at most `MOST_FRAME_PIXELS` in all of them, counted without decoding any.
+/// frame, at most `MOST_FRAME_PIXELS` in all of them, counted without decoding any. A GIF
+/// or WebP is drawn only when `gif` or `webp` reads all of it.
 pub fn judge(bytes: &[u8]) -> Verdict {
-    let Some((width, height)) = pixel_size(bytes) else {
+    let Some(Shape {
+        width,
+        height,
+        frames,
+    }) = shape(bytes)
+    else {
         return Verdict::Unreadable;
     };
     if width.min(height) == 0 {
         return Verdict::Unreadable;
     }
-    let frames = match kind(bytes) {
-        Some(Kind::Gif) => gif_frames(bytes),
-        Some(Kind::Webp) => webp_frames(bytes),
-        _ => 1,
-    };
-    let all = u64::from(width) * u64::from(height) * frames;
-    if width.max(height) > MOST_PIXELS || (frames > 1 && all > MOST_FRAME_PIXELS) {
+    if width.max(height) > MOST_PIXELS {
+        return Verdict::TooLarge;
+    }
+    let all = (u64::from(width) * u64::from(height)).saturating_mul(u64::from(frames));
+    if frames > 1 && all > MOST_FRAME_PIXELS {
         Verdict::TooLarge
     } else {
         Verdict::Draw
@@ -118,85 +122,379 @@ fn kind(bytes: &[u8]) -> Option<Kind> {
     }
 }
 
-/// How many frames a GIF holds: its image descriptors, read past its colour tables and
-/// the blocks of data after each. Each frame is decoded as large as the whole picture.
-fn gif_frames(bytes: &[u8]) -> u64 {
-    let table = |flags: u8| {
-        if flags & 0x80 == 0 {
-            0
-        } else {
-            3 << ((flags & 7) + 1)
+/// What a picture's bytes say of its size and frames, by its kind; none for bytes that are
+/// no picture the window draws.
+fn shape(bytes: &[u8]) -> Option<Shape> {
+    match kind(bytes)? {
+        Kind::Png | Kind::Jpeg => pixel_size(bytes).map(|(width, height)| Shape {
+            width,
+            height,
+            frames: 1,
+        }),
+        Kind::Gif => gif(bytes),
+        Kind::Webp => webp(bytes),
+    }
+}
+
+/// The size of a picture and how many frames the window decodes of it, each as large as the
+/// whole picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shape {
+    width: u32,
+    height: u32,
+    frames: u32,
+}
+
+/// The bytes of a picture not yet read.
+struct Rest<'a>(&'a [u8]);
+
+impl<'a> Rest<'a> {
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        if count > self.0.len() {
+            return None;
         }
-    };
-    let mut frames = 0;
-    let Some(&flags) = bytes.get(10) else {
-        return frames;
-    };
-    let mut at = 13 + table(flags);
-    // Data comes in blocks, each its length and then that many bytes, until one of none.
-    let past_blocks = |mut at: usize| loop {
-        match bytes.get(at) {
-            Some(0) => return Some(at + 1),
-            Some(&length) => at += 1 + usize::from(length),
-            None => return None,
-        }
-    };
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+}
+
+fn le16(bytes: &[u8], at: usize) -> u32 {
+    u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+}
+
+fn le24(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], 0])
+}
+
+fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// The size in bytes of the colour table a GIF's packed flags give.
+fn gif_table(flags: u8) -> usize {
+    if flags & 0x80 == 0 {
+        0
+    } else {
+        3 << ((flags & 7) + 1)
+    }
+}
+
+/// A GIF's screen and frames, when its bytes are exactly a header, a screen, extension
+/// blocks the format defines and frames, each with well-formed blocks of data, and the
+/// trailer, with nothing after it. Each frame lies inside the screen and has a colour
+/// table, and its codes end, with none the decoder refuses, once they give all its pixels.
+/// GIF's decoder loops for ever on some blocks and codes it cannot read, and decodes a frame
+/// as large as its own header says, so a GIF it could read otherwise than this is no picture.
+fn gif(bytes: &[u8]) -> Option<Shape> {
+    let mut rest = Rest(bytes.get(6..)?);
+    let screen = rest.take(7)?;
+    let (width, height, global) = (le16(screen, 0), le16(screen, 2), screen[4]);
+    rest.take(gif_table(global))?;
+    let mut frames: u32 = 0;
     loop {
-        match bytes.get(at) {
-            Some(0x21) => match past_blocks(at + 2) {
-                Some(next) => at = next,
-                None => return frames,
-            },
-            Some(0x2c) => {
-                frames += 1;
-                let Some(&flags) = bytes.get(at + 9) else {
-                    return frames;
-                };
-                match past_blocks(at + 10 + table(flags) + 1) {
-                    Some(next) => at = next,
-                    None => return frames,
+        match rest.byte()? {
+            0x21 => match rest.byte()? {
+                // A graphic control block holds four bytes, and the decoder stops on any other.
+                0xf9 => {
+                    let control = rest.take(6)?;
+                    if control[0] != 4 || control[5] != 0 {
+                        return None;
+                    }
                 }
+                0x01 | 0xfe | 0xff => gif_blocks(&mut rest)?,
+                _ => return None,
+            },
+            0x2c => {
+                let frame = rest.take(9)?;
+                let (left, top) = (le16(frame, 0), le16(frame, 2));
+                let (across, down, flags) = (le16(frame, 4), le16(frame, 6), frame[8]);
+                let inside =
+                    across > 0 && down > 0 && left + across <= width && top + down <= height;
+                if !inside || (flags & 0x80 == 0 && global & 0x80 == 0) {
+                    return None;
+                }
+                rest.take(gif_table(flags))?;
+                let code_size = rest.byte()?;
+                if !(2..=8).contains(&code_size) {
+                    return None;
+                }
+                let mut codes = Lzw::new(code_size);
+                loop {
+                    match rest.byte()? {
+                        0 => break,
+                        length => {
+                            for &byte in rest.take(usize::from(length))? {
+                                codes.read(byte)?;
+                            }
+                        }
+                    }
+                }
+                if !codes.ended || codes.pixels != u64::from(across * down) {
+                    return None;
+                }
+                frames += 1;
             }
-            _ => return frames,
+            0x3b if rest.0.is_empty() && frames > 0 => {
+                return Some(Shape {
+                    width,
+                    height,
+                    frames,
+                });
+            }
+            _ => return None,
         }
     }
 }
 
-/// How many frames a WebP holds: one, or, when its header says it moves, its frame
-/// chunks. Each frame is decoded as large as the whole picture.
-fn webp_frames(bytes: &[u8]) -> u64 {
-    let moves = bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|f| f & 2 != 0);
-    if !moves {
-        return 1;
+/// Reads past a GIF's blocks of data, each its length and then that many bytes, up to the
+/// empty one that ends them.
+fn gif_blocks(rest: &mut Rest) -> Option<()> {
+    loop {
+        match rest.byte()? {
+            0 => return Some(()),
+            length => rest.take(usize::from(length))?,
+        };
     }
-    let mut frames = 0;
-    let mut at = 12;
-    while let (Some(name), Some(size)) = (bytes.get(at..at + 4), bytes.get(at + 4..at + 8)) {
-        let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
-        if name == b"ANMF" {
-            frames += 1;
-        }
-        at = at
-            .saturating_add(8)
-            .saturating_add(size)
-            .saturating_add(size % 2);
-    }
-    frames
 }
 
-/// The width and height a PNG, JPEG, GIF or WebP gives in its header, told apart by its
-/// signature; none for any other bytes, which the window does not draw.
+/// A GIF frame's LZW codes followed as GIF's decoder reads them, without making a pixel:
+/// how many pixels they give, and whether the end code has come.
+struct Lzw {
+    code_size: u8,
+    width: u8,
+    next: u16,
+    last: Option<u16>,
+    /// How many pixels each code in the table gives.
+    lengths: Vec<u32>,
+    bits: u32,
+    held: u8,
+    pixels: u64,
+    ended: bool,
+}
+
+impl Lzw {
+    fn new(code_size: u8) -> Lzw {
+        let mut lengths = vec![0; 4096];
+        lengths[..1 << code_size].fill(1);
+        Lzw {
+            code_size,
+            width: code_size + 1,
+            next: (1 << code_size) + 2,
+            last: None,
+            lengths,
+            bits: 0,
+            held: 0,
+            pixels: 0,
+            ended: false,
+        }
+    }
+
+    /// Reads the codes `byte` completes; none on a code the decoder refuses. Nothing after
+    /// the end code is read, as the decoder reads nothing after it.
+    fn read(&mut self, byte: u8) -> Option<()> {
+        if self.ended {
+            return Some(());
+        }
+        self.bits |= u32::from(byte) << self.held;
+        self.held += 8;
+        while !self.ended && self.held >= self.width {
+            let code = (self.bits & ((1 << self.width) - 1)) as u16;
+            self.bits >>= self.width;
+            self.held -= self.width;
+            self.code(code)?;
+        }
+        Some(())
+    }
+
+    fn code(&mut self, code: u16) -> Option<()> {
+        let clear = 1 << self.code_size;
+        if code == clear {
+            self.width = self.code_size + 1;
+            self.next = clear + 2;
+            self.last = None;
+            return Some(());
+        }
+        if code == clear + 1 {
+            self.ended = true;
+            return Some(());
+        }
+        let length = match self.last {
+            None if code < self.next => 1,
+            Some(_) if code < self.next => self.lengths[usize::from(code)],
+            Some(last) if code == self.next => self.lengths[usize::from(last)] + 1,
+            _ => return None,
+        };
+        if let Some(last) = self.last
+            && self.next < 4096
+        {
+            self.lengths[usize::from(self.next)] = self.lengths[usize::from(last)] + 1;
+            if self.next >= (1 << self.width) - 1 && self.width < 12 {
+                self.width += 1;
+            }
+            self.next += 1;
+        }
+        self.pixels += u64::from(length);
+        self.last = Some(code);
+        Some(())
+    }
+}
+
+/// One chunk of a WebP: its name and what it holds, without the byte that pads it.
+struct Chunk<'a> {
+    name: &'a [u8],
+    data: &'a [u8],
+}
+
+/// A WebP's size and frames, when its RIFF size is the file's, its chunks fill it exactly,
+/// each padded to an even length, and they are what WebP's decoder reads as this walk does.
+/// The first chunk decides the kind: a lone `VP8 ` or `VP8L` picture, or a `VP8X` header
+/// of ten bytes, then one picture, or `ANIM` and frames in a row, which the decoder reads one
+/// after another. No chunk but `ANMF` comes twice. Every picture's own header gives the
+/// size it is drawn at, since the decoder makes room for that size before it compares.
+fn webp(bytes: &[u8]) -> Option<Shape> {
+    let riff = bytes.get(4..8)?;
+    if u64::from(le32(riff, 0)) + 8 != bytes.len() as u64 {
+        return None;
+    }
+    let mut rest = Rest(bytes.get(12..)?);
+    let mut chunks = Vec::new();
+    while !rest.0.is_empty() {
+        let head = rest.take(8)?;
+        let size = le32(head, 4) as usize;
+        let data = rest.take(size)?;
+        rest.take(size % 2)?;
+        let name = &head[..4];
+        if name != b"ANMF" && chunks.iter().any(|chunk: &Chunk| chunk.name == name) {
+            return None;
+        }
+        chunks.push(Chunk { name, data });
+    }
+    let (first, others) = chunks.split_first()?;
+    match first.name {
+        b"VP8 " | b"VP8L" if others.is_empty() => {
+            let (width, height) = webp_picture(first)?;
+            Some(Shape {
+                width,
+                height,
+                frames: 1,
+            })
+        }
+        b"VP8X" if first.data.len() == 10 => webp_extended(first.data, others),
+        _ => None,
+    }
+}
+
+/// The size and frames of a WebP whose `VP8X` header is `header`, and whose other chunks,
+/// in order, are `chunks`.
+fn webp_extended(header: &[u8], chunks: &[Chunk]) -> Option<Shape> {
+    let flags = header[0];
+    let (width, height) = (le24(header, 4) + 1, le24(header, 7) + 1);
+    let named = |name: &[u8]| chunks.iter().position(|chunk| chunk.name == name);
+    let metadata = (flags & 0x08 == 0 || named(b"EXIF").is_some())
+        && (flags & 0x04 == 0 || named(b"XMP ").is_some());
+    if !metadata {
+        return None;
+    }
+    if flags & 0x02 == 0 {
+        if named(b"ANIM").is_some() || named(b"ANMF").is_some() {
+            return None;
+        }
+        let picture = match (named(b"VP8 "), named(b"VP8L"), named(b"ALPH")) {
+            (Some(at), None, alpha) if alpha.is_some() || flags & 0x10 == 0 => at,
+            (None, Some(at), None) => at,
+            _ => return None,
+        };
+        let drawn = webp_picture(&chunks[picture])?;
+        return (drawn == (width, height)).then_some(Shape {
+            width,
+            height,
+            frames: 1,
+        });
+    }
+    let stills = [b"VP8 ", b"VP8L", b"ALPH"].map(|name| named(name));
+    let anim = named(b"ANIM").map(|at| chunks[at].data.len());
+    let first = named(b"ANMF")?;
+    if stills.iter().any(Option::is_some) || anim != Some(6) {
+        return None;
+    }
+    let mut frames: u32 = 0;
+    for chunk in &chunks[first..] {
+        if chunk.name != b"ANMF" {
+            break;
+        }
+        webp_frame(chunk.data, width, height)?;
+        frames += 1;
+    }
+    let all = chunks.iter().filter(|chunk| chunk.name == b"ANMF").count();
+    (all == frames as usize).then_some(Shape {
+        width,
+        height,
+        frames,
+    })
+}
+
+/// Checks one `ANMF` frame of a WebP on a canvas `width` by `height`: it lies on the canvas,
+/// and holds a `VP8L` picture, or a `VP8 ` one with or without its `ALPH`, of its own size,
+/// within the frame's chunk.
+fn webp_frame(data: &[u8], width: u32, height: u32) -> Option<()> {
+    if data.len() < 32 || data.len() % 2 == 1 {
+        return None;
+    }
+    let (left, top) = (le24(data, 0) * 2, le24(data, 3) * 2);
+    let (across, down) = (le24(data, 6) + 1, le24(data, 9) + 1);
+    if left + across > width || top + down > height {
+        return None;
+    }
+    let mut rest = Rest(&data[16..]);
+    let mut chunk = || {
+        let head = rest.take(8)?;
+        let size = le32(head, 4) as usize;
+        let data = rest.take(size)?;
+        rest.take(size % 2)?;
+        Some(Chunk {
+            name: &head[..4],
+            data,
+        })
+    };
+    let picture = match chunk()? {
+        alpha if alpha.name == b"ALPH" => {
+            let picture = chunk()?;
+            (picture.name == b"VP8 ").then_some(picture)?
+        }
+        picture => picture,
+    };
+    (webp_picture(&picture)? == (across, down)).then_some(())
+}
+
+/// The size a `VP8 ` or `VP8L` chunk's own header gives: a key frame's, or a lossless
+/// picture's of version 0.
+fn webp_picture(chunk: &Chunk) -> Option<(u32, u32)> {
+    let data = chunk.data;
+    match chunk.name {
+        b"VP8 " => {
+            let head = data.get(..10)?;
+            let key = head[0] & 1 == 0 && head[3..6] == [0x9d, 0x01, 0x2a];
+            key.then(|| (le16(head, 6) & 0x3fff, le16(head, 8) & 0x3fff))
+        }
+        b"VP8L" => {
+            let head = data.get(..5)?;
+            let bits = le32(head, 1);
+            (head[0] == 0x2f && bits >> 29 == 0)
+                .then(|| ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        _ => None,
+    }
+}
+
+/// The width and height a PNG or JPEG gives in its header, told apart by its signature;
+/// none for any other bytes.
 fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
-    let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
-    let le24 = |at: usize| {
-        Some(u32::from_le_bytes([
-            *bytes.get(at)?,
-            *bytes.get(at + 1)?,
-            *bytes.get(at + 2)?,
-            0,
-        ]))
-    };
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         if bytes.get(12..16)? != b"IHDR" {
             return None;
@@ -204,22 +502,6 @@ fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
         let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
         let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
         return Some((width, height));
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some((u32::from(le16(6)?), u32::from(le16(8)?)));
-    }
-    if bytes.starts_with(b"RIFF") && bytes.get(8..12)? == b"WEBP" {
-        return match bytes.get(12..16)? {
-            b"VP8 " if bytes.get(23..26)? == [0x9d, 0x01, 0x2a] => {
-                Some((u32::from(le16(26)? & 0x3fff), u32::from(le16(28)? & 0x3fff)))
-            }
-            b"VP8L" if *bytes.get(20)? == 0x2f => {
-                let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
-                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
-            }
-            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
-            _ => None,
-        };
     }
     if !bytes.starts_with(b"\xff\xd8\xff") {
         return None;
@@ -331,8 +613,11 @@ impl<K: Hash + Eq + Clone, V: Clone> Kept<K, V> {
 }
 
 #[cfg(test)]
+mod moving;
+
+#[cfg(test)]
 mod tests {
-    use super::{Kept, Kind, MOST_BYTES, Verdict, read};
+    use super::{Kept, MOST_BYTES, Verdict, read};
     use std::path::{Path, PathBuf};
 
     fn verdict(path: &Path) -> Verdict {
@@ -382,7 +667,7 @@ mod tests {
             "whatever its name says"
         );
         assert_eq!(
-            verdict(&file("gif.png", b"GIF89a\x40\x01\xf0\x00")),
+            verdict(&file("png.gif", &png(320, 240))),
             Verdict::Draw,
             "the bytes say what it is"
         );
@@ -442,76 +727,6 @@ mod tests {
         assert!(
             kept.end_frame().is_empty(),
             "a picture kept again weighs once"
-        );
-    }
-
-    /// A GIF `width` by `height` of `frames` frames, each with a control block before it,
-    /// and with a colour table when `table`.
-    fn gif(width: u16, height: u16, frames: usize, table: bool) -> Vec<u8> {
-        let mut bytes = b"GIF89a".to_vec();
-        bytes.extend_from_slice(&width.to_le_bytes());
-        bytes.extend_from_slice(&height.to_le_bytes());
-        bytes.extend_from_slice(&[if table { 0x81 } else { 0 }, 0, 0]);
-        if table {
-            bytes.extend_from_slice(&[0; 12]);
-        }
-        bytes.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
-        for _ in 0..frames {
-            bytes.extend_from_slice(b"\x21\xf9\x04\x00\x0a\x00\x00\x00");
-            bytes.push(0x2c);
-            bytes.extend_from_slice(&[0; 4]);
-            bytes.extend_from_slice(&width.to_le_bytes());
-            bytes.extend_from_slice(&height.to_le_bytes());
-            bytes.extend_from_slice(&[0x80, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
-            bytes.extend_from_slice(&[2, 3, 0x44, 0x01, 0x01, 0]);
-        }
-        bytes.push(0x3b);
-        bytes
-    }
-
-    /// A WebP `width` by `height` that moves when `frames` is some, with that many frames.
-    fn webp(width: u32, height: u32, frames: Option<usize>) -> Vec<u8> {
-        let mut body = b"WEBPVP8X\x0a\x00\x00\x00".to_vec();
-        body.push(if frames.is_some() { 0x02 } else { 0 });
-        body.extend_from_slice(&[0; 3]);
-        body.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
-        body.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
-        body.extend_from_slice(b"ANIM\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-        for _ in 0..frames.unwrap_or(0) {
-            body.extend_from_slice(b"ANMF\x11\x00\x00\x00");
-            body.extend_from_slice(&[0; 18]);
-        }
-        let mut bytes = b"RIFF".to_vec();
-        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&body);
-        bytes
-    }
-
-    #[test]
-    fn a_moving_picture_is_drawn_only_when_its_frames_hold_few_enough_pixels() {
-        for (name, bytes, expected) in [
-            ("eight.gif", gif(4096, 4096, 8, false), Verdict::TooLarge),
-            ("wave.gif", gif(800, 500, 60, true), Verdict::TooLarge),
-            ("short.gif", gif(800, 500, 40, true), Verdict::Draw),
-            ("still.gif", gif(4096, 4000, 1, false), Verdict::Draw),
-            ("many.webp", webp(1000, 1000, Some(20)), Verdict::TooLarge),
-            ("few.webp", webp(1000, 1000, Some(16)), Verdict::Draw),
-            ("still.webp", webp(4000, 4000, None), Verdict::Draw),
-        ] {
-            assert_eq!(verdict(&file(name, &bytes)), expected, "{name}");
-        }
-    }
-
-    #[test]
-    fn the_bytes_judged_are_the_bytes_handed_back_to_draw() {
-        let bytes = gif(20, 10, 2, true);
-        let checked = read(&file("two.gif", &bytes));
-        assert_eq!(checked.verdict, Verdict::Draw);
-        assert_eq!(checked.picture, Some((Kind::Gif, bytes)));
-        let refused = read(&file("many.gif", &gif(4096, 4096, 8, false)));
-        assert_eq!(
-            refused.picture, None,
-            "nothing is kept of a refused picture"
         );
     }
 
