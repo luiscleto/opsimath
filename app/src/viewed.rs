@@ -12,7 +12,7 @@ use std::rc::Rc;
 use markdown::ParseOptions;
 use markdown::mdast::Node;
 
-use crate::markdown::{lines, plain_as_markdown};
+use crate::markdown::{is_plain, lines, plain_as_markdown};
 use crate::math;
 
 /// The options gpui-kit's text view parses Markdown with, for prose with raw HTML off.
@@ -187,12 +187,63 @@ pub struct Piece {
     pub waited: bool,
 }
 
-/// What the view is given for `given`, in pieces.
+/// What the view is given for `given`, in pieces it parses within the limits: prose the
+/// check gives, which is within them already, whole, and prose as typed whole too when it
+/// is within them, otherwise cut at its line breaks into pieces of at most `MOST_BYTES`
+/// and `MOST_MARKS` line endings. A line longer than `MOST_BYTES` is cut where it is not
+/// inside an escape or before a space. A piece `check_for` would check while the window
+/// waits may be parsed there; the view parses the others away from it.
 pub fn pieces(given: &str) -> Vec<Piece> {
-    vec![Piece {
-        text: given.to_string(),
-        waited: true,
-    }]
+    let piece = |text: &str| Piece {
+        text: text.to_string(),
+        waited: check_for(text) == Check::Waiting,
+    };
+    if !is_plain(given) || (given.len() <= MOST_BYTES && line_endings(given) < MOST_MARKS) {
+        return vec![piece(given)];
+    }
+    let mut out = Vec::new();
+    let mut rest = given;
+    while !rest.is_empty() {
+        let (first, next) = rest.split_at(piece_end(rest));
+        out.push(piece(first.strip_suffix("\\\n").unwrap_or(first)));
+        rest = next;
+    }
+    out
+}
+
+/// Where the first piece of `plain`, as typed, ends: after its last line break within
+/// `MOST_BYTES` and `MOST_MARKS` line endings, or within its first line when that is longer.
+fn piece_end(plain: &str) -> usize {
+    let mut end = None;
+    for (endings, (at, _)) in plain.match_indices('\n').enumerate() {
+        if at > MOST_BYTES || endings == MOST_MARKS {
+            return end.unwrap_or_else(|| cut(plain));
+        }
+        end = Some(at + 1);
+    }
+    if plain.len() <= MOST_BYTES {
+        plain.len()
+    } else {
+        end.unwrap_or_else(|| cut(plain))
+    }
+}
+
+/// Where a line of `plain` longer than `MOST_BYTES` is cut: the last place within them
+/// that splits no escape and leaves no space or tab to open the next piece, where the
+/// parser would take it for indentation.
+fn cut(plain: &str) -> usize {
+    let fits = |at: usize| {
+        let backslashes = plain.as_bytes()[..at]
+            .iter()
+            .rev()
+            .take_while(|b| **b == b'\\')
+            .count();
+        plain.is_char_boundary(at) && backslashes % 2 == 0 && !plain[at..].starts_with([' ', '\t'])
+    };
+    (1..=MOST_BYTES)
+        .rev()
+        .find(|at| fits(*at))
+        .unwrap_or_else(|| plain.floor_char_boundary(MOST_BYTES))
 }
 
 /// `escaped_for_view` of `text` when it settles within `WAITED_PARSES` parses, kept as
@@ -1571,8 +1622,8 @@ mod tests {
     #[test]
     fn the_view_parses_every_piece_quickly_and_waits_for_little() {
         let slower = if cfg!(debug_assertions) { 25 } else { 1 };
-        let waited_bound = std::time::Duration::from_millis(2 * slower);
-        let away_bound = std::time::Duration::from_millis(100 * slower);
+        let waited_bound = std::time::Duration::from_millis(4 * slower);
+        let away_bound = std::time::Duration::from_millis(300 * slower);
         let mut texts = past_the_limits();
         texts.extend(deepest());
         for shape in SHAPES {

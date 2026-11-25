@@ -178,9 +178,29 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Whether `text` is words as `plain_as_markdown` gives them.
-pub fn is_plain(_text: &str) -> bool {
-    false
+/// Whether `text` is words as `plain_as_markdown` gives them: every ASCII mark escaped, a
+/// line ended only by a backslash before a line feed, and no line opening with a space or
+/// a tab. The parser reads such text as words and line breaks, and nothing else.
+pub fn is_plain(text: &str) -> bool {
+    let mut chars = text.chars();
+    let mut line_starts = true;
+    while let Some(c) = chars.next() {
+        if line_starts && matches!(c, ' ' | '\t') {
+            return false;
+        }
+        line_starts = false;
+        match c {
+            '\\' => match chars.next() {
+                Some('\n') => line_starts = true,
+                Some(next) if next.is_ascii_punctuation() => {}
+                _ => return false,
+            },
+            '\n' | '\r' => return false,
+            c if c.is_ascii_punctuation() => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The learner's words, shown exactly as typed: every character Markdown could read as
