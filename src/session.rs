@@ -28,6 +28,10 @@ pub const WORDS_TEXT: &str = include_str!("../roles/learner-words.md");
 /// The end of the dean's, tutors' and examiners' prompts when `[learner] channel` is on.
 pub const CHANNEL_TEXT: &str = include_str!("../roles/learner-channel.md");
 
+/// How to render a picture to attach, which `opsi role show drawing` prints for a session
+/// about to draw.
+pub const DRAWING_TEXT: &str = include_str!("../roles/drawing.md");
+
 /// Session names keep to 1-32 of a-z 0-9 - _.
 const MAX_NAME: usize = 32;
 

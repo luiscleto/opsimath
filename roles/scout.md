@@ -65,6 +65,25 @@ simulation, code or a build can show whether the learner has it. Append them to
 Run `opsi graph lint <topic>` and fix every error. Warnings about a missing
 `check_cmd` stay until a builder writes the lab.
 
+## Settle the drawing tools
+
+Some subjects are taught with pictures, such as plots, circuits, timing
+diagrams or state machines. Settle their tools once, here, so later sessions
+draw without trial and error. Run `opsi role show drawing`, choose the
+recipes this subject needs, and render one small test picture with each, as
+that text shows. Look at each one. Then add a `## Drawing` section at the end
+of `brief.md`, or extend the one there, with one bullet per kind: what it
+draws here, and the command that rendered your test.
+
+    ## Drawing
+    - Circuits: `uv run --no-project -q --with schemdraw --with matplotlib python -`, the schemdraw recipe. Checked YYYY-MM-DD.
+
+The dean, tutors and examiners read `brief.md` at their start, so they find
+it there. A tool that is missing or fails stays out of the section. For the
+dean, write in your session note which tool it is, what it would draw and
+the command that installs it. Install nothing yourself, since the machine is
+the learner's. A subject that needs no pictures gets no section.
+
 ## Work alone
 
 You run in the background, without the learner. Nothing you print reaches

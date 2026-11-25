@@ -457,7 +457,7 @@ enum GraphCommand {
 enum RoleCommand {
     /// List the roles
     List,
-    /// Print a role prompt
+    /// Print a role prompt, or with `drawing`, how to render a picture
     Show { role: String },
     /// Make the calling agent session the dean
     Claim { role: String },
@@ -2082,6 +2082,10 @@ fn role_list() -> Result<i32> {
 }
 
 fn role_show(role: &str) -> Result<i32> {
+    if role == "drawing" {
+        print!("{}", session::DRAWING_TEXT);
+        return Ok(0);
+    }
     print!("{}", session::role_text(role)?);
     if !note::LEARNER_ROLES.contains(&role) {
         return Ok(0);

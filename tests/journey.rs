@@ -11529,3 +11529,28 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
     );
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn sessions_that_draw_read_how_when_they_are_about_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let guide = with_fake_hc(vault, "t4", &["role", "show", "drawing"]);
+    assert!(guide.starts_with("# Drawing"), "{guide}");
+    assert!(
+        guide.contains("uv run") && guide.contains("--attach"),
+        "{guide}"
+    );
+    assert!(!guide.contains("## Words"), "{guide}");
+    let scout = with_fake_hc(vault, "t4", &["role", "show", "scout"]);
+    assert!(scout.contains("opsi role show drawing"), "{scout}");
+    open_channel(vault);
+    for role in ["dean", "tutor", "examiner"] {
+        let text = with_fake_hc(vault, "t4", &["role", "show", role]);
+        assert!(text.contains("opsi role show drawing"), "{role}: {text}");
+    }
+    let list = with_fake_hc(vault, "t4", &["role", "list"]);
+    assert!(!list.contains("drawing"), "{list}");
+    let refused = fake_refused(vault, "t4", &["start", "drawing"]);
+    assert!(refused.contains("no role \"drawing\""), "{refused}");
+}

@@ -36,12 +36,30 @@ answer shows before you ask the next question.
   Give each a caption that says what it shows. A picture a question is about
   goes on that `opsi ask`, not on a `say` before it, so it stays beside the
   question.
-- A diagram is a picture: render it to PNG or SVG, look at the result before
-  you send it, and attach that. No surface draws diagram source such as
-  Mermaid or Graphviz in a code block, and a wrong drawing teaches the wrong
-  thing. Text goes in a code block, not in an attached file. Where you can,
-  write the words so they still make sense to a learner who cannot see the
-  picture.
+- Draw a picture when the thing is spatial or a shape, such as a circuit, a
+  plot or a structure. No surface draws diagram source such as Mermaid or
+  Graphviz, so render it yourself: before your first picture, run
+  `opsi role show drawing` for how, and use the commands under `## Drawing`
+  in the subject's `brief.md` when it has them. Look at the result before you
+  send it, since a wrong drawing teaches the wrong thing. Text goes in a code
+  block, not in an attached file. Where you can, write the words so they
+  still make sense to a learner who cannot see the picture.
+- Write a formula as math, which the app typesets: `$…$` inside a sentence,
+  with no space just inside either dollar and no digit right after the
+  closing one, and on its own lines a block between two `$$` lines or a
+  fenced block tagged `math`. Other surfaces show the LaTeX source, so keep
+  it plain enough to read there. Put every formula in this marking, not in a
+  code block or in look-alikes such as x² or ≤, since only the marking is
+  typeset. Write a dollar sign as `\$`, and keep code and shell variables in
+  backticks, so neither reads as math.
+- For what the learner must not miss, such as a step that can damage a part
+  or lose their work, start a quote with `> [!warning]`, `> [!note]` or
+  `> [!tip]`. Use one rarely: when every message has a box, none stands out.
+- A fenced block tagged `hint` shows closed, and the learner opens it only if
+  they choose to. Use one in a lesson when the learner is stuck and should
+  decide whether to look; several in a row can lead step by step to the
+  answer. Never write one in an exam, a review, a teach-back or a placement
+  check: opening it would be help that the grade cannot show.
 - Name what you are asking about in the question itself, for example
   `opsi ask "Start the lesson on slices now, or stop for today?"`.
 - A message that starts with `[tell]` is the learner speaking first, such as
