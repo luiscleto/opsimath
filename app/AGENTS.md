@@ -32,6 +32,7 @@ code and holds no rules. Design: `../docs/APP.md`.
       chapters.rs        what each session's run said, as the thread's chapters
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next
+      pictures.rs        how large a session's picture draws
       results.rs         the results card of an examiner's run
       room.rs            the exam room
       subjects.rs        the Subjects sheet: lessons, and the evidence behind a level
@@ -71,8 +72,8 @@ code and holds no rules. Design: `../docs/APP.md`.
       blocked.rs         the notice of a session blocked on its own terminal
       prose.rs           Markdown in a voice, and links that open only web addresses
       figures.rs         code figures, with Copy and syntax colours
-    src/markdown.rs      a message split into prose and code, and the learner's words
-                         as Markdown
+    src/markdown.rs      the blocks opsi split a message into, as figures, and the
+                         learner's words as Markdown
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page
@@ -82,8 +83,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          and the app's own copies of pasted pictures
     src/confine.rs       where a file or folder opsi names really is, and whether it
                          lies inside the vault
-    src/files.rs         draws files: chips, the "+" attach button, a message's
-                         files, the picture viewer
+    src/files.rs         draws files: chips, the "+" attach button, the learner's
+                         files, a session's files at their place, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
     src/setup.rs         what opens at launch, and what first open and Settings send
                          to opsi for the learner's choice of agents

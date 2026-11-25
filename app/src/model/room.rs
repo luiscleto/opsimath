@@ -99,8 +99,9 @@ pub fn room(views: Views) -> Option<Room> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::{Block, message_blocks};
     use crate::model::fixtures::{exam_run, graded, message, session, step, today, views};
-    use crate::views::{AskState, Graded, StepKind};
+    use crate::views::{AskState, Attachment, Graded, StepKind, TextBlock};
 
     #[test]
     fn the_room_holds_the_open_question_and_what_was_said_about_it() {
@@ -119,6 +120,48 @@ mod tests {
         assert_eq!(room.answer, None, "the question is still open");
         let aside: Vec<&str> = room.aside.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(aside, ["m4", "m5"]);
+    }
+
+    #[test]
+    fn a_question_shows_its_picture_where_its_text_places_it() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut messages = exam_run(&examiner);
+        messages[3].text = "![Current against time](plot.png)\n\nWhen does it peak?".into();
+        messages[3].blocks = Some(vec![
+            TextBlock::File {
+                file: 0,
+                caption: "Current against time".into(),
+            },
+            TextBlock::Prose {
+                text: "When does it peak?".into(),
+            },
+        ]);
+        messages[3].attachments = vec![Attachment {
+            name: "plot.png".into(),
+            path: Some(".opsimath/attachments/m3/plot.png".into()),
+            size: 2048,
+            media: "image/png".into(),
+        }];
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [examiner];
+        let shown = room(views(&messages, &sessions, Some(&plan))).unwrap();
+        let question = shown.question.unwrap();
+        assert!(question.attachments[0].is_picture());
+        assert_eq!(
+            message_blocks(&question),
+            [
+                Block::File {
+                    index: 0,
+                    caption: "Current against time".into()
+                },
+                Block::Prose("When does it peak?".into()),
+            ]
+        );
     }
 
     #[test]

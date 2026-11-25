@@ -348,8 +348,8 @@ strikes are not study.
     .opsimath/messages.jsonl   what sessions told and asked the learner, and
                                replies, each naming its run
     .opsimath/attachments/<message id>/
-                               copies of the files the learner attached to a
-                               delivered reply or tell
+                               copies of the files attached to a delivered
+                               reply or tell, or to a say or ask
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes,
                                and the earlier run a dean or tutor run follows
@@ -701,6 +701,53 @@ to 10,000, in units of 1,000,000 bytes), or the message has more than
 `max_attachments` files (8 by default, from 1 to 100), both set under
 `[learner]`. Sessions on another machine than the vault cannot read
 attachments.
+`opsi say` and `opsi ask` take `--attach <path>` too, so a tutor can show a
+circuit diagram or a plot and an examiner can ask about one. The files go
+through the same code as the learner's: one open, the copy, the names, the
+type, the limits, the refusals and the fields on the log line. A session's
+file is held to more, since a click on it hands it to the system's opener and
+a session's words are not the learner's. Its type, from its bytes, must be a
+picture every surface draws (PNG, JPEG, GIF, WebP, SVG), audio, video or PDF;
+anything else is refused with what to do instead, such as putting text in a
+code block or converting a picture. Its extension must belong to that type,
+so a PNG named `plot.desktop` is refused. An empty file is refused by name,
+and so is one whose bytes are not what its extension says ("plot.png is not
+a PNG: it reads as text"), which is what a renderer that failed leaves
+behind. Its name must be one opsi keeps as it is, or the reason gives the
+name to use ("rename my plot.png to my_plot.png"), so the name in the text is
+always the copy's name. A session's message still needs words, and files
+alone are refused with a reason that says to say what each file shows. A
+placing line is at most three spaces, `![`, the caption, `](`, the name,
+`)`, then only spaces, outside code, quotes and list items. The caption runs
+to the last `](` on the line, so it may hold brackets. It places the file of
+that name there, with the caption under it; a file the text does not place
+shows after the words, in the order attached. opsi refuses a `say` or `ask`
+whose text places a file it does not attach or places one file twice, and
+one with two attached files whose names differ at most in case, since the
+text could not tell them apart; each reason names the file. A line that
+places nothing, in an older message or the learner's, reads as prose. Nothing in the learner's words places a file. `opsi messages` shows a
+session's files as it shows the learner's, with the path of each copy, so
+another session, such as the dean on an appeal, can open what the learner
+saw.
+`opsi messages --json` gives each message `blocks`, worked out when asked
+and never stored: the log keeps the text as written. In order, a block is
+`{"kind": "prose", "text"}`; `{"kind": "code", "info", "text"}`, a fenced
+code block, or lines indented four spaces after a blank line outside a list,
+with the info string after the fence as written; or
+`{"kind": "file", "file", "caption"}`, a file by its place among the
+message's files. Every block also gives `source`, its part of the text
+exactly as written, blank lines after it included; the sources in order give
+back the text, and a file the text does not place has an empty one. A
+session's placed files come where the text places them, then those it does
+not place, with no caption. The learner's message is one
+`prose` block of their words as written, then its files. The same code makes
+the blocks and decides what `say` and `ask` refuse, so a surface never reads
+a message's text for its structure. `opsi lab --json` gives the worked
+example's `example_blocks` the same way. A surface draws a block it has no
+drawing of its own for by what it is: a `code` block as code whatever its
+info string, a file by its type, and a block of a kind it does not know as
+its `source`, in prose. Nothing in opsi names a language or a tool, and new
+kinds of material follow the same rule.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer. When opsi stays busy with

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::attach::{Attachment, Staged};
+use crate::attach::{Attachment, Staged, one_line};
+use crate::blocks::Block;
 use crate::clock::Time;
 use crate::host::{self, Host, Sent};
 use crate::jsonl;
@@ -300,16 +301,17 @@ fn check_words<'t>(text: &'t str, staged: &Option<Staged>) -> Result<&'t str> {
     Ok(text)
 }
 
-/// Records what the session this process runs in tells (`say`) or asks (`ask`) the learner.
-/// A new ask supersedes the session's open one.
+/// Records what the session this process runs in tells (`say`) or asks (`ask`) the learner,
+/// with the files `attached` for it. A new ask supersedes the session's open one.
 pub fn post(
     root: &Path,
     host: Option<&dyn Host>,
     kind: Kind,
     text: &str,
+    attached: Option<Staged>,
     now: Time,
 ) -> Result<Message> {
-    post_message(root, host, kind, false, text, now)
+    post_message(root, host, kind, false, text, attached, now)
 }
 
 /// Records the examiner's feedback on its questions, which tells the learner's surface that
@@ -318,9 +320,10 @@ pub fn post_results(
     root: &Path,
     host: Option<&dyn Host>,
     text: &str,
+    attached: Option<Staged>,
     now: Time,
 ) -> Result<Message> {
-    post_message(root, host, Kind::Say, true, text, now)
+    post_message(root, host, Kind::Say, true, text, attached, now)
 }
 
 /// Whether the run has posted its results, which ends its exam.
@@ -335,9 +338,14 @@ fn post_message(
     kind: Kind,
     results: bool,
     text: &str,
+    mut attached: Option<Staged>,
     now: Time,
 ) -> Result<Message> {
-    let text = check_text(text)?;
+    let files = attached
+        .as_ref()
+        .map(Staged::attachments)
+        .unwrap_or_default();
+    let text = check_placed(text, &files)?;
     let Some(host) = host else {
         bail!(
             "{}, so opsi cannot tell which session is speaking",
@@ -377,7 +385,55 @@ fn post_message(
     }
     let mut message = Message::new(entry, kind, text, now);
     message.results = results;
-    append_checked(root, message, Some(entry), Copies::None)
+    let copies = match attached.as_mut() {
+        Some(staged) => Copies::Place(staged),
+        None => Copies::None,
+    };
+    append_checked(root, message, Some(entry), copies)
+}
+
+/// A session's text, which says what its `files` show and places each at most once, by a
+/// name only one of them has.
+fn check_placed<'t>(text: &'t str, files: &[Attachment]) -> Result<&'t str> {
+    if let Some(reason) = files.iter().find_map(crate::attach::refuse_for_session) {
+        bail!("{reason}");
+    }
+    let text = match files.first() {
+        Some(first) if text.trim().is_empty() => bail!(
+            "the message has files but no words; say what each file shows, and place it with \
+             a line of its own such as ![what it shows]({})",
+            one_line(&first.name)
+        ),
+        _ => check_text(text)?,
+    };
+    for (index, file) in files.iter().enumerate() {
+        let clashes = |other: &Attachment| other.name.to_lowercase() == file.name.to_lowercase();
+        if files[..index].iter().any(clashes) {
+            bail!(
+                "two attached files are named {}, so the text could not tell them apart; give \
+                 one another name",
+                one_line(&file.name)
+            );
+        }
+    }
+    let placed = crate::blocks::placed(text);
+    for (index, name) in placed.iter().enumerate() {
+        if !files.iter().any(|file| file.name == *name) {
+            bail!(
+                "the text places {}, which is not attached; attach it with --attach, or take \
+                 out its line",
+                one_line(name)
+            );
+        }
+        if placed[..index].contains(name) {
+            bail!(
+                "the text places {} twice; a file shows in one place, so take out one of its \
+                 lines",
+                one_line(name)
+            );
+        }
+    }
+    Ok(text)
 }
 
 /// What `opsi reply` did.
@@ -847,7 +903,7 @@ fn copy_paths_only(mut message: Message) -> Message {
         eprintln!(
             "warning: message {} names an attached file at a path opsi does not write, so it \
              shows as not kept",
-            crate::attach::one_line(&message.id)
+            one_line(&message.id)
         );
     }
     message
@@ -1013,6 +1069,8 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
 pub struct MessageView {
     #[serde(flatten)]
     pub message: Message,
+    /// Its text and files as surfaces draw them.
+    pub blocks: Vec<Block>,
     /// `"delivered": null` for a send nobody saw end.
     #[serde(rename = "delivered", skip_serializing_if = "Option::is_none")]
     pub unconfirmed: Option<Option<bool>>,
@@ -1122,6 +1180,7 @@ pub fn select(
         // The view says the run once, null when nobody knows it.
         let run = message.run.take();
         views.push(MessageView {
+            blocks: blocks_of(&message),
             message,
             unconfirmed,
             state,
@@ -1130,6 +1189,24 @@ pub fn select(
         });
     }
     Ok(views)
+}
+
+/// A message as blocks: a session's text read for its code and the files it places, and the
+/// learner's words as they wrote them.
+fn blocks_of(message: &Message) -> Vec<Block> {
+    match message.kind {
+        Kind::Say | Kind::Ask => {
+            let names: Vec<&str> = message
+                .attachments
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect();
+            crate::blocks::session(&message.text, &names)
+        }
+        Kind::Reply | Kind::Tell | Kind::Poke => {
+            crate::blocks::learner(&message.text, message.attachments.len())
+        }
+    }
 }
 
 /// Each message with its time in the offset of `now`.
@@ -1255,7 +1332,7 @@ mod tests {
         )
         .unwrap();
         let host = host_with(&["t1", "t2"], Some("done"));
-        let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
+        let first = post(root, Some(&host), Kind::Ask, "What moves?", None, at(1)).unwrap();
         assert_eq!(first.id, "m1");
         let log = read(root).unwrap();
         assert_eq!(
@@ -1263,7 +1340,7 @@ mod tests {
             Some("m1".to_string())
         );
         assert_eq!(open_question(&log, &entry("t2", "tutor")), None);
-        let early = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap_err();
+        let early = post(root, Some(&host), Kind::Ask, "What copies?", None, at(2)).unwrap_err();
         assert!(
             early
                 .to_string()
@@ -1274,7 +1351,7 @@ mod tests {
         told.delivered = Some(true);
         append(root, told).unwrap();
 
-        let second = post(root, Some(&host), Kind::Ask, "What copies?", at(2)).unwrap();
+        let second = post(root, Some(&host), Kind::Ask, "What copies?", None, at(2)).unwrap();
         let log = read(root).unwrap();
         assert_eq!(
             ask_state(&log, 0),
@@ -1336,7 +1413,7 @@ mod tests {
         let root = dir.path();
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
-        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+        post(root, Some(&host), Kind::Ask, "Ready?", None, at(1)).unwrap();
 
         let refusals = [
             (
@@ -1397,7 +1474,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let host = FakeHost::new(&["t1"], Some("t1"));
-        let error = post(root, Some(&host), Kind::Say, "hi", at(1)).unwrap_err();
+        let error = post(root, Some(&host), Kind::Say, "hi", None, at(1)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1405,7 +1482,7 @@ mod tests {
             "{error}"
         );
         let outside = FakeHost::new(&["t1"], None);
-        let error = post(root, Some(&outside), Kind::Ask, "hi", at(1)).unwrap_err();
+        let error = post(root, Some(&outside), Kind::Ask, "hi", None, at(1)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1413,8 +1490,8 @@ mod tests {
             "{error}"
         );
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
-        assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
-        assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
+        assert!(post(root, Some(&host), Kind::Say, " \n", None, at(1)).is_err());
+        assert!(post(root, None, Kind::Say, "hi", None, at(1)).is_err());
         assert!(read(root).unwrap().is_empty());
     }
 
@@ -1424,7 +1501,7 @@ mod tests {
         let root = dir.path();
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let tutor = FakeHost::new(&["t1"], Some("t1"));
-        let error = post_results(root, Some(&tutor), "All passed.", at(1)).unwrap_err();
+        let error = post_results(root, Some(&tutor), "All passed.", None, at(1)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -1436,15 +1513,15 @@ mod tests {
         let examiner = entry("t2", "examiner");
         registry::add(&registry::hold(root).unwrap(), examiner.clone(), None).unwrap();
         let host = FakeHost::new(&["t2"], Some("t2"));
-        post(root, Some(&host), Kind::Say, "First question.", at(2)).unwrap();
+        post(root, Some(&host), Kind::Say, "First question.", None, at(2)).unwrap();
         assert!(!posted_results(&read(root).unwrap(), &examiner));
-        let results = post_results(root, Some(&host), "Both right.", at(3)).unwrap();
+        let results = post_results(root, Some(&host), "Both right.", None, at(3)).unwrap();
         assert_eq!((results.kind, results.results), (Kind::Say, true));
         let log = read(root).unwrap();
         assert!(posted_results(&log, &examiner));
         assert!(!log[0].results);
 
-        let again = post_results(root, Some(&host), "And one more.", at(4)).unwrap_err();
+        let again = post_results(root, Some(&host), "And one more.", None, at(4)).unwrap_err();
         assert!(
             again.to_string().contains("has sent its results already"),
             "{again}"
@@ -1471,7 +1548,7 @@ mod tests {
             registry::add(&registry::hold(root).unwrap(), entry(id, role), None).unwrap();
             let host = FakeHost::new(&[id], Some(id));
             for kind in [Kind::Say, Kind::Ask] {
-                let error = post(root, Some(&host), kind, "hi", at(1)).unwrap_err();
+                let error = post(root, Some(&host), kind, "hi", None, at(1)).unwrap_err();
                 assert!(
                     error
                         .to_string()
@@ -1540,7 +1617,7 @@ mod tests {
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         registry::add(&registry::hold(root).unwrap(), entry("t2", "builder"), None).unwrap();
         let host = host_with(&["t1", "t2"], Some("idle"));
-        post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
+        post(root, Some(&host), Kind::Ask, "What moves?", None, at(1)).unwrap();
 
         let told = tell(
             root,
@@ -1769,7 +1846,7 @@ mod tests {
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let mut host = host_with(&["t1"], Some("idle"));
         host.holds = true;
-        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+        post(root, Some(&host), Kind::Ask, "Ready?", None, at(1)).unwrap();
 
         assert_eq!(
             MARGIN,
@@ -1810,7 +1887,7 @@ mod tests {
         let mut host = host_with(&["t1"], Some("idle"));
         host.holds = true;
         host.looks_for = registry::SEND_HOLD - QUIET + Duration::from_secs(1);
-        post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
+        post(root, Some(&host), Kind::Ask, "Ready?", None, at(1)).unwrap();
 
         let held = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(2)).unwrap();
         assert_eq!(
@@ -1871,8 +1948,16 @@ mod tests {
         let root = dir.path();
         registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
-        post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
-        post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();
+        post(
+            root,
+            Some(&host),
+            Kind::Say,
+            "Line one\nline two",
+            None,
+            at(1),
+        )
+        .unwrap();
+        post(root, Some(&host), Kind::Ask, "Which?", None, at(2)).unwrap();
         let log = read(root).unwrap();
         let views = select(&log, Some("t1"), Some("m1"), &[], None).unwrap();
         assert_eq!(views.len(), 1);

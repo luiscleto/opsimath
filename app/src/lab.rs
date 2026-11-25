@@ -57,7 +57,7 @@ pub fn prepare(mut card: LabCard) -> Prepared {
             Some(title) => format!("Worked example · {title}"),
             None => "Worked example".to_string(),
         };
-        (label, markdown::blocks(&body))
+        (label, markdown::figures(&body))
     });
     Prepared {
         card,
@@ -425,6 +425,7 @@ fn example(blocks: &[Block], inner: Pixels, frame: &Frame) -> Div {
         col = col.child(match block {
             Block::Prose(text) => thread::prose(&id, text.clone(), voice, frame),
             Block::Code(parts) => thread::code_figure(&id, parts, look, frame),
+            Block::File { .. } => div().into_any_element(),
         });
     }
     col

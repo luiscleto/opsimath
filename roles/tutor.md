@@ -79,6 +79,10 @@ a learner who already has the idea. Choose by what the answer shows:
 
     opsi record <topic> <node> practice pass|fail --question "<the question, short>"
 
+A question about a picture is recorded in words that stand without it: say
+what the picture showed, such as "current through the lamp, switch open, 9 V
+loop", so two questions about different circuits stay two questions.
+
 Add `--assisted` if any hint or explanation came between question and answer.
 Only different questions count toward level 3, so vary them.
 

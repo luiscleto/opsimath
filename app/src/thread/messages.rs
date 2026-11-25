@@ -1,5 +1,5 @@
-//! What sessions and the learner said, as rows: a session's prose and code, the learner's
-//! words with their files, and a nudge the learner sent.
+//! What sessions and the learner said, as rows: a session's prose, code and files, the
+//! learner's words with their files, and a nudge the learner sent.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::files;
 
-use crate::markdown::{Block, blocks, plain_as_markdown};
+use crate::markdown::{Block, message_blocks, plain_as_markdown};
 use crate::model;
 use crate::theme::SANS;
 use crate::views::{Message, Time};
@@ -57,7 +57,11 @@ pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
     let mut text = v_flex()
         .w(frame.measure)
         .when(show_header, |el| el.child(header.mb(px(9.))));
-    for (index, block) in blocks(&message.text).into_iter().enumerate() {
+    let widths = files::Widths {
+        measure: frame.measure,
+        widest: frame.wide,
+    };
+    for (index, block) in message_blocks(message).into_iter().enumerate() {
         let id = format!("{}-{index}", message.id);
         match block {
             Block::Prose(prose_text) => {
@@ -66,6 +70,22 @@ pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
             Block::Code(parts) => {
                 column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
                 column = column.child(figure(&id, &parts, frame));
+            }
+            Block::File { index, caption } => {
+                let (Some(shelf), Some(file)) = (&frame.files, message.attachments.get(index))
+                else {
+                    continue;
+                };
+                column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
+                column = column.child(files::session_file(
+                    &message.id,
+                    index,
+                    file,
+                    caption,
+                    p.muted,
+                    widths,
+                    shelf,
+                ));
             }
         }
     }

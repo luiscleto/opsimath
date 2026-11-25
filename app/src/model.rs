@@ -7,6 +7,7 @@ mod chapters;
 mod day;
 mod home;
 mod lab;
+mod pictures;
 mod recipient;
 mod reply;
 mod results;
@@ -23,6 +24,7 @@ pub use self::chapters::{Head, Row, head_key};
 pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
 pub use self::home::{Conversations, LeftOff, Note, conversation_session, conversations, left_off};
 pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
+pub use self::pictures::fit;
 pub use self::recipient::{
     Pick, Pin, Recipient, Sent, answers, lapsed, logged, recipient, says_closed, start_outcome,
     to_line, twin_subject,

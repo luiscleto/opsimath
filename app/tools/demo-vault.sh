@@ -73,6 +73,9 @@ cat >"$dir/fake-bin/hc" <<EOF
 #!/bin/sh
 dir='$fake'
 case "\$1" in
+connect) cat >/dev/null
+  echo '{"id":0,"jsonrpc":"2.0","result":{"generation":1}}'
+  printf '{"id":1,"jsonrpc":"2.0","result":%s}\n' "\$(cat "\$dir/ls")" ;;
 get) if [ -f "\$dir/get-\$2" ]; then cat "\$dir/get-\$2"; else echo '{"error":{"kind":"not_found"}}'; exit 3; fi ;;
 ls) cat "\$dir/ls" ;;
 run) printf '%s\n' "\$@" >"\$dir/run-args"

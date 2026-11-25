@@ -47,7 +47,6 @@ impl Render for Workspace {
                         cx.notify();
                     })
                 }),
-                Palette::get(cx),
             )
         });
         if let Some(room) = self.room() {

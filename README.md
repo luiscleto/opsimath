@@ -188,10 +188,11 @@ opsimath up when you ask.
     opsi end                              a builder or scout closes its own session,
                                           once its note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
-    opsi say [text] [--results]           tell the learner something, from a session;
+    opsi say [text] [--results] [--attach PATH]...
+                                          tell the learner something, from a session;
                                           --results: an examiner's feedback, which
                                           ends its exam
-    opsi ask [text]                       ask the learner, from a session
+    opsi ask [text] [--attach PATH]...    ask the learner, from a session
     opsi reply <ask> [text] [--attach PATH]... [--wait S]
                                           deliver the learner's answer to the asker,
                                           with files copied into the vault
@@ -222,7 +223,8 @@ surface whose host cannot show the session.
 talk to you only through `opsi say` and `opsi ask`, for a surface that shows
 the conversation instead of their terminals. The surface sends your answers
 with `opsi reply`, and anything you say first with `opsi tell`, each with any
-files you attach. New sessions
+files you attach. A session can send you files too, such as a diagram or a
+plot, and place each in its words. New sessions
 then open their tabs in the background. A session then cannot post again, or
 grade you, until you have answered it. It is off by default, and then `say`,
 `ask`, `reply`, `tell` and `poke` refuse. Builders and scouts never use it.

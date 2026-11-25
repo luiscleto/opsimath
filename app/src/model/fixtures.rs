@@ -67,6 +67,7 @@ pub(super) fn message(id: &str, session: &Session, kind: Kind, ts: &str) -> Mess
         struck: false,
         answers: None,
         attachments: vec![],
+        blocks: None,
     }
 }
 

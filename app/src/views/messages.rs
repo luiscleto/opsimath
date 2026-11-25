@@ -60,15 +60,75 @@ pub struct Message {
     /// For a reply, the id of the question it answers.
     #[serde(default)]
     pub answers: Option<String>,
-    /// The files the learner sent with it.
+    /// The files sent with it, by the learner or the session.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Its text and files as opsi splits them, in order. An opsi too old to split them
+    /// gives none.
+    #[serde(default)]
+    pub blocks: Option<Vec<TextBlock>>,
+}
+
+/// One block of a message or a worked example, as opsi splits it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "RawBlock")]
+pub enum TextBlock {
+    Prose {
+        text: String,
+    },
+    Code {
+        info: String,
+        text: String,
+    },
+    /// One of the message's files, by its place among them.
+    File {
+        file: usize,
+        caption: String,
+    },
+    /// A kind this app does not know, from a newer opsi, or a block without what its kind
+    /// needs: its part of the text as written, which the app shows as prose.
+    Other {
+        source: String,
+    },
+}
+
+/// A block as opsi writes it, before the app knows its kind.
+#[derive(Deserialize)]
+struct RawBlock {
+    kind: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    info: Option<String>,
+    #[serde(default)]
+    file: Option<usize>,
+    #[serde(default)]
+    caption: Option<String>,
+}
+
+impl From<RawBlock> for TextBlock {
+    fn from(raw: RawBlock) -> TextBlock {
+        match (raw.kind.as_str(), raw.text, raw.file) {
+            ("prose", Some(text), _) => TextBlock::Prose { text },
+            ("code", Some(text), _) => TextBlock::Code {
+                info: raw.info.unwrap_or_default(),
+                text,
+            },
+            ("file", _, Some(file)) => TextBlock::File {
+                file,
+                caption: raw.caption.unwrap_or_default(),
+            },
+            _ => TextBlock::Other { source: raw.source },
+        }
+    }
 }
 
 /// A file sent with a message, as opsi kept it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Attachment {
-    /// The name the learner's file had.
+    /// The name the file had when it was attached.
     pub name: String,
     /// The copy's path from the vault's root; none when the send failed and the copy was
     /// removed.
@@ -82,6 +142,25 @@ pub struct Attachment {
 impl Message {
     pub fn is_open_question(&self) -> bool {
         self.kind == Kind::Ask && self.state == Some(AskState::Open) && !self.struck
+    }
+}
+
+impl Attachment {
+    /// A session's file that the system's opener may have: audio, video or a PDF. A
+    /// session's words are not the learner's, so anything else it sent opens, if at all,
+    /// only in the app.
+    pub fn system_opens(&self) -> bool {
+        self.media.starts_with("audio/")
+            || self.media.starts_with("video/")
+            || self.media == "application/pdf"
+    }
+
+    /// A picture the window draws: one of the types every build of it decodes.
+    pub fn is_picture(&self) -> bool {
+        matches!(
+            self.media.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/svg+xml"
+        )
     }
 }
 
@@ -213,5 +292,93 @@ mod tests {
         .unwrap();
         assert_eq!(messages[0].kind, Kind::Other);
         assert!(!messages[0].kind.by_learner());
+        assert!(
+            messages[0].attachments.is_empty(),
+            "an opsi too old to send files"
+        );
+        assert_eq!(messages[0].blocks, None, "or to split a message");
+    }
+
+    #[test]
+    fn a_message_reads_with_the_blocks_opsi_split_it_into() {
+        let json = r#"[{"id":"m3","ts":"2026-11-24T17:07:00Z","session":"t2","role":"examiner","kind":"ask","text":"…",
+          "blocks":[{"kind":"file","file":0,"caption":"The plot","source":"![The plot](plot.png)"},
+                    {"kind":"prose","text":"When?"},
+                    {"kind":"code","info":"rust","text":"fn f() {}"},
+                    {"kind":"table","rows":[],"source":"| a | b |"},
+                    {"kind":"code","source":"```"}]}]"#;
+        let messages: Vec<Message> = parse("messages", json).unwrap();
+        assert_eq!(
+            messages[0].blocks.as_deref().unwrap(),
+            [
+                TextBlock::File {
+                    file: 0,
+                    caption: "The plot".into()
+                },
+                TextBlock::Prose {
+                    text: "When?".into()
+                },
+                TextBlock::Code {
+                    info: "rust".into(),
+                    text: "fn f() {}".into()
+                },
+                TextBlock::Other {
+                    source: "| a | b |".into()
+                },
+                TextBlock::Other {
+                    source: "```".into()
+                },
+            ],
+            "a kind the app does not know, or a block without what its kind needs, is its source"
+        );
+    }
+
+    #[test]
+    fn a_picture_is_a_file_the_window_can_draw() {
+        let file = |media: &str| Attachment {
+            name: "f".into(),
+            path: None,
+            size: 1,
+            media: media.into(),
+        };
+        for media in [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+        ] {
+            assert!(file(media).is_picture(), "{media}");
+        }
+        for media in [
+            "image/heic",
+            "image/avif",
+            "application/pdf",
+            "audio/wav",
+            "video/mp4",
+        ] {
+            assert!(!file(media).is_picture(), "{media}");
+        }
+    }
+
+    #[test]
+    fn a_sessions_file_opens_outside_the_app_only_as_audio_video_or_pdf() {
+        let file = |media: &str| Attachment {
+            name: "f".into(),
+            path: None,
+            size: 1,
+            media: media.into(),
+        };
+        for media in ["audio/ogg", "video/mp4", "application/pdf"] {
+            assert!(file(media).system_opens(), "{media}");
+        }
+        for media in [
+            "image/png",
+            "image/svg+xml",
+            "text/html",
+            "application/x-executable",
+        ] {
+            assert!(!file(media).system_opens(), "{media}");
+        }
     }
 }

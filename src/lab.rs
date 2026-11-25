@@ -144,6 +144,8 @@ pub struct LabView {
     pub task: Option<String>,
     /// The worked example, from the folder's `example.md`.
     pub example: Option<String>,
+    /// The worked example as surfaces draw it: prose and code.
+    pub example_blocks: Option<Vec<crate::blocks::Block>>,
     pub last_check: Option<LastCheck>,
 }
 
@@ -297,6 +299,7 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
     } else {
         None
     };
+    let example = read(EXAMPLE)?;
     Ok(LabView {
         node: crate::graph::node_key(&topic.name, &node.id),
         title: node.title.clone(),
@@ -307,7 +310,10 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
         check: node.check,
         check_cmd: node.check_cmd.clone(),
         task: read(TASK)?,
-        example: read(EXAMPLE)?,
+        example_blocks: example
+            .as_deref()
+            .map(|text| crate::blocks::session(text, &[])),
+        example,
         last_check,
         folder,
     })

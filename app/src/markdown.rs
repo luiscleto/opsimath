@@ -1,5 +1,7 @@
-//! Splitting a message into prose and code figures, and setting the learner's words as
-//! Markdown that shows them exactly as typed. No GPUI here.
+//! What opsi split a message into, as the app draws it: prose, code figures and files; and
+//! the learner's words as Markdown that shows them exactly as typed. No GPUI here.
+
+use crate::views::{Message, TextBlock};
 
 /// One code block of a figure: its info string and its text.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,72 +16,60 @@ pub enum Block {
     /// Code blocks with nothing between them share one figure, such as code and the
     /// compiler's answer to it.
     Code(Vec<Part>),
+    /// One of the message's files, by its place among them, with the caption the text
+    /// gives it.
+    File {
+        index: usize,
+        caption: String,
+    },
 }
 
-pub fn blocks(body: &str) -> Vec<Block> {
+/// What opsi split, as the app draws it: code blocks with nothing between them share one
+/// figure, and a block of a kind this app does not know is its source, as prose.
+pub fn figures(split: &[TextBlock]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
-    let mut prose = String::new();
-    // The part being read, and its fence: the character and how many of it.
-    let mut code: Option<(Part, char, usize)> = None;
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        match &mut code {
-            None => match opening(trimmed) {
-                Some((mark, count, label)) => {
-                    if !prose.trim().is_empty() {
-                        out.push(Block::Prose(prose.trim_matches('\n').to_string()));
-                    }
-                    prose.clear();
-                    let part = Part {
-                        label: label.trim().to_string(),
-                        code: String::new(),
-                    };
-                    code = Some((part, mark, count));
-                }
-                None => {
-                    prose.push_str(line);
-                    prose.push('\n');
-                }
-            },
-            Some((_, mark, count)) if closes(trimmed, *mark, *count) => {
-                if let Some((mut part, _, _)) = code.take() {
-                    part.code.pop();
-                    match out.last_mut() {
-                        Some(Block::Code(parts)) => parts.push(part),
-                        _ => out.push(Block::Code(vec![part])),
-                    }
+    for block in split {
+        match block {
+            TextBlock::Prose { text } => out.push(Block::Prose(text.clone())),
+            TextBlock::Code { info, text } => {
+                let part = Part {
+                    label: info.clone(),
+                    code: text.clone(),
+                };
+                match out.last_mut() {
+                    Some(Block::Code(parts)) => parts.push(part),
+                    _ => out.push(Block::Code(vec![part])),
                 }
             }
-            Some((part, _, _)) => {
-                part.code.push_str(line);
-                part.code.push('\n');
+            TextBlock::File { file, caption } => out.push(Block::File {
+                index: *file,
+                caption: caption.clone(),
+            }),
+            TextBlock::Other { source } => {
+                if !source.trim().is_empty() {
+                    out.push(Block::Prose(source.clone()));
+                }
             }
         }
-    }
-    if let Some((mut part, _, _)) = code {
-        part.code.pop();
-        out.push(Block::Code(vec![part]));
-    }
-    if !prose.trim().is_empty() {
-        out.push(Block::Prose(prose.trim_matches('\n').to_string()));
     }
     out
 }
 
-/// A line that opens a code block: three or more backticks or tildes, then the label.
-/// A backtick fence's label holds no backtick, as in CommonMark.
-fn opening(line: &str) -> Option<(char, usize, &str)> {
-    let mark = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let count = line.chars().take_while(|c| *c == mark).count();
-    let label = &line[count..];
-    (count >= 3 && !(mark == '`' && label.contains('`'))).then_some((mark, count, label))
-}
-
-/// A line that closes a block opened with `count` of `mark`: at least as many, and
-/// nothing after them; a line such as "```rust" inside the block is code.
-fn closes(line: &str, mark: char, count: usize) -> bool {
-    let run = line.chars().take_while(|c| *c == mark).count();
-    run >= count && line[run..].trim().is_empty()
+/// A session's message as the app draws it: the blocks opsi gives, or from an opsi that
+/// gives none, its text as prose and then its files.
+pub fn message_blocks(message: &Message) -> Vec<Block> {
+    if let Some(split) = &message.blocks {
+        return figures(split);
+    }
+    let mut out = Vec::new();
+    if !message.text.trim().is_empty() {
+        out.push(Block::Prose(message.text.clone()));
+    }
+    out.extend((0..message.attachments.len()).map(|index| Block::File {
+        index,
+        caption: String::new(),
+    }));
+    out
 }
 
 /// What a part's Copy button puts on the clipboard: its text as written, without the
@@ -122,59 +112,105 @@ pub fn plain_as_markdown(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Part, blocks, copied_text, plain_as_markdown};
+    use super::{Block, Part, copied_text, figures, message_blocks, plain_as_markdown};
+    use crate::views::{Message, TextBlock};
+
+    fn code(info: &str, text: &str) -> TextBlock {
+        TextBlock::Code {
+            info: info.into(),
+            text: text.into(),
+        }
+    }
+
+    fn part(label: &str, code: &str) -> Part {
+        Part {
+            label: label.into(),
+            code: code.into(),
+        }
+    }
+
+    #[test]
+    fn code_blocks_with_nothing_between_share_one_figure() {
+        let split = [
+            TextBlock::Prose {
+                text: "Look:".into(),
+            },
+            code("rust", "fn main() {}"),
+            code("text", "error[E0308]"),
+            TextBlock::File {
+                file: 0,
+                caption: "The plot".into(),
+            },
+            code("", "a"),
+            code("sh", "b"),
+        ];
+        assert_eq!(
+            figures(&split),
+            [
+                Block::Prose("Look:".into()),
+                Block::Code(vec![
+                    part("rust", "fn main() {}"),
+                    part("text", "error[E0308]")
+                ]),
+                Block::File {
+                    index: 0,
+                    caption: "The plot".into()
+                },
+                Block::Code(vec![part("", "a"), part("sh", "b")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_of_a_kind_the_app_does_not_know_shows_its_source_as_prose() {
+        let split = [
+            code("", "a"),
+            TextBlock::Other {
+                source: "| a | b |\n".into(),
+            },
+            code("", "b"),
+        ];
+        assert_eq!(
+            figures(&split),
+            [
+                Block::Code(vec![part("", "a")]),
+                Block::Prose("| a | b |\n".into()),
+                Block::Code(vec![part("", "b")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn from_an_opsi_that_splits_nothing_the_text_is_prose_and_the_files_follow() {
+        let json = r#"{"id":"m3","ts":"2026-11-24T17:07:00Z","session":"t2","role":"tutor","kind":"say",
+            "text":"```rust\nfn f() {}\n```",
+            "attachments":[{"name":"a.png","size":1,"type":"image/png"},{"name":"b.pdf","size":1,"type":"application/pdf"}]}"#;
+        let message: Message = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            message_blocks(&message),
+            [
+                Block::Prose("```rust\nfn f() {}\n```".into()),
+                Block::File {
+                    index: 0,
+                    caption: String::new()
+                },
+                Block::File {
+                    index: 1,
+                    caption: String::new()
+                },
+            ]
+        );
+    }
 
     #[test]
     fn copy_takes_a_parts_text_as_written_without_its_last_line_breaks() {
-        let body = "Run:\n\n```console\n$ cargo build\n   Compiling demo\n\n```\n\n```text\nerror[E0308]: mismatched types\n```";
-        let found = blocks(body);
-        let [Block::Prose(_), Block::Code(parts)] = found.as_slice() else {
-            panic!("one figure after the prose");
-        };
-        assert_eq!(copied_text(&parts[0]), "$ cargo build\n   Compiling demo");
-        assert_eq!(copied_text(&parts[1]), "error[E0308]: mismatched types");
-        let tabs = Part {
-            label: "make".into(),
-            code: "all:\n\tcc -o x x.c  \n".into(),
-        };
-        assert_eq!(copied_text(&tabs), "all:\n\tcc -o x x.c  ");
-    }
-
-    #[test]
-    fn code_and_its_output_share_one_figure() {
-        let body =
-            "Look:\n\n```rust\nfn main() {}\n```\n\n```text\nerror[E0308]\n```\n\nThen this.";
-        let found = blocks(body);
-        assert_eq!(found.len(), 3);
-        assert_eq!(found[0], Block::Prose("Look:".into()));
-        let Block::Code(parts) = &found[1] else {
-            panic!("{found:?}")
-        };
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0].label, "rust");
-        assert_eq!(parts[0].code, "fn main() {}");
-        assert_eq!(parts[1].code, "error[E0308]");
-        assert_eq!(found[2], Block::Prose("Then this.".into()));
-    }
-
-    #[test]
-    fn prose_between_code_blocks_splits_the_figures() {
-        let body = "```\na\n```\nand\n```\nb\n```";
-        let found = blocks(body);
-        assert!(matches!(
-            &found[..],
-            [Block::Code(_), Block::Prose(_), Block::Code(_)]
-        ));
-    }
-
-    #[test]
-    fn an_unclosed_fence_still_shows_its_code() {
         assert_eq!(
-            blocks("```rust\nlet x = 1;"),
-            [Block::Code(vec![Part {
-                label: "rust".into(),
-                code: "let x = 1;".into()
-            }])]
+            copied_text(&part("console", "$ cargo build\n   Compiling demo\n")),
+            "$ cargo build\n   Compiling demo"
+        );
+        assert_eq!(
+            copied_text(&part("make", "all:\n\tcc -o x x.c  \n")),
+            "all:\n\tcc -o x x.c  "
         );
     }
 
@@ -193,36 +229,5 @@ mod tests {
             "fn f\\(\\) \\{\\\n\u{a0}\u{a0}\u{a0}\u{a0}1\\\n\\}"
         );
         assert_eq!(plain_as_markdown("a\n\nb"), "a\\\n\u{a0}\\\nb");
-    }
-
-    #[test]
-    fn a_longer_fence_holds_a_shorter_one_and_tildes_fence_too() {
-        let body = "````markdown\n```rust\nfn main() {}\n```\n````\n\nAfter.";
-        assert_eq!(
-            blocks(body),
-            [
-                Block::Code(vec![Part {
-                    label: "markdown".into(),
-                    code: "```rust\nfn main() {}\n```".into()
-                }]),
-                Block::Prose("After.".into()),
-            ]
-        );
-        let heredoc = "```sh\ncat <<EOF\n```rust is text here\nEOF\n```";
-        assert_eq!(
-            blocks(heredoc),
-            [Block::Code(vec![Part {
-                label: "sh".into(),
-                code: "cat <<EOF\n```rust is text here\nEOF".into()
-            }])],
-            "a fence line with words after it does not close the block"
-        );
-        assert_eq!(
-            blocks("~~~\n```\n~~~"),
-            [Block::Code(vec![Part {
-                label: String::new(),
-                code: "```".into()
-            }])]
-        );
     }
 }

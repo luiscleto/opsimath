@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Lab, LastCheck, Time, Unrecorded};
+use crate::views::{Lab, LastCheck, TextBlock, Time, Unrecorded};
 
 use super::words::{clock_words, split_title};
 
@@ -50,8 +50,8 @@ pub struct LabCard {
     pub folder: bool,
     pub can_check: bool,
     pub last: Option<CheckWords>,
-    /// The worked example's heading and the rest of it.
-    pub example: Option<(Option<String>, String)>,
+    /// The worked example's heading and the rest of it, as opsi split it.
+    pub example: Option<(Option<String>, Vec<TextBlock>)>,
 }
 
 /// The last check in words.
@@ -145,12 +145,26 @@ pub fn lab_card(lab: &Lab, now: DateTime<Local>) -> LabCard {
         folder: lab.exists,
         can_check: lab.can_check(),
         last,
-        example: lab
-            .example
-            .as_deref()
-            .map(split_title)
-            .filter(|(_, body)| !body.trim().is_empty()),
+        example: example(lab),
     }
+}
+
+/// The worked example's heading, from a first line `# heading`, and the rest of it as opsi
+/// split it; from an opsi that splits nothing, the rest as prose.
+fn example(lab: &Lab) -> Option<(Option<String>, Vec<TextBlock>)> {
+    let mut split = match (&lab.example_blocks, &lab.example) {
+        (Some(split), _) => split.clone(),
+        (None, Some(text)) => vec![TextBlock::Prose { text: text.clone() }],
+        (None, None) => return None,
+    };
+    let mut title = None;
+    if let Some(TextBlock::Prose { text }) = split.first_mut() {
+        let (heading, rest) = split_title(text);
+        title = heading;
+        *text = rest;
+    }
+    split.retain(|block| !matches!(block, TextBlock::Prose { text } if text.trim().is_empty()));
+    (!split.is_empty()).then_some((title, split))
 }
 
 #[cfg(test)]
@@ -168,6 +182,7 @@ mod tests {
             check_cmd: Some("go test ./...".into()),
             task: task.map(String::from),
             example: example.map(String::from),
+            example_blocks: None,
             last_check: last,
             opsi_has_lab: None,
             opsi_can_check: None,
@@ -223,7 +238,32 @@ mod tests {
         assert_eq!(last.when, "checked 19:22");
         let (title, body) = card.example.unwrap();
         assert_eq!(title.as_deref(), Some("The caller's side"));
-        assert!(body.starts_with("```go"));
+        assert_eq!(
+            body,
+            [TextBlock::Prose {
+                text: "```go\nif err != nil {}\n```".into()
+            }],
+            "an opsi that splits nothing"
+        );
+        let mut split = lab(None, Some("# The caller's side\n\n```go\nx\n```\n"), None);
+        split.example_blocks = Some(vec![
+            TextBlock::Prose {
+                text: "# The caller's side".into(),
+            },
+            TextBlock::Code {
+                info: "go".into(),
+                text: "x".into(),
+            },
+        ]);
+        let (title, body) = lab_card(&split, now()).example.unwrap();
+        assert_eq!(title.as_deref(), Some("The caller's side"));
+        assert_eq!(
+            body,
+            [TextBlock::Code {
+                info: "go".into(),
+                text: "x".into()
+            }]
+        );
 
         let helped = LastCheck {
             passed: true,

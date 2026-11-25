@@ -12,7 +12,7 @@ mod today;
 pub use self::config::{Config, Host, Init, KnownAgent, Limits, RoleCommand};
 pub use self::lab::{CheckRun, Lab, LastCheck, Unrecorded};
 pub use self::map::{Evidence, LogEntry, MapNode, MapTopic, Reading, Source, find_node};
-pub use self::messages::{Attachment, Delivery, Kind, Message, Started};
+pub use self::messages::{Attachment, Delivery, Kind, Message, Started, TextBlock};
 pub use self::sessions::{Focused, PastRun, Session};
 pub use self::today::{
     Focus, Graded, GradedResult, NextExam, Resume, Step, StepKind, StepStatus, Takes, Today,

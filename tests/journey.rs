@@ -2856,7 +2856,11 @@ fn the_lab_view_shows_the_task_the_example_and_the_last_check() {
     }
 
     std::fs::write(folder.join("README.md"), "Make `done` exist.\n").unwrap();
-    std::fs::write(folder.join("example.md"), "touch other\n").unwrap();
+    std::fs::write(
+        folder.join("example.md"),
+        "touch other\n\n```sh\ntouch other\n```\n",
+    )
+    .unwrap();
     let output = as_role(
         vault,
         now,
@@ -2867,7 +2871,19 @@ fn the_lab_view_shows_the_task_the_example_and_the_last_check() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let view = lab(&[]);
     assert_eq!(view["task"], "Make `done` exist.\n");
-    assert_eq!(view["example"], "touch other\n");
+    assert_eq!(view["example"], "touch other\n\n```sh\ntouch other\n```\n");
+    assert_eq!(
+        view["example_blocks"],
+        serde_json::json!([
+            {"kind": "prose", "text": "touch other", "source": "touch other\n\n"},
+            {
+                "kind": "code",
+                "info": "sh",
+                "text": "touch other",
+                "source": "```sh\ntouch other\n```\n",
+            },
+        ])
+    );
     assert_eq!(
         view["last_check"],
         serde_json::json!({
@@ -11180,4 +11196,336 @@ fn a_record_that_cannot_be_read_is_warned_of_once_a_day() {
         1,
         "{stderr}"
     );
+}
+
+#[test]
+fn a_session_sends_files_with_its_words_and_places_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let t = at_minute;
+    let desk = tempfile::tempdir().unwrap();
+    let mine = desk.path();
+    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\
+                   <path d=\"M0 10h40\" stroke=\"black\"/></svg>\n";
+    std::fs::write(mine.join("circuit.svg"), drawing).unwrap();
+    std::fs::write(mine.join("notes.pdf"), b"%PDF-1.7\n").unwrap();
+    std::fs::write(mine.join("plot.png"), b"\x89PNG\r\n\x1a\nplot").unwrap();
+    let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
+
+    let said = fake_at_ok(
+        vault,
+        "t1",
+        &t(1),
+        &[
+            "say",
+            "Here is the circuit.\n\n![The circuit, with the switch open](circuit.svg)\n\nThe notes are below.",
+            "--attach",
+            &path("circuit.svg"),
+            "--attach",
+            &path("notes.pdf"),
+        ],
+    );
+    assert_eq!(said, "m1\n");
+    let copies = vault.join(".opsimath").join("attachments").join("m1");
+    assert_eq!(read(&copies.join("circuit.svg")), drawing);
+    assert_eq!(read(&copies.join("notes.pdf")), "%PDF-1.7\n");
+    let messages = messages_json(vault);
+    let say = message(&messages, "m1");
+    assert_eq!(say["kind"], "say");
+    assert_eq!(
+        say["attachments"][0],
+        serde_json::json!({
+            "name": "circuit.svg",
+            "path": ".opsimath/attachments/m1/circuit.svg",
+            "size": drawing.len(),
+            "type": "image/svg+xml",
+            "sha256": sha256_of(&mine.join("circuit.svg")),
+        })
+    );
+    assert_eq!(say["attachments"][1]["type"], "application/pdf");
+    assert_eq!(
+        say["blocks"],
+        serde_json::json!([
+            {"kind": "prose", "text": "Here is the circuit.", "source": "Here is the circuit.\n\n"},
+            {
+                "kind": "file",
+                "file": 0,
+                "caption": "The circuit, with the switch open",
+                "source": "![The circuit, with the switch open](circuit.svg)\n\n",
+            },
+            {"kind": "prose", "text": "The notes are below.", "source": "The notes are below."},
+            {"kind": "file", "file": 1, "caption": "", "source": ""},
+        ]),
+        "the text places the drawing, and the notes follow the words"
+    );
+    assert!(
+        !read(&vault.join(".opsimath/messages.jsonl")).contains("blocks"),
+        "the log keeps the text as written"
+    );
+    assert_eq!(
+        say["attachments"][1]["path"],
+        ".opsimath/attachments/m1/notes.pdf"
+    );
+
+    let asked = fake_at_ok(
+        vault,
+        "t2",
+        &t(2),
+        &[
+            "ask",
+            "![The plot of current against time](plot.png)\n\nWhen does the current peak?",
+            "--attach",
+            &path("plot.png"),
+        ],
+    );
+    assert_eq!(asked, "m2\n");
+    assert_eq!(
+        message(&messages_json(vault), "m2")["attachments"][0]["path"],
+        ".opsimath/attachments/m2/plot.png"
+    );
+    assert_eq!(kept_copies(vault), (vec!["m1".into(), "m2".into()], 0));
+
+    // The dean, reading the examiner's question on an appeal, finds the copy the learner saw.
+    let read_by_dean = fake_at_ok(vault, "t5", &t(3), &["messages", "--session", "t2"]);
+    assert!(
+        read_by_dean.ends_with(
+            "ask (open), 1 file\n\
+             \x20   [attachment] .opsimath/attachments/m2/plot.png (image/png, 12 B)\n\
+             \x20   ![The plot of current against time](plot.png)\n\
+             \n\
+             \x20   When does the current peak?\n"
+        ),
+        "{read_by_dean}"
+    );
+}
+
+#[test]
+fn a_sessions_files_are_refused_when_its_words_cannot_place_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let settings = vault.join("opsimath.toml");
+    let text = read(&settings).replace("channel = true", "channel = true\nmax_attachments = 2");
+    std::fs::write(&settings, text).unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    let mine = desk.path();
+    std::fs::create_dir_all(mine.join("old")).unwrap();
+    std::fs::write(mine.join("plot.png"), b"\x89PNG\r\n\x1a\nplot").unwrap();
+    std::fs::write(mine.join("old").join("plot.png"), b"\x89PNG\r\n\x1a\nold").unwrap();
+    let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
+    let (plot, old) = (path("plot.png"), path("old/plot.png"));
+
+    let refusals: [(Vec<&str>, String); 7] = [
+        (
+            vec!["say", "", "--attach", &plot],
+            "the message has files but no words; say what each file shows, and place it \
+             with a line of its own such as ![what it shows](plot.png)"
+                .to_string(),
+        ),
+        (
+            vec![
+                "say",
+                "See ![it](plot.png) here.\n\n![The plot](graph.png)",
+                "--attach",
+                &plot,
+            ],
+            "the text places graph.png, which is not attached; attach it with --attach, or \
+             take out its line"
+                .to_string(),
+        ),
+        (
+            vec!["ask", "![The plot](graph.png)\n\nWhat peaks?"],
+            "the text places graph.png, which is not attached; attach it with --attach, or \
+             take out its line"
+                .to_string(),
+        ),
+        (
+            vec![
+                "say",
+                "![One](plot.png)\n\n![Two](plot.png)",
+                "--attach",
+                &plot,
+            ],
+            "the text places plot.png twice; a file shows in one place, so take out one of \
+             its lines"
+                .to_string(),
+        ),
+        (
+            vec!["say", "Two plots.", "--attach", &plot, "--attach", &old],
+            "two attached files are named plot.png, so the text could not tell them apart; \
+             give one another name"
+                .to_string(),
+        ),
+        (
+            vec![
+                "say", "Three.", "--attach", &plot, "--attach", &plot, "--attach", &plot,
+            ],
+            "a message takes at most 2 attached files and this one has 3; send the rest in \
+             another message, or raise max_attachments under [learner] in opsimath.toml"
+                .to_string(),
+        ),
+        (
+            vec!["say", "Gone.", "--attach", "/nowhere/gone.png"],
+            "there is no file at /nowhere/gone.png; check the path and attach it again".to_string(),
+        ),
+    ];
+    for (words, reason) in refusals {
+        let refused = fake_at_refused(vault, "t1", &at_minute(1), &words);
+        assert_eq!(refused, format!("error: {reason}\n"), "{words:?}");
+    }
+    assert!(
+        messages_json(vault).is_empty(),
+        "a refused message logs nothing"
+    );
+    assert_eq!(kept_copies(vault), (Vec::new(), 0), "and keeps no copy");
+
+    // A placed file and a code block that shows the form are both fine.
+    let shown = "```markdown\n![The plot](graph.png)\n```\n\n![The plot](plot.png)";
+    fake_at_ok(
+        vault,
+        "t1",
+        &at_minute(2),
+        &["say", shown, "--attach", &plot],
+    );
+
+    // The learner's words place nothing, whatever they hold.
+    let ask = asked(vault, "t1", &at_minute(3), "What peaks?");
+    let output = fake_at(
+        vault,
+        "t4",
+        &at_minute(4),
+        &["reply", &ask, "![mine](graph.png)", "--attach", &plot],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let reply = messages_json(vault).pop().unwrap();
+    assert_eq!(
+        reply["blocks"],
+        serde_json::json!([
+            {"kind": "prose", "text": "![mine](graph.png)", "source": "![mine](graph.png)"},
+            {"kind": "file", "file": 0, "caption": "", "source": ""},
+        ])
+    );
+}
+
+#[test]
+fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let desk = tempfile::tempdir().unwrap();
+    let mine = desk.path();
+    let png = b"\x89PNG\r\n\x1a\nplot".as_slice();
+    let files: [(&str, &[u8]); 12] = [
+        ("notes.txt", b"some notes\n"),
+        ("photo.heic", b"\x00\x00\x00\x18ftypheic\x00\x00"),
+        ("bundle.zip", b"PK\x03\x04rest"),
+        ("plot.desktop", png),
+        ("empty.png", b""),
+        ("broken.png", b"Error: the renderer stopped\n"),
+        ("my plot.png", png),
+        ("PLOT.png", png),
+        ("plot.png", png),
+        ("tone.ogg", b"OggS\x00\x02rest"),
+        ("clip.mp4", b"\x00\x00\x00\x18ftypisom\x00\x00"),
+        ("notes.pdf", b"%PDF-1.7\n"),
+    ];
+    for (name, bytes) in files {
+        std::fs::write(mine.join(name), bytes).unwrap();
+    }
+    let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
+
+    let refusals = [
+        (
+            vec!["notes.txt"],
+            "notes.txt is text, which a session does not attach; put it in a fenced code \
+             block in the message instead",
+        ),
+        (
+            vec!["photo.heic"],
+            "photo.heic is image/heic, a picture not every surface can draw; convert it to \
+             PNG or JPEG and attach that",
+        ),
+        (
+            vec!["bundle.zip"],
+            "bundle.zip is application/zip; a session attaches only pictures (PNG, JPEG, \
+             GIF, WebP, SVG), audio, video and PDF",
+        ),
+        (
+            vec!["plot.desktop"],
+            "plot.desktop is a PNG; name it with .png, so its name says what it is",
+        ),
+        (vec!["empty.png"], "empty.png is empty"),
+        (
+            vec!["broken.png"],
+            "broken.png is not a PNG: it reads as text",
+        ),
+        (
+            vec!["my plot.png"],
+            "rename my plot.png to my_plot.png, the name opsi keeps for it, and attach it \
+             again",
+        ),
+        (
+            vec!["plot.png", "PLOT.png"],
+            "two attached files are named PLOT.png, so the text could not tell them apart; \
+             give one another name",
+        ),
+    ];
+    for (names, reason) in refusals {
+        let mut words = vec!["say".to_string(), "Look at this.".to_string()];
+        for name in names {
+            words.push("--attach".to_string());
+            words.push(path(name));
+        }
+        let refused = fake_at_refused(vault, "t1", &at_minute(1), &args(&words));
+        assert_eq!(refused, format!("error: {reason}\n"), "{words:?}");
+    }
+    assert!(messages_json(vault).is_empty());
+    assert_eq!(kept_copies(vault), (Vec::new(), 0));
+
+    let said = fake_at_ok(
+        vault,
+        "t1",
+        &at_minute(2),
+        &[
+            "say",
+            "![The plot](plot.png)\n\nListen, watch, then read.",
+            "--attach",
+            &path("plot.png"),
+            "--attach",
+            &path("tone.ogg"),
+            "--attach",
+            &path("clip.mp4"),
+            "--attach",
+            &path("notes.pdf"),
+        ],
+    );
+    assert_eq!(said, "m1\n");
+    let types: Vec<String> = message(&messages_json(vault), "m1")["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        types,
+        ["image/png", "audio/ogg", "video/mp4", "application/pdf"]
+    );
+
+    // The learner's files keep their rules.
+    let ask = asked(vault, "t1", &at_minute(3), "What did you hear?");
+    let output = fake_at(
+        vault,
+        "t4",
+        &at_minute(4),
+        &[
+            "reply",
+            &ask,
+            "--attach",
+            &path("my plot.png"),
+            "--attach",
+            &path("notes.txt"),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
 }

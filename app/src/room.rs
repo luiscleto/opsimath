@@ -137,7 +137,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
             .child(thread::blocked_note(&blocked, &terminals, look, frame))
     });
     let card = card(room, answer, notices, frame, column);
-    let aside = aside(room, ask, frame);
+    let aside = aside(room, ask, frame, column);
     v_flex()
         .size_full()
         .bg(x.ground)
@@ -213,16 +213,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                 narrowest: inner,
                 widest: inner,
             };
-            for (index, block) in markdown::blocks(&question.text).into_iter().enumerate() {
-                let id = format!("{}-{index}", question.id);
-                body = body.child(match block {
-                    Block::Prose(text) => thread::prose(&id, text, voice, frame),
-                    Block::Code(parts) => div()
-                        .my(px(14.))
-                        .child(thread::code_figure(&id, &parts, look, frame))
-                        .into_any_element(),
-                });
-            }
+            body = body.children(said(question, voice, look, x.muted, frame));
         }
         None => {
             body = body.child(
@@ -424,9 +415,52 @@ fn writing(text: &str, color: Hsla) -> Div {
         .child(text.to_string())
 }
 
+/// A session's message in the room: its prose, its code as figures, and its files where its
+/// words place them, as wide as `look` lets a figure run.
+fn said(
+    message: &Message,
+    voice: Voice,
+    look: Figure,
+    caption_ink: Hsla,
+    frame: &Frame,
+) -> Vec<AnyElement> {
+    let widths = files::Widths {
+        measure: look.widest,
+        widest: look.widest,
+    };
+    let mut out = Vec::new();
+    for (index, block) in markdown::message_blocks(message).into_iter().enumerate() {
+        let id = format!("{}-{index}", message.id);
+        match block {
+            Block::Prose(text) => out.push(thread::prose(&id, text, voice, frame)),
+            Block::Code(parts) => out.push(
+                div()
+                    .my(px(14.))
+                    .child(thread::code_figure(&id, &parts, look, frame))
+                    .into_any_element(),
+            ),
+            Block::File { index, caption } => {
+                if let (Some(shelf), Some(file)) = (&frame.files, message.attachments.get(index)) {
+                    let shown = files::session_file(
+                        &message.id,
+                        index,
+                        file,
+                        caption,
+                        caption_ink,
+                        widths,
+                        shelf,
+                    );
+                    out.push(shown.into_any_element());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Under the card: what the learner asked about the question and the examiner's answers,
 /// and, while the question is open, the box to ask. Otherwise only what was said.
-fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
+fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
     let x = frame.palette.room;
     let Field {
         state: ask,
@@ -460,10 +494,27 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                 },
             )
         };
-        let text = if message.kind == Kind::Tell {
-            markdown::plain_as_markdown(&message.text)
+        let words: Vec<AnyElement> = if message.kind == Kind::Tell {
+            let text = markdown::plain_as_markdown(&message.text);
+            let shelf = frame.files.as_ref();
+            let files = shelf.and_then(|shelf| {
+                files::attachments(&message.id, &message.attachments, shelf, frame.palette)
+            });
+            let mut words = vec![thread::prose(&message.id, text, voice, frame)];
+            words.extend(files.map(IntoElement::into_any_element));
+            words
         } else {
-            message.text.clone()
+            let look = Figure {
+                code: x.ground_field,
+                output: x.ground_field,
+                ink: x.ground_ink,
+                output_ink: x.ground_ink,
+                rule: x.ground_rule,
+                label: x.ground_muted,
+                narrowest: column - px(92.),
+                widest: column - px(92.),
+            };
+            said(message, voice, look, x.ground_muted, frame)
         };
         let refused = message.delivered == Some(false);
         h_flex()
@@ -485,10 +536,7 @@ fn aside(room: &Room, field: Field, frame: &Frame) -> Div {
                     .flex_1()
                     .min_w_0()
                     .when(refused, |el| el.opacity(0.7))
-                    .child(thread::prose(&message.id, text, voice, frame))
-                    .children(frame.files.as_ref().and_then(|shelf| {
-                        files::attachments(&message.id, &message.attachments, shelf, frame.palette)
-                    }))
+                    .children(words)
                     .when(refused, |el| {
                         el.child(
                             div()

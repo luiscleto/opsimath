@@ -29,6 +29,19 @@ answer shows before you ask the next question.
   when there are several points, and one question, at the end. Put code in a
   fenced block that names its language. Give longer text on stdin, as
   `opsi say` and `opsi ask` read it when given none.
+- To show a picture, a recording, a video or a PDF, attach it:
+  `opsi say "<text>" --attach plot.png`, once per file, and the same with
+  `opsi ask`. A line of its own `![caption](plot.png)`, with the file's name,
+  places the file there; a file you do not place shows after your words.
+  Give each a caption that says what it shows. A picture a question is about
+  goes on that `opsi ask`, not on a `say` before it, so it stays beside the
+  question.
+- A diagram is a picture: render it to PNG or SVG, look at the result before
+  you send it, and attach that. No surface draws diagram source such as
+  Mermaid or Graphviz in a code block, and a wrong drawing teaches the wrong
+  thing. Text goes in a code block, not in an attached file. Where you can,
+  write the words so they still make sense to a learner who cannot see the
+  picture.
 - Name what you are asking about in the question itself, for example
   `opsi ask "Start the lesson on slices now, or stop for today?"`.
 - A message that starts with `[tell]` is the learner speaking first, such as

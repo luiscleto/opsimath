@@ -98,6 +98,90 @@ pub fn is_copy_path(path: &str, id: &str) -> bool {
     }
 }
 
+/// What a session may attach: each type with the extensions a file of it may have, and how
+/// a reason names it. Every surface draws these pictures, and the system's opener plays or
+/// shows the rest; a session's words are not the learner's, so nothing else goes.
+const SESSION_TYPES: [(&str, &[&str], &str); 15] = [
+    ("image/png", &["png"], "a PNG"),
+    ("image/jpeg", &["jpg", "jpeg"], "a JPEG"),
+    ("image/gif", &["gif"], "a GIF"),
+    ("image/webp", &["webp"], "a WebP"),
+    ("image/svg+xml", &["svg"], "an SVG"),
+    ("application/pdf", &["pdf"], "a PDF"),
+    ("audio/mpeg", &["mp3"], "an MP3"),
+    ("audio/wav", &["wav"], "a WAV"),
+    ("audio/mp4", &["m4a"], "an M4A"),
+    ("audio/ogg", &["ogg", "oga", "opus"], "an Ogg"),
+    ("audio/flac", &["flac"], "a FLAC"),
+    ("video/mp4", &["mp4", "m4v"], "an MP4"),
+    ("video/quicktime", &["mov"], "a QuickTime"),
+    ("video/webm", &["webm"], "a WebM"),
+    ("video/x-matroska", &["mkv"], "a Matroska"),
+];
+
+/// Why a session may not send `file`, copied from its own: a name opsi keeps as it is,
+/// bytes, a type of `SESSION_TYPES` and an extension of that type.
+pub fn refuse_for_session(file: &Attachment) -> Option<String> {
+    let name = one_line(&file.name);
+    let kept = safe_name(&file.name);
+    if kept != file.name {
+        return Some(format!(
+            "rename {name} to {kept}, the name opsi keeps for it, and attach it again"
+        ));
+    }
+    if file.size == 0 {
+        return Some(format!("{name} is empty"));
+    }
+    let extension = extension(&file.name);
+    let named = SESSION_TYPES
+        .iter()
+        .find(|(_, extensions, _)| extensions.contains(&extension.as_str()));
+    let found = SESSION_TYPES
+        .iter()
+        .find(|(media_type, _, _)| *media_type == file.media_type);
+    match (named, found) {
+        (Some(named), Some(found)) if named.0 == found.0 => None,
+        (Some((_, _, expected)), found) => {
+            let read_as = match found {
+                Some((_, _, what)) => what.to_string(),
+                None if is_text(&file.media_type) => "text".to_string(),
+                None if file.media_type == "application/octet-stream" => {
+                    "bytes of no type opsi knows".to_string()
+                }
+                None => file.media_type.clone(),
+            };
+            Some(format!("{name} is not {expected}: it reads as {read_as}"))
+        }
+        (None, Some((_, extensions, what))) => Some(format!(
+            "{name} is {what}; name it with .{}, so its name says what it is",
+            extensions[0]
+        )),
+        (None, None) if is_text(&file.media_type) => Some(format!(
+            "{name} is text, which a session does not attach; put it in a fenced code block \
+             in the message instead"
+        )),
+        (None, None) if file.media_type.starts_with("image/") => Some(format!(
+            "{name} is {}, a picture not every surface can draw; convert it to PNG or JPEG \
+             and attach that",
+            file.media_type
+        )),
+        (None, None) => Some(format!(
+            "{name} is {}; a session attaches only pictures (PNG, JPEG, GIF, WebP, SVG), \
+             audio, video and PDF",
+            file.media_type
+        )),
+    }
+}
+
+/// A type that `media_type` gives only to bytes that read as text.
+fn is_text(media_type: &str) -> bool {
+    media_type.starts_with("text/")
+        || matches!(
+            media_type,
+            "application/json" | "application/toml" | "application/yaml" | "application/xml"
+        )
+}
+
 /// Copies taken for a message. While they wait in the staging folder, dropping them removes
 /// them. Once they leave it, by `place` or `remove`, the message log decides whether they
 /// stay, and the caller settles that under the log's lock.
@@ -573,7 +657,7 @@ fn media_type(head: &[u8], name: &str) -> &'static str {
 
 /// The type of a binary format whose signature starts `head`.
 fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
-    let signatures: [(&[u8], &str); 8] = [
+    let signatures: [(&[u8], &str); 10] = [
         (b"\x89PNG\r\n\x1a\n", "image/png"),
         (b"\xff\xd8\xff", "image/jpeg"),
         (b"GIF87a", "image/gif"),
@@ -582,6 +666,8 @@ fn by_signature(head: &[u8], extension: &str) -> Option<&'static str> {
         (b"\x1f\x8b", "application/gzip"),
         (b"\x7fELF", "application/x-executable"),
         (b"\x1a\x45\xdf\xa3", "video/x-matroska"),
+        (b"OggS", "audio/ogg"),
+        (b"fLaC", "audio/flac"),
     ];
     for (signature, media_type) in signatures {
         if !head.starts_with(signature) {
@@ -818,6 +904,8 @@ mod tests {
         assert_eq!(media_type(b"fn main() {}", "main.rs"), "text/x-rust");
         assert_eq!(media_type(b"plain words", "notes"), "text/plain");
         assert_eq!(media_type(b"caf\xc3", "cut"), "text/plain");
+        assert_eq!(media_type(b"OggS\x00\x02", "tone.ogg"), "audio/ogg");
+        assert_eq!(media_type(b"fLaC\x00\x00", "tone.flac"), "audio/flac");
         assert_eq!(
             media_type(b"\x00\x01\x02", "blob"),
             "application/octet-stream"

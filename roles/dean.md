@@ -114,7 +114,9 @@ objection. The lesson stays out of the day until you rule.
 
 1. Read the exchange: the grading session's note in `<topic>/sessions/`, with
    its questions, rubric and grade, and with the channel on,
-   `opsi messages --session <session>`. `opsi log <topic>` shows the record.
+   `opsi messages --session <session>`. Open each file a message shows at its
+   `[attachment]` path, since the learner answered what they saw.
+   `opsi log <topic>` shows the record.
 2. Check the question and the answer against the lesson's source:
    `opsi resources <topic> <node>`. Judge the grade, not the learner's
    persistence or the examiner's confidence.

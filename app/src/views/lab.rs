@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::Time;
+use super::{TextBlock, Time};
 
 /// A lesson's lab, from `opsi lab --json`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -25,6 +25,9 @@ pub struct Lab {
     /// The worked example, the folder's `example.md`, in Markdown.
     #[serde(default)]
     pub example: Option<String>,
+    /// The worked example as opsi splits it; none from an opsi too old to.
+    #[serde(default)]
+    pub example_blocks: Option<Vec<TextBlock>>,
     #[serde(default)]
     pub last_check: Option<LastCheck>,
     /// opsi's word on whether the lesson has a lab, whether `opsi check` would run its

@@ -179,6 +179,25 @@ show under its words: pictures small, which open larger on a click, and other
 files as a row with name, type and size, which open with the system's opener.
 A file shows and opens only from its own message's folder in the vault, links
 followed; any other is a row that opens nothing.
+
+A session's files are part of what it says. The app draws the `blocks` opsi
+gives each message, so a file stands where the session's words place it and
+the rest follow the words. A picture (PNG, JPEG, WebP, GIF or SVG) shows at
+its own size, never enlarged, made smaller to fit the width a code figure may
+run to and the height of the pane it is read in, with its caption under it in
+the muted colour. Every such picture
+sits on a light plate, white in the light theme and a pale warm grey in the
+dark one, so a drawing of dark lines on a transparent ground stays readable;
+the plate shows around an opaque picture as a thin frame. A click opens the
+picture larger, on the same plate, in the app's own viewer; a session's
+picture never goes to the system's opener. Audio, video and PDF are the row a
+file of the learner's gets, at its place, opening with the system's opener.
+Any other file of a session's, and a picture the app cannot read, is a row
+that opens nothing. The thread, the exam room's
+question card, the examiner's words under it and the results message all draw
+a session's message this way. The learner's own files show as above. From an
+opsi that gives no `blocks`, a session's message is its text as prose, and
+its files follow it.
 With an opsi that gives no limits, no box offers to attach files, and each box
 has no "+" and no room kept for one.
 
@@ -461,7 +480,15 @@ signing and updates come last.
 - `opsi sessions --past --json` gives each run's results, for the results
   card of a past chapter.
 - `opsi messages --json` gives each file sent with a message: its name, its
-  path from the vault's root, size, type and SHA-256. `opsi config show
+  path from the vault's root, size, type and SHA-256. It gives each message
+  `blocks`: prose, code with its info string, and files by their place among
+  the message's files, with a caption. The app reads no structure from a
+  message's text: it groups neighbouring code blocks into one figure and sets
+  the learner's words, and draws a block it has nothing special for by what
+  it is, a `code` block as a code figure whatever its info string and a file
+  by its type. A block of a kind it does not know shows its `source` as
+  prose, never nothing. `opsi lab --json` gives the worked example's `example_blocks`
+  the same way. `opsi config show
   --json` gives the limits on them, `attachments`, and only an opsi that can
   attach files gives it.
 - `opsi sessions --json` gives each examiner run `examining`, true until it

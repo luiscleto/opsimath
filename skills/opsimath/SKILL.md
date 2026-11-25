@@ -123,6 +123,12 @@ counts once, so a rerun gives feedback but adds nothing.
   `[m4; message m7 has 2 files]`, one `[attachment] <path> (<type>, <size>)`
   line per file, then the learner's words. A file attached to an answer is
   part of that answer.
+- `opsi say` and `opsi ask` take `--attach <path>` too, under the same limits,
+  for a PNG, JPEG, GIF, WebP or SVG picture, audio, video or a PDF, with an
+  extension of its type and a name opsi keeps as it is. A line of its own
+  `![caption](name)` places the file named `name` there. opsi refuses files
+  without words, a line that places a file not attached or one placed twice,
+  and two attached files of one name.
 - Inside a session opsi started, opsi knows who is speaking; `OPSI_ROLE` and
   `OPSI_SESSION` are for sessions it did not start, and it refuses them when
   they differ.
@@ -223,10 +229,11 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi end                              a builder or scout ends its own session,
                                           once its session note is written
     opsi sessions focus <id-or-name>      show a session and focus its pane
-    opsi say [text] [--results]           tell the learner something, from a session;
+    opsi say [text] [--results] [--attach PATH]...
+                                          tell the learner something, from a session;
                                           --results: an examiner's feedback, which
                                           ends its exam
-    opsi ask [text]                       ask the learner, from a session
+    opsi ask [text] [--attach PATH]...    ask the learner, from a session
     opsi reply <ask> [text] [--attach PATH]... [--wait S]
                                           deliver the learner's answer to the asker,
                                           with files copied into the vault

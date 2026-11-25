@@ -197,12 +197,20 @@ enum Command {
         /// The examiner's feedback on its questions, which ends the exam
         #[arg(long)]
         results: bool,
+        /// A file to show the learner, copied into the vault; give one per file. A line
+        /// `![caption](name)` in the text places it there
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+        attach: Vec<PathBuf>,
     },
     /// Ask the learner a question, from an agent session; prints the question's id
     Ask {
         /// The question; read from stdin when left out
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
+        /// A file to show the learner, copied into the vault; give one per file. A line
+        /// `![caption](name)` in the text places it there
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+        attach: Vec<PathBuf>,
     },
     /// Deliver the learner's answer to the session that asked; for surfaces
     Reply {
@@ -573,8 +581,12 @@ pub fn run() -> Result<i32> {
         } => rule_command(&topic, &node, &ruling, reason),
         Command::Log { topic, n, json } => log(topic.as_deref(), n, json),
         Command::Note(command) => note_command(command),
-        Command::Say { text, results } => post(channel::Kind::Say, results, text),
-        Command::Ask { text } => post(channel::Kind::Ask, false, text),
+        Command::Say {
+            text,
+            results,
+            attach,
+        } => post(channel::Kind::Say, results, text, &attach),
+        Command::Ask { text, attach } => post(channel::Kind::Ask, false, text, &attach),
         Command::Reply {
             ask,
             text,
@@ -1744,7 +1756,12 @@ fn text_or_stdin(text: Option<String>, what: &str) -> Result<String> {
 const CHANNEL_OFF: &str = "the learner channel is off, so sessions talk to you in their own \
      terminals; `[learner] channel = true` in opsimath.toml turns it on";
 
-fn post(kind: channel::Kind, results: bool, text: Option<String>) -> Result<i32> {
+fn post(
+    kind: channel::Kind,
+    results: bool,
+    text: Option<String>,
+    files: &[PathBuf],
+) -> Result<i32> {
     let vault = Vault::find()?;
     if !vault.config.learner.channel {
         bail!(
@@ -1754,11 +1771,16 @@ fn post(kind: channel::Kind, results: bool, text: Option<String>) -> Result<i32>
         );
     }
     let text = text_or_stdin(text, "message")?;
+    let limits = vault.config.learner.attachment_limits();
+    let attached = match attach::stage(&vault.root, files, limits)? {
+        Ok(attached) => attached,
+        Err(reason) => bail!("{reason}"),
+    };
     let host = host::find();
     let now = clock::now()?;
     let message = match results {
-        true => channel::post_results(&vault.root, host.as_deref(), &text, now)?,
-        false => channel::post(&vault.root, host.as_deref(), kind, &text, now)?,
+        true => channel::post_results(&vault.root, host.as_deref(), &text, attached, now)?,
+        false => channel::post(&vault.root, host.as_deref(), kind, &text, attached, now)?,
     };
     println!("{}", message.id);
     Ok(0)

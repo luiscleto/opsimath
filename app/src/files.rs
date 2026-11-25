@@ -1,8 +1,10 @@
 //! Draws files: the chips of what waits in a box, its attach button and drop target, the
-//! files under a message in the thread, and a picture opened larger.
+//! files under the learner's message, a session's files where its words place them, and a
+//! picture opened larger.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -12,6 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use crate::confine;
 use crate::drafts::{self, Draft};
+use crate::model;
 use crate::theme::{Palette, SANS};
 use crate::views::Attachment;
 
@@ -317,51 +320,14 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
         )
     });
     let rows = others.map(|(index, file)| {
-        let path = full(index);
-        let lost = path.is_none();
-        let on_open = shelf.on_open.clone();
-        let row = h_flex()
-            .id(SharedString::from(format!("{id}-file-{index}")))
-            .max_w(px(360.))
-            .gap(px(10.))
-            .items_center()
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(p.rule2)
-            .bg(p.raised)
-            .font_family(SANS)
-            .when_some(path, |el, path| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(p.hover))
-                    .on_click(move |_, window, cx| on_open(&path, window, cx))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .text_color(p.ink)
-                    .child(file.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(p.muted)
-                    .child(format!(
-                        "{} · {}{}",
-                        drafts::type_words(&file.media),
-                        drafts::size_words(file.size),
-                        if lost {
-                            " · not found in the vault"
-                        } else {
-                            ""
-                        }
-                    )),
-            );
-        h_flex().child(row)
+        h_flex().child(file_row(
+            id,
+            index,
+            file,
+            full(index),
+            Some(&shelf.on_open),
+            p,
+        ))
     });
     Some(
         v_flex()
@@ -372,31 +338,294 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     )
 }
 
-/// A picture opened larger over the window; a click anywhere closes it.
-pub fn viewer(
-    path: &Path,
-    images: &Entity<RetainAllImageCache>,
-    on_close: OnNothing,
+/// A file that is not shown as a picture: a row with its name, type and size, which opens
+/// with `on_open` when it was found in the vault.
+fn file_row(
+    id: &str,
+    index: usize,
+    file: &Attachment,
+    path: Option<PathBuf>,
+    on_open: Option<&OnPath>,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id("picture-viewer")
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .p(px(32.))
-        .flex()
+    let lost = path.is_none();
+    let opens = path.zip(on_open.cloned());
+    h_flex()
+        .id(SharedString::from(format!("{id}-file-{index}")))
+        .max_w(px(360.))
+        .gap(px(10.))
         .items_center()
-        .justify_center()
-        .bg(p.scrim)
-        .occlude()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| on_close(window, cx))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.rule2)
+        .bg(p.raised)
+        .font_family(SANS)
+        .when_some(opens, |el, (path, on_open)| {
+            el.cursor_pointer()
+                .hover(|el| el.bg(p.hover))
+                .on_click(move |_, window, cx| on_open(&path, window, cx))
+        })
         .child(
-            img(path.to_path_buf())
-                .image_cache(images)
-                .size_full()
-                .object_fit(ObjectFit::Contain),
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(p.ink)
+                .child(file.name.clone()),
         )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(format!(
+                    "{} · {}{}",
+                    drafts::type_words(&file.media),
+                    drafts::size_words(file.size),
+                    if lost {
+                        " · not found in the vault"
+                    } else {
+                        ""
+                    }
+                )),
+        )
+}
+
+/// How wide what a message shows may be: its text column, and how far a picture may run.
+#[derive(Clone, Copy)]
+pub struct Widths {
+    pub measure: Pixels,
+    pub widest: Pixels,
+}
+
+/// The plate's padding and border around a picture.
+const PLATE_INSET: f32 = 9.;
+
+/// What of the window's height is not the pane a picture is read in: the top bar, the
+/// box below the thread, and room for a line of text above and below it.
+const PANE_CHROME: f32 = 220.;
+/// The shortest a picture's room gets, in a window too short for the rule above.
+const SHORTEST: f32 = 160.;
+
+/// One file of a session's message, at its place: a picture as part of what the session
+/// says, on a light plate, at its own size, made smaller to fit `widths.widest` and the
+/// pane's height, opening larger only in the app's viewer; any other file, or a picture
+/// that cannot be read, as a row, which opens with the system's opener only as audio,
+/// video or a PDF. The caption goes under it.
+#[derive(IntoElement)]
+pub struct SessionFile {
+    id: String,
+    index: usize,
+    file: Attachment,
+    path: Option<PathBuf>,
+    caption: String,
+    caption_ink: Hsla,
+    widths: Widths,
+    shelf: Shelf,
+}
+
+pub fn session_file(
+    id: &str,
+    index: usize,
+    file: &Attachment,
+    caption: String,
+    caption_ink: Hsla,
+    widths: Widths,
+    shelf: &Shelf,
+) -> SessionFile {
+    let path = shelf
+        .files
+        .get(id)
+        .and_then(|paths| paths.get(index))
+        .cloned()
+        .flatten();
+    SessionFile {
+        id: id.to_string(),
+        index,
+        file: file.clone(),
+        path,
+        caption,
+        caption_ink,
+        widths,
+        shelf: shelf.clone(),
+    }
+}
+
+/// The size a picture draws at: its own, in the window's pixels, once it is read.
+fn picture_size(
+    path: &Path,
+    images: &Entity<RetainAllImageCache>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<Size<f32>, ()>> {
+    let resource = Resource::Path(Arc::from(path));
+    let loaded = images.update(cx, |cache, cx| cache.load(&resource, window, cx))?;
+    let Ok(image) = loaded else {
+        return Some(Err(()));
+    };
+    let size = image.size(0);
+    let (width, height) = (size.width.0 as f32, size.height.0 as f32);
+    Some(if width > 0. && height > 0. {
+        Ok(Size { width, height })
+    } else {
+        Err(())
+    })
+}
+
+impl RenderOnce for SessionFile {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = Palette::get(cx);
+        let room = f32::from(self.widths.widest) - 2. * PLATE_INSET;
+        let size = match &self.path {
+            Some(path) if self.file.is_picture() => {
+                picture_size(path, &self.shelf.images, window, cx)
+            }
+            _ => Some(Err(())),
+        };
+        // GPUI draws an SVG at this many times its own size, for sharp edges, and keeps
+        // the scale to itself.
+        let size = match size {
+            Some(Ok(size)) if self.file.media == "image/svg+xml" => Some(Ok(Size {
+                width: size.width / SMOOTH_SVG_SCALE_FACTOR,
+                height: size.height / SMOOTH_SVG_SCALE_FACTOR,
+            })),
+            size => size,
+        };
+        let caption = (!self.caption.is_empty()).then(|| {
+            div()
+                .mt(px(7.))
+                .max_w(self.widths.measure)
+                .text_size(px(13.))
+                .line_height(relative(1.45))
+                .text_color(self.caption_ink)
+                .child(self.caption.clone())
+        });
+        match (size, self.path) {
+            (Some(Ok(size)), Some(path)) => {
+                let tallest = f32::from(window.viewport_size().height) - PANE_CHROME;
+                let (width, height) = model::fit(
+                    (size.width, size.height),
+                    (room, tallest.max(SHORTEST) - 2. * PLATE_INSET),
+                );
+                let key = path.clone();
+                let on_view = self.shelf.on_view.clone();
+                v_flex()
+                    .w(self.widths.widest)
+                    .my(px(14.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{}-picture-{}",
+                                self.id, self.index
+                            )))
+                            .p(px(PLATE_INSET - 1.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(p.rule2)
+                            .bg(p.plate)
+                            .cursor_pointer()
+                            .hover(|el| el.border_color(p.ink2))
+                            .on_click(move |_, window, cx| on_view(&key, window, cx))
+                            .child(
+                                img(path)
+                                    .image_cache(&self.shelf.images)
+                                    .w(px(width))
+                                    .h(px(height)),
+                            ),
+                    )
+                    .children(caption.map(|caption| caption.text_center()))
+            }
+            // Still being read: as tall as a short picture, so the words below move little.
+            (None, Some(_)) => v_flex()
+                .w(self.widths.widest)
+                .my(px(14.))
+                .items_center()
+                .child(
+                    div()
+                        .w(px(room.min(240.)))
+                        .h(px(120.))
+                        .rounded(px(8.))
+                        .bg(p.sunk),
+                ),
+            (_, path) => v_flex()
+                .w(self.widths.widest)
+                .my(px(10.))
+                .items_center()
+                .child(
+                    v_flex()
+                        .w(self.widths.measure)
+                        .items_start()
+                        .child(file_row(
+                            &self.id,
+                            self.index,
+                            &self.file,
+                            path,
+                            self.file.system_opens().then_some(&self.shelf.on_open),
+                            p,
+                        ))
+                        .children(caption),
+                ),
+        }
+    }
+}
+
+/// A picture opened larger over the window, on a light plate; a click anywhere closes it.
+#[derive(IntoElement)]
+pub struct Viewer {
+    path: PathBuf,
+    images: Entity<RetainAllImageCache>,
+    on_close: OnNothing,
+}
+
+pub fn viewer(path: &Path, images: &Entity<RetainAllImageCache>, on_close: OnNothing) -> Viewer {
+    Viewer {
+        path: path.to_path_buf(),
+        images: images.clone(),
+        on_close,
+    }
+}
+
+/// The viewer's margin around the plate.
+const VIEWER_MARGIN: f32 = 32.;
+
+impl RenderOnce for Viewer {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = Palette::get(cx);
+        let viewport = window.viewport_size();
+        let room_w = f32::from(viewport.width) - 2. * (VIEWER_MARGIN + PLATE_INSET);
+        let room_h = f32::from(viewport.height) - 2. * (VIEWER_MARGIN + PLATE_INSET);
+        let shown = match picture_size(&self.path, &self.images, window, cx) {
+            Some(Ok(size)) if room_w > 0. && room_h > 0. => {
+                let scale = (room_w / size.width).min(room_h / size.height);
+                Some((size.width * scale, size.height * scale))
+            }
+            _ => None,
+        };
+        let on_close = self.on_close;
+        div()
+            .id("picture-viewer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .p(px(VIEWER_MARGIN))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(p.scrim)
+            .occlude()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| on_close(window, cx))
+            .children(shown.map(|(width, height)| {
+                div().p(px(PLATE_INSET)).rounded(px(8.)).bg(p.plate).child(
+                    img(self.path.clone())
+                        .image_cache(&self.images)
+                        .w(px(width))
+                        .h(px(height)),
+                )
+            }))
+    }
 }

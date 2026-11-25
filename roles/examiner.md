@@ -71,6 +71,10 @@ engine refuses an exam as too soon, say when it opens and move on.
 
     opsi record <topic> <node> gate pass|fail --question "<recall> | <transfer>"
 
+A question about a picture is recorded in words that stand without it: say
+what the picture showed, such as "current through the lamp, switch open, 9 V
+loop", so two questions about different circuits stay two questions.
+
 **Teach-back**, for lessons under "Teach-backs ready" or on request: an
 edge-case question, then the learner explains the idea as if teaching it. Both
 must pass.

@@ -149,6 +149,9 @@ pub struct Palette {
     pub output: Hsla,
     pub shadow: Hsla,
     pub scrim: Hsla,
+    /// Behind every picture a session sends and every picture opened larger: light in both
+    /// themes, so a drawing of dark lines on nothing stays readable.
+    pub plate: Hsla,
     pub selection: Hsla,
     /// Only on a passed mark.
     pub pass: Hsla,
@@ -223,6 +226,7 @@ impl Palette {
         output: hex(0xE9E3D8),
         shadow: hex_alpha(0x281E0F14),
         scrim: hex_alpha(0x23201C52),
+        plate: hex(0xFFFFFF),
         selection: hex(0xE8C9A8),
         pass: hex(0x3D7650),
         syntax: Syntax {
@@ -273,6 +277,7 @@ impl Palette {
         output: hex(0x0E0D0C),
         shadow: hex_alpha(0x00000059),
         scrim: hex_alpha(0x00000080),
+        plate: hex(0xEFEBE3),
         selection: hex(0x6A4A30),
         pass: hex(0x8CC29C),
         syntax: Syntax {
