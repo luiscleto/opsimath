@@ -48,13 +48,31 @@ fn parse(text: &str, options: &ParseOptions) -> Option<Node> {
     .ok()
 }
 
-/// The longest prose, in bytes, that is checked rather than shown as typed: every round
-/// parses it whole, and the parser is slow on some text, such as many links.
-pub const MOST_BYTES: usize = 64 * 1024;
+/// The marks that make the parser's work grow faster than the text: brackets, the marks of
+/// emphasis and strike-through, table pipes, and runs of backticks and dollars, which the
+/// parser matches by length. Parsing text with many of them in one paragraph takes time
+/// that grows with their count squared.
+fn marks(text: &str) -> usize {
+    text.bytes()
+        .filter(|b| matches!(b, b'[' | b'*' | b'_' | b'~' | b'|' | b'`' | b'$'))
+        .count()
+}
 
-/// The longest prose, in bytes, checked while the window waits: the most the text view
-/// itself parses while it waits. Longer prose is checked away from the window.
+/// Prose checked while the window waits is at most this many bytes and marks, and settles
+/// within this many parses; other prose is checked away from the window.
 pub const WAITED_BYTES: usize = 4 * 1024;
+const WAITED_MARKS: usize = 512;
+const WAITED_PARSES: usize = 4;
+
+/// Prose over this many bytes or marks, or with quotes and lists nested deeper than this,
+/// shows as typed: the parser's work grows with the nesting squared too. The text view
+/// itself parses prose up to `WAITED_BYTES` while the window waits.
+const MOST_BYTES: usize = 64 * 1024;
+const MOST_MARKS: usize = 2048;
+const MOST_NESTING: usize = 16;
+
+/// The deepest tree a check walks: the walks call themselves once a level.
+const MOST_DEPTH: usize = 64;
 
 /// How many times the text is changed and parsed again before it is shown as typed.
 const ROUNDS: usize = 6;
@@ -63,25 +81,109 @@ const ROUNDS: usize = 6;
 /// settle in one, and one that does not is escaped instead.
 const SPECIAL_ROUNDS: usize = 2;
 
-/// Prose as the view is given it. In each round the text is parsed, and every picture the
-/// parser finds has its marks escaped, so it reads as the text it is. A formula in a
-/// sentence that fails `math::formula_at` has its opening dollars escaped, but one whose
-/// opening dollar could not open a formula waits a round when an earlier one in its
-/// paragraph failed: escaping that one may pair its dollars otherwise. A formula alone in a
-/// paragraph outside lists and quotes, between `$$` and `$$`, is set out on lines of its
-/// own, the form the parser takes as a formula on its own; and one a `\$` cut short is given
-/// two dollars each side, the form the parser reads past a dollar in. When a round finds
-/// nothing to change, the result is checked against the text as written: no picture, every
-/// formula passes, every link goes where a link in the text went, and every piece of code
-/// is as written. Prose that fails that check, that does not settle in `ROUNDS`, or that is
-/// over `MOST_BYTES` is shown as typed, as the learner's own words are.
-pub fn escaped_for_view(text: &str) -> String {
+/// Where a text is checked: while the window waits, away from it, or not at all, when it
+/// shows as typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    Waiting,
+    Away,
+    AsTyped,
+}
+
+/// Where `text` is checked, by its bytes, marks and nesting.
+pub fn check_for(text: &str) -> Check {
     if text.len() > MOST_BYTES {
-        return plain_as_markdown(text);
+        return Check::AsTyped;
+    }
+    let marks = marks(text);
+    if marks > MOST_MARKS || nesting(text) > MOST_NESTING {
+        Check::AsTyped
+    } else if text.len() <= WAITED_BYTES && marks <= WAITED_MARKS {
+        Check::Waiting
+    } else {
+        Check::Away
+    }
+}
+
+/// At least how deep quotes and lists nest in `text`, read without parsing it: on each
+/// line, the quote and list marks that start it, and the containers its indentation may
+/// carry on, two spaces each. A line deeper in than the line above holds a mark for each
+/// container it opens, and lies in the others by its indentation or its own `>`.
+fn nesting(text: &str) -> usize {
+    let mut deepest = 0;
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        let (mut marks, mut spaces, mut at) = (0, 0, 0);
+        let spaced = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
+        loop {
+            match bytes.get(at) {
+                Some(b' ') => spaces += 1,
+                Some(b'\t') => spaces += 4,
+                Some(b'>') => marks += 1,
+                Some(b'-' | b'+' | b'*') if spaced(at + 1) => marks += 1,
+                Some(b'0'..=b'9') => {
+                    let digits = bytes[at..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    let ends = matches!(bytes.get(at + digits), Some(b'.' | b')'));
+                    if digits > 9 || !ends || !spaced(at + digits + 1) {
+                        break;
+                    }
+                    marks += 1;
+                    at += digits;
+                }
+                _ => break,
+            }
+            at += 1;
+        }
+        deepest = deepest.max(marks + spaces / 2);
+    }
+    deepest
+}
+
+/// Prose as the view is given it. In each round the text is parsed, and every picture the
+/// parser finds has its marks escaped, so it reads as the text it is. In the first round,
+/// every run of dollars outside code and outside a formula that passes `math::formula_at`
+/// is escaped when it can neither open a formula nor close one: it cannot open with a letter
+/// or digit before it or a space, a digit or the end after it, and cannot close with a space
+/// or the start before it or a letter or digit after it. A formula in a sentence that fails
+/// the rule has its opening dollars escaped, but one whose opening dollar could not open
+/// one waits a round when an earlier one in its paragraph failed: escaping that one may pair
+/// its dollars otherwise. A formula alone in a paragraph outside lists and quotes, between
+/// `$$` and `$$`, is set out on lines of its own, the form the parser takes as a formula on
+/// its own; and one a `\$` cut short is given two dollars each side, the form the parser
+/// reads past a dollar in. When a round finds nothing to change, the result is checked
+/// against the text as written: no picture, every formula passes, every link goes where a
+/// link in the text went, and every piece of code is as written. Prose that fails that
+/// check, that does not settle in `ROUNDS`, that nests deeper than `MOST_DEPTH`, or that
+/// `check_for` shows as typed, is shown as typed, as the learner's own words are.
+pub fn escaped_for_view(text: &str) -> String {
+    escaped(text, usize::MAX).unwrap_or_else(|| plain_as_markdown(text))
+}
+
+/// `escaped_for_view` of `text` when it settles within `WAITED_PARSES` parses, kept as
+/// `keep` keeps it; none when it needs more, to be checked away from the window.
+pub fn waited(text: &str) -> Option<Rc<str>> {
+    if let Some(kept) = kept(text) {
+        return Some(kept);
+    }
+    let given = escaped(text, WAITED_PARSES)?;
+    Some(keep(text, &given))
+}
+
+/// What `escaped_for_view` gives, or none when it would parse more than `parses` times.
+fn escaped(text: &str, parses: usize) -> Option<String> {
+    let plain = || Some(plain_as_markdown(text));
+    if check_for(text) == Check::AsTyped {
+        return plain();
     }
     let (Some(written), Some(mut root)) = (as_written(text), tree(text)) else {
-        return plain_as_markdown(text);
+        return plain();
     };
+    if depth(&written) > MOST_DEPTH || depth(&root) > MOST_DEPTH {
+        return plain();
+    }
     let mut given = text.to_string();
     let mut code = Vec::new();
     code_ranges(&written, &mut code);
@@ -90,29 +192,55 @@ pub fn escaped_for_view(text: &str) -> String {
             text: &given,
             code: &code,
             special: round < SPECIAL_ROUNDS,
+            special_formulas: Vec::new(),
             all: Vec::new(),
         };
         changes.find(&root, false, false, &mut false);
+        if round == 0 {
+            changes.stray_dollars(&root);
+        }
         if changes.all.is_empty() {
             return if checked(&written, &root, &given) {
-                given
+                Some(given)
             } else {
-                plain_as_markdown(text)
+                plain()
             };
         }
         if round == ROUNDS {
             break;
         }
+        // Two parses come before the first round, and one after each.
+        if 2 + round >= parses {
+            return None;
+        }
         let mut all = changes.all;
         all.sort_by_key(|(range, _)| (range.start, range.end));
+        all.dedup();
         code = moved(&all, &code);
         given = apply(&given, all);
         root = match tree(&given) {
-            Some(root) => root,
-            None => break,
+            Some(root) if depth(&root) <= MOST_DEPTH => root,
+            _ => break,
         };
     }
-    plain_as_markdown(text)
+    plain()
+}
+
+/// How deep the tree under `node` goes, counted without a call for each level: prose may
+/// nest quotes and lists deeper than a thread's stack holds calls.
+fn depth(node: &Node) -> usize {
+    let mut deepest = 0;
+    let mut left = vec![(node, 1)];
+    while let Some((node, depth)) = left.pop() {
+        deepest = deepest.max(depth);
+        if depth > MOST_DEPTH {
+            break;
+        }
+        for child in node.children().into_iter().flatten() {
+            left.push((child, depth + 1));
+        }
+    }
+    deepest
 }
 
 /// How many texts `given` keeps, and how many bytes of them.
@@ -129,12 +257,6 @@ struct Given {
 
 thread_local! {
     static GIVEN: RefCell<Given> = RefCell::default();
-}
-
-/// `escaped_for_view` of `text`, kept, since a row's prose is drawn again on every frame
-/// and parsing it is not free.
-pub fn given(text: &str) -> Rc<str> {
-    kept(text).unwrap_or_else(|| keep(text, &escaped_for_view(text)))
 }
 
 /// What the view is given for `text`, when it is kept.
@@ -179,6 +301,69 @@ pub fn keep(text: &str, given: &str) -> Rc<str> {
     given
 }
 
+/// Prose waiting to be checked away from the window, the one wanted last at the end, and
+/// whether a check runs: at most one does. Its result goes to the store `keep` bounds, and
+/// those still wanted when it is done are asked for again by the frames that still draw
+/// them. `slow` holds prose that did not settle while the window waited, so it is not
+/// tried there again.
+#[derive(Default)]
+pub struct Away {
+    wanted: Vec<String>,
+    slow: Vec<String>,
+    running: bool,
+    starting: bool,
+}
+
+/// How many texts may wait to be checked, or be remembered as slow; older ones are
+/// forgotten.
+const MOST_WANTED: usize = 32;
+
+impl Away {
+    /// Asks for `text` to be checked, before any asked for earlier. True when the caller
+    /// should `start` a check once the frame is drawn, so the frame's last text goes first.
+    pub fn want(&mut self, text: &str) -> bool {
+        remember(&mut self.wanted, text);
+        let start = !self.running && !self.starting;
+        self.starting |= start;
+        start
+    }
+
+    /// The text to check now, the one wanted last; none while a check runs.
+    pub fn start(&mut self) -> Option<String> {
+        self.starting = false;
+        if self.running {
+            return None;
+        }
+        let text = self.wanted.pop()?;
+        self.running = true;
+        Some(text)
+    }
+
+    /// The running check is done: what is still wanted is asked for again.
+    pub fn done(&mut self) {
+        self.running = false;
+        self.wanted.clear();
+    }
+
+    pub fn is_slow(&self, text: &str) -> bool {
+        self.slow.iter().any(|slow| slow == text)
+    }
+
+    /// Remembers that `text` did not settle while the window waited.
+    pub fn slowed(&mut self, text: &str) {
+        remember(&mut self.slow, text);
+    }
+}
+
+/// Puts `text` last in `texts`, forgetting the first past `MOST_WANTED`.
+fn remember(texts: &mut Vec<String>, text: &str) {
+    texts.retain(|kept| kept != text);
+    texts.push(text.to_string());
+    if texts.len() > MOST_WANTED {
+        texts.remove(0);
+    }
+}
+
 #[cfg(test)]
 fn kept_bytes() -> usize {
     GIVEN.with(|kept| {
@@ -203,6 +388,8 @@ struct Round<'a> {
     code: &'a [Range<usize>],
     /// Whether this round may set a formula out as a block or give it two dollars.
     special: bool,
+    /// Formulas this round sets out as a block or gives two dollars, whose dollars stay.
+    special_formulas: Vec<Range<usize>>,
     all: Vec<Change>,
 }
 
@@ -264,7 +451,8 @@ impl Round<'_> {
     }
 
     /// What a formula in a sentence that fails the rule needs: three lines when it is
-    /// between `$$` and `$$` and `alone` in a paragraph outside lists and quotes; two
+    /// between `$$` and `$$` and `alone` in a paragraph outside lists and quotes; its
+    /// opening dollars escaped when they can neither open a formula nor close one; two
     /// dollars each side when a `\$` inside cut it short and the whole passes; otherwise
     /// its opening dollars escaped. When `failed`, a formula whose opening dollar could not
     /// open one, or lies in code as written, waits for the next round.
@@ -272,24 +460,81 @@ impl Round<'_> {
         let text = self.text;
         let source = &text[range.clone()];
         let run = source.bytes().take_while(|b| *b == b'$').count();
-        if self.special {
-            if alone && let Some(block) = block(source) {
-                self.all.push((range, block));
-                return;
-            }
-            if let Some(end) = two_dollars(text, range.clone()) {
-                self.all.push((range.start..range.start, "$".to_string()));
-                self.all.push((end..end, "$".to_string()));
-                return;
-            }
-        }
         let after = self.code.partition_point(|code| code.start <= range.start);
         let in_code = after > 0 && self.code[after - 1].contains(&range.start);
+        if self.special
+            && alone
+            && let Some(block) = block(source)
+        {
+            self.special_formulas.push(range.clone());
+            self.all.push((range, block));
+            return;
+        }
+        if !in_code && !opens(text, range.start, run) && !closes(text, range.start, run) {
+            self.all
+                .push((range.start..range.start + run, "\\$".repeat(run)));
+            return;
+        }
+        if self.special
+            && let Some(end) = two_dollars(text, range.clone())
+        {
+            self.special_formulas.push(range.start..end);
+            self.all.push((range.start..range.start, "$".to_string()));
+            self.all.push((end..end, "$".to_string()));
+            return;
+        }
         if failed && (in_code || !opens(text, range.start, run)) {
             return;
         }
         self.all
             .push((range.start..range.start + run, "\\$".repeat(run)));
+    }
+}
+
+impl Round<'_> {
+    /// Every run of dollars outside code and outside a formula of `root` that passes the
+    /// rule, escaped when it can neither open a formula nor close one: such a dollar is
+    /// never part of one, and escaping them all at once leaves fewer to pair otherwise.
+    fn stray_dollars(&mut self, root: &Node) {
+        let text = self.text;
+        let mut kept: Vec<Range<usize>> = [self.code, &self.special_formulas].concat();
+        let mut left = vec![root];
+        while let Some(node) = left.pop() {
+            let range = node
+                .position()
+                .map(|position| position.start.offset..position.end.offset);
+            match (node, range) {
+                (Node::Math(_), Some(range)) => kept.push(range),
+                (Node::InlineMath(_), Some(range))
+                    if math::formula_at(text, range.start, range.end).is_some() =>
+                {
+                    kept.push(range)
+                }
+                _ => left.extend(node.children().into_iter().flatten()),
+            }
+        }
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at] != b'$' {
+                at += 1;
+                continue;
+            }
+            let run = bytes[at..].iter().take_while(|b| **b == b'$').count();
+            let backslashes = bytes[..at]
+                .iter()
+                .rev()
+                .take_while(|b| **b == b'\\')
+                .count();
+            let stray = backslashes % 2 == 0
+                && !kept.iter().any(|range| range.contains(&at))
+                && !opens(text, at, run)
+                && !closes(text, at, run);
+            if stray {
+                self.all.push((at..at + run, "\\$".repeat(run)));
+            }
+            at += run;
+        }
     }
 }
 
@@ -307,12 +552,20 @@ fn is_phrasing(node: &Node) -> bool {
 }
 
 /// Whether the `run` dollars at `at` could open a formula: no letter, digit or backslash
-/// before them, and no space after.
+/// before them, and neither a space nor a digit after.
 fn opens(text: &str, at: usize, run: usize) -> bool {
     let before = text[..at].chars().next_back();
     let after = text[at + run..].chars().next();
     !before.is_some_and(|c| c.is_alphanumeric() || c == '\\')
-        && after.is_some_and(|c| !c.is_whitespace())
+        && after.is_some_and(|c| !c.is_whitespace() && !c.is_ascii_digit())
+}
+
+/// Whether the `run` dollars at `at` could close a formula: something other than a space
+/// before them, and no letter or digit after.
+fn closes(text: &str, at: usize, run: usize) -> bool {
+    let before = text[..at].chars().next_back();
+    let after = text[at + run..].chars().next();
+    before.is_some_and(|c| !c.is_whitespace()) && !after.is_some_and(char::is_alphanumeric)
 }
 
 /// A formula written `$$…$$` set out as `$$`, the formula, and `$$` on lines of their own.
@@ -452,7 +705,10 @@ fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{as_written, escaped_for_view, tree};
+    use super::{
+        Away, Check, MOST_BYTES, MOST_MARKS, WAITED_BYTES, WAITED_MARKS, WAITED_PARSES, as_written,
+        check_for, escaped, escaped_for_view, tree, waited,
+    };
     use crate::markdown::plain_as_markdown;
     use crate::math::formula_at;
     use markdown::mdast::Node;
@@ -832,7 +1088,8 @@ mod tests {
     fn the_kept_prose_is_bounded_in_bytes() {
         let long = "word ".repeat(super::MOST_BYTES / 5);
         for at in 0..200 {
-            super::given(&format!("{at} {long}"));
+            let text = format!("{at} {long}");
+            super::keep(&text, &escaped_for_view(&text));
         }
         assert!(super::kept_bytes() <= super::KEPT_BYTES);
     }
@@ -841,5 +1098,176 @@ mod tests {
     fn a_picture_inside_a_link_reads_as_text_with_the_link_around_it() {
         let given = holds("[![a](x.png)](https://t.example)");
         assert!(addresses(&given).is_empty() || addresses(&given) == ["https://t.example"]);
+    }
+
+    /// Prose of `bytes` bytes whose `marks` marks are laid out as `shape` lays them, the
+    /// worst for the parser found, filled out with words.
+    fn worst(shape: &str, marks: usize, bytes: usize) -> String {
+        let mut text = match shape {
+            "words" => String::new(),
+            "[*" => "[*".repeat(marks / 2),
+            "*a_" => "*a_".repeat(marks / 2),
+            "~~a" => "~~a".repeat(marks / 2),
+            "[]" => "[".repeat(marks / 2) + &"]".repeat(marks / 2),
+            "table" => {
+                let row = "|a".repeat(30) + "|\n";
+                format!(
+                    "{row}{}{}",
+                    "|-".repeat(30) + "|\n",
+                    row.repeat(marks / 31 - 2)
+                )
+            }
+            "rising `" => {
+                let mut text = String::new();
+                let mut run = 1;
+                while text.matches('`').count() + run <= marks {
+                    text += &"`".repeat(run);
+                    text += "a ";
+                    run += 1;
+                }
+                text
+            }
+            "prices" => "$5 ".repeat(marks),
+            "a$b" => "a$b ".repeat(marks),
+            "$x $y" => "$x $y ".repeat(marks / 2),
+            "[*a$b" => "[*[*[*[*a$b ".repeat(marks / 9),
+            "nested lists" => (0..12)
+                .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
+                .collect::<String>()
+                .repeat(bytes / 200),
+            _ => unreachable!("{shape}"),
+        };
+        while text.len() < bytes {
+            text += " word";
+        }
+        text.truncate(bytes);
+        text
+    }
+
+    const SHAPES: [&str; 13] = [
+        "words",
+        "[*",
+        "*a_",
+        "~~a",
+        "[]",
+        "table",
+        "rising `",
+        "prices",
+        "a$b",
+        "$x $y",
+        "[*a$b",
+        "nested lists",
+        "rising `",
+    ];
+
+    #[test]
+    fn the_check_takes_little_time_on_the_worst_prose_within_its_limits() {
+        let slower = if cfg!(debug_assertions) { 25 } else { 1 };
+        let ms = |ms: u64| std::time::Duration::from_millis(ms * slower);
+        for shape in SHAPES {
+            let text = worst(shape, WAITED_MARKS, WAITED_BYTES);
+            let start = std::time::Instant::now();
+            let _ = escaped(&text, WAITED_PARSES);
+            let took = start.elapsed();
+            assert!(took < ms(5), "{shape} while the window waits took {took:?}");
+            println!("{shape}: {took:?} while the window waits");
+            let text = worst(shape, MOST_MARKS, MOST_BYTES);
+            assert_ne!(check_for(&text), Check::AsTyped, "{shape}");
+            let start = std::time::Instant::now();
+            let _ = escaped_for_view(&text);
+            let took = start.elapsed();
+            assert!(took < ms(300), "{shape} away from the window took {took:?}");
+            println!("{shape}: {took:?} away from the window");
+        }
+    }
+
+    #[test]
+    fn prose_past_the_limits_shows_as_typed_at_once() {
+        for text in [
+            worst("[*", MOST_MARKS + 2, MOST_BYTES),
+            worst("words", 0, MOST_BYTES + 1),
+            "> ".repeat(20_000) + "a",
+            "- ".repeat(20) + "a",
+            (0..20)
+                .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
+                .collect(),
+        ] {
+            assert_eq!(check_for(&text), Check::AsTyped, "{:?}", &text[..40]);
+            let start = std::time::Instant::now();
+            assert_eq!(escaped_for_view(&text), plain_as_markdown(&text));
+            assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        }
+        let quoted = "> ".repeat(8) + "a $x$ quote";
+        assert_eq!(check_for(&quoted), Check::Waiting);
+        assert_eq!(formulas(&escaped_for_view(&quoted)), ["x"]);
+    }
+
+    #[test]
+    fn short_prose_with_few_marks_is_checked_while_the_window_waits() {
+        assert_eq!(check_for("Plain *words* and $x$."), Check::Waiting);
+        let marked = worst("[*", WAITED_MARKS + 2, 2000);
+        assert_eq!(check_for(&marked), Check::Away);
+        assert_eq!(check_for(&"word ".repeat(1000)), Check::Away);
+    }
+
+    #[test]
+    fn a_shell_lesson_and_a_price_list_keep_their_formulas() {
+        let mut shell = String::from("The cost grows as $n^2$ here:");
+        for command in ["ls", "cd src", "cargo build", "cargo test", "git status"] {
+            shell += &format!(" $ {command} then $ echo $HOME and");
+        }
+        shell += " so $O(n)$ holds.";
+        let prices = "Tea is $3, coffee $4, cake $5.50, bread $2, jam $6, milk $1, eggs $7, \
+                      and $x = 3 + 4$ is the sum of the first two."
+            .to_string();
+        for (text, expected) in [(shell, ["n^2", "O(n)"]), (prices, ["x = 3 + 4", ""])] {
+            let given = waited(&text).expect("it settles while the window waits");
+            let found = formulas(&given);
+            let expected: Vec<&str> = expected.into_iter().filter(|f| !f.is_empty()).collect();
+            assert_eq!(found, expected, "{given}");
+            assert_ne!(*given, plain_as_markdown(&text));
+            assert!(
+                given.contains("$ echo") || given.contains("\\$3"),
+                "{given}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dollar_cut_short_by_an_escaped_one_reads_as_written() {
+        let given = holds("It costs $5 (\\$10);$ and $x = 1$.");
+        assert_eq!(formulas(&given), ["x = 1"], "{given}");
+        let given = escaped_for_view("A formula $\\text{cost } \\$5$ stays one.");
+        assert_eq!(formulas(&given), ["\\text{cost } \\$5"], "{given}");
+        assert_eq!(formulas(&holds("Then $2x + 1$ grows.")), ["2x + 1"]);
+    }
+
+    #[test]
+    fn checks_away_from_the_window_run_one_at_a_time_newest_wanted_first() {
+        let mut away = Away::default();
+        assert!(away.want("a"), "the first wanted starts a check");
+        assert!(!away.want("b"), "one start is enough for the frame");
+        assert!(!away.want("a"));
+        assert_eq!(away.start().as_deref(), Some("a"), "wanted last goes first");
+        assert!(!away.want("c"), "nothing starts while one runs");
+        assert_eq!(away.start(), None);
+        away.done();
+        assert_eq!(
+            away.start(),
+            None,
+            "the frames ask again for what they draw"
+        );
+        for at in 0..100 {
+            away.want(&at.to_string());
+        }
+        assert_eq!(away.start().as_deref(), Some("99"));
+        away.done();
+        assert!(!away.is_slow("x"));
+        away.slowed("x");
+        assert!(away.is_slow("x"));
+        for at in 0..100 {
+            away.slowed(&at.to_string());
+        }
+        assert!(!away.is_slow("x"), "older slow texts are forgotten");
     }
 }

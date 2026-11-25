@@ -1,6 +1,7 @@
 //! Markdown set in a voice: a session's, the learner's, or a grade's reason, with links
 //! that only open web addresses.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui_kit::base::text::MarkdownExtensions;
@@ -80,50 +81,60 @@ struct Prose {
     frame: Frame,
 }
 
-/// Prose checked by `viewed::escaped_for_view` away from the window, for prose too long to
-/// check while it waits.
-enum Checking {}
-
-impl Asset for Checking {
-    type Source = String;
-    type Output = Arc<str>;
-
-    fn load(text: String, _: &mut App) -> impl Future<Output = Arc<str>> + Send + 'static {
-        // Runs on GPUI's background threads, which take a future that holds no `App`.
-        let check = move || viewed::escaped_for_view(&text).into();
-        async move { check() }
-    }
+thread_local! {
+    static AWAY: RefCell<viewed::Away> = RefCell::default();
 }
 
-/// What the view is given for `text`: checked while the window waits when it is short or
-/// too long to check, otherwise away from it, and shown as typed until that is done.
-fn given(text: &str, window: &mut Window, cx: &mut App) -> String {
-    let waits = text.len() <= viewed::WAITED_BYTES || text.len() > viewed::MOST_BYTES;
-    if waits {
-        return viewed::given(text).to_string();
-    }
+/// What the view is given for `text`: checked while the window waits when `viewed` says it
+/// may be and it settles soon, otherwise checked away from it and shown as typed until then.
+fn given(text: &str, cx: &mut App) -> String {
     if let Some(kept) = viewed::kept(text) {
         return kept.to_string();
     }
-    let source = text.to_string();
-    match window.use_asset::<Checking>(&source, cx) {
-        Some(checked) => {
-            cx.remove_asset::<Checking>(&source);
-            viewed::keep(text, &checked).to_string()
+    match viewed::check_for(text) {
+        viewed::Check::AsTyped => return plain_as_markdown(text),
+        viewed::Check::Waiting if !AWAY.with(|away| away.borrow().is_slow(text)) => {
+            if let Some(given) = viewed::waited(text) {
+                return given.to_string();
+            }
+            AWAY.with(|away| away.borrow_mut().slowed(text));
         }
-        None => plain_as_markdown(text),
+        _ => {}
     }
+    if AWAY.with(|away| away.borrow_mut().want(text)) {
+        cx.defer(start_check);
+    }
+    plain_as_markdown(text)
+}
+
+/// Checks the text wanted last away from the window, keeps what it gives, and draws the
+/// windows again, whose frames ask for what they still need.
+fn start_check(cx: &mut App) {
+    let Some(text) = AWAY.with(|away| away.borrow_mut().start()) else {
+        return;
+    };
+    let check = cx.background_executor().spawn(async move {
+        let given = viewed::escaped_for_view(&text);
+        (text, given)
+    });
+    cx.spawn(async move |cx| {
+        let (text, given) = check.await;
+        viewed::keep(&text, &given);
+        AWAY.with(|away| away.borrow_mut().done());
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
 }
 
 impl RenderOnce for Prose {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Prose {
             id,
             text,
             voice,
             frame,
         } = self;
-        let text = given(&text, window, cx);
+        let text = given(&text, cx);
         let p = frame.palette;
         let inline = StyleRefinement::default()
             .bg(voice.code)
