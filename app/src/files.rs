@@ -306,7 +306,7 @@ fn decoded_bytes(image: &RenderImage) -> u64 {
 
 /// Once the frame being drawn is done, lets go of the pictures no recent frame drew, or of
 /// all when it drew none, and takes each out of the window's textures, where GPUI keeps it
-/// until told. Whatever draws on nearly every frame calls this, so a frame that draws no
+/// until told. The window's root calls this on every frame, so a frame that draws no
 /// picture is seen too.
 pub fn end_frame_once_drawn(window: &mut Window, cx: &mut App) {
     if !PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {

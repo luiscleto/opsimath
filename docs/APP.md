@@ -241,8 +241,8 @@ here", "pictures of this kind are not shown here" for an SVG, or "cannot be
 shown here". Only a drawn picture opens in the viewer. The app keeps at most
 32 decoded pictures, or 256 MB of them, and lets go first of those drawn
 longest ago, their textures on the GPU too. A frame that draws more keeps all
-it draws. A frame of prose that draws none of them, such as a chapter of text
-or the home page, lets go of them all. A chip's picture follows its file: the
+it draws. A frame of the window that draws none of them, such as a chapter of
+text, the home page, Settings or first open, lets go of them all. A chip's picture follows its file: the
 app looks at the file's length and time written at most once a second while
 the chip shows, away from the window, and reads the picture again when either
 changed. A picture is drawn at its pixel size
@@ -292,18 +292,24 @@ typed, as the learner's own words do: every word is there, with no formula, no
 link and nothing drawn.
 
 The parser's work grows with the square of some marks in a paragraph:
-brackets, `*`, `_`, `~`, table pipes, and runs of backticks and dollars. It
-grows the same way with quotes and lists nested in each other. So the check
-has limits, and prose past them shows as typed at once. Prose of at most 4 KB
-and 512 such marks is checked while the window waits when it settles within
-four parses, which take a few milliseconds at most. Any other prose of at most
-64 KB and 2,048 such marks is checked away from the window, in a few hundred
-milliseconds at most, and shows as typed until that is done. One such check
-runs at a time, for the prose the window drew last, and its result is kept
-with the other checked prose, at most 512 texts and 8 MB. Prose over 64 KB or
-2,048 such marks shows as typed, and so does prose with a line that starts
-more than 16 levels deep, counting each quote or list mark and every two
-spaces before the text. So `![a](b)` shows as written wherever it is: in a sentence, a
+brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars, and line
+endings. It grows the same way with quotes and lists nested in each other, and
+its depth grows with them. The app reads lines as the parser does: a line ends
+at a line feed, a carriage return and line feed, or a carriage return alone. So
+the check has limits, and prose past them shows as typed at once. Prose of at
+most 4 KB, 512 such marks and 128 line endings is checked while the window
+waits when it settles within four parses, which take a few milliseconds at
+most. Any other prose of at most 64 KB and 2,048 such marks is checked away
+from the window, in a few hundred milliseconds at most, and shows as typed
+until that is done. One such check runs at a time, for the prose the window
+drew last, and its result is kept with the other checked prose, at most 512
+texts and 8 MB. Prose over 64 KB or 2,048 such marks shows as typed, and so
+does prose whose quotes and lists may nest more than 16 deep. That depth is
+counted without parsing, as at most what the parser could make of it: a line
+carries on a quote with its `>` and a list item with two spaces of indentation
+besides the space after a mark, opens one for each mark, and may lie in all
+those open above it. Indentation alone, as in an aligned diagram, is no
+nesting, and each quote counts once. So `![a](b)` shows as written wherever it is: in a sentence, a
 quote, a list item, a callout, a hint, an older message or the learner's
 words. Raw HTML such as `<img>` or `<b>` shows as written too. Copy gives the
 text as written. Should a picture get past all that, the view is told to load
@@ -342,11 +348,16 @@ it passes pandoc's rule and GitHub's together. No letter, digit or backslash
 comes just before the opening dollar, and no space just after it. No space
 comes just before the closing dollar, and no letter or digit just after it.
 No backtick is inside, and RaTeX parses it. In the first round, every run of
-dollars outside code and outside a formula that passes is escaped at once
-when it can neither open a formula nor close one: a letter or digit comes
+dollars outside code, outside a formula that passes, and outside the address
+of a link or a picture is escaped at once when it can neither open a formula
+nor close one: a letter or digit comes
 before it, or a space, a digit or nothing after it, and a space or nothing
 comes before it, or a letter or digit after it. So a shell prompt `$ ls`, a
-price `$5` and `a$b` read as written however many share a paragraph. A span
+price `$5` and `a$b` read as written however many share a paragraph, and an
+address such as `https://docs.example/Map$Entry.html`, bare, between `<` and
+`>` or in a link, keeps its dollars: a backslash in a bare address would be
+part of it. A picture's dollars are escaped once, with its other
+marks. A span
 that fails has its opening dollars escaped. That can change how the parser
 pairs the dollars after it in its paragraph, so a later span there whose
 opening dollar could not open a formula, or that lies in code as written,
@@ -369,8 +380,8 @@ dense as a plain one, shows as a code block. A formula on its own line takes one
 few sizes as the window narrows, so resizing draws few pictures. The app keeps
 the layouts and pictures of at most 400 formulas, and lets go first of those
 drawn longest ago, in GPUI's store and on the GPU too. A frame that draws more
-keeps all it draws, and a frame of prose that draws no formula lets go of them
-all. The learner's own words are never read for formulas.
+keeps all it draws, and a frame of the window that draws no formula lets go of
+them all. The learner's own words are never read for formulas.
 
 **The day column.** Beside the thread in a wide window, a column shows the
 day: the time picked for today, the steps in order, "If you have more time",
