@@ -237,6 +237,22 @@ screen reader hears it as a button that says whether it is open. Hints are
 for lessons; one that arrives on an exam's question card draws the same. The
 learner's own words never show a callout or a hint: they show as typed.
 
+**Formulas.** Wherever a session's message is drawn, the app typesets its
+formulas with RaTeX, in KaTeX's fonts and the text's ink, in both themes. A
+`code` block with the info string `math` is a formula on its own line,
+centred in the column. It never shares a figure with code. One wider than the
+column runs as far as a code figure may; past that it sets smaller, down to
+three quarters of its size, and past that it scrolls sideways. Copy, shown
+while the pointer is over it, puts its LaTeX on the clipboard. In a session's
+prose, `$…$` is a formula in the sentence, set on the line's baseline at the
+text's size and wrapping with the line, when pandoc would read it as one: no
+space just inside either dollar, and no digit right after the closing one.
+Every other dollar shows as written, so prices and shell variables stay text,
+and `\$` is a dollar sign. Selecting and copying an inline formula gives its
+source, dollars included. A formula that does not parse shows its source: on
+its own line as a code figure labelled `math`, in a sentence as the text it
+was. The learner's own words are never read for formulas.
+
 **The day column.** Beside the thread in a wide window, a column shows the
 day: the time picked for today, the steps in order, "If you have more time",
 the dates coming up, and the subjects. Each step that can be started has a
@@ -516,9 +532,10 @@ signing and updates come last.
   the message's files, with a caption. The app does not look for structure in
   the text itself. It puts code blocks that follow one another into one
   figure, and shows the learner's words as they typed them. A `code` block
-  tagged `hint` is drawn as a hint; one whose info string the app has no
-  special drawing for is drawn as plain code, a file by its type, and a block of a kind the app does not know shows its
-  `source` as prose. `opsi lab --json` gives the worked example's `example_blocks`
+  tagged `math` is drawn as a formula and one tagged `hint` as a hint; one
+  whose info string the app has no special drawing for is drawn as plain
+  code, a file by its type, and a block of a kind the app does not know shows
+  its `source` as prose. `opsi lab --json` gives the worked example's `example_blocks`
   the same way. `opsi config show
   --json` gives the limits on them, `attachments`, and only an opsi that can
   attach files gives it.

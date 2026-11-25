@@ -17,6 +17,8 @@ pub enum Block {
     /// Code blocks with nothing between them share one figure, such as code and the
     /// compiler's answer to it.
     Code(Vec<Part>),
+    /// A formula on its own line, as LaTeX: a code block with the info string `math`.
+    Math(String),
     /// One of the message's files, by its place among them, with the caption the text
     /// gives it.
     File {
@@ -85,8 +87,8 @@ impl Callout {
 }
 
 /// What opsi split, as the app draws it: code blocks with nothing between them share one
-/// figure, a hint is a block of its own, numbered when there are several, and a block of a
-/// kind this app does not know is its source, as prose.
+/// figure, a formula or a hint is a block of its own, hints numbered when there are several,
+/// and a block of a kind this app does not know is its source, as prose.
 pub fn figures(split: &[TextBlock]) -> Vec<Block> {
     let hints = split
         .iter()
@@ -103,6 +105,7 @@ pub fn figures(split: &[TextBlock]) -> Vec<Block> {
                     text: text.clone(),
                 }));
             }
+            TextBlock::Code { info, text } if info == "math" => out.push(Block::Math(text.clone())),
             TextBlock::Code { info, text } => {
                 let part = Part {
                     label: info.clone(),
@@ -187,6 +190,7 @@ mod tests {
     use super::{
         Block, Callout, Hint, Part, copied_text, figures, message_blocks, plain_as_markdown,
     };
+    use crate::math::escape_stray_dollars;
     use crate::views::{Message, TextBlock};
 
     fn code(info: &str, text: &str) -> TextBlock {
@@ -326,6 +330,45 @@ mod tests {
             assert!(!start.starts_with('>'), "{line:?} opens a quote");
         }
         assert!(!typed.contains("[!"));
+    }
+
+    #[test]
+    fn a_formula_is_a_block_of_its_own_between_code_figures() {
+        let split = [
+            code("rust", "let x = 1;"),
+            code("math", "x = 1"),
+            code("text", "ok"),
+            code("math", "\\frac{a}{b}"),
+            code("math", "c"),
+            code("sh", "run"),
+        ];
+        assert_eq!(
+            figures(&split),
+            [
+                Block::Code(vec![part("rust", "let x = 1;")]),
+                Block::Math("x = 1".into()),
+                Block::Code(vec![part("text", "ok")]),
+                Block::Math("\\frac{a}{b}".into()),
+                Block::Math("c".into()),
+                Block::Code(vec![part("sh", "run")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_learners_words_hold_no_formula_whatever_they_typed() {
+        for words in ["Ohm says $V = IR$.", "$x$", "costs $5 and $x$"] {
+            let markdown = plain_as_markdown(words);
+            assert!(
+                !markdown.contains(" $") && !markdown.starts_with('$'),
+                "{markdown:?}"
+            );
+            assert_eq!(
+                escape_stray_dollars(&markdown),
+                markdown,
+                "every dollar is escaped"
+            );
+        }
     }
 
     #[test]

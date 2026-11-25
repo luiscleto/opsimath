@@ -12,6 +12,7 @@ mod files;
 mod home;
 mod lab;
 mod markdown;
+mod math;
 mod model;
 mod opsi;
 mod picture;

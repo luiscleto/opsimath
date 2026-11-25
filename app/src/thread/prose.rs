@@ -7,12 +7,14 @@ use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
+use crate::math::escape_stray_dollars;
 use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
 
 use super::Frame;
 use super::asides::with_callouts;
 use super::figures::{code_in_prose, prose_highlighter};
+use super::formulas::InlineFormula;
 
 /// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
 #[derive(Clone, Copy)]
@@ -54,9 +56,11 @@ impl Voice {
     }
 }
 
-/// Markdown in a voice, selectable, with inline code in the mono face.
+/// Markdown in a voice, selectable, with inline code in the mono face and a session's `$…$`
+/// formulas typeset.
 pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement {
     let p = frame.palette;
+    let text = escape_stray_dollars(&text);
     let inline = StyleRefinement::default()
         .bg(voice.code)
         .rounded(px(4.))
@@ -87,6 +91,7 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
                 .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
                 .inline_code_style(inline)
                 .markdown_extensions(with_callouts(MarkdownExtensions::default(), voice))
+                .plugin(InlineFormula)
                 // Anything a session wrote may hold a link: only a web address is one,
                 // with where it leads shown before it is followed.
                 .link(|link, _| model::web_link(&link.url).then(|| link.clone()))

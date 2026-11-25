@@ -73,8 +73,12 @@ code and holds no rules. Design: `../docs/APP.md`.
       prose.rs           Markdown in a voice, and links that open only web addresses
       figures.rs         code figures, with Copy and syntax colours
       asides.rs          callouts in prose, and hints that open when asked
-    src/markdown.rs      the blocks opsi split a message into, as figures and hints,
-                         the kinds of callout, and the learner's words as Markdown
+      formulas.rs        formulas on their own line and in a sentence, typeset
+    src/markdown.rs      the blocks opsi split a message into, as figures, formulas
+                         and hints, the kinds of callout, and the learner's words as
+                         Markdown
+    src/math.rs          which dollars in a session's prose mark a formula, and a
+                         formula typeset by RaTeX into a picture with its baseline
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page
@@ -123,7 +127,7 @@ Plain Rust, written to be read by people new to Rust.
 - No trait objects or generics unless a function needs them. Boxed click
   handlers are the exception GPUI asks for.
 - Logic that needs no window lives in `model.rs` and `model/`, `views.rs` and `views/`,
-  `syntax.rs`, `markdown.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`,
+  `syntax.rs`, `markdown.rs`, `math.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`,
   `picture.rs`, `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.

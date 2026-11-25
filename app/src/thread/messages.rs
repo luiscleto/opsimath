@@ -15,6 +15,7 @@ use crate::views::{Message, Time};
 use super::Frame;
 use super::asides::hint;
 use super::figures::{Figure, figure};
+use super::formulas::formula_row;
 use super::prose::{Voice, prose};
 
 fn who(name: &str, ts: Time, frame: &Frame) -> Div {
@@ -80,6 +81,10 @@ pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
             Block::Code(parts) => {
                 column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
                 column = column.child(figure(&id, &parts, frame));
+            }
+            Block::Math(formula) => {
+                column = column.child(std::mem::replace(&mut text, v_flex().w(frame.measure)));
+                column = column.child(formula_row(&id, &formula, frame));
             }
             Block::File { index, caption } => {
                 let (Some(shelf), Some(file)) = (&frame.files, message.attachments.get(index))

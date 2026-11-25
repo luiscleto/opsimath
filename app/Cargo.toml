@@ -17,5 +17,9 @@ chrono = { version = "0.4.45", features = ["serde"] }
 # gpui-kit pins GPUI exactly: it requires gpui-pre =0.3.14.
 gpui-kit = "=0.11.0"
 notify = "8.2.2"
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

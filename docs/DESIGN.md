@@ -781,7 +781,12 @@ only the blank lines around the text. In order, a block is
 `{"kind": "prose", "text"}`; `{"kind": "code", "info", "text"}`, a fenced
 code block, or lines indented four spaces or a tab that start the message or
 follow a blank line, a code block or a placing line, outside a list item,
-with the info string after the fence as written; or
+with the info string after the fence as written; or a formula on its own
+line, as a `code` block with the info string `math`, whether it is written as
+a fenced `math` block, between two lines that are `$$`, or as `$$`, the
+formula and `$$` on one line. Outside a quote or a list item, a `$$` that
+nothing closes is prose, and inside code `$$` is code; opsi refuses no
+formula, and one that does not parse is the surface's to show; or
 `{"kind": "file", "file", "caption"}`, a file by its place among the
 message's files. Every block also gives `source`, its part of the text
 exactly as written, blank lines after it included; the sources in order give

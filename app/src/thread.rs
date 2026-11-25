@@ -9,6 +9,7 @@ mod blocked;
 mod cards;
 mod chapters;
 mod figures;
+mod formulas;
 mod messages;
 mod prose;
 
@@ -18,6 +19,7 @@ pub use self::chapters::EARLIER;
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
 };
+pub use self::formulas::formula_figure;
 pub use self::prose::{Voice, open_web, prose, web_tooltip};
 
 use std::rc::Rc;

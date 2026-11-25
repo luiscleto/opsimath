@@ -440,6 +440,14 @@ fn said(
                     .child(thread::code_figure(&id, &parts, look, frame))
                     .into_any_element(),
             ),
+            Block::Math(formula) => out.push(
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .my(px(14.))
+                    .child(thread::formula_figure(&id, &formula, voice, look, frame))
+                    .into_any_element(),
+            ),
             Block::File { index, caption } => {
                 if let (Some(shelf), Some(file)) = (&frame.files, message.attachments.get(index)) {
                     let shown = files::session_file(
