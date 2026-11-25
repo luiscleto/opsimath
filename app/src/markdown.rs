@@ -338,8 +338,10 @@ fn typed_pieces(text: &str) -> impl Iterator<Item = &str> {
                 .find(['\n', '\r'])
                 .map_or(rest.len(), |at| end + at);
             if line_end - end > LINE_BYTES {
-                if end == 0 {
-                    end = cut(rest);
+                // A piece of one blank line would be drawn as an empty block, which Copy
+                // skips, so that line goes with the first piece of the long one.
+                if end == 0 || end == ending(rest) {
+                    end += cut(&rest[end..]);
                 }
                 break;
             }
@@ -368,10 +370,14 @@ fn ending(rest: &str) -> usize {
 }
 
 /// Where a line longer than `LINE_BYTES` at the start of `rest` is cut: after its last
-/// space or tab within them, or at the last character that fits.
+/// space or tab within them that follows something other than white space, or at the
+/// last character that fits. Its indentation is never a piece of its own.
 fn cut(rest: &str) -> usize {
     let within = &rest[..rest.floor_char_boundary(LINE_BYTES)];
-    within.rfind([' ', '\t']).map_or(within.len(), |at| at + 1)
+    let words = within.len() - within.trim_start_matches([' ', '\t']).len();
+    within[words..]
+        .rfind([' ', '\t'])
+        .map_or(within.len(), |at| words + at + 1)
 }
 
 #[cfg(test)]
@@ -712,6 +718,44 @@ mod tests {
             in_views.join("\n"),
             many.replace("\r\n", "\n").trim_end_matches('\n')
         );
+    }
+
+    /// What Copy gives for the whole of a view: each block's text and a line break, but
+    /// nothing for an empty block, which the view skips.
+    fn copied(view: &str) -> String {
+        read_back(view)
+            .into_iter()
+            .filter(|block| !block.is_empty())
+            .map(|block| block + "\n")
+            .collect()
+    }
+
+    #[test]
+    fn a_blank_line_before_a_long_line_is_copied() {
+        let long = "y ".repeat(super::LINE_BYTES);
+        let lines = "a\n".repeat(super::PIECE_LINES);
+        for text in [format!("\n{long}"), format!("{lines}\r\n{long}")] {
+            let views = typed_views(&text);
+            assert_eq!(views.len(), 1);
+            let before = &text[..text.find('y').unwrap_or(0)];
+            assert!(
+                copied(&views[0]).starts_with(&before.replace("\r\n", "\n")),
+                "the lines before the long one are copied, the blank one too"
+            );
+            assert!(
+                read_back(&views[0]).iter().all(|block| !block.is_empty()),
+                "a blank line drawn as an empty block, which Copy skips"
+            );
+        }
+    }
+
+    #[test]
+    fn an_indented_long_line_is_cut_in_its_words_not_its_indentation() {
+        let indented = format!("    {}", "x".repeat(3 * 1024));
+        let first = typed_pieces(&indented).next().unwrap_or_default();
+        assert_eq!(first, &indented[..super::LINE_BYTES]);
+        let spaced = format!("\t  ab {}", "x".repeat(3 * 1024));
+        assert_eq!(typed_pieces(&spaced).next(), Some("\t  ab "));
     }
 
     #[test]

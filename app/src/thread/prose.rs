@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use std::sync::Arc;
 
-use gpui_kit::base::text::{MarkdownExtensions, TextViewState};
+use gpui_kit::base::text::{MarkdownExtensions, MarkdownPlugin, TextViewState};
 use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::*;
 
@@ -371,18 +371,63 @@ fn as_typed(view: TextView, voice: Voice, frame: &Frame) -> TextView {
         .with_paragraph_gap(rems(0.))
         .with_code_block(block)
         .with_dark(frame.dark);
-    refusing(
-        view.selectable(true).style(style),
-        MarkdownExtensions::default(),
-    )
+    read_with(view.selectable(true).style(style), Reading::new())
 }
 
-/// `view`, read with `extensions`, refusing what prose may not do: raw HTML shows as the
-/// text it is written as, no picture loads, and only a web address is a link, with where
-/// it leads shown before it is followed. A session's `<img>` would draw an address of its
-/// own choosing; `escaped_for_view` leaves no picture in prose, nor does a fence.
-fn refusing(view: TextView, extensions: MarkdownExtensions) -> TextView {
-    view.markdown_extensions(extensions.raw_html(false))
+/// What a view reads Markdown with: the extensions it parses with, built whole, and the
+/// names of the plugins among them. A view takes them once, in `read_with`. A view's own
+/// `plugin` adds to the extensions it holds and its `markdown_extensions` replaces them,
+/// so plugins given to a view before its extensions are lost; nothing here gives a view
+/// either.
+struct Reading {
+    extensions: MarkdownExtensions,
+    plugins: Vec<String>,
+}
+
+impl Reading {
+    /// Reading that refuses raw HTML, which shows as the text it is written as.
+    fn new() -> Reading {
+        Reading {
+            extensions: MarkdownExtensions::default().raw_html(false),
+            plugins: Vec::new(),
+        }
+    }
+
+    fn plugin<P: MarkdownPlugin>(self, plugin: P) -> Reading {
+        let mut plugins = self.plugins;
+        plugins.push(plugin.name().to_string());
+        Reading {
+            extensions: self.extensions.plugin(plugin),
+            plugins,
+        }
+    }
+
+    fn callouts(self, voice: Voice) -> Reading {
+        Reading {
+            extensions: with_callouts(self.extensions, voice),
+            ..self
+        }
+    }
+}
+
+/// What a session's prose reads with: callouts, and formulas in a line and on their own.
+fn prose_reading(id: &str, voice: Voice) -> Reading {
+    Reading::new()
+        .callouts(voice)
+        .plugin(InlineFormula)
+        .plugin(DisplayFormula {
+            prose: SharedString::from(id.to_string()),
+            size: voice.size,
+            ink: voice.ink,
+        })
+}
+
+/// `view` reading Markdown with `reading`, and refusing what prose may not do: no picture
+/// loads, and only a web address is a link, with where it leads shown before it is
+/// followed. A session's `<img>` would draw an address of its own choosing;
+/// `escaped_for_view` leaves no picture in prose, nor does a fence.
+fn read_with(view: TextView, reading: Reading) -> TextView {
+    view.markdown_extensions(reading.extensions)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| Some(Err(no_picture())))))
         .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
         .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
@@ -414,14 +459,8 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         .selectable(true)
         .style(code_in_prose(style))
         .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
-        .inline_code_style(inline)
-        .plugin(InlineFormula)
-        .plugin(DisplayFormula {
-            prose: SharedString::from(id.to_string()),
-            size: voice.size,
-            ink: voice.ink,
-        });
-    refusing(view, with_callouts(MarkdownExtensions::default(), voice))
+        .inline_code_style(inline);
+    read_with(view, prose_reading(id, voice))
 }
 
 fn no_picture() -> ImageCacheError {
@@ -442,8 +481,31 @@ pub fn web_tooltip(url: &str, window: &mut Window, cx: &mut App) -> AnyView {
 
 #[cfg(test)]
 mod tests {
-    use super::as_markdown;
+    use super::{InlineFormula, MarkdownPlugin, Reading, Voice, as_markdown, prose_reading};
+    use crate::theme::SERIF;
     use crate::viewed::escaped_for_view;
+    use gpui_kit::Hsla;
+
+    #[test]
+    fn prose_reads_formulas_and_words_as_typed_read_nothing() {
+        let voice = Voice {
+            family: SERIF,
+            size: 17.5,
+            line: 1.55,
+            ink: Hsla::default(),
+            code: Hsla::default(),
+        };
+        let display = super::DisplayFormula {
+            prose: "m1".into(),
+            size: voice.size,
+            ink: voice.ink,
+        };
+        assert_eq!(
+            prose_reading("m1", voice).plugins,
+            [InlineFormula.name(), display.name()]
+        );
+        assert!(Reading::new().plugins.is_empty());
+    }
 
     #[test]
     fn prose_the_check_shows_as_typed_is_drawn_as_typed_and_markdown_keeps_its_rule() {

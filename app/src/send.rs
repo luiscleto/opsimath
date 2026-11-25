@@ -187,8 +187,6 @@ pub fn placeholder(recipient: &Recipient, working: bool, question: bool) -> &'st
     }
 }
 
-/// Answers `question`, or tells the recipient's session, starting a dean first when the
-/// box writes to one that is not open.
 /// What is sent of what the learner typed: from the line where the words begin to the
 /// line where they end, each as typed, without the blank lines around them. Empty when it
 /// holds no words.
@@ -205,6 +203,8 @@ pub fn as_sent(typed: &str) -> &str {
     &typed[start..end]
 }
 
+/// Answers `question`, or tells the recipient's session, starting a dean first when the
+/// box writes to one that is not open.
 pub fn hand_over(
     opsi: &Opsi,
     recipient: &Recipient,
