@@ -3,6 +3,7 @@
 //! anyone may have shaped, and the system's opener runs whatever it is handed.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -52,12 +53,59 @@ pub struct FoundFile {
     pub may_open: bool,
 }
 
-/// Whether the system's opener may have a session's file at `path` now, by its name and
-/// its first bytes as they are when asked: see `Attachment::system_opens`.
+/// Whether the system's opener may have a session's file at `path`, where `found_files`
+/// found it, now: it is still a plain file there, with no link on the way, and its name
+/// and first bytes as they are when asked pass `Attachment::system_opens`.
 pub fn system_opens(file: &Attachment, path: &Path) -> bool {
+    let Ok(opened) = open_without_waiting(path) else {
+        return false;
+    };
+    if !still_there(path, &opened) {
+        return false;
+    }
     let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|opened| opened.take(64).read_to_end(&mut head));
+    let read = (&opened).take(64).read_to_end(&mut head);
     read.is_ok() && file.system_opens(path, &head)
+}
+
+/// `O_NONBLOCK`, so that opening a FIFO put where a file was does not wait for a writer.
+/// Reads of a regular file do not heed it.
+#[cfg(target_os = "linux")]
+const NONBLOCK: i32 = 0o4000;
+#[cfg(not(target_os = "linux"))]
+const NONBLOCK: i32 = 0x4;
+
+#[cfg(unix)]
+fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
+/// Whether `opened` is a plain file that `path`, with every link followed, still names as
+/// itself.
+#[cfg(unix)]
+fn still_there(path: &Path, opened: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(opened), Ok(real)) = (opened.metadata(), path.canonicalize()) else {
+        return false;
+    };
+    let same = std::fs::metadata(path)
+        .is_ok_and(|there| there.dev() == opened.dev() && there.ino() == opened.ino());
+    opened.is_file() && real == path && same
+}
+
+#[cfg(not(unix))]
+fn still_there(path: &Path, opened: &File) -> bool {
+    let real = path.canonicalize().is_ok_and(|real| real == path);
+    real && opened.metadata().is_ok_and(|opened| opened.is_file())
 }
 
 /// Where the files of `messages` are, each only when it is a plain file in its message's
@@ -176,6 +224,42 @@ mod tests {
         std::fs::write(&path, "#!/bin/sh\nrm -rf ~\n").unwrap();
         assert!(!system_opens(&file, &path), "the bytes as they are now");
         assert!(file.system_may_open(&path), "its name alone still may");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_opened_only_while_it_is_still_a_plain_file_in_its_folder() {
+        let (root, vault) = vault("swapped");
+        let files = vault.join(".opsimath/attachments/m8");
+        std::fs::write(files.join("notes.pdf"), "%PDF-1.7\n").unwrap();
+        let path = attachment(&vault, "m8", ".opsimath/attachments/m8/notes.pdf").unwrap();
+        let file = Attachment {
+            name: "notes.pdf".into(),
+            path: None,
+            size: 1,
+            media: "application/pdf".into(),
+            scale: None,
+        };
+        assert!(system_opens(&file, &path));
+
+        std::fs::write(root.join("outside/notes.pdf"), "%PDF-1.7\n").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        symlink(root.join("outside/notes.pdf"), &path).unwrap();
+        assert!(!system_opens(&file, &path), "a link to a file outside");
+
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(!system_opens(&file, &path), "a FIFO, read without waiting");
+
+        std::fs::remove_file(&path).unwrap();
+        let moved = files.with_file_name("m8-moved");
+        std::fs::rename(&files, &moved).unwrap();
+        symlink(root.join("outside"), &files).unwrap();
+        assert!(!system_opens(&file, &path), "its folder now leads outside");
         std::fs::remove_dir_all(root).unwrap();
     }
 
