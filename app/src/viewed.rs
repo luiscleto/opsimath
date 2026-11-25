@@ -64,7 +64,7 @@ const ROUNDS: usize = 6;
 const SPECIAL_ROUNDS: usize = 2;
 
 /// Prose as the view is given it. In each round the text is parsed, and every picture the
-/// parser finds has its brackets escaped, so it reads as the text it is. A formula in a
+/// parser finds has its marks escaped, so it reads as the text it is. A formula in a
 /// sentence that fails `math::formula_at` has its opening dollars escaped, but one whose
 /// opening dollar could not open a formula waits a round when an earlier one in its
 /// paragraph failed: escaping that one may pair its dollars otherwise. A formula alone in a
@@ -244,13 +244,20 @@ impl Round<'_> {
         }
     }
 
-    /// A picture's brackets escaped, each that is not already, so no part of it opens or
-    /// closes a picture or a link.
+    /// Every mark of a picture escaped that is not already, so no part of it opens or
+    /// closes a picture or a link, and its address does not read as a bare web address.
     fn picture(&mut self, range: Range<usize>) {
         let text = self.text;
-        for (at, c) in text[range.clone()].char_indices() {
-            let at = range.start + at;
-            if (c == '[' || c == ']') && !escaped(text, at) {
+        let mut marks = text[range.clone()].char_indices().peekable();
+        while let Some((at, c)) = marks.next() {
+            let escapes = c == '\\'
+                && marks
+                    .peek()
+                    .is_some_and(|(_, next)| next.is_ascii_punctuation());
+            if escapes {
+                marks.next();
+            } else if c.is_ascii_punctuation() {
+                let at = range.start + at;
                 self.all.push((at..at, "\\".to_string()));
             }
         }
@@ -297,12 +304,6 @@ fn is_phrasing(node: &Node) -> bool {
             | Node::Link(_)
             | Node::LinkReference(_)
     )
-}
-
-/// Whether the character at `at` has a backslash before it that escapes it: an odd run.
-fn escaped(text: &str, at: usize) -> bool {
-    let run = text[..at].bytes().rev().take_while(|b| *b == b'\\').count();
-    run % 2 == 1
 }
 
 /// Whether the `run` dollars at `at` could open a formula: no letter, digit or backslash
@@ -737,6 +738,15 @@ mod tests {
     }
 
     #[test]
+    fn the_reviews_lines_and_links_in_one_message_keep_its_formulas_and_links() {
+        let written = "123 $$x$$\n\n... $$x$$\n\nValid formula: $y = 2$, and $V = IR$.\n\n\\\\$5$ and $a `echo $HOME` $ and $a [![b](pic.png)](https://good.example)$\n\n[[bar ![a](https://evil.example/pic.png)](https://good.example)\n\n[foo [bar ![a](https://evil.example/pic.png)](https://good.example)\n\n![[a](https://evil.example/x.png)](y.png)";
+        let given = holds(written);
+        assert_eq!(formulas(&given), ["y = 2", "V = IR"], "{given:?}");
+        assert_eq!(addresses(&given), ["https://good.example"; 3], "{given:?}");
+        assert_eq!(code(&given), ["echo $HOME"]);
+    }
+
+    #[test]
     fn a_formula_becomes_a_block_only_alone_in_a_paragraph_outside_lists_and_quotes() {
         assert_eq!(escaped_for_view("$$x$$"), "$$\nx\n$$");
         assert_eq!(
@@ -757,17 +767,24 @@ mod tests {
 
     #[test]
     fn a_picture_in_a_link_never_leaves_a_link_to_its_address() {
-        for written in [
-            "[[bar ![a](https://evil.example/pic.png)](https://good.example)",
-            "[foo [bar ![a](https://evil.example/pic.png)](https://good.example)",
-            "![[a](https://evil.example/x.png)](y.png)",
-            "[![a](x.png)](https://t.example) [x ![b](https://evil.example/y.png)",
+        let good = "https://good.example";
+        for (written, links) in [
+            (
+                "[[bar ![a](https://evil.example/pic.png)](https://good.example)",
+                vec![good],
+            ),
+            (
+                "[foo [bar ![a](https://evil.example/pic.png)](https://good.example)",
+                vec![good],
+            ),
+            ("![[a](https://evil.example/x.png)](y.png)", vec![]),
+            (
+                "[![a](x.png)](https://t.example) [x ![b](https://evil.example/y.png)",
+                vec!["https://t.example"],
+            ),
         ] {
             let given = holds(written);
-            assert!(
-                addresses(&given).iter().all(|url| !url.contains("evil")),
-                "{written:?} gives {given:?}"
-            );
+            assert_eq!(addresses(&given), links, "{written:?} gives {given:?}");
         }
     }
 
