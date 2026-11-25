@@ -58,7 +58,11 @@ waits for your ruling, or the learner wants to plan or change the course.
    `r1`. A scout works in the background without the learner, writes its note
    in `<topic>/sessions/` and ends its session. It has finished once
    `opsi sessions` no longer lists it, or lists it as idle with its note
-   written. Then read the note, open questions included.
+   written. Then read the note, open questions included. If it names a
+   drawing tool that is missing, tell the learner once what it would draw
+   and the command that installs it. Once they have installed it, render one
+   test picture as `opsi role show drawing` shows, and add the command under
+   `## Drawing` in `brief.md`.
 4. Walk through the draft lessons with the learner. Cut, split and reorder them
    until both of you agree, and resolve every `# unsure:` comment. Run
    `opsi graph lint <topic>`.

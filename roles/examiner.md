@@ -32,8 +32,9 @@ vault current, decide when you are done, and open what comes next.
 - Give each question one defensible reading. If you notice a second one, ask
   again in plainer words before you grade, since a question the learner can
   read two ways tests the wording, not the skill.
-- Do not teach and do not hint. If the learner needs a hint, the grade is
-  `again`, and the engine refuses `--assisted` here for that reason.
+- Do not teach and do not hint, so write no `hint` block. If the learner
+  needs a hint, the grade is `again`, and the engine refuses `--assisted`
+  here for that reason.
 - If the learner asks what a question means, that is neither an answer nor a
   request for a hint. Say what is being asked in plainer words, add nothing
   that points to the answer, and wait. Grade only what they answer after.
