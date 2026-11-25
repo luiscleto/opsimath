@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -29,7 +29,7 @@ use notify::RecommendedWatcher;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
-use crate::model::{self, Ended, Pick, Pin, Recipient, Room, Row, Show, Terminal, Views};
+use crate::model::{self, Look, Pick, Pin, Recipient, Room, Row, Show, Stay, Terminal, Views};
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
@@ -144,9 +144,15 @@ pub struct Workspace {
     in_room: Option<Session>,
     /// The run the box wrote to at the last rebuild.
     reading: Option<Pin>,
-    /// That run, once it closed with the learner on it: its chapter stays open where it
-    /// was, and the box writes to nobody until the learner goes on.
-    ended: Option<Ended>,
+    /// The stay on that run, once it closed with the learner reading it, as
+    /// `model::stay_after` rules.
+    stay: Option<Stay>,
+    /// The learner went somewhere or started something since the last rebuild.
+    went: bool,
+    /// When the window stopped being the active one.
+    left_at: Option<Instant>,
+    /// How long the learner was away, until the rebuild after they came back.
+    away: Option<Duration>,
     /// The question the answer field was last focused for.
     focused_question: Option<String>,
     /// Holds focus in the room when no field does, so its shortcuts still work.
@@ -279,8 +285,15 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, window, cx| {
                 theme::apply(this.theme, window, cx);
             }),
-            cx.observe_window_activation(window, |this, window, _| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                if !this.window_active {
+                    this.left_at = Some(Instant::now());
+                } else if let Some(left) = this.left_at.take() {
+                    this.away = Some(left.elapsed());
+                    this.rebuild(cx);
+                    cx.notify();
+                }
             }),
             // The app ends before the background can stop a check gently, or remove the
             // app's copies of pasted pictures.
@@ -337,7 +350,10 @@ impl Workspace {
             left_room: None,
             in_room: None,
             reading: None,
-            ended: None,
+            stay: None,
+            went: false,
+            left_at: None,
+            away: None,
             focused_question: None,
             room_focus: cx.focus_handle(),
             handoff_focus: cx.focus_handle(),
@@ -425,7 +441,7 @@ impl Workspace {
 
     /// Who the thread's reply box writes to.
     fn recipient(&self) -> Recipient {
-        model::while_ended(self.following(), self.ended.as_ref())
+        model::while_staying(self.following(), self.stay.as_ref())
     }
 
     /// Who the box would write to were no run ended under the learner: whom it goes to next.
@@ -448,18 +464,33 @@ impl Workspace {
     /// Works the thread out again and changes only the rows that differ, so the list
     /// keeps its place.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let held = self.ended.is_some();
-        self.ended = model::ended_after(
-            self.ended.take(),
-            self.reading.as_ref(),
-            self.pick.as_ref(),
-            self.starting,
-            self.sessions(),
+        let before = self.stay.take();
+        let in_thread = self.home == Some(false)
+            && self.subjects.is_none()
+            && self.settings.is_none()
+            && self.room().is_none();
+        let scroller = self.scroller.read(cx);
+        let at_end = model::at_thread_end(
+            in_thread,
+            &self.rows,
+            scroller.logical_scroll_top().item_ix,
+            scroller.is_scrolled_up(),
         );
-        if !held && self.ended.is_some() {
-            // A pick of the run that closed chose nothing that is still there.
-            self.pick = None;
-        }
+        let went = std::mem::take(&mut self.went) || self.starting;
+        let away = self.away.take();
+        let stay = model::stay_after(
+            before,
+            &Look {
+                reading: self.reading.as_ref(),
+                at_end,
+                went,
+                away,
+                now: Local::now(),
+                sessions: self.sessions(),
+                messages: self.messages(),
+            },
+        );
+        self.stay = stay;
         if self
             .pick
             .as_ref()
@@ -473,12 +504,10 @@ impl Workspace {
         // The room closing onto its results is the one move the app makes by itself: what
         // closed before the exam no longer holds the box, which writes to the examiner.
         if results_of.is_some() {
-            self.ended = None;
+            self.stay = None;
         }
         let recipient = self.recipient();
-        if let Recipient::Session(_) = &recipient {
-            self.reading = Pin::from(&recipient);
-        }
+        self.reading = Pin::from(&recipient);
         let thread = model::thread(
             self.views(),
             Show {
@@ -487,7 +516,7 @@ impl Workspace {
                 toggled: &self.toggled,
                 days: self.days_back,
                 now: Local::now(),
-                ended: self.ended.as_ref(),
+                stay: self.stay.as_ref(),
             },
         );
         self.most_days_back = thread.earlier;

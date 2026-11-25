@@ -143,7 +143,7 @@ pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
             toggled: &HashSet::new(),
             days: 0,
             now,
-            ended: None,
+            stay: None,
         },
         all: &all,
         offer: false,

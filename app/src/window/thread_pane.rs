@@ -193,7 +193,7 @@ impl Workspace {
     /// What the box's area says while the run the learner was with has closed and they have
     /// not gone on: who closed, who is next, and the one way on.
     fn handoff(&self) -> Option<Handoff> {
-        let ended = self.ended.as_ref().filter(|ended| !ended.gone_on)?;
+        let stay = self.stay.as_ref()?;
         let examining = model::room(self.views()).map(|room| room.examiner.id);
         let next = model::recipient(
             self.sessions(),
@@ -211,7 +211,13 @@ impl Workspace {
             }
             _ => None,
         };
-        Some(model::handoff(ended, &next, self.messages(), step))
+        Some(model::handoff(
+            stay,
+            &next,
+            self.messages(),
+            step,
+            self.today.value.as_ref(),
+        ))
     }
 
     /// Goes on from a run that closed, where the hand-off's button points. A draft written
@@ -219,9 +225,10 @@ impl Workspace {
     fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
         match go {
             Go::To(session) => {
-                if let Some(ended) = &self.ended {
-                    self.pin = model::pin_after_go(self.pin.take(), ended, &session);
+                if let Some(stay) = &self.stay {
+                    self.pin = model::pin_after_go(self.pin.take(), stay, &session);
                 }
+                self.went = true;
                 self.pick = Some(Pick {
                     role: session.role,
                     session: Some(session.id.clone()),
@@ -231,7 +238,7 @@ impl Workspace {
                 self.land(None, cx);
                 self.focus_reply_box(window, cx);
             }
-            Go::Start { args, .. } => {
+            Go::Start(args) => {
                 self.start(args, cx);
                 self.focus_reply_box(window, cx);
             }
@@ -285,7 +292,7 @@ impl Workspace {
                     this.go_on(on_key.clone(), window, cx);
                 }
             }))
-            .child(handoff.go.label());
+            .child(handoff.label);
         h_flex()
             .w_full()
             .mb(px(10.))
@@ -640,6 +647,7 @@ impl Workspace {
 
     /// Opens a done examined step's chapter at its results card, reaching back to its day.
     pub(super) fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.went = true;
         self.leave_home();
         self.rebuild(cx);
         self.reach_back_until(

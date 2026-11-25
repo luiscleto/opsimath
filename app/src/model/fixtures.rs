@@ -160,7 +160,7 @@ pub(super) fn shown(
             toggled,
             days,
             now: now(),
-            ended: None,
+            stay: None,
         },
     );
     labels(&thread.rows)
@@ -301,7 +301,7 @@ pub(super) fn rows_of(
             toggled,
             days,
             now: now(),
-            ended: None,
+            stay: None,
         },
     )
     .rows

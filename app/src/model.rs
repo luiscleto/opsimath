@@ -28,13 +28,16 @@ pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;
 pub use self::recipient::{
-    Ended, Go, Handoff, Pick, Pin, Recipient, Sent, answers, ended_after, handoff, lapsed, logged,
-    pin_after_go, recipient, says_closed, start_outcome, to_line, twin_subject, while_ended,
+    Go, Handoff, Look, Pick, Pin, Recipient, Sent, Stay, answers, handoff, lapsed, logged,
+    pin_after_go, recipient, says_closed, start_outcome, stay_after, to_line, twin_subject,
+    while_staying,
 };
 pub use self::reply::{Appealed, Back, ReplyBox};
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, closed_room, room};
-pub use self::rows::{Landing, Show, heading, landing, new_message, shows_past, thread};
+pub use self::rows::{
+    Landing, Show, at_thread_end, heading, landing, new_message, shows_past, thread,
+};
 pub use self::subjects::{Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts};
 pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};
 

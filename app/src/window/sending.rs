@@ -50,6 +50,7 @@ impl Workspace {
 
     /// Turns the reply box to the dean, and lands the thread at its end.
     pub(super) fn ask_the_dean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.went = true;
         self.pick = Some(Pick {
             role: Role::Dean,
             session: None,
@@ -85,6 +86,7 @@ impl Workspace {
             state.set_selected_range(end..end, cx);
         });
         if first {
+            self.went = true;
             let examining = model::room(self.views()).is_some();
             let examiner = self.sessions().iter().any(|s| s.role == Role::Examiner);
             self.pick = Some(Pick {
@@ -223,14 +225,8 @@ impl Workspace {
                         ..
                     })
                 );
-                // Writing to someone else lets the chapter that ended fold, as the next
-                // step's start does.
-                if delivered
-                    && this.ended.as_ref().is_some_and(|ended| {
-                        sent_to.as_ref() != Some(&(ended.id.clone(), ended.run))
-                    })
-                {
-                    this.ended = None;
+                if delivered {
+                    this.went = true;
                 }
                 let back = Back {
                     which,

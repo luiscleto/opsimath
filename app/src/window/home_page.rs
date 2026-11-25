@@ -102,6 +102,7 @@ impl Workspace {
 
     /// Shows the home page, with Settings, Subjects and the day column closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.went = true;
         self.home = Some(true);
         self.settings = None;
         self.subjects = None;
@@ -121,6 +122,7 @@ impl Workspace {
     /// Opens an open session's conversation: the box writes to it and the thread lands at
     /// its newest message.
     fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.went = true;
         self.leave_home();
         let chosen = model::conversation_session(self.sessions(), key)
             .map(|session| (session.role, session.id.clone()));

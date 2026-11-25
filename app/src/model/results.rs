@@ -204,7 +204,15 @@ fn next_words(next: &NextExam, result: &GradedResult, now: DateTime<Local>) -> O
     let again = kind == result.kind && !(kind == Graded::Review && passed);
     match next.after.as_str() {
         "date" => {
-            let day = on_day(next.opens?.with_timezone(&Local).date_naive(), now);
+            let opens = next.opens?.with_timezone(&Local);
+            if opens <= now {
+                return Some(match (kind, again) {
+                    (Graded::Review, false) => "The next review is open now.".to_string(),
+                    (_, true) => format!("The {} is open again now.", kind.name()),
+                    (_, false) => format!("The {} is open now.", kind.name()),
+                });
+            }
+            let day = on_day(opens.date_naive(), now);
             Some(match (kind, again) {
                 (Graded::Review, false) => format!("The next review opens {day}."),
                 (_, true) => format!("The {} opens again {day}.", kind.name()),
@@ -231,7 +239,7 @@ mod tests {
     use super::*;
     use crate::model::chapters::chapter_key;
     use crate::model::fixtures::{
-        at, exam_run, graded, labels, lesson_step, map_node, message, past, rows_of, rust_map,
+        at, exam_run, graded, labels, lesson_step, map_node, message, now, past, rows_of, rust_map,
         session, step, today, views,
     };
     use crate::model::{Recipient, Row};
@@ -447,6 +455,84 @@ mod tests {
         assert_eq!(
             card.outcomes[0].level.as_deref(),
             Some("Up a level: from 3, can do with help, to 4, can do alone.")
+        );
+    }
+
+    #[test]
+    fn a_next_step_that_has_opened_already_reads_as_open_now() {
+        let opened = |kind: &str| NextExam {
+            after: "date".into(),
+            kind: Some(kind.into()),
+            opens: Some(at("2026-11-23T07:00:00Z")),
+            level: None,
+        };
+        let review = graded(
+            "rust/r4.1",
+            Graded::Review,
+            true,
+            "2026-11-22T17:00:00Z",
+            "t2",
+        );
+        let gate = graded(
+            "rust/r9.1",
+            Graded::Gate,
+            false,
+            "2026-11-22T17:00:00Z",
+            "t2",
+        );
+        let teach = graded(
+            "rust/r9.3",
+            Graded::Teach,
+            false,
+            "2026-11-22T17:00:00Z",
+            "t2",
+        );
+        assert_eq!(
+            next_words(&opened("review"), &review, now()).as_deref(),
+            Some("The next review is open now.")
+        );
+        assert_eq!(
+            next_words(&opened("gate"), &gate, now()).as_deref(),
+            Some("The exam is open again now.")
+        );
+        assert_eq!(
+            next_words(&opened("teach"), &teach, now()).as_deref(),
+            Some("The teach-back is open again now.")
+        );
+        assert_eq!(
+            next_words(&opened("gate"), &review, now()).as_deref(),
+            Some("The exam is open now.")
+        );
+    }
+
+    #[test]
+    fn a_result_regraded_on_appeal_reads_cleanly() {
+        let mut regraded = graded(
+            "rust/r9.1",
+            Graded::Gate,
+            false,
+            "2026-11-24T17:11:00Z",
+            "t2",
+        );
+        regraded.appeal = Some("regraded".into());
+        regraded.reason = Some("The transfer answer did use From.".into());
+        regraded.note = Some("The problem was not answered.".into());
+        regraded.level_before = Some(3);
+        regraded.level_after = Some(4);
+        let plan = today(vec![]);
+        let shown = outcome(&views(&[], &[], Some(&plan)), &regraded, now());
+        assert!(shown.passed);
+        assert_eq!(shown.reason, None, "the old reason for not passing goes");
+        assert_eq!(
+            shown.level.as_deref(),
+            Some("Up a level: from 3, can do with help, to 4, can do alone.")
+        );
+        assert_eq!(
+            shown.appeal,
+            Appeal::Filed {
+                status: "Regraded: it counts as passed.".into(),
+                reason: Some("The transfer answer did use From.".into()),
+            }
         );
     }
 
