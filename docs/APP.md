@@ -251,7 +251,11 @@ Every other dollar shows as written, so prices and shell variables stay text,
 and `\$` is a dollar sign. Selecting and copying an inline formula gives its
 source, dollars included. A formula that does not parse shows its source: on
 its own line as a code figure labelled `math`, in a sentence as the text it
-was. The learner's own words are never read for formulas.
+was. Inside a callout or an opened hint, a formula on its own lines, between
+lines of `$$`, as `$$`, the formula and `$$` on one line, or in a `math`
+fence, is typeset centred in the box, and scrolls sideways when wider than it;
+one that does not parse shows as code. The learner's own words are never read
+for formulas.
 
 **The day column.** Beside the thread in a wide window, a column shows the
 day: the time picked for today, the steps in order, "If you have more time",

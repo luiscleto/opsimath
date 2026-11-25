@@ -152,6 +152,81 @@ impl RenderOnce for FormulaFigure {
     }
 }
 
+/// Claims a formula on lines of its own inside prose, as in a callout or an opened hint,
+/// between `$$` lines or in a `math` fence, and draws it centred in `ink` at the display
+/// size for `size`. One wider than the prose scrolls sideways. One that does not parse
+/// stays a code block of its source. Selecting and copying it gives its source.
+pub struct DisplayFormula {
+    pub size: f32,
+    pub ink: Hsla,
+}
+
+impl MarkdownPlugin for DisplayFormula {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "display-formula"
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let formula = match node {
+            markdown_ast::Node::Math(math) => &math.value,
+            markdown_ast::Node::Code(code) if code.lang.as_deref() == Some("math") => &code.value,
+            _ => return None,
+        };
+        math::lay_out(formula, true)?;
+        let source = cx.node_source(node).unwrap_or(formula);
+        Some(
+            MarkdownNode::new("display-formula", formula.clone())
+                .text(source)
+                .markdown(source)
+                .accessibility_label(formula.clone()),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let at = node.source_range().map_or(0, |range| range.start);
+        let drawn = node.data::<String>().and_then(|formula| {
+            drawn(
+                formula,
+                true,
+                self.size * DISPLAY_SCALE,
+                self.ink,
+                window.scale_factor(),
+            )
+        });
+        let Some(drawn) = drawn else {
+            return div().child(node.as_text().to_string()).into_any_element();
+        };
+        div()
+            .id(SharedString::from(format!("display-formula-{at}")))
+            .w_full()
+            .my(px(4.))
+            .flex()
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(relative(1.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        img(drawn.image)
+                            .flex_none()
+                            .w(px(drawn.width))
+                            .h(px(drawn.height)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 /// Claims `$…$` in a session's prose, as `math::escape_stray_dollars` leaves it, and draws
 /// it on the line's baseline. A span whose formula does not parse stays the text it was.
 /// Selecting and copying it gives its source, dollars included.

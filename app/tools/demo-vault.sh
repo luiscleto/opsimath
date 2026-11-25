@@ -49,6 +49,8 @@
 # math-prose: as lesson, and the tutor's last message holds formulas in sentences, prices
 #   and shell variables that are not formulas, a formula that does not parse, and one
 #   wider than the column.
+# math-asides: as lesson, and the tutor's last message holds a tip with formulas and a
+#   price in it, and a hint with formulas in it.
 # exam-math: an examiner's question holds formulas, and so does its answer to the
 #   learner's question about it.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
@@ -506,6 +508,27 @@ Three things to keep in mind before the exercise.
 > `unwrap()` in `main` hides the error. Read [the error handling guide](https://doc.rust-lang.org/rust-by-example/error.html) before you reach for it.
 
 > A plain quote stays a quote.
+EOF
+)"
+  ;;
+math-asides)
+  keep "$dean"
+  keep "$tutor"
+  as t1 2 say "$(cat <<'EOF'
+One law, read two ways.
+
+> [!tip]
+> Keep $V = IR$ in mind, and turn it round when you want the current:
+> $$
+> I = \frac{V}{R}
+> $$
+> A $5 resistor kit is enough to try it.
+
+```hint
+With $V = 9\,\mathrm{V}$ across $R = 4.7\,\mathrm{k\Omega}$:
+
+$$ I = \frac{9}{4700} \approx 1.9\,\mathrm{mA} $$
+```
 EOF
 )"
   ;;

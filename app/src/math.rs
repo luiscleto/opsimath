@@ -11,20 +11,23 @@ use ratex_types::math_style::MathStyle;
 /// the dollars of real ones. A formula in a sentence is `$…$` as pandoc reads it: no space
 /// just inside either dollar, no digit or dollar right after the closing one, no blank line
 /// or `\$` inside. Code spans, autolinks, code fenced inside a list or quote, and escaped
-/// characters stay as written.
+/// characters stay as written. So does a formula on lines of its own between lines that
+/// are `$$`, as in a callout or a hint; one between `$$` and `$$` on a line alone is set
+/// out on three such lines, the form the Markdown reader takes as a formula on its own.
 pub fn escape_stray_dollars(text: &str) -> String {
-    let fenced = fenced_lines(text);
+    let kept = kept_lines(text);
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len() + 8);
     let mut at = 0;
     while at < text.len() {
-        if let Some(end) = fenced
-            .iter()
-            .find(|range| range.contains(&at))
-            .map(|r| r.end)
-        {
-            out.push_str(&text[at..end]);
-            at = end;
+        if let Some(lines) = kept.iter().find(|lines| lines.range.contains(&at)) {
+            out.push_str(
+                lines
+                    .written
+                    .as_deref()
+                    .unwrap_or(&text[lines.range.clone()]),
+            );
+            at = lines.range.end;
             continue;
         }
         let kept = match bytes[at] {
@@ -173,35 +176,90 @@ fn recolour(item: &mut ratex_types::display_item::DisplayItem, ink: Color) {
     }
 }
 
-/// The byte ranges of lines inside code fenced within prose, as in a list item or a quote,
-/// fences included. A line is read without the spaces, tabs and `>` that open it.
-fn fenced_lines(text: &str) -> Vec<std::ops::Range<usize>> {
-    let mut out = Vec::new();
-    let mut open: Option<(usize, u8, usize)> = None;
+/// Lines of prose the dollar pass leaves to the Markdown reader, and what to give it in
+/// their place, when not the lines as written.
+struct Kept {
+    range: std::ops::Range<usize>,
+    written: Option<String>,
+}
+
+/// Code fenced within prose, as in a list item or a quote, fences included; a formula
+/// between lines that are `$$`, those lines included; and a line that is `$$`, a formula
+/// and `$$`, set out on three lines. A line is read without the spaces, tabs and `>` that
+/// open it.
+fn kept_lines(text: &str) -> Vec<Kept> {
+    let mut lines = Vec::new();
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let end = start + line.len();
         let bare = line.trim_start_matches([' ', '\t', '>']).trim_end();
+        lines.push((start, line, bare));
+        start += line.len();
+    }
+    let mut out = Vec::new();
+    let mut fence: Option<(usize, u8, usize)> = None;
+    let mut formula: Option<usize> = None;
+    for (index, &(start, line, bare)) in lines.iter().enumerate() {
+        let end = start + line.len();
+        if let Some(from) = formula {
+            if bare == "$$" {
+                out.push(Kept {
+                    range: from..end,
+                    written: None,
+                });
+                formula = None;
+            }
+            continue;
+        }
         let mark = bare.bytes().next().filter(|c| *c == b'`' || *c == b'~');
         let run = mark.map_or(0, |mark| run_length(bare.as_bytes(), 0, mark));
-        match (open, mark) {
-            (Some((from, fence, count)), Some(mark))
-                if mark == fence && run >= count && bare[run..].trim().is_empty() =>
+        match (fence, mark) {
+            (Some((from, open, count)), Some(mark))
+                if mark == open && run >= count && bare[run..].trim().is_empty() =>
             {
-                out.push(from..end);
-                open = None;
+                out.push(Kept {
+                    range: from..end,
+                    written: None,
+                });
+                fence = None;
             }
+            (Some(_), _) => {}
             (None, Some(mark)) if run >= 3 && !(mark == b'`' && bare[run..].contains('`')) => {
-                open = Some((start, mark, run));
+                fence = Some((start, mark, run));
             }
-            _ => {}
+            (None, _) if bare == "$$" => {
+                if lines[index + 1..]
+                    .iter()
+                    .any(|(_, _, later)| *later == "$$")
+                {
+                    formula = Some(start);
+                }
+            }
+            (None, _) => {
+                if let Some(inner) = one_line_formula(bare) {
+                    let words = line.trim_start_matches([' ', '\t', '>']);
+                    let prefix = &line[..line.len() - words.len()];
+                    let ending = &line[line.trim_end_matches(['\n', '\r']).len()..];
+                    out.push(Kept {
+                        range: start..end,
+                        written: Some(format!("{prefix}$$\n{prefix}{inner}\n{prefix}$${ending}")),
+                    });
+                }
+            }
         }
-        start = end;
     }
-    if let Some((from, _, _)) = open {
-        out.push(from..text.len());
+    if let Some((from, _, _)) = fence {
+        out.push(Kept {
+            range: from..text.len(),
+            written: None,
+        });
     }
     out
+}
+
+/// The formula of a line that is `$$`, the formula and `$$`, with nothing else on it.
+fn one_line_formula(bare: &str) -> Option<&str> {
+    let inner = bare.strip_prefix("$$")?.strip_suffix("$$")?.trim();
+    (!inner.is_empty() && !inner.contains("$$")).then_some(inner)
 }
 
 fn run_length(bytes: &[u8], at: usize, of: u8) -> usize {
@@ -368,6 +426,36 @@ mod tests {
             escape_stray_dollars("An `unclosed $x"),
             "An `unclosed \\$x",
             "a backtick that closes nothing opens no code"
+        );
+    }
+
+    #[test]
+    fn a_formula_on_its_own_lines_in_a_callout_or_a_hint_stays_for_the_view() {
+        for text in [
+            "> [!tip]\n> $$\n> \\frac{a}{b}\n> $$\n> so $x$.",
+            "Try this:\n\n$$\n\\sum_i x_i\n$$\n\nthen sum.",
+            "- A step\n\n  $$\n  x^2\n  $$",
+        ] {
+            assert_eq!(escape_stray_dollars(text), text, "{text:?}");
+        }
+        assert_eq!(
+            escape_stray_dollars("> $$\n> costs $5\n> more"),
+            "> \\$\\$\n> costs \\$5\n> more",
+            "two dollars that nothing closes are text"
+        );
+    }
+
+    #[test]
+    fn a_formula_between_two_dollars_on_one_line_becomes_a_block_for_the_view() {
+        assert_eq!(
+            escape_stray_dollars("> [!note]\n> $$ E = mc^2 $$\n> Then."),
+            "> [!note]\n> $$\n> E = mc^2\n> $$\n> Then."
+        );
+        assert_eq!(escape_stray_dollars("$$x$$"), "$$\nx\n$$");
+        assert_eq!(
+            escape_stray_dollars("Use $$x$$ here."),
+            "Use \\$\\$x\\$\\$ here.",
+            "only a line that is the formula alone"
         );
     }
 
