@@ -1781,7 +1781,7 @@ fn post(
     }
     let text = text_or_stdin(text, "message")?;
     let limits = vault.config.learner.attachment_limits();
-    let attached = match attach::stage(&vault.root, files, limits)? {
+    let attached = match attach::stage(&vault.root, files, limits, attach::Sender::Session)? {
         Ok(attached) => attached,
         Err(reason) => bail!("{reason}"),
     };
@@ -1802,7 +1802,7 @@ fn reply(ask: &str, text: Option<String>, files: &[PathBuf], wait: u64, json: bo
     }
     let text = learner_text(text, files, "reply")?;
     let limits = vault.config.learner.attachment_limits();
-    let attached = match attach::stage(&vault.root, files, limits)? {
+    let attached = match attach::stage(&vault.root, files, limits, attach::Sender::Learner)? {
         Ok(attached) => attached,
         Err(reason) => return print_delivery(&not_attached(reason), json),
     };
@@ -1844,7 +1844,7 @@ fn tell(
     let delivery = if vault.config.learner.channel {
         let text = learner_text(text, files, "message")?;
         let limits = vault.config.learner.attachment_limits();
-        let attached = match attach::stage(&vault.root, files, limits)? {
+        let attached = match attach::stage(&vault.root, files, limits, attach::Sender::Learner)? {
             Ok(attached) => attached,
             Err(reason) => return print_delivery(&not_attached(reason), json),
         };

@@ -41,6 +41,15 @@ pub struct Attachment {
     pub size: u64,
     #[serde(rename = "type")]
     pub media_type: String,
+    /// A PNG, JPEG, GIF or WebP's size in pixels, from its header, and the scale it is drawn
+    /// at, which its name gives. None for other files, and in lines logged before opsi kept
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
     /// SHA-256 of the copy's bytes, in hex.
     pub sha256: String,
 }
@@ -85,7 +94,8 @@ fn is_message_id(id: &str) -> bool {
 }
 
 /// Whether `path` has the form opsi gives the copy of a file of message `id`:
-/// `.opsimath/attachments/<id>/` and a name `safe_name` leaves as it is. Only the text is
+/// `.opsimath/attachments/<id>/` and a name `safe_name`, or for a session's file
+/// `ascii_name`, leaves as it is. Only the text is
 /// read, so a log edited to name another file gives no path to open.
 pub fn is_copy_path(path: &str, id: &str) -> bool {
     let name = path
@@ -93,7 +103,7 @@ pub fn is_copy_path(path: &str, id: &str) -> bool {
         .and_then(|rest| rest.strip_prefix(id))
         .and_then(|rest| rest.strip_prefix('/'));
     match name {
-        Some(name) => is_message_id(id) && safe_name(name) == name,
+        Some(name) => is_message_id(id) && (safe_name(name) == name || ascii_name(name) == name),
         None => false,
     }
 }
@@ -101,12 +111,11 @@ pub fn is_copy_path(path: &str, id: &str) -> bool {
 /// What a session may attach: each type with the extensions a file of it may have, and how
 /// a reason names it. Every surface draws these pictures, and the system's opener plays or
 /// shows the rest; a session's words are not the learner's, so nothing else goes.
-const SESSION_TYPES: [(&str, &[&str], &str); 15] = [
+const SESSION_TYPES: [(&str, &[&str], &str); 14] = [
     ("image/png", &["png"], "a PNG"),
     ("image/jpeg", &["jpg", "jpeg"], "a JPEG"),
     ("image/gif", &["gif"], "a GIF"),
     ("image/webp", &["webp"], "a WebP"),
-    ("image/svg+xml", &["svg"], "an SVG"),
     ("application/pdf", &["pdf"], "a PDF"),
     ("audio/mpeg", &["mp3"], "an MP3"),
     ("audio/wav", &["wav"], "a WAV"),
@@ -119,22 +128,29 @@ const SESSION_TYPES: [(&str, &[&str], &str); 15] = [
     ("video/x-matroska", &["mkv"], "a Matroska"),
 ];
 
-/// Why a session may not send `file`, whose copy holds `bytes`: it needs a name opsi keeps
-/// as it is, bytes, a type of `SESSION_TYPES` and an extension of that type, and a picture
-/// small enough to draw that reads no other file.
-fn refuse_for_session(file: &Attachment, bytes: &[u8]) -> Option<String> {
+/// Why a session may not send `file`: it needs a name opsi keeps as it is, bytes, a type
+/// of `SESSION_TYPES` and an extension of that type, and a picture with a size small
+/// enough to draw. An SVG never goes: it is a program for whatever opens it.
+fn refuse_for_session(file: &Attachment) -> Option<String> {
     let name = one_line(&file.name);
     let kept = ascii_name(&file.name);
     if kept != file.name {
         return Some(format!(
             "rename {name} to {kept}: a session's file name holds only ASCII letters, digits, \
-             '.', '-' and '_'"
+             '.', '-' and '_', and may end in @2x or @3x before its extension"
         ));
     }
     if file.size == 0 {
         return Some(format!("{name} is empty"));
     }
     let extension = extension(&file.name);
+    if file.media_type == "image/svg+xml" {
+        let (stem, _) = stem_and_extension(&file.name);
+        return Some(format!(
+            "{name} is an SVG, which no surface draws; render it as a PNG at twice the size, \
+             named {stem}@2x.png, and attach that"
+        ));
+    }
     let named = SESSION_TYPES
         .iter()
         .find(|(_, extensions, _)| extensions.contains(&extension.as_str()));
@@ -142,7 +158,12 @@ fn refuse_for_session(file: &Attachment, bytes: &[u8]) -> Option<String> {
         .iter()
         .find(|(media_type, _, _)| *media_type == file.media_type);
     match (named, found) {
-        (Some(named), Some(found)) if named.0 == found.0 => refuse_picture(file, bytes, found.2),
+        (Some(named), Some(found)) if named.0 == found.0 => match found.0 {
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+                refuse_picture(file, found.2)
+            }
+            _ => None,
+        },
         (Some((_, _, expected)), found) => {
             let read_as = match found {
                 Some((_, _, what)) => what.to_string(),
@@ -168,43 +189,26 @@ fn refuse_for_session(file: &Attachment, bytes: &[u8]) -> Option<String> {
             file.media_type
         )),
         (None, None) => Some(format!(
-            "{name} is {}; a session attaches only pictures (PNG, JPEG, GIF, WebP, SVG), \
-             audio, video and PDF",
+            "{name} is {}; a session attaches only pictures (PNG, JPEG, GIF, WebP), audio, \
+             video and PDF",
             file.media_type
         )),
     }
 }
 
-/// Why a session's picture of a type opsi allows, `what` in words, may not go: an SVG that
-/// could read other files, or a raster picture with no size in its header or too large.
-fn refuse_picture(file: &Attachment, bytes: &[u8], what: &str) -> Option<String> {
+/// Why a session's picture, `what` in words, may not go: its header gives no size, or it is
+/// too large to draw.
+fn refuse_picture(file: &Attachment, what: &str) -> Option<String> {
     let name = one_line(&file.name);
-    match file.media_type.as_str() {
-        "image/svg+xml" if bytes.len() as u64 > SVG_MOST_BYTES => Some(format!(
-            "{name} is over {} MB, more than a drawing needs; render it as PNG and attach that",
-            SVG_MOST_BYTES / 1_000_000
+    match (file.width, file.height) {
+        (Some(width), Some(height)) if width.max(height) > MOST_PIXELS => Some(format!(
+            "{name} is {width} by {height} pixels, over {MOST_PIXELS} on a side; scale it \
+             down and attach it again"
         )),
-        "image/svg+xml" if svg_runs_script(bytes) => Some(format!(
-            "{name} holds a script, a foreignObject element or an attribute such as onload, \
-             which a browser showing it would run; render it as PNG and attach that"
+        (Some(_), Some(_)) => None,
+        _ => Some(format!(
+            "{name} is not {what}: its header gives no picture size"
         )),
-        "image/svg+xml" if svg_reaches_out(bytes) => Some(format!(
-            "{name} could pull in other files, through an image or feImage element or an XML \
-             entity; render it as PNG and attach that"
-        )),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
-            match pixel_size(bytes, &file.media_type) {
-                None => Some(format!(
-                    "{name} is not {what}: its header gives no picture size"
-                )),
-                Some((width, height)) if width.max(height) > MOST_PIXELS => Some(format!(
-                    "{name} is {width} by {height} pixels, over {MOST_PIXELS} on a side; scale \
-                     it down and attach it again"
-                )),
-                Some(_) => None,
-            }
-        }
-        _ => None,
     }
 }
 
@@ -228,23 +232,11 @@ pub struct Staged {
 }
 
 impl Staged {
-    /// Why a session may not send these files, read from the copies, if it may not.
-    pub fn refused_for_session(&self) -> Result<Option<String>> {
-        for (name, file) in &self.files {
-            let copy = self.dir.join(name);
-            let most = match file.media_type.as_str() {
-                "image/svg+xml" => SVG_MOST_BYTES + 1,
-                _ => HEADER_BYTES,
-            };
-            let mut bytes = Vec::new();
-            File::open(&copy)
-                .and_then(|opened| opened.take(most).read_to_end(&mut bytes))
-                .with_context(|| format!("reading {}", copy.display()))?;
-            if let Some(reason) = refuse_for_session(file, &bytes) {
-                return Ok(Some(reason));
-            }
-        }
-        Ok(None)
+    /// Why a session may not send these files, if it may not.
+    pub fn refused_for_session(&self) -> Option<String> {
+        self.files
+            .iter()
+            .find_map(|(_, file)| refuse_for_session(file))
     }
 
     /// The attachments, with no path while the copies are not placed.
@@ -304,6 +296,15 @@ fn folder(root: &Path) -> PathBuf {
     root.join(".opsimath").join("attachments")
 }
 
+/// Who attaches files, which decides how their copies are named.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sender {
+    /// A copy is named by `ascii_name`, which keeps the scale a picture's name gives.
+    Session,
+    /// A copy is named by `safe_name`.
+    Learner,
+}
+
 /// Opens and checks every file against the limits, then copies each into a staging folder
 /// of the vault. `Ok(Ok(None))` for no files. The inner error refuses the files, says what
 /// the learner can do about it, and keeps no copy; the outer one is opsi's own failure.
@@ -311,6 +312,7 @@ pub fn stage(
     root: &Path,
     paths: &[PathBuf],
     limits: Limits,
+    sender: Sender,
 ) -> Result<Result<Option<Staged>, String>> {
     if paths.is_empty() {
         return Ok(Ok(None));
@@ -349,9 +351,21 @@ pub fn stage(
     for (path, source) in paths.iter().zip(sources) {
         let original = original_name(path);
         let taken: Vec<String> = staged.files.iter().map(|(name, _)| name.clone()).collect();
-        let (name, target) = new_copy(&staged.dir, &safe_name(&original), &taken)
+        let kept = match sender {
+            Sender::Session => ascii_name(&original),
+            Sender::Learner => safe_name(&original),
+        };
+        let (name, target) = new_copy(&staged.dir, &kept, &taken)
             .with_context(|| format!("copying {} into the vault", shown(path)))?;
-        match copy(source, &shown(path), target, &original, limits.max_mb)? {
+        let scale = scale(&name);
+        match copy(
+            source,
+            &shown(path),
+            target,
+            &original,
+            scale,
+            limits.max_mb,
+        )? {
             Ok(attachment) => staged.files.push((name, attachment)),
             Err(reason) => return Ok(Err(reason)),
         }
@@ -468,13 +482,15 @@ fn remove_stale(incoming: &Path) {
 }
 
 /// Copies the learner's open file, `shown` to them, to `to`, a new file, and describes the
-/// bytes written: the file can change while it is read, and what counts is the copy. The
-/// inner error is about the learner's file; the outer one is opsi's failure to write.
+/// bytes written, a picture with its size and the `scale` its copy's name gives: the file
+/// can change while it is read, and what counts is the copy. The inner error is about the
+/// learner's file; the outer one is opsi's failure to write.
 fn copy(
     mut source: File,
     shown: &str,
     mut target: File,
     name: &str,
+    scale: u32,
     max_mb: u64,
 ) -> Result<Result<Attachment, String>> {
     let max_bytes = max_mb.saturating_mul(1_000_000);
@@ -505,19 +521,24 @@ fn copy(
                  it again once it is saved"
             )));
         }
-        if head.len() < SNIFF_BYTES {
-            let room = SNIFF_BYTES - head.len();
+        if head.len() < HEADER_BYTES {
+            let room = HEADER_BYTES - head.len();
             head.extend_from_slice(&chunk[..room.min(read)]);
         }
         hasher.update(chunk);
         target.write_all(chunk).with_context(into)?;
     }
     target.sync_all().with_context(into)?;
+    let media_type = media_type(&head[..head.len().min(SNIFF_BYTES)], name);
+    let pixels = pixel_size(&head, media_type);
     Ok(Ok(Attachment {
         name: name.to_string(),
         path: None,
         size,
-        media_type: media_type(&head, name).to_string(),
+        media_type: media_type.to_string(),
+        width: pixels.map(|(width, _)| width),
+        height: pixels.map(|(_, height)| height),
+        scale: pixels.map(|_| scale),
         sha256: hasher.finish(),
     }))
 }
@@ -547,18 +568,45 @@ fn new_copy(dir: &Path, name: &str, taken: &[String]) -> Result<(String, File)> 
 }
 
 /// The name a session's file must have: `safe_name` with every character that is not
-/// ASCII left out, so no two of a session's names differ only by how an accent is written.
+/// ASCII left out, so no two of a session's names differ only by how an accent is written,
+/// and with the `@2x` or `@3x` that ends its stem kept.
 fn ascii_name(original: &str) -> String {
-    let ascii: String = original
+    let (bare, scale) = split_scale(original);
+    let ascii: String = bare
         .chars()
         .map(|c| if c.is_ascii() { c } else { ' ' })
         .collect();
     let (stem, extension) = stem_and_extension(&ascii);
-    if stem.chars().any(|c| c.is_ascii_alphanumeric()) {
+    let kept = if stem.chars().any(|c| c.is_ascii_alphanumeric()) {
         safe_name(&ascii)
     } else {
         safe_name(&format!("file{extension}"))
+    };
+    if scale == 1 {
+        return kept;
     }
+    let (stem, extension) = stem_and_extension(&kept);
+    format!("{stem}@{scale}x{extension}")
+}
+
+/// The scale a picture is drawn at, 2 or 3 when its name's stem ends in `@2x` or `@3x`
+/// after a letter or a digit, 1 otherwise.
+pub fn scale(name: &str) -> u32 {
+    split_scale(name).1
+}
+
+/// The name without the `@2x` or `@3x` that ends its stem, and the scale that gives.
+pub fn split_scale(name: &str) -> (String, u32) {
+    let (stem, extension) = stem_and_extension(name);
+    for (suffix, scale) in [("@2x", 2), ("@3x", 3)] {
+        if let Some(base) = stem.strip_suffix(suffix)
+            && !extension.is_empty()
+            && base.chars().any(|c| c.is_ascii_alphanumeric())
+        {
+            return (format!("{base}{extension}"), scale);
+        }
+    }
+    (name.to_string(), 1)
 }
 
 /// A name that is safe in any folder and in a command line, close to the original: letters
@@ -798,106 +846,6 @@ fn starts_with_ignoring_case(text: &[u8], start: &[u8]) -> bool {
     text.len() >= start.len() && text[..start.len()].eq_ignore_ascii_case(start)
 }
 
-/// Whether an SVG could make a renderer read another file: it holds an `image` or `feImage`
-/// element, under any prefix and in any case, or declares an XML entity, whose text could
-/// become such an element only once expanded.
-pub fn svg_reaches_out(svg: &[u8]) -> bool {
-    let tag_named = |at: usize| {
-        let tag = &svg[at + 1..];
-        let end = tag
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
-            .unwrap_or(tag.len());
-        let name = &tag[..end];
-        let local = match name.iter().rposition(|b| *b == b':') {
-            Some(colon) => &name[colon + 1..],
-            None => name,
-        };
-        local.eq_ignore_ascii_case(b"image") || local.eq_ignore_ascii_case(b"feimage")
-    };
-    let entity = svg
-        .windows(8)
-        .any(|window| window.eq_ignore_ascii_case(b"<!entity"));
-    entity || (0..svg.len()).any(|at| svg[at] == b'<' && tag_named(at))
-}
-
-/// Whether an SVG could run a script where a browser shows it: it holds a `script` or
-/// `foreignObject` element, under any prefix and in any case, or an attribute whose name,
-/// without its prefix, starts with `on`, such as `onload`.
-pub fn svg_runs_script(svg: &[u8]) -> bool {
-    let mut at = 0;
-    while let Some(found) = svg[at..].iter().position(|b| *b == b'<') {
-        let start = at + found + 1;
-        let Some(tag) = svg.get(start..) else {
-            break;
-        };
-        let end = tag_end(tag);
-        let inside = &tag[..end];
-        let name_end = inside
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || *b == b'/')
-            .unwrap_or(inside.len());
-        let name = local(&inside[..name_end]);
-        if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"foreignobject") {
-            return true;
-        }
-        if !inside.starts_with(b"!") && !inside.starts_with(b"?") && handler(&inside[name_end..]) {
-            return true;
-        }
-        at = start + end;
-    }
-    false
-}
-
-/// Where a tag that starts `tag`, after its `<`, ends: at its `>` outside quotes.
-fn tag_end(tag: &[u8]) -> usize {
-    let mut quote = None;
-    for (at, byte) in tag.iter().enumerate() {
-        match (quote, byte) {
-            (None, b'"' | b'\'') => quote = Some(*byte),
-            (Some(open), _) if open == *byte => quote = None,
-            (None, b'>') => return at,
-            _ => {}
-        }
-    }
-    tag.len()
-}
-
-/// A name without its namespace prefix.
-fn local(name: &[u8]) -> &[u8] {
-    match name.iter().rposition(|b| *b == b':') {
-        Some(colon) => &name[colon + 1..],
-        None => name,
-    }
-}
-
-/// Whether the attributes of a tag hold one whose name starts with `on`.
-fn handler(attributes: &[u8]) -> bool {
-    let mut at = 0;
-    while at < attributes.len() {
-        let byte = attributes[at];
-        if byte == b'"' || byte == b'\'' {
-            let closing = attributes[at + 1..].iter().position(|b| *b == byte);
-            at += closing.map_or(attributes.len(), |closing| closing + 2);
-            continue;
-        }
-        if byte.is_ascii_whitespace() || byte == b'/' || byte == b'=' {
-            at += 1;
-            continue;
-        }
-        let length = attributes[at..]
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'"' | b'\''))
-            .unwrap_or(attributes.len() - at);
-        let name = local(&attributes[at..at + length]);
-        if name.len() >= 2 && name[..2].eq_ignore_ascii_case(b"on") {
-            return true;
-        }
-        at += length;
-    }
-    false
-}
-
 /// Whether `head` starts with the frame header of an MPEG layer III sound, as an MP3 file
 /// without an ID3 tag does: eleven set bits, a known version, and layer III.
 fn is_mp3_frame(head: &[u8]) -> bool {
@@ -924,8 +872,12 @@ fn doc_type(head: &[u8]) -> Option<&[u8]> {
 }
 
 /// The width and height a PNG, JPEG, GIF or WebP gives in its header, read without decoding
-/// the picture. None when the bytes hold no such header.
+/// the picture. None when the bytes hold no such header, or it gives a side of 0 pixels.
 pub fn pixel_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
+    header_size(bytes, media_type).filter(|(width, height)| *width > 0 && *height > 0)
+}
+
+fn header_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
     let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
     let le24 = |at: usize| {
@@ -980,11 +932,7 @@ pub fn pixel_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
 }
 
 /// How much of a picture's start its header lies in, extra segments of a JPEG included.
-const HEADER_BYTES: u64 = 256 * 1024;
-
-/// The largest SVG a session sends, in bytes: the whole of one is read to check it, and
-/// the app reads no more to draw one.
-const SVG_MOST_BYTES: u64 = 8_000_000;
+const HEADER_BYTES: usize = 256 * 1024;
 
 /// The largest side, in pixels, of a picture a session sends: GPUs keep a picture in one
 /// texture, and some hold no more than this.
@@ -1318,7 +1266,7 @@ mod tests {
             "1",
             outside_path.as_str(),
         ] {
-            let mut staged = stage(root, std::slice::from_ref(&file), limits)
+            let mut staged = stage(root, std::slice::from_ref(&file), limits, Sender::Learner)
                 .unwrap()
                 .unwrap()
                 .unwrap();
@@ -1372,6 +1320,9 @@ mod tests {
             path: None,
             size: 2,
             media_type: "text/plain".to_string(),
+            width: None,
+            height: None,
+            scale: None,
             sha256: String::new(),
         };
         assert_eq!(
@@ -1407,6 +1358,7 @@ mod tests {
             File::create_new(dir.path().join("copy-1")).unwrap(),
             "notes.txt",
             1,
+            1,
         )
         .unwrap()
         .unwrap_err();
@@ -1421,6 +1373,7 @@ mod tests {
             "/desk/notes.txt",
             File::create_new(dir.path().join("copy-2")).unwrap(),
             "notes.txt",
+            1,
             1,
         )
         .unwrap()
@@ -1481,47 +1434,14 @@ mod tests {
         let extended =
             b"RIFF\x00\x00\x00\x00WEBPVP8X\x00\x00\x00\x00\x00\x00\x00\x00\x87\x13\x00\x09\x00\x00";
         assert_eq!(pixel_size(extended, "image/webp"), Some((5000, 10)));
-    }
-
-    #[test]
-    fn an_svg_that_could_read_other_files_is_told_apart() {
-        for svg in [
-            "<svg><image href='/etc/passwd'/></svg>",
-            "<svg><IMAGE/></svg>",
-            "<s:svg><s:image\nhref='a'/></s:svg>",
-            "<svg><filter><feImage href='b.png'/></filter></svg>",
-            "<svg><FEIMAGE></FEIMAGE></svg>",
-            "<!DOCTYPE svg [<!ENTITY i 'x'>]><svg>&i;</svg>",
-        ] {
-            assert!(svg_reaches_out(svg.as_bytes()), "{svg}");
-        }
-        for svg in [
-            "<svg><path d='M0 0'/><text>an image of a circuit</text></svg>",
-            "<svg><imageset/><g id='image'/></svg>",
-        ] {
-            assert!(!svg_reaches_out(svg.as_bytes()), "{svg}");
-        }
-    }
-
-    #[test]
-    fn an_svg_that_could_run_a_script_is_told_apart() {
-        for svg in [
-            "<svg><script>alert(1)</script></svg>",
-            "<svg><s:SCRIPT href='x.js'/></svg>",
-            "<svg><foreignObject><div/></foreignObject></svg>",
-            "<svg onload='alert(1)'><path/></svg>",
-            "<svg><rect\n  x='0'\n  ONCLICK=\"go()\"/></svg>",
-            "<svg><a xlink:onmouseover='x'/></svg>",
-        ] {
-            assert!(svg_runs_script(svg.as_bytes()), "{svg}");
-        }
-        for svg in [
-            "<svg><path d='M0 0' opacity='0.5' orient='auto' offset='1'/></svg>",
-            "<svg><text>onload= is only text here</text><desc>a script</desc></svg>",
-            "<svg><g id='onion'/></svg>",
-        ] {
-            assert!(!svg_runs_script(svg.as_bytes()), "{svg}");
-        }
+        assert_eq!(pixel_size(b"GIF89a\x00\x00\xf0\x00", "image/gif"), None);
+        let mut flat = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        flat.extend_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0, 0]);
+        assert_eq!(
+            pixel_size(&flat, "image/png"),
+            None,
+            "no picture is 0 pixels high"
+        );
     }
 
     #[test]
@@ -1584,6 +1504,73 @@ mod tests {
         assert_eq!(ascii_name("r\u{e9}sum\u{e9} v2.pdf"), "r_sum_v2.pdf");
         assert_eq!(ascii_name("cafe\u{301}.png"), "cafe.png");
         assert_eq!(ascii_name("\u{3c0}.svg"), "file.svg");
+    }
+
+    #[test]
+    fn a_sessions_name_may_end_in_the_scale_it_is_drawn_at() {
+        assert_eq!(ascii_name("circuit@2x.png"), "circuit@2x.png");
+        assert_eq!(ascii_name("my circuit@3x.png"), "my_circuit@3x.png");
+        assert_eq!(ascii_name("me@home.png"), "me_home.png");
+        assert_eq!(ascii_name("plot@2x@2x.png"), "plot_2x@2x.png");
+        assert_eq!(ascii_name("plot@4x.png"), "plot_4x.png");
+        assert_eq!(ascii_name("@2x.png"), "2x.png");
+        assert_eq!(ascii_name("plot@2x"), "plot_2x");
+        assert_eq!(scale("circuit@2x.png"), 2);
+        assert_eq!(scale("circuit@3x.png"), 3);
+        assert_eq!(scale("circuit_2x.png"), 1);
+        assert_eq!(scale("circuit@2X.png"), 1);
+        assert_eq!(
+            safe_name("photo@2x.png"),
+            "photo_2x.png",
+            "a learner's name"
+        );
+        assert!(is_copy_path(
+            ".opsimath/attachments/m2/circuit@2x.png",
+            "m2"
+        ));
+        assert!(!is_copy_path(".opsimath/attachments/m2/a@b.png", "m2"));
+    }
+
+    #[test]
+    fn a_picture_carries_its_size_and_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let desk = tempfile::tempdir().unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 3, 0x20, 0, 0, 2, 0x58]);
+        let limits = Limits {
+            max_files: 8,
+            max_mb: 1,
+        };
+        let file = desk.path().join("plot@2x.png");
+        std::fs::write(&file, &png).unwrap();
+        let notes = desk.path().join("notes.pdf");
+        std::fs::write(&notes, "%PDF-1.7\n").unwrap();
+        let both = [file.clone(), notes];
+        for (sender, name) in [
+            (Sender::Session, "plot@2x.png"),
+            (Sender::Learner, "plot_2x.png"),
+        ] {
+            let mut staged = stage(root, &both, limits, sender)
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let files = staged.place(root, "m1").unwrap();
+            let scale = if sender == Sender::Session { 2 } else { 1 };
+            assert_eq!(
+                (files[0].width, files[0].height, files[0].scale),
+                (Some(800), Some(600), Some(scale))
+            );
+            assert_eq!(
+                files[0].path.as_deref(),
+                Some(format!(".opsimath/attachments/m1/{name}").as_str())
+            );
+            assert_eq!((files[1].width, files[1].scale), (None, None));
+            staged.remove();
+        }
+        let older = r#"{"name":"a.png","size":3,"type":"image/png","sha256":"ab"}"#;
+        let read: Attachment = serde_json::from_str(older).unwrap();
+        assert_eq!((read.width, read.height, read.scale), (None, None, None));
     }
 
     #[test]

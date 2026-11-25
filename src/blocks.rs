@@ -198,7 +198,8 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// formula and `$$` is a formula too. Each formula is code with the info string `math`. A
 /// placing line is `![caption](name)` after at most three spaces with only spaces after it,
 /// where the caption runs to the first `](` and the name is a file name: ASCII letters,
-/// digits, `.`, `-` and `_`, not starting with `.` or `-`.
+/// digits, `.`, `-` and `_`, not starting with `.` or `-`, its stem perhaps ending in `@2x`
+/// or `@3x`.
 ///
 /// A list item, and a quote, holds the lines after it that are indented to its content,
 /// and a line of words that continues its paragraph. A line less indented that continues
@@ -618,8 +619,8 @@ fn is_rule(line: &str) -> bool {
 
 /// The caption and the name of a placing line: at most three spaces, `![`, the caption,
 /// which runs to the first `](` and so may hold brackets but no `](`, a name of only ASCII
-/// letters, digits, `.`, `-` and `_` that starts with none of `.` and `-`, `)`, then only
-/// spaces.
+/// letters, digits, `.`, `-` and `_` that starts with none of `.` and `-` and may end its
+/// stem in `@2x` or `@3x`, `)`, then only spaces.
 fn placement(line: &str) -> Option<(&str, &str)> {
     let words = line.trim_start_matches(' ');
     if line.len() - words.len() > 3 {
@@ -630,9 +631,10 @@ fn placement(line: &str) -> Option<(&str, &str)> {
         .strip_prefix("![")?
         .strip_suffix(')')?;
     let (caption, name) = inner.split_once("](")?;
-    let plain = !name.is_empty()
-        && !name.starts_with(['.', '-'])
-        && name
+    let (bare, _) = crate::attach::split_scale(name);
+    let plain = !bare.is_empty()
+        && !bare.starts_with(['.', '-'])
+        && bare
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
     plain.then_some((caption.trim(), name))
@@ -1265,11 +1267,24 @@ mod tests {
 
     #[test]
     fn a_placing_name_is_a_file_name() {
-        for body in ["![a](.)", "![a](..)", "![a](.hidden.png)", "![a](-x.png)"] {
+        for body in [
+            "![a](.)",
+            "![a](..)",
+            "![a](.hidden.png)",
+            "![a](-x.png)",
+            "![a](me@home.png)",
+            "![a](plot@4x.png)",
+            "![a](plot@2x)",
+            "![a](@2x.png)",
+        ] {
             assert_eq!(parts(body, &[]), [prose(body)], "{body:?}");
             assert!(placed(body).is_empty(), "{body:?} is not refused");
         }
         assert_eq!(placed("![a](a-b.c.png)"), ["a-b.c.png"]);
+        assert_eq!(
+            placed("![a](plot@2x.png)\n![b](plot@3x.png)"),
+            ["plot@2x.png", "plot@3x.png"]
+        );
     }
 
     #[test]

@@ -11206,9 +11206,8 @@ fn a_session_sends_files_with_its_words_and_places_them() {
     let t = at_minute;
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
-    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">\
-                   <path d=\"M0 10h40\" stroke=\"black\"/></svg>\n";
-    std::fs::write(mine.join("circuit.svg"), drawing).unwrap();
+    let drawing = png(800, 400);
+    std::fs::write(mine.join("circuit@2x.png"), &drawing).unwrap();
     std::fs::write(mine.join("notes.pdf"), b"%PDF-1.7\n").unwrap();
     std::fs::write(mine.join("plot.png"), png(640, 480)).unwrap();
     let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
@@ -11219,16 +11218,19 @@ fn a_session_sends_files_with_its_words_and_places_them() {
         &t(1),
         &[
             "say",
-            "Here is the circuit.\n\n![The circuit, with the switch open](circuit.svg)\n\nThe notes are below.",
+            "Here is the circuit.\n\n![The circuit, with the switch open](circuit@2x.png)\n\nThe notes are below.",
             "--attach",
-            &path("circuit.svg"),
+            &path("circuit@2x.png"),
             "--attach",
             &path("notes.pdf"),
         ],
     );
     assert_eq!(said, "m1\n");
     let copies = vault.join(".opsimath").join("attachments").join("m1");
-    assert_eq!(read(&copies.join("circuit.svg")), drawing);
+    assert_eq!(
+        std::fs::read(copies.join("circuit@2x.png")).unwrap(),
+        drawing
+    );
     assert_eq!(read(&copies.join("notes.pdf")), "%PDF-1.7\n");
     let messages = messages_json(vault);
     let say = message(&messages, "m1");
@@ -11236,12 +11238,20 @@ fn a_session_sends_files_with_its_words_and_places_them() {
     assert_eq!(
         say["attachments"][0],
         serde_json::json!({
-            "name": "circuit.svg",
-            "path": ".opsimath/attachments/m1/circuit.svg",
+            "name": "circuit@2x.png",
+            "path": ".opsimath/attachments/m1/circuit@2x.png",
             "size": drawing.len(),
-            "type": "image/svg+xml",
-            "sha256": sha256_of(&mine.join("circuit.svg")),
-        })
+            "type": "image/png",
+            "width": 800,
+            "height": 400,
+            "scale": 2,
+            "sha256": sha256_of(&mine.join("circuit@2x.png")),
+        }),
+        "a picture drawn at twice its size shows at 400 by 200"
+    );
+    assert!(
+        say["attachments"][1].get("width").is_none(),
+        "only a picture has a size"
     );
     assert_eq!(say["attachments"][1]["type"], "application/pdf");
     assert_eq!(
@@ -11252,7 +11262,7 @@ fn a_session_sends_files_with_its_words_and_places_them() {
                 "kind": "file",
                 "file": 0,
                 "caption": "The circuit, with the switch open",
-                "source": "![The circuit, with the switch open](circuit.svg)\n\n",
+                "source": "![The circuit, with the switch open](circuit@2x.png)\n\n",
             },
             {"kind": "prose", "text": "The notes are below.", "source": "The notes are below."},
             {"kind": "file", "file": 1, "caption": "", "source": ""},
@@ -11280,9 +11290,16 @@ fn a_session_sends_files_with_its_words_and_places_them() {
         ],
     );
     assert_eq!(asked, "m2\n");
+    let sent = messages_json(vault);
+    let plot = &message(&sent, "m2")["attachments"][0];
+    assert_eq!(plot["path"], ".opsimath/attachments/m2/plot.png");
     assert_eq!(
-        message(&messages_json(vault), "m2")["attachments"][0]["path"],
-        ".opsimath/attachments/m2/plot.png"
+        (&plot["width"], &plot["height"], &plot["scale"]),
+        (
+            &serde_json::json!(640),
+            &serde_json::json!(480),
+            &serde_json::json!(1)
+        )
     );
     assert_eq!(kept_copies(vault), (vec!["m1".into(), "m2".into()], 0));
 
@@ -11417,7 +11434,10 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
     let mine = desk.path();
     let png = png(640, 480);
     let png = png.as_slice();
-    let files: [(&str, &[u8]); 14] = [
+    let files: [(&str, &[u8]); 17] = [
+        ("me@home.png", png),
+        ("plot@4x.png", png),
+        ("photo@2x.png", png),
         ("caf\u{e9}.png", png),
         ("cafe\u{301}.png", png),
         ("notes.txt", b"some notes\n"),
@@ -11452,7 +11472,7 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
         (
             vec!["bundle.zip"],
             "bundle.zip is application/zip; a session attaches only pictures (PNG, JPEG, \
-             GIF, WebP, SVG), audio, video and PDF",
+             GIF, WebP), audio, video and PDF",
         ),
         (
             vec!["plot.desktop"],
@@ -11466,17 +11486,32 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
         (
             vec!["my plot.png"],
             "rename my plot.png to my_plot.png: a session's file name holds only ASCII \
-             letters, digits, '.', '-' and '_'",
+             letters, digits, '.', '-' and '_', and may end in @2x or @3x before its \
+             extension",
         ),
         (
             vec!["caf\u{e9}.png"],
             "rename caf\u{e9}.png to caf.png: a session's file name holds only ASCII \
-             letters, digits, '.', '-' and '_'",
+             letters, digits, '.', '-' and '_', and may end in @2x or @3x before its \
+             extension",
         ),
         (
             vec!["cafe\u{301}.png"],
             "rename cafe\u{301}.png to cafe.png: a session's file name holds only ASCII \
-             letters, digits, '.', '-' and '_'",
+             letters, digits, '.', '-' and '_', and may end in @2x or @3x before its \
+             extension",
+        ),
+        (
+            vec!["me@home.png"],
+            "rename me@home.png to me_home.png: a session's file name holds only ASCII \
+             letters, digits, '.', '-' and '_', and may end in @2x or @3x before its \
+             extension",
+        ),
+        (
+            vec!["plot@4x.png"],
+            "rename plot@4x.png to plot_4x.png: a session's file name holds only ASCII \
+             letters, digits, '.', '-' and '_', and may end in @2x or @3x before its \
+             extension",
         ),
         (
             vec!["plot.png", "PLOT.png"],
@@ -11538,9 +11573,15 @@ fn a_session_attaches_only_files_every_surface_can_show_under_their_own_names() 
             &path("my plot.png"),
             "--attach",
             &path("notes.txt"),
+            "--attach",
+            &path("photo@2x.png"),
         ],
     );
     assert!(output.status.success(), "{output:?}");
+    let sent = messages_json(vault);
+    let photo = &message(&sent, "m3")["attachments"][2];
+    assert_eq!(photo["path"], ".opsimath/attachments/m3/photo_2x.png");
+    assert_eq!(photo["scale"], 1, "{photo}");
 }
 
 #[test]
@@ -11776,68 +11817,49 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
-fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
+fn a_sessions_picture_is_a_raster_that_fits_a_texture() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     channel_world(vault);
     let desk = tempfile::tempdir().unwrap();
     let mine = desk.path();
-    let files: [(&str, Vec<u8>); 9] = [
+    let files: [(&str, Vec<u8>); 6] = [
         (
-            "linked.svg",
-            br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="/etc/passwd"/></svg>"#.to_vec(),
+            "circuit.svg",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h4"/></svg>"#.to_vec(),
         ),
         (
-            "prefixed.svg",
-            br#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:IMAGE href="a.png"/></s:svg>"#
-                .to_vec(),
-        ),
-        (
-            "filtered.svg",
-            br#"<svg xmlns="http://www.w3.org/2000/svg"><filter><feimage href="b.png"/></filter></svg>"#
-                .to_vec(),
-        ),
-        (
-            "entity.svg",
-            br#"<!DOCTYPE svg [<!ENTITY i "&#60;image href='/etc/passwd'/>">]><svg xmlns="http://www.w3.org/2000/svg">&i;</svg>"#
-                .to_vec(),
-        ),
-        (
-            "scripted.svg",
-            br#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>"#.to_vec(),
-        ),
-        (
-            "foreign.svg",
-            br#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>"#.to_vec(),
+            "named.png",
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h4"/></svg>"#.to_vec(),
         ),
         ("wide.png", png(5000, 10)),
         ("header.png", b"\x89PNG\r\n\x1a\nno header".to_vec()),
-        ("plot.png", png(4096, 4096)),
+        ("flat.png", png(640, 0)),
+        ("plot@2x.png", png(4096, 4096)),
     ];
     for (name, bytes) in &files {
         std::fs::write(mine.join(name), bytes).unwrap();
     }
     let path = |name: &str| mine.join(name).to_str().unwrap().to_string();
-    let links = "could pull in other files, through an image or feImage element or an XML \
-                 entity; render it as PNG and attach that";
-    let scripts = "holds a script, a foreignObject element or an attribute such as onload, \
-                   which a browser showing it would run; render it as PNG and attach that";
     let refusals = [
-        ("linked.svg", format!("linked.svg {links}")),
-        ("prefixed.svg", format!("prefixed.svg {links}")),
-        ("filtered.svg", format!("filtered.svg {links}")),
-        ("entity.svg", format!("entity.svg {links}")),
-        ("scripted.svg", format!("scripted.svg {scripts}")),
-        ("foreign.svg", format!("foreign.svg {scripts}")),
+        (
+            "circuit.svg",
+            "circuit.svg is an SVG, which no surface draws; render it as a PNG at twice the \
+             size, named circuit@2x.png, and attach that",
+        ),
+        ("named.png", "named.png is not a PNG: it reads as text"),
         (
             "wide.png",
             "wide.png is 5000 by 10 pixels, over 4096 on a side; scale it down and attach it \
-             again"
-                .to_string(),
+             again",
         ),
         (
             "header.png",
-            "header.png is not a PNG: its header gives no picture size".to_string(),
+            "header.png is not a PNG: its header gives no picture size",
+        ),
+        (
+            "flat.png",
+            "flat.png is not a PNG: its header gives no picture size",
         ),
     ];
     for (name, reason) in refusals {
@@ -11854,8 +11876,16 @@ fn a_sessions_picture_reads_no_other_file_and_fits_a_texture() {
         vault,
         "t1",
         &at_minute(2),
-        &["say", "A square plot.", "--attach", &path("plot.png")],
+        &[
+            "say",
+            "![A square plot](plot@2x.png)",
+            "--attach",
+            &path("plot@2x.png"),
+        ],
     );
+    let sent = messages_json(vault);
+    let plot = &message(&sent, "m1")["attachments"][0];
+    assert_eq!(plot["scale"], 2, "{plot}");
 }
 
 #[test]

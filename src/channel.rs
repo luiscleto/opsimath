@@ -349,12 +349,7 @@ fn post_message(
         .as_ref()
         .map(Staged::attachments)
         .unwrap_or_default();
-    if let Some(reason) = attached
-        .as_ref()
-        .map(Staged::refused_for_session)
-        .transpose()?
-        .flatten()
-    {
+    if let Some(reason) = attached.as_ref().and_then(Staged::refused_for_session) {
         bail!("{reason}");
     }
     let text = check_placed(text, &files)?;
@@ -2032,10 +2027,15 @@ mod tests {
         let mut permissions = std::fs::metadata(path(root)).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(path(root), permissions).unwrap();
-        let mut staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let mut staged = crate::attach::stage(
+            root,
+            std::slice::from_ref(&file),
+            limits,
+            crate::attach::Sender::Learner,
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap();
         let message = Message::new(&entry("t1", "tutor"), Kind::Tell, "", at(1));
         assert!(append_checked(root, message, None, Copies::Place(&mut staged)).is_err());
         assert!(
@@ -2057,9 +2057,14 @@ mod tests {
             max_files: 8,
             max_mb: 20,
         };
-        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
-            .unwrap()
-            .unwrap();
+        let staged = crate::attach::stage(
+            root,
+            std::slice::from_ref(&file),
+            limits,
+            crate::attach::Sender::Learner,
+        )
+        .unwrap()
+        .unwrap();
         let failed = tell(
             root,
             Some(&host),
@@ -2101,9 +2106,14 @@ mod tests {
 
         // The log cannot be written: nothing is sent and no copy stays.
         std::fs::create_dir_all(path(root)).unwrap();
-        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
-            .unwrap()
-            .unwrap();
+        let staged = crate::attach::stage(
+            root,
+            std::slice::from_ref(&file),
+            limits,
+            crate::attach::Sender::Learner,
+        )
+        .unwrap()
+        .unwrap();
         let failed = tell(
             root,
             Some(&host),
@@ -2124,9 +2134,14 @@ mod tests {
         assert!(texts(&host).is_empty());
 
         std::fs::remove_dir(path(root)).unwrap();
-        let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
-            .unwrap()
-            .unwrap();
+        let staged = crate::attach::stage(
+            root,
+            std::slice::from_ref(&file),
+            limits,
+            crate::attach::Sender::Learner,
+        )
+        .unwrap()
+        .unwrap();
         let told = tell(
             root,
             Some(&host),
