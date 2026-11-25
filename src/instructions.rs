@@ -198,6 +198,41 @@ mod tests {
     }
 
     #[test]
+    fn pictures_and_drawing_reach_the_dean_and_tutors_only_with_the_channel_on() {
+        for role in ["dean", "tutor"] {
+            let off = text(role, false).unwrap().to_lowercase();
+            for needs in ["picture", "draw"] {
+                assert!(
+                    !off.contains(needs),
+                    "{role} says {needs} with the channel off"
+                );
+            }
+            let on = text(role, true).unwrap();
+            assert!(on.contains("name what it showed"), "{role}");
+            assert!(on.contains("a drawing tool that is missing"), "{role}");
+        }
+    }
+
+    #[test]
+    fn the_motion_recipe_fits_in_half_the_pixels_an_animation_may_hold() {
+        let motion = session::DRAWING_TEXT.split("**Motion**").nth(1).unwrap();
+        let after = |start: &str, end: char| {
+            let rest = &motion[motion.find(start).unwrap() + start.len()..];
+            rest[..rest.find(end).unwrap()].to_string()
+        };
+        let size = after("figsize=(", ')');
+        let (wide, high) = size.split_once(", ").unwrap();
+        let dpi: f64 = after("dpi=", ')').parse().unwrap();
+        let frames: f64 = after("frames=", ',').parse().unwrap();
+        let width = wide.parse::<f64>().unwrap() * dpi;
+        let height = high.parse::<f64>().unwrap() * dpi;
+        assert!(
+            frames * width * height <= crate::attach::MOST_FRAME_PIXELS as f64 / 2.0,
+            "{frames} frames of {width} by {height} pixels"
+        );
+    }
+
+    #[test]
     fn every_drawing_recipe_ends_in_a_picture_at_twice_its_size() {
         let recipes = session::DRAWING_TEXT.split("## Recipes").nth(1).unwrap();
         let blocks: Vec<&str> = recipes.split("\n**").skip(1).collect();

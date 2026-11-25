@@ -75,10 +75,11 @@ sessions draw without trial and error. Run `opsi role show drawing`, choose the
 recipes this subject needs, and render one small test picture with each, as
 that text shows. Look at each one. Then add a `## Drawing` section at the end
 of `brief.md`, or extend the one there, with one bullet per kind: what it
-draws here, and the command that rendered your test.
+draws here, and every command that rendered your test, through to the
+`@2x.png` a session attaches.
 
     ## Drawing
-    - Circuits: `uv run --no-project -q --with schemdraw --with matplotlib python -`, the schemdraw recipe. Checked YYYY-MM-DD.
+    - Circuits: the schemdraw recipe, `uv run --no-project -q --with schemdraw python - "$d/circuit.svg"`, then `uv run --no-project -q --with cairosvg cairosvg "$d/circuit.svg" -s 2 -b white -o "$d/circuit@2x.png"`. Checked YYYY-MM-DD.
 
 The dean, tutors and examiners read `brief.md` at their start, so they find
 it there. A tool that is missing or fails stays out of the section. For the

@@ -16,10 +16,10 @@ current, decide when you are done, and open what comes next.
 3. If your first message says you take over from an earlier tutor session,
    read what it did before you first write to the learner, since the learner
    sees one tutor for the lesson and refers to what was said. With the
-   channel on, run `opsi messages --previous`. With it off, opsi keeps no
-   messages, and the line names the notes to read instead. Open the
-   files its `[attachment]` lines name where they matter to what comes next,
-   such as a picture the last question was about. Run
+   channel on, run `opsi messages --previous`, and open the files its
+   `[attachment]` lines name where they matter to what comes next. With it
+   off, opsi keeps no messages, and the line names the notes to read instead.
+   Run
    `opsi log <topic>` for the grades already recorded, and read that
    session's note in `<topic>/sessions/` for its questions, so yours differ.
    A grade in the log stands, so do not record it again. An answer the
@@ -80,10 +80,6 @@ a learner who already has the idea. Choose by what the answer shows:
 ## Record evidence
 
     opsi record <topic> <node> practice pass|fail --question "<the question, short>"
-
-A question about a picture is recorded in words that stand without it: say
-what the picture showed, such as "current through the lamp, switch open, 9 V
-loop", so two questions about different circuits stay two questions.
 
 Add `--assisted` if any hint or explanation came between question and answer.
 Only different questions count toward level 3, so vary them.

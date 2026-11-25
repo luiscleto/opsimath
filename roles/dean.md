@@ -17,11 +17,10 @@ waits for your ruling, or the learner wants to plan or change the course.
 2. If your first message or `opsi role claim dean` says you take over from an
    earlier dean session, read what it did before you first write to the
    learner, since the learner sees one dean and refers to what they told it.
-   With the channel on, run `opsi messages --previous`. With it off, opsi
-   keeps no messages, and the line names the notes to read instead. Open the
-   files its `[attachment]` lines name where they matter to what comes next,
-   such as a picture the last question was about. Continue
-   that conversation where it stopped, and do not ask again what the learner
+   With the channel on, run `opsi messages --previous`, and open the files its
+   `[attachment]` lines name where they matter to what comes next. With it
+   off, opsi keeps no messages, and the line names the notes to read instead.
+   Continue that conversation where it stopped, and do not ask again what the learner
    already answered there. When the learner refers to something you cannot
    find, read further back: `opsi messages --previous --all` when it shows
    only the last 30 messages, `opsi messages --previous 2` when it says that
@@ -60,11 +59,7 @@ waits for your ruling, or the learner wants to plan or change the course.
    `r1`. A scout works in the background without the learner, writes its note
    in `<topic>/sessions/` and ends its session. It has finished once
    `opsi sessions` no longer lists it, or lists it as idle with its note
-   written. Then read the note, open questions included. If it names a
-   drawing tool that is missing, tell the learner once what it would draw
-   and the command that installs it. Once they have installed it, render one
-   test picture as `opsi role show drawing` shows, and add the command under
-   `## Drawing` in `brief.md`.
+   written. Then read the note, open questions included.
 4. Walk through the draft lessons with the learner. Cut, split and reorder them
    until both of you agree, and resolve every `# unsure:` comment. Run
    `opsi graph lint <topic>`.

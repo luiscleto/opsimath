@@ -40,6 +40,16 @@ answer shows before you ask the next question.
   `opsi role show drawing`, and use the commands under `## Drawing` in
   `brief.md`. Text goes in a code block, not a file. Write so your words
   stand without the picture.
+- When a question you record is about a picture, write its `--question` in
+  words that stand without the picture: name what it showed, such as
+  "current through the lamp, switch open, 9 V loop". Later sessions read the
+  record without the file, and two questions about different circuits then
+  stay two questions.
+- A scout's note may name a drawing tool that is missing. The dean then tells
+  the learner once what it would draw and the command that installs it. Once
+  they have installed it, the dean renders one test picture as
+  `opsi role show drawing` shows, and adds the commands that made it under
+  `## Drawing` in `brief.md`.
 - Write a formula as math, which the app typesets: `$…$` in a sentence, with
   no space just inside either dollar and no digit right after the closing
   one, or on its own lines between two `$$` lines or in a fence tagged

@@ -59,7 +59,9 @@ yourself: the machine is the learner's, and so is the choice.
 
 ## Recipes
 
-Each recipe leaves `$d/<name>@2x.png`, ready to look at and attach.
+Each recipe but the last leaves `$d/<name>@2x.png`, ready to look at and
+attach. The Motion recipe leaves `$d/wave@2x.gif` to attach and
+`$d/wave@2x.png`, its first frame, to look at.
 
 **Plots**, with matplotlib, which writes the PNG itself at 200 dots an inch:
 
@@ -159,9 +161,12 @@ always render it:
     uv run --no-project -q --with cairosvg cairosvg "$d/score.svg" -s 2 -b white -o "$d/score@2x.png"
 
 **Motion**, such as a wave travelling or a system settling, as a short GIF
-with matplotlib at 200 dots an inch, named `@2x` like a PNG. Keep it to a few
-seconds, since attachments have a size limit. Look at the PNG of its first
-frame, then attach the GIF:
+with matplotlib at 200 dots an inch, named `@2x` like a PNG. A surface holds
+every frame in memory at once, so opsi refuses an animation whose frames hold
+over 16 million pixels together, counting each frame at the picture's full size. This
+one is 30 frames of 640 by 400 pixels, 7.7 million in all. Make a longer one
+smaller, or a larger one shorter. Look at the PNG of its first frame, then
+attach the GIF:
 
     uv run --no-project -q --with matplotlib python - "$d/wave@2x.gif" "$d/wave@2x.png" <<'EOF'
     import sys
@@ -171,14 +176,14 @@ frame, then attach the GIF:
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
     x = np.linspace(0, 2 * np.pi, 200)
-    fig, ax = plt.subplots(figsize=(4, 2.5), facecolor="white")
+    fig, ax = plt.subplots(figsize=(3.2, 2), facecolor="white")
     (line,) = ax.plot(x, np.sin(x), color="black")
     ax.set_ylim(-1.2, 1.2)
     fig.savefig(sys.argv[2], dpi=200)
     def frame(i):
-        line.set_ydata(np.sin(x - i / 10))
+        line.set_ydata(np.sin(x - 2 * np.pi * i / 30))
         return (line,)
-    FuncAnimation(fig, frame, frames=60, interval=50).save(sys.argv[1], writer="pillow", dpi=200)
+    FuncAnimation(fig, frame, frames=30, interval=60).save(sys.argv[1], writer="pillow", dpi=200)
     EOF
 
 A formula is not a picture: write it in the message as math, which the app
