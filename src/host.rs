@@ -52,11 +52,16 @@ pub enum Sent {
     /// The host still held it at the deadline, as hc does while the session's terminal has
     /// unsent text. It was called off, and nothing was typed.
     Held,
+    /// The id names another terminal than the one the text was for. Nothing was typed.
+    Replaced,
 }
 
 pub struct Started {
     pub id: String,
-    pub opened: Opened,
+    /// What tells this terminal from a later one given the same id, as `instance` gives it.
+    pub instance: Option<String>,
+    /// The host's own word for where it put the session, which `present` reads back.
+    pub place: Option<String>,
 }
 
 /// A live session as the host lists it.
@@ -68,6 +73,41 @@ pub struct Live {
     pub status: Option<String>,
     /// Where the host shows it, like `learning / 2`, when it knows.
     pub place: Option<String>,
+    /// What tells this terminal from a later one the host gives the same id, as text opsi
+    /// only compares. None when the host cannot tell them apart.
+    pub instance: Option<String>,
+}
+
+/// A session's terminal as opsi registered it. A host gives a closed terminal's id to later
+/// ones, so the id alone does not say that a terminal is this one.
+#[derive(Debug, Clone, Copy)]
+pub struct Registered<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    /// What the host said of the terminal when it was registered, if anything.
+    pub instance: Option<&'a str>,
+}
+
+impl Registered<'_> {
+    /// Whether the live `terminal` is this one: under its id, with its name where the host
+    /// lists a name, and with its instance where it was registered with one. Every question
+    /// of whether a registered session is live, is the caller, or may be sent to or closed,
+    /// comes down to this.
+    pub fn holds(&self, terminal: &Live) -> bool {
+        terminal.id == self.id
+            && terminal
+                .name
+                .as_deref()
+                .is_none_or(|name| name == self.name)
+            && self
+                .instance
+                .is_none_or(|instance| terminal.instance.as_deref() == Some(instance))
+    }
+
+    /// The live terminal that is this one, if any.
+    pub fn in_list<'l>(&self, live: &'l [Live]) -> Option<&'l Live> {
+        live.iter().find(|terminal| self.holds(terminal))
+    }
 }
 
 pub trait Host {
@@ -76,11 +116,18 @@ pub trait Host {
     fn name(&self) -> &'static str;
     /// The command `start` would run, for dry runs.
     fn command(&self, session: &NewSession) -> Vec<String>;
+    /// Opens the session's terminal, and nothing that only concerns how it is shown, so that
+    /// it can be registered at once.
     fn start(&self, session: &NewSession) -> Result<Started>;
+    /// Shows a session `start` opened, once it is registered: names its tab and brings it to
+    /// the front, as the session asks. This may wait for the learner's window.
+    fn present(&self, session: &NewSession, started: &Started) -> Opened;
     /// Every live session. An answer the host cannot vouch for is an error, never an
     /// empty list.
     fn live(&self) -> Result<Vec<Live>>;
-    fn close(&self, id: &str) -> Result<()>;
+    /// Ends the session's terminal, if the terminal under its id is still the one
+    /// registered. False when it is not, or is gone: nothing was closed.
+    fn close(&self, session: Registered) -> Result<bool>;
     /// Brings the session to the front, with the keyboard in it, even when it shares the
     /// learner's tab. False when the host has no place to show it.
     fn show(&self, id: &str) -> Result<bool>;
@@ -89,12 +136,12 @@ pub trait Host {
     fn attach(&self, id: &str) -> Vec<String>;
     /// Types the text into the session as one message and submits it, by the deadline or not
     /// at all, even if this process dies first. `seen` is the status the caller saw; where
-    /// the host can, it types nothing if the session has left it since. An error means
-    /// nothing was typed.
-    fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent>;
-    /// The session this process runs in. An error when the host's word for it is plainly
+    /// the host can, it types nothing if the session has left it since. It types nothing
+    /// into a terminal that is not the one registered. An error means nothing was typed.
+    fn send(&self, to: Registered, text: &str, seen: &str, deadline: Instant) -> Result<Sent>;
+    /// The terminal this process runs in. An error when the host's word for it is plainly
     /// wrong, so no command acts as another session.
-    fn current(&self) -> Result<Option<String>>;
+    fn current(&self) -> Result<Option<Live>>;
 }
 
 /// The host on this machine, if there is one.
@@ -112,7 +159,7 @@ pub mod fake {
 
     use anyhow::{Result, bail};
 
-    use super::{Host, Live, NewSession, Opened, Sent, Started};
+    use super::{Host, Live, NewSession, Opened, Registered, Sent, Started};
 
     /// A host that keeps its sessions in memory.
     pub struct FakeHost {
@@ -129,6 +176,9 @@ pub mod fake {
         /// `send` fails, after moving this file to `<file>.aside` and putting a folder in
         /// its place, so that the next write to it fails too.
         pub breaks: Option<std::path::PathBuf>,
+        /// `send` and `close` first give their terminal this instance, as when the host
+        /// replaces the terminal between the caller's last look and the act.
+        pub replaces: Option<String>,
     }
 
     impl FakeHost {
@@ -140,6 +190,7 @@ pub mod fake {
                     name: Some(format!("name-{id}")),
                     status: None,
                     place: None,
+                    instance: None,
                 });
             }
             FakeHost {
@@ -150,7 +201,25 @@ pub mod fake {
                 sent: RefCell::new(Vec::new()),
                 holds: false,
                 breaks: None,
+                replaces: None,
             }
+        }
+
+        /// Gives terminal `id` this instance.
+        pub fn set_instance(&self, id: &str, instance: &str) {
+            for live in self.live.borrow_mut().iter_mut() {
+                if live.id == id {
+                    live.instance = Some(instance.to_string());
+                }
+            }
+        }
+
+        /// The terminal under `to`'s id, after any replacement, if it is `to`'s.
+        fn last_look(&self, to: Registered) -> bool {
+            if let Some(replacement) = &self.replaces {
+                self.set_instance(to.id, replacement);
+            }
+            to.in_list(&self.live.borrow()).is_some()
         }
     }
 
@@ -172,11 +241,17 @@ pub mod fake {
                 name: Some(session.name.to_string()),
                 status: None,
                 place: None,
+                instance: None,
             });
             Ok(Started {
                 id,
-                opened: Opened::Background,
+                instance: None,
+                place: None,
             })
+        }
+
+        fn present(&self, _session: &NewSession, _started: &Started) -> Opened {
+            Opened::Background
         }
 
         fn live(&self) -> Result<Vec<Live>> {
@@ -186,9 +261,12 @@ pub mod fake {
             Ok(self.live.borrow().clone())
         }
 
-        fn close(&self, id: &str) -> Result<()> {
-            self.live.borrow_mut().retain(|live| live.id != id);
-            Ok(())
+        fn close(&self, session: Registered) -> Result<bool> {
+            if !self.last_look(session) {
+                return Ok(false);
+            }
+            self.live.borrow_mut().retain(|live| live.id != session.id);
+            Ok(true)
         }
 
         fn show(&self, _id: &str) -> Result<bool> {
@@ -199,7 +277,11 @@ pub mod fake {
             vec!["fake".to_string(), "attach".to_string(), id.to_string()]
         }
 
-        fn send(&self, id: &str, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
+        fn send(&self, to: Registered, text: &str, seen: &str, deadline: Instant) -> Result<Sent> {
+            if !self.last_look(to) {
+                return Ok(Sent::Replaced);
+            }
+            let id = to.id;
             let live = self.live.borrow();
             let Some(session) = live.iter().find(|live| live.id == id) else {
                 bail!("no session {id}");
@@ -224,8 +306,23 @@ pub mod fake {
             Ok(Sent::Delivered)
         }
 
-        fn current(&self) -> Result<Option<String>> {
-            Ok(self.current.clone())
+        fn current(&self) -> Result<Option<Live>> {
+            let Some(id) = &self.current else {
+                return Ok(None);
+            };
+            let listed = self
+                .live
+                .borrow()
+                .iter()
+                .find(|live| live.id == *id)
+                .cloned();
+            Ok(Some(listed.unwrap_or(Live {
+                id: id.clone(),
+                name: None,
+                status: None,
+                place: None,
+                instance: None,
+            })))
         }
     }
 }

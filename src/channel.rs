@@ -13,6 +13,7 @@ use crate::host::{self, Host, Sent};
 use crate::jsonl;
 use crate::note;
 use crate::registry::{self, Entry};
+use crate::runs;
 use crate::vault;
 
 /// What `opsi poke` types into a session with an open question.
@@ -336,24 +337,22 @@ fn post_message(
             host::MISSING
         );
     };
-    let Some(id) = host.current()? else {
+    let Some(terminal) = host.current()? else {
         bail!(
             "this process does not run in a session opsi can see: opsi {} is for the \
              sessions of this vault, which come from `opsi start` or `opsi role claim dean`",
             kind.name()
         );
     };
-    let entries = registry::read(root)?;
-    let Some(entry) = entries
-        .iter()
-        .find(|entry| entry.id == id && entry.host == host.name())
-    else {
+    let Some(entry) = registry::caller(root, host.name(), &terminal)? else {
         bail!(
-            "this session ({id}) is not a session of this vault: opsi {} is for the \
+            "this session ({}) is not a session of this vault: opsi {} is for the \
              sessions that come from `opsi start` or `opsi role claim dean`",
+            terminal.id,
             kind.name()
         );
     };
+    let entry = &entry;
     if !note::LEARNER_ROLES.contains(&entry.role.as_str()) {
         bail!(
             "a {} works without the learner: opsi {} is for the dean, tutors and examiners. \
@@ -401,7 +400,7 @@ pub fn reply(
     loop {
         // Held from the check through the send, so two replies to one question cannot both
         // get through, and let go while waiting, so replies to other sessions go on.
-        let lock = vault::lock_by(root, "reply", deadline)?;
+        let lock = registry::hold_by(root, deadline)?;
         let log = read(root)?;
         let Some(index) = log
             .iter()
@@ -481,8 +480,9 @@ fn deliver(
     let mut message = append_checked(root, message, None, copies)?;
     let typed = typed_text(&copy_paths_only(message.clone()));
     let begun = Instant::now();
-    let refusal = match host.send(&entry.id, &typed, seen, deadline) {
+    let refusal = match host.send(entry.terminal(), &typed, seen, deadline) {
         Ok(Sent::Delivered) => None,
+        Ok(Sent::Replaced) => Some(format!("{who} has closed")),
         Ok(Sent::Held) if begun.elapsed() >= QUIET => Some(format!(
             "there is unsent text in {who}'s terminal; send or clear it there, then send your \
              {what} again"
@@ -526,14 +526,23 @@ pub fn who(role: &str) -> String {
     format!("the {role}")
 }
 
+/// A session as a message from the learner names it: by its id or name, and by the start of
+/// the run it was written for, when the caller says.
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub session: &'a str,
+    pub run: Option<Time>,
+}
+
 /// Delivers what the learner says unasked, with the files `attached` for it, to a session of
-/// this vault, by id or name, if it talks to the learner and can take it now, as `reply`
-/// does. A tell to a session of the vault is logged, delivered or not, keeps its files only
-/// if delivered, and leaves its open question open.
+/// this vault, if it talks to the learner and can take it now, as `reply` does. With a run
+/// named, it goes only to that run; a later run under the same id or name is refused as an
+/// ended one is. A tell to a session of the vault is logged, delivered or not, keeps its files
+/// only if delivered, and leaves its open question open.
 pub fn tell(
     root: &Path,
     host: Option<&dyn Host>,
-    target: &str,
+    target: Target,
     text: &str,
     mut attached: Option<Staged>,
     wait: Duration,
@@ -546,7 +555,7 @@ pub fn tell(
             reason: Some(format!("no session can be reached here: {}", host::MISSING)),
         });
     };
-    let Some(entry) = registry::find(root, host, target)? else {
+    let Some(entry) = addressed(root, host, target)? else {
         return Ok(Delivery {
             delivered: false,
             reason: Some("there is no such session".to_string()),
@@ -555,7 +564,7 @@ pub fn tell(
     let begun = Instant::now();
     let deadline = begun + wait + MARGIN;
     loop {
-        let lock = vault::lock_by(root, "reply", deadline)?;
+        let lock = registry::hold_by(root, deadline)?;
         let status = if lock.is_none() {
             Err(Refusal::Other(busy("message")))
         } else if !still_registered(root, host, &entry) {
@@ -598,6 +607,27 @@ pub fn tell(
             reason: refusal,
         });
     }
+}
+
+/// The run a tell is for: the one registered under the target's id or name, or with a run
+/// named, that run, which may have ended. None when this host has no such run.
+fn addressed(root: &Path, host: &dyn Host, target: Target) -> Result<Option<Entry>> {
+    let registered = registry::find(root, host, target.session)?;
+    let Some(run) = target.run else {
+        return Ok(registered);
+    };
+    if let Some(entry) = registered
+        && entry.started == run
+    {
+        return Ok(Some(entry));
+    }
+    let ended = runs::all(root)?.into_iter().rev().find(|kept| {
+        let entry = &kept.entry;
+        entry.host == host.name()
+            && (entry.id == target.session || entry.name == target.session)
+            && entry.started == run
+    });
+    Ok(ended.map(|kept| kept.entry))
 }
 
 /// Whether `entry` is still the run registered under its id, at the moment of sending: a
@@ -786,7 +816,8 @@ fn ready(host: &dyn Host, entry: &Entry, what: &str) -> Result<String, Refusal> 
             "{who} could not be checked on; send your {what} again shortly"
         ))
     })?;
-    let Some(session) = live.iter().find(|session| session.id == entry.id) else {
+    // A terminal that only holds the id now is another session.
+    let Some(session) = entry.terminal().in_list(&live) else {
         return Err(Refusal::Other(format!("{who} has closed")));
     };
     match session.status.as_deref() {
@@ -814,9 +845,7 @@ pub fn reachable(root: &Path, host: Option<&dyn Host>) -> Result<Option<Vec<Entr
         return Ok(None);
     };
     let mut entries = registry::read(root)?;
-    entries.retain(|entry| {
-        entry.host == host.name() && live.iter().any(|session| session.id == entry.id)
-    });
+    entries.retain(|entry| entry.host == host.name() && entry.terminal().in_list(&live).is_some());
     Ok(Some(entries))
 }
 
@@ -835,7 +864,7 @@ pub fn poke(root: &Path, host: Option<&dyn Host>, target: &str, now: Time) -> Re
     let deadline = Instant::now() + MARGIN;
     // Held through the send, as `reply` and `tell` hold it, so a poke cannot land in the
     // middle of another message being typed into the same session.
-    let Some(_lock) = vault::lock_by(root, "reply", deadline)? else {
+    let Some(_lock) = registry::hold_by(root, deadline)? else {
         bail!("{}", busy("poke"));
     };
     if !still_registered(root, host, &entry) {
@@ -1074,7 +1103,12 @@ mod tests {
             topic: Some("rust".to_string()),
             node: Some("r1.2".to_string()),
             started: at(0),
+            instance: None,
         }
+    }
+
+    fn to(session: &str) -> Target<'_> {
+        Target { session, run: None }
     }
 
     /// A fake host whose sessions all report this status.
@@ -1100,8 +1134,13 @@ mod tests {
     fn an_ask_is_open_until_a_delivered_reply_or_the_next_ask_of_its_session() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
-        registry::add(root, entry("t2", "examiner"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
+        registry::add(
+            &registry::hold(root).unwrap(),
+            entry("t2", "examiner"),
+            None,
+        )
+        .unwrap();
         let host = host_with(&["t1", "t2"], Some("done"));
         let first = post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
         assert_eq!(first.id, "m1");
@@ -1182,7 +1221,7 @@ mod tests {
     fn a_reply_reaches_only_the_session_that_asked_while_it_waits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
 
@@ -1217,12 +1256,13 @@ mod tests {
         // Another session with the same id, started after the ask, is not the one that asked.
         let mut later = entry("t1", "tutor");
         later.started = at(4);
-        registry::add(root, later, None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), later, None).unwrap();
         host.live.borrow_mut().push(Live {
             id: "t1".to_string(),
             name: None,
             status: Some("idle".to_string()),
             place: None,
+            instance: None,
         });
         let other = reply(root, Some(&host), "m1", "yes", None, Duration::ZERO, at(5)).unwrap();
         assert_eq!(other.reason.unwrap(), "the tutor that asked has closed");
@@ -1257,7 +1297,7 @@ mod tests {
                 .starts_with("this process does not run in a session"),
             "{error}"
         );
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         assert!(post(root, Some(&host), Kind::Say, " \n", at(1)).is_err());
         assert!(post(root, None, Kind::Say, "hi", at(1)).is_err());
         assert!(read(root).unwrap().is_empty());
@@ -1267,7 +1307,7 @@ mod tests {
     fn only_an_examiner_posts_results_and_they_end_its_exam() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let tutor = FakeHost::new(&["t1"], Some("t1"));
         let error = post_results(root, Some(&tutor), "All passed.", at(1)).unwrap_err();
         assert!(
@@ -1279,7 +1319,7 @@ mod tests {
         assert!(read(root).unwrap().is_empty());
 
         let examiner = entry("t2", "examiner");
-        registry::add(root, examiner.clone(), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), examiner.clone(), None).unwrap();
         let host = FakeHost::new(&["t2"], Some("t2"));
         post(root, Some(&host), Kind::Say, "First question.", at(2)).unwrap();
         assert!(!posted_results(&read(root).unwrap(), &examiner));
@@ -1313,7 +1353,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for (id, role) in [("t1", "builder"), ("t2", "scout")] {
-            registry::add(root, entry(id, role), None).unwrap();
+            registry::add(&registry::hold(root).unwrap(), entry(id, role), None).unwrap();
             let host = FakeHost::new(&[id], Some(id));
             for kind in [Kind::Say, Kind::Ask] {
                 let error = post(root, Some(&host), kind, "hi", at(1)).unwrap_err();
@@ -1339,7 +1379,7 @@ mod tests {
     fn a_poke_waits_its_turn_behind_another_send() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         let sending = vault::lock(root, "reply").unwrap();
         let error = poke(root, Some(&host), "t1", at(1)).unwrap_err();
@@ -1357,15 +1397,15 @@ mod tests {
     fn the_learner_can_speak_first_and_the_open_question_stays_open() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
-        registry::add(root, entry("t2", "builder"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t2", "builder"), None).unwrap();
         let host = host_with(&["t1", "t2"], Some("idle"));
         post(root, Some(&host), Kind::Ask, "What moves?", at(1)).unwrap();
 
         let told = tell(
             root,
             Some(&host),
-            "name-t1",
+            to("name-t1"),
             "I am lost",
             None,
             Duration::ZERO,
@@ -1392,7 +1432,7 @@ mod tests {
         let busy = tell(
             root,
             Some(&host),
-            "t1",
+            to("t1"),
             "slower",
             None,
             Duration::ZERO,
@@ -1406,7 +1446,7 @@ mod tests {
         let builder = tell(
             root,
             Some(&host),
-            "t2",
+            to("t2"),
             "hello",
             None,
             Duration::ZERO,
@@ -1428,7 +1468,7 @@ mod tests {
         let unknown = tell(
             root,
             Some(&host),
-            "t9",
+            to("t9"),
             "hello",
             None,
             Duration::ZERO,
@@ -1441,10 +1481,149 @@ mod tests {
     }
 
     #[test]
+    fn a_tell_for_a_run_reaches_that_run_and_no_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
+        let host = host_with(&["t1"], Some("idle"));
+        let for_run = |session, run| Target {
+            session,
+            run: Some(run),
+        };
+        let told = tell(
+            root,
+            Some(&host),
+            for_run("t1", at(0)),
+            "one",
+            None,
+            Duration::ZERO,
+            at(1),
+        );
+        assert!(told.unwrap().delivered);
+
+        // The host gives t1 to a later tutor, under the same name.
+        let mut later = entry("t1", "tutor");
+        later.started = at(2);
+        registry::add(&registry::hold(root).unwrap(), later, None).unwrap();
+        for target in [for_run("t1", at(0)), for_run("name-t1", at(0))] {
+            let refused = tell(
+                root,
+                Some(&host),
+                target,
+                "two",
+                None,
+                Duration::ZERO,
+                at(3),
+            );
+            assert_eq!(refused.unwrap().reason.unwrap(), "the tutor has closed");
+        }
+        let unknown = tell(
+            root,
+            Some(&host),
+            for_run("t1", at(9)),
+            "two",
+            None,
+            Duration::ZERO,
+            at(3),
+        );
+        assert_eq!(unknown.unwrap().reason.unwrap(), "there is no such session");
+        let current = tell(
+            root,
+            Some(&host),
+            for_run("t1", at(2)),
+            "three",
+            None,
+            Duration::ZERO,
+            at(4),
+        );
+        assert!(current.unwrap().delivered);
+        let unnamed = tell(
+            root,
+            Some(&host),
+            to("t1"),
+            "four",
+            None,
+            Duration::ZERO,
+            at(5),
+        );
+        assert!(unnamed.unwrap().delivered);
+
+        let sent: Vec<String> = texts(&host).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(sent, ["[tell] one", "[tell] three", "[tell] four"]);
+        let refused: Vec<Option<Time>> = read(root)
+            .unwrap()
+            .into_iter()
+            .filter(|message| message.text == "two")
+            .map(|message| message.run)
+            .collect();
+        assert_eq!(
+            refused,
+            [Some(at(0)), Some(at(0))],
+            "kept with the run it was for"
+        );
+    }
+
+    #[test]
+    fn a_send_reaches_only_the_terminal_its_session_was_registered_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut tutor = entry("t1", "tutor");
+        tutor.instance = Some("a".to_string());
+        registry::add(&registry::hold(root).unwrap(), tutor, None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t2", "dean"), None).unwrap();
+        let mut host = host_with(&["t1", "t2"], Some("idle"));
+        host.set_instance("t1", "b");
+        host.set_instance("t2", "z");
+        let send = |host: &FakeHost, to_whom: &str, text: &str| {
+            tell(
+                root,
+                Some(host),
+                to(to_whom),
+                text,
+                None,
+                Duration::ZERO,
+                at(1),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            send(&host, "t1", "one").reason.unwrap(),
+            "the tutor has closed"
+        );
+        let poked = poke(root, Some(&host), "t1", at(1)).unwrap_err();
+        assert_eq!(poked.to_string(), "the tutor has closed");
+
+        host.set_instance("t1", "a");
+        assert!(send(&host, "t1", "two").delivered);
+        // An entry from before entries named their terminal is taken as it is.
+        assert!(send(&host, "t2", "three").delivered);
+        // Another terminal by another name, whatever the host says of it.
+        host.live.borrow_mut()[0].name = Some("name-other".to_string());
+        assert_eq!(
+            send(&host, "t1", "four").reason.unwrap(),
+            "the tutor has closed"
+        );
+        host.live.borrow_mut()[0].name = Some("name-t1".to_string());
+
+        // Replaced between the last look and the send.
+        host.replaces = Some("c".to_string());
+        let late = send(&host, "t1", "five");
+        assert_eq!(late.reason.unwrap(), "the tutor has closed");
+
+        let sent: Vec<String> = texts(&host).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(sent, ["[tell] two", "[tell] three"]);
+        let five = read(root)
+            .unwrap()
+            .into_iter()
+            .rfind(|message| message.text == "five");
+        assert_eq!(five.unwrap().delivered, Some(false));
+    }
+
+    #[test]
     fn a_held_send_is_called_off_at_the_deadline_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let mut host = host_with(&["t1"], Some("idle"));
         host.holds = true;
         post(root, Some(&host), Kind::Ask, "Ready?", at(1)).unwrap();
@@ -1525,7 +1704,7 @@ mod tests {
     fn the_view_names_ask_states_and_closes_asks_whose_session_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         post(root, Some(&host), Kind::Say, "Line one\nline two", at(1)).unwrap();
         post(root, Some(&host), Kind::Ask, "Which?", at(2)).unwrap();
@@ -1610,7 +1789,7 @@ mod tests {
     fn copies_stay_while_the_log_still_names_them() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let mut host = host_with(&["t1"], Some("idle"));
         host.breaks = Some(path(root));
         let file = root.join("drawing.txt");
@@ -1622,7 +1801,15 @@ mod tests {
         let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
             .unwrap()
             .unwrap();
-        let failed = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(1));
+        let failed = tell(
+            root,
+            Some(&host),
+            to("t1"),
+            "",
+            staged,
+            Duration::ZERO,
+            at(1),
+        );
         assert!(failed.is_err());
         std::fs::remove_dir(path(root)).unwrap();
         std::fs::rename(root.join(".opsimath/messages.jsonl.aside"), path(root)).unwrap();
@@ -1643,7 +1830,7 @@ mod tests {
     fn the_copy_and_the_log_line_succeed_or_fail_together() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", "tutor"), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", "tutor"), None).unwrap();
         let host = host_with(&["t1"], Some("idle"));
         let file = root.join("drawing.txt");
         std::fs::write(&file, "a box").unwrap();
@@ -1658,7 +1845,15 @@ mod tests {
         let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
             .unwrap()
             .unwrap();
-        let failed = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(1));
+        let failed = tell(
+            root,
+            Some(&host),
+            to("t1"),
+            "",
+            staged,
+            Duration::ZERO,
+            at(1),
+        );
         assert!(failed.is_err());
         assert!(!attachments.join("m1").exists());
         assert_eq!(
@@ -1673,7 +1868,16 @@ mod tests {
         let staged = crate::attach::stage(root, std::slice::from_ref(&file), limits)
             .unwrap()
             .unwrap();
-        let told = tell(root, Some(&host), "t1", "", staged, Duration::ZERO, at(2)).unwrap();
+        let told = tell(
+            root,
+            Some(&host),
+            to("t1"),
+            "",
+            staged,
+            Duration::ZERO,
+            at(2),
+        )
+        .unwrap();
         assert!(told.delivered, "{told:?}");
         assert_eq!(
             std::fs::read_to_string(attachments.join("m1").join("drawing.txt")).unwrap(),

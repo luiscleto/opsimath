@@ -18,7 +18,7 @@ use crate::config::{self, Change, Config};
 use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{self, Graph, Hold};
 use crate::guard;
-use crate::host::{self, Host, NewSession, Opened, herdr};
+use crate::host::{self, Host, NewSession, Opened, Registered, herdr};
 use crate::lab;
 use crate::note;
 use crate::plan;
@@ -265,6 +265,10 @@ enum Command {
         /// answers within this plus 5 seconds, whatever the session does
         #[arg(long, value_name = "SECONDS", default_value_t = 0)]
         wait: u64,
+        /// The run the message is for, by its start as `opsi sessions --json` gives it; a
+        /// later run under the same id or name does not get it
+        #[arg(long, value_name = "TIME")]
+        run: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -592,8 +596,9 @@ pub fn run() -> Result<i32> {
             text,
             attach,
             wait,
+            run,
             json,
-        } => tell(&session, text, &attach, wait, json),
+        } => tell(&session, run.as_deref(), text, &attach, wait, json),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -1783,12 +1788,24 @@ fn reply(ask: &str, text: Option<String>, files: &[PathBuf], wait: u64, json: bo
 }
 
 fn tell(
-    target: &str,
+    session: &str,
+    run: Option<&str>,
     text: Option<String>,
     files: &[PathBuf],
     wait: u64,
     json: bool,
 ) -> Result<i32> {
+    let run = run
+        .map(|run| {
+            chrono::DateTime::parse_from_rfc3339(run.trim()).with_context(|| {
+                format!(
+                    "--run takes the start of a run as `opsi sessions --json` gives it, like \
+                     2026-11-14T18:00:00Z, not {run:?}"
+                )
+            })
+        })
+        .transpose()?;
+    let target = channel::Target { session, run };
     let vault = Vault::find()?;
     let delivery = if vault.config.learner.channel {
         let text = learner_text(text, files, "message")?;
@@ -2014,11 +2031,11 @@ fn here(vault: &Vault) -> Result<(Option<String>, Option<Entry>)> {
     let Some(host) = host::find() else {
         return Ok((None, None));
     };
-    let Some(id) = host.current()? else {
+    let Some(terminal) = host.current()? else {
         return Ok((None, None));
     };
-    let entry = registry::entry(&vault.root, host.name(), &id)?;
-    Ok((Some(id), entry))
+    let entry = registry::caller(&vault.root, host.name(), &terminal)?;
+    Ok((Some(terminal.id), entry))
 }
 
 fn state_command(json: bool) -> Result<i32> {
@@ -2098,10 +2115,10 @@ fn role_claim(role: &str) -> Result<i32> {
     let now = clock::now()?;
     let host = host::find();
     let current = match host.as_deref() {
-        Some(host) => host.current()?.map(|id| (host, id)),
+        Some(host) => host.current()?.map(|terminal| (host, terminal)),
         None => None,
     };
-    let Some((host, id)) = current else {
+    let Some((host, terminal)) = current else {
         println!("Not in a session opsi can see. Put this before every opsi command you run:");
         println!(
             "OPSI_ROLE=dean OPSI_SESSION=dean-{}",
@@ -2110,32 +2127,33 @@ fn role_claim(role: &str) -> Result<i32> {
         return Ok(0);
     };
     let sessions = Sessions::load(&vault.root, host)?;
-    sessions.drop_gone(&vault.root, now)?;
+    let held = registry::hold(&vault.root)?;
+    sessions.drop_gone(&held, now)?;
+    let id = terminal.id.clone();
     // A session that holds the role already keeps its run.
-    let held = registry::entry(&vault.root, host.name(), &id)?;
-    if held.is_some_and(|entry| entry.role == session::DEAN) {
+    let registered = registry::caller(&vault.root, host.name(), &terminal)?;
+    if registered.is_some_and(|entry| entry.role == session::DEAN) {
         println!("this session is the dean already");
         for dean in session::other_deans(&sessions.entries, &id) {
             println!("another dean session is open: {}", dean.name);
         }
         return Ok(0);
     }
-    let name = match sessions.live(&id).and_then(|live| live.name.clone()) {
-        Some(name) => name,
-        None => id.clone(),
-    };
+    let listed = sessions.live(&id).unwrap_or(&terminal);
     let entry = Entry {
         id: id.clone(),
         host: host.name().to_string(),
-        name,
+        name: listed.name.clone().unwrap_or_else(|| id.clone()),
         role: session::DEAN.to_string(),
         topic: None,
         node: None,
         started: now,
+        instance: listed.instance.clone(),
     };
     let runs = runs::all(&vault.root)?;
     let followed = followed(&vault, &runs, session::DEAN, None, None);
-    registry::add(&vault.root, entry, followed.map(runs::Run::named))?;
+    registry::add(&held, entry, followed.map(runs::Run::named))?;
+    drop(held);
     if host.name() == herdr::NAME {
         herdr::remember_space_of(&vault.root, &id);
     }
@@ -2159,17 +2177,18 @@ fn role_release() -> Result<i32> {
     let now = clock::now()?;
     let host = host::find();
     let current = match host.as_deref() {
-        Some(host) => host.current()?.map(|id| (host, id)),
+        Some(host) => host.current()?.map(|terminal| (host, terminal)),
         None => None,
     };
-    let Some((host, id)) = current else {
+    let Some((host, terminal)) = current else {
         bail!("not in a session opsi can see, so there is no role to release");
     };
-    let held = registry::entry(&vault.root, host.name(), &id)?;
-    if !held.is_some_and(|entry| entry.role == session::DEAN) {
+    let held = registry::hold(&vault.root)?;
+    let registered = registry::caller(&vault.root, host.name(), &terminal)?;
+    if !registered.is_some_and(|entry| entry.role == session::DEAN) {
         bail!("this session is not the dean");
     }
-    registry::close(&vault.root, host.name(), &id, now)?;
+    registry::close(&held, host.name(), &terminal.id, now)?;
     println!("this session is no longer the dean");
     Ok(0)
 }
@@ -2178,6 +2197,8 @@ fn role_release() -> Result<i32> {
 #[derive(Serialize)]
 struct StartView {
     id: Option<String>,
+    /// Which run of the id it is, by its start, as `sessions --json` gives it.
+    run: Option<Time>,
     name: Option<String>,
     role: String,
     title: String,
@@ -2194,6 +2215,7 @@ impl StartView {
     fn new(role: &str, topic: Option<&str>, node: Option<&str>) -> StartView {
         StartView {
             id: None,
+            run: None,
             name: None,
             role: role.to_string(),
             title: session::tab_title(role, topic, node),
@@ -2312,9 +2334,10 @@ fn start(
     let caller = host.current()?;
     let sessions = Sessions::load(&vault.root, host)?;
     if !dry_run {
-        sessions.drop_gone(&vault.root, now)?;
+        sessions.drop_gone(&registry::hold(&vault.root)?, now)?;
     }
     let to_front = !vault.config.learner.channel;
+    let caller = caller.map(|terminal| terminal.id);
     let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
     let retire = match decision {
         Decision::Start(retire) => retire,
@@ -2368,6 +2391,9 @@ fn start(
         }
         return Ok(0);
     }
+    // A send must not find the new terminal under an id the registry still gives an earlier
+    // session, so the two change together.
+    let held = registry::hold(&vault.root)?;
     let started = host.start(&new)?;
     let entry = Entry {
         id: started.id.clone(),
@@ -2377,30 +2403,48 @@ fn start(
         topic: topic.map(str::to_string),
         node: lesson.map(str::to_string),
         started: now,
+        instance: started.instance.clone(),
     };
-    if let Err(err) = registry::add(&vault.root, entry, followed.map(runs::Run::named)) {
-        if let Err(close) = host.close(&started.id) {
-            eprintln!("could not close {name}: {close:#}");
+    let registered = match registry::add(&held, entry, followed.map(runs::Run::named)) {
+        Ok(registered) => registered,
+        Err(err) => {
+            let opened = Registered {
+                id: &started.id,
+                name: &name,
+                instance: started.instance.as_deref(),
+            };
+            if let Err(close) = host.close(opened) {
+                eprintln!("could not close {name}: {close:#}");
+            }
+            return Err(err.context(format!("registering {name}, so it was closed")));
         }
-        return Err(err.context(format!("registering {name}, so it was closed")));
-    }
+    };
+    drop(held);
+    let opened = host.present(&new, &started);
     let mut view = StartView::new(role, topic, lesson);
     view.id = Some(started.id.clone());
+    view.run = registered
+        .iter()
+        .find(|entry| entry.id == started.id && entry.host == host.name())
+        .map(|entry| entry.started);
     view.name = Some(name.clone());
     view.started = true;
-    view.shown = started.opened == Opened::Tab;
-    say(json, &session::started_line(&title, &name, &started.opened));
+    view.shown = opened == Opened::Tab;
+    say(json, &session::started_line(&title, &name, &opened));
     // A replaced session that died may have given its id to the one just started.
     for entry in retire
         .replaced
         .iter()
         .filter(|entry| entry.id != started.id)
     {
-        match host.close(&entry.id) {
-            Ok(()) => {
-                registry::close(&vault.root, host.name(), &entry.id, now)?;
-                say(json, &format!("closed {} (replaced)", entry.name));
-                view.closed.push(entry.name.clone());
+        let held = registry::hold(&vault.root)?;
+        match host.close(entry.terminal()) {
+            Ok(closed) => {
+                registry::close(&held, host.name(), &entry.id, now)?;
+                if closed {
+                    say(json, &format!("closed {} (replaced)", entry.name));
+                    view.closed.push(entry.name.clone());
+                }
             }
             Err(err) => eprintln!("could not close {}: {err:#}", entry.name),
         }
@@ -2410,7 +2454,7 @@ fn start(
     }
     // Without a tab the learner reaches the new session only through the attach line,
     // which the caller must still be open to pass on.
-    if matches!(started.opened, Opened::Attach(_)) && retire.caller.is_some() {
+    if matches!(opened, Opened::Attach(_)) && retire.caller.is_some() {
         say(
             json,
             "this session stays open to pass the line above on to the learner",
@@ -2487,6 +2531,7 @@ fn show_open(
     }
     let mut view = StartView::new(&open.role, open.topic.as_deref(), open.node.as_deref());
     view.id = Some(open.id.clone());
+    view.run = Some(open.started);
     view.name = Some(open.name.clone());
     if to_front {
         match host.show(&open.id) {
@@ -2607,10 +2652,15 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
         .as_ref()
         .and_then(|run| live.iter().find(|entry| run.is(entry)));
     if let (Some(host), Some(entry)) = (host.as_deref(), still_open) {
-        host.close(&entry.id)
+        let held = registry::hold(&vault.root)?;
+        let closed = host
+            .close(entry.terminal())
             .with_context(|| format!("closing {} before striking it", entry.name))?;
-        registry::close(&vault.root, host.name(), &entry.id, now)?;
-        println!("closed {}, which was still open", entry.name);
+        registry::close(&held, host.name(), &entry.id, now)?;
+        drop(held);
+        if closed {
+            println!("closed {}, which was still open", entry.name);
+        }
     }
     // A struck run the host no longer lists has ended too, so its registration goes, and it
     // holds back no check when the host cannot be asked.
@@ -2621,7 +2671,7 @@ fn strike_command(target: &str, since: Option<&str>, reason: Option<String>) -> 
         _ => None,
     };
     if let Some(entry) = gone {
-        registry::close(&vault.root, &entry.host, &entry.id, now)?;
+        registry::close(&registry::hold(&vault.root)?, &entry.host, &entry.id, now)?;
     }
 
     let lock = vault::lock(&vault.root, "log")?;
@@ -2690,11 +2740,14 @@ fn end_session() -> Result<i32> {
             host::MISSING
         );
     };
-    let Some(id) = host.current()? else {
+    let Some(terminal) = host.current()? else {
         bail!("this process does not run in a session opsi can see");
     };
-    let Some(entry) = registry::entry(&vault.root, host.name(), &id)? else {
-        bail!("this session ({id}) is not a session of this vault");
+    let Some(entry) = registry::caller(&vault.root, host.name(), &terminal)? else {
+        bail!(
+            "this session ({}) is not a session of this vault",
+            terminal.id
+        );
     };
     if !matches!(entry.role.as_str(), "builder" | "scout") {
         bail!(
@@ -2747,9 +2800,14 @@ fn close_caller(
     };
     say(json, "this session closes now");
     std::io::stdout().flush().context("writing to stdout")?;
-    match host.close(&caller.id) {
-        Ok(()) => registry::close(root, host.name(), &caller.id, now)?,
-        Err(err) => eprintln!("could not close {}: {err:#}", caller.name),
+    // Closing the terminal may end this process, so the registry lets go of it first.
+    let held = registry::hold(root)?;
+    registry::close(&held, host.name(), &caller.id, now)?;
+    if let Err(err) = host.close(caller.terminal()) {
+        eprintln!(
+            "could not close {}, which opsi no longer counts as open: {err:#}",
+            caller.name
+        );
     }
     Ok(())
 }
@@ -2842,7 +2900,7 @@ fn past_sessions(count: usize, json: bool) -> Result<i32> {
                 && runs::latest(&runs, run)
                 && live
                     .as_ref()
-                    .is_none_or(|live| live.iter().any(|session| session.id == entry.id)),
+                    .is_none_or(|live| entry.terminal().in_list(live).is_some()),
             follows: run.follows.clone(),
             records: BTreeMap::new(),
             struck: BTreeMap::new(),
@@ -2984,7 +3042,7 @@ fn show_session(vault: &Vault, host: &dyn Host, target: &str) -> Result<Focused>
         reason: None,
         attach: None,
     };
-    if sessions.live(&entry.id).is_none() {
+    if !sessions.is_open(&entry) {
         focused.reason = Some(format!("{who} has closed"));
         return Ok(focused);
     }

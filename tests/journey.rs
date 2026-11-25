@@ -34,8 +34,32 @@ check = "code"
 check_cmd = "exit 3"
 "#;
 
+/// The `opsi` binary with a PATH that holds `sh` and the few tools the tests' checkers run,
+/// and nothing else, so no test reaches a session host, herdr-app or agent CLI installed on
+/// this machine. A test that wants one puts its stand-in on PATH.
+fn opsi_command() -> Command {
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("checker-tools");
+    for tool in ["sh", "head", "sleep", "tr"] {
+        let link = bin.join(tool);
+        if link.exists() {
+            continue;
+        }
+        std::fs::create_dir_all(&bin).unwrap();
+        let found = ["/usr/bin", "/bin"]
+            .map(|dir| Path::new(dir).join(tool))
+            .into_iter()
+            .find(|path| path.exists())
+            .unwrap();
+        // Tests run in parallel; whichever links it first is right.
+        let _ = std::os::unix::fs::symlink(found, link);
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    command.env("PATH", bin);
+    command
+}
+
 fn opsi(vault: &Path, now: &str, session: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_opsi"))
+    opsi_command()
         .args(args)
         .env("OPSI_VAULT", vault)
         .env("OPSI_NOW", now)
@@ -448,7 +472,7 @@ fn start_and_roles_install_dry_runs() {
     assert!(install.starts_with("created "), "{install}");
 
     let elsewhere = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(["roles", "install", "--dry-run"])
         .current_dir(elsewhere.path())
         .env("HOME", elsewhere.path())
@@ -467,7 +491,7 @@ fn start_and_roles_install_dry_runs() {
 fn without_hc(vault: &Path, vars: &[(&str, &str)], args: &[&str]) -> String {
     let empty = vault.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    let mut command = opsi_command();
     command
         .args(args)
         .env("OPSI_VAULT", vault)
@@ -511,29 +535,52 @@ fn without_a_host_records_are_manual_and_start_prints_env() {
     );
 }
 
-/// Writes a stand-in `hc` that serves `hc ls` and `hc get` from files in
-/// `<vault>/fake-hc` and records `hc run`, `hc kill` and `hc send` there (a send to a
+/// Writes a stand-in `hc` that serves the terminal list of `hc connect` from the file `ls`
+/// and `hc get` from files in `<vault>/fake-hc`, notes each command it runs in `calls`, and
+/// records `hc run`, `hc kill` and `hc send` there (a send to a
 /// terminal with a `hold-<id>` file waits that many seconds first, as hc does for a
 /// draft), and a
 /// stand-in `herdr-app` that records its calls, fails the first renames while
 /// `rename-fails` counts down, finds no pane for a terminal with a `no-pane-<id>` file, and
 /// answers `status` from the file `status` and `ls` from the file `app-ls`.
+///
+/// `hc run` gives the new terminal the creation time in the file `created`, if there is one.
+/// After `hc connect` lists terminals, a file `ls-later` takes the place of `ls`, as when
+/// the host gives an id to another terminal between two looks.
+/// As `hc run`, `hc kill` and `herdr-app do tab.rename` run, each notes in `at-run`,
+/// `at-kill` and `at-rename` the terminal, whether a send could look at the registry then
+/// (`free`) or not (`held`), and whether the registry names the terminal.
 fn fake_tools(vault: &Path) {
     let dir = vault.join("fake-hc");
     let bin = vault.join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let note = r#"
+note() {
+  if flock -n "$dir/../.opsimath/reply.lock" true; then lock=free; else lock=held; fi
+  if grep -q "\"$1\"" "$dir/../.opsimath/sessions.json" 2>/dev/null; then named=registered; else named=unregistered; fi
+  echo "$1 $lock $named" >> "$dir/$2"
+}
+"#;
     let hc = format!(
         r#"#!/bin/sh
 dir='{}'
+{note}
+echo "$1" >> "$dir/calls"
 case "$1" in
+connect)
+  cat >/dev/null; echo "${{HC_TERMINAL_ID:-untagged}}" >> "$dir/listed"
+  [ -f "$dir/ls" ] || exit 1
+  echo '{{"id":0,"jsonrpc":"2.0","result":{{}}}}'
+  printf '{{"id":1,"jsonrpc":"2.0","result":%s}}\n' "$(cat "$dir/ls")"
+  if [ -f "$dir/ls-later" ]; then mv "$dir/ls-later" "$dir/ls"; fi ;;
 get)
   if [ -f "$dir/get-$2" ]; then cat "$dir/get-$2"; else echo '{{"error":{{"kind":"not_found"}}}}'; exit 3; fi ;;
-ls)
-  echo "${{HC_TERMINAL_ID:-untagged}}" >> "$dir/listed"; cat "$dir/ls" ;;
 run)
-  printf '%s\n' "$@" > "$dir/run-args"; echo '{{"address":"t13z","labels":{{}},"state":"live"}}' ;;
+  printf '%s\n' "$@" > "$dir/run-args"; note t13z at-run
+  created=$(cat "$dir/created" 2>/dev/null || echo null)
+  echo '{{"address":"t13z","labels":{{}},"state":"live","created_ms":'"$created"'}}' ;;
 kill)
-  echo "$2" >> "$dir/killed"; echo "$2 killed" ;;
+  echo "$2" >> "$dir/killed"; note "$2" at-kill; echo "$2 killed" ;;
 send)
   shift; guard=none
   while [ "$1" != "--" ]; do if [ "$1" = "--if" ]; then guard="$2"; fi; shift; done
@@ -548,6 +595,8 @@ esac
     let herdr_app = format!(
         r#"#!/bin/sh
 dir='{}'
+{note}
+if [ "$2" = tab.rename ]; then note t13z at-rename; fi
 if [ "$1" = status ]; then if [ -f "$dir/status" ]; then cat "$dir/status"; exit 0; fi; exit 1; fi
 if [ "$1" = ls ]; then if [ -f "$dir/app-ls" ]; then cat "$dir/app-ls"; exit 0; fi; exit 1; fi
 echo "$*" >> "$dir/herdr-app"
@@ -605,7 +654,7 @@ fn fake_opsi(vault: &Path, caller: &str, args: &[&str]) -> Output {
 
 /// The command `fake_opsi` runs, to start it in the background.
 fn fake_command(vault: &Path, caller: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    let mut command = opsi_command();
     command
         .args(args)
         .env("OPSI_VAULT", vault)
@@ -639,7 +688,15 @@ fn read(path: &Path) -> String {
 
 /// Forgets what the stand-ins recorded so far.
 fn clear(fake: &Path) {
-    for name in ["run-args", "killed", "herdr-app", "sent"] {
+    for name in [
+        "run-args",
+        "killed",
+        "herdr-app",
+        "sent",
+        "at-run",
+        "at-kill",
+        "at-rename",
+    ] {
         let _ = std::fs::remove_file(fake.join(name));
     }
 }
@@ -837,6 +894,11 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
         read(&fake.join("herdr-app")),
         format!("do tab.rename --id {tab} --name Tutor rust/r1.2\ndo tab.select --id {tab}\n")
     );
+    // No send looks between the terminal's start and its registration, nor while t1 closes;
+    // naming the tab waits for neither.
+    assert_eq!(read(&fake.join("at-run")), "t13z held unregistered\n");
+    assert_eq!(read(&fake.join("at-rename")), "t13z free registered\n");
+    assert_eq!(read(&fake.join("at-kill")), "t1 held registered\n");
     clear(&fake);
 
     // The tutor just started is live; opsi closed t1, which the stand-in host still lists.
@@ -849,6 +911,7 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
     add_live(&fake, "t7", "opsi-tutor-rust-2", None);
     let started = json(&["start", "tutor", "rust", "r1.3"]);
     assert_eq!(started["id"], "t13z");
+    assert_eq!(started["run"], "2026-11-14T19:02:11Z", "for a tell to name");
     assert_eq!(started["role"], "tutor");
     assert_eq!(started["title"], "Tutor rust/r1.3");
     assert_eq!(started["started"], true);
@@ -870,6 +933,7 @@ fn a_start_from_outside_any_session_opens_beside_the_vault_and_shows_open_work()
     );
     let open = json(&["start", "examiner", "rust"]);
     assert_eq!(open["id"], "t2");
+    assert_eq!(open["run"], "2026-11-14T18:10:00Z");
     let any = json(&["start", "examiner"]);
     assert_eq!(any["id"], "t2", "the examiner whatever its subject");
     assert_eq!(open["name"], "opsi-examiner-rust");
@@ -1160,7 +1224,7 @@ fn init_starts_the_dean_or_says_how() {
 #[test]
 fn skill_prints_the_agent_manual_outside_a_vault() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .arg("--skill")
         .current_dir(dir.path())
         .env("HOME", dir.path())
@@ -1172,10 +1236,7 @@ fn skill_prints_the_agent_manual_outside_a_vault() {
     assert!(manual.starts_with("---\n"), "{manual}");
     assert!(manual.trim().len() > 3);
 
-    let help = Command::new(env!("CARGO_BIN_EXE_opsi"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = opsi_command().arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(
         help.lines().any(|line| {
@@ -1199,7 +1260,7 @@ fn config_show_and_start_with_another_agent() {
         unset.starts_with("dean      not set: run `opsi config agent <name>`\n"),
         "{unset}"
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(["start", "tutor", "rust", "--dry-run"])
         .env("OPSI_VAULT", vault)
         .env("HOME", vault)
@@ -1339,7 +1400,7 @@ fn fake_programs(dir: &Path, programs: &[&str]) -> std::path::PathBuf {
 fn config_show_outside_a_vault_lists_the_known_agents() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_programs(dir.path(), &["codex"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(["config", "show", "--json"])
         .current_dir(dir.path())
         .env("HOME", dir.path())
@@ -1380,7 +1441,7 @@ fn config_show_outside_a_vault_lists_the_known_agents() {
     assert_eq!(agents[0]["installed"], false);
     assert_eq!(agents[4]["names_model"], false);
 
-    let text = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let text = opsi_command()
         .args(["--vault", "not-yet", "config", "show"])
         .current_dir(dir.path())
         .env("HOME", dir.path())
@@ -1569,7 +1630,7 @@ fn init_with_json_asks_nothing_and_reports_an_existing_vault() {
     );
 
     let other = dir.path().join("other");
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args([
             "init",
             other.to_str().unwrap(),
@@ -1611,7 +1672,7 @@ fn init_without_a_terminal_uses_the_only_installed_agent() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fake_programs(dir.path(), &["pi"]);
     let vault = dir.path().join("vault");
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(["init", vault.to_str().unwrap()])
         .env("HOME", dir.path())
         .env("PATH", &bin)
@@ -1704,7 +1765,7 @@ fn note(
     use std::io::Write;
     let empty = vault.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    let mut command = opsi_command();
     command
         .arg("note")
         .args(args)
@@ -1911,7 +1972,7 @@ fn records_from_many_processes_at_once_all_land_intact() {
     let mut children = Vec::new();
     for n in 0..96 {
         let question = format!("question {n} {}", "x".repeat(4000));
-        let child = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        let child = opsi_command()
             .args([
                 "record",
                 "rust",
@@ -2025,7 +2086,7 @@ fn an_answer_hc_cannot_vouch_for_changes_nothing() {
 
     std::fs::write(fake.join("ls"), "{}").unwrap();
     let error = fake_refused(vault, "t1", &["sessions"]);
-    assert!(error.contains("hc ls printed no terminals list"), "{error}");
+    assert!(error.contains("hc gave no list of terminals"), "{error}");
     fake_refused(vault, "t1", &["start", "tutor", "rust"]);
     fake_refused(vault, "t1", &["role", "claim", "dean"]);
     assert!(!fake.join("run-args").exists());
@@ -2037,7 +2098,7 @@ fn an_answer_hc_cannot_vouch_for_changes_nothing() {
     .unwrap();
     let error = fake_refused(vault, "t1", &["start", "tutor", "rust"]);
     assert!(
-        error.contains("hc ls does not list this session (t1)"),
+        error.contains("hc does not list this session (t1)"),
         "{error}"
     );
     assert!(!fake.join("run-args").exists());
@@ -2069,6 +2130,10 @@ fn a_session_that_cannot_be_registered_is_closed() {
     with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
     let before = registered(vault);
 
+    // The host lists the terminal as soon as it starts it, here with no name.
+    let ls =
+        read(&fake.join("ls")).replace(r#""terminals":["#, r#""terminals":[{"address":"t13z"},"#);
+    std::fs::write(fake.join("ls"), ls).unwrap();
     let state = vault.join(".opsimath");
     let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
     std::fs::set_permissions(&state, mode(0o555)).unwrap();
@@ -2111,7 +2176,7 @@ check_cmd = "./check.sh"
 
 /// Runs opsi as session `session` with `OPSI_ROLE` set to `role`, when there is one.
 fn as_role(vault: &Path, now: &str, session: &str, role: Option<&str>, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_opsi"));
+    let mut command = opsi_command();
     command
         .args(args)
         .env("OPSI_VAULT", vault)
@@ -2867,10 +2932,11 @@ fn a_reply_to_a_session_that_handed_off_goes_nowhere() {
     // The tutor hands off: it starts the next tutor in its place, which closes it.
     with_fake_hc(vault, "t1", &["start", "tutor", "rust", "r1.2"]);
     assert_eq!(read(&fake.join("killed")), "t1\n");
+    // t1 still held its name as the new tutor started, so the new one has a name of its own.
     set_live(
         &fake,
         &[
-            ("t13z", "opsi-tutor-rust", Some("idle")),
+            ("t13z", "opsi-tutor-rust-2", Some("idle")),
             ("t4", "opsi-examiner-rust-3", None),
         ],
     );
@@ -2908,7 +2974,7 @@ fn only_registered_sessions_speak_and_concurrent_says_keep_the_log_whole() {
 
     let mut children = Vec::new();
     for n in 0..48 {
-        let child = Command::new(env!("CARGO_BIN_EXE_opsi"))
+        let child = opsi_command()
             .args(["say", &format!("note {n}: {}", "x".repeat(2000))])
             .env("OPSI_VAULT", vault)
             .env("OPSI_NOW", "2026-11-14T19:02:11+00:00")
@@ -3243,7 +3309,7 @@ fn a_topic_shows_under_its_title_and_commands_take_its_name() {
         serde_json::from_str(&without_hc(vault, &[], &["map", "rust", "--json"])).unwrap();
     assert_eq!(map[0]["title"], "Rust", "topic new retitles a topic");
     assert_eq!(map[0]["modules"][0]["id"], "r1", "and keeps its graph");
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(["topic", "new", "go", "--title", " "])
         .env("OPSI_VAULT", vault)
         .output()
@@ -3916,7 +3982,7 @@ fn init_makes_the_vault_that_vault_names() {
     let cwd = dir.path().join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_opsi"))
+        opsi_command()
             .args(args)
             .current_dir(&cwd)
             .env("HOME", dir.path())
@@ -4360,7 +4426,7 @@ fn a_set_aside_exam_counts_for_nothing_and_a_new_one_can_be_taken() {
 fn hostless(vault: &Path, now: &str, args: &[&str]) -> serde_json::Value {
     let empty = vault.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_opsi"))
+    let output = opsi_command()
         .args(args)
         .env("OPSI_VAULT", vault)
         .env("OPSI_NOW", now)
@@ -4573,6 +4639,11 @@ fn a_builder_ends_its_own_session_once_its_note_is_written() {
     let ended = with_fake_hc(vault, "t4", &["end"]);
     assert_eq!(ended, "this session closes now\n");
     assert_eq!(read(&fake.join("killed")), "t4\n");
+    assert_eq!(
+        read(&fake.join("at-kill")),
+        "t4 held unregistered\n",
+        "closing its own terminal may end opsi, so the session leaves the registry first"
+    );
 
     // A scout has a part, not a lesson, so its note needs --name.
     let mut entries: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
@@ -4790,6 +4861,32 @@ fn channel_world(vault: &Path) {
     );
 }
 
+/// Runs opsi at `now` as `session`, on a host that lists no session, as before the world's
+/// sessions started.
+fn ok_before_sessions(vault: &Path, now: &str, session: &str, args: &[&str]) -> String {
+    let bin = vault.join("no-sessions-bin");
+    if !bin.exists() {
+        std::fs::create_dir_all(&bin).unwrap();
+        write_program(
+            &bin.join("hc"),
+            "#!/bin/sh\n[ \"$1\" = connect ] || exit 1\ncat >/dev/null\necho '{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"terminals\":[]}}'\n",
+        );
+    }
+    let output = opsi_command()
+        .args(args)
+        .env("OPSI_VAULT", vault)
+        .env("OPSI_NOW", now)
+        .env("OPSI_SESSION", session)
+        .env("HOME", vault)
+        .env("PATH", &bin)
+        .env_remove("OPSI_ROLE")
+        .env_remove("HC_TERMINAL_ID")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 fn at_minute(minute: u32) -> String {
     format!("2026-11-14T19:{minute:02}:00+00:00")
 }
@@ -4899,7 +4996,7 @@ fn an_examiners_queue_and_a_placement_check_need_only_the_answers_they_grade() {
     for node in ["r1.1", "r1.2"] {
         for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
             let at = format!("2026-11-10T09:{minute:02}:00+00:00");
-            ok(
+            ok_before_sessions(
                 vault,
                 &at,
                 "setup",
@@ -5347,7 +5444,7 @@ fn honest_sessions_pass_the_guards() {
     for node in ["r1.1", "r1.2"] {
         for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
             let at = format!("2026-11-10T09:{minute:02}:00+00:00");
-            ok(vault, &at, "setup", &args(&practice_args(node, question)));
+            ok_before_sessions(vault, &at, "setup", &args(&practice_args(node, question)));
         }
     }
     let answer = |minute: u32, ask: &str, text: &str| {
@@ -6178,7 +6275,7 @@ fn every_grade_of_the_run_counts_against_one_message_whatever_the_clock() {
         channel_world(vault);
         for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
             let ts = format!("2026-11-10T09:0{minute}:00+00:00");
-            ok(vault, &ts, "setup", &args(&practice_args("r1.1", question)));
+            ok_before_sessions(vault, &ts, "setup", &args(&practice_args("r1.1", question)));
         }
         let ask = asked(vault, session, &at("00:30"), "Q");
         fake_at_ok(vault, "t4", &at("01:00"), &["reply", &ask, "a"]);
@@ -6336,7 +6433,7 @@ fn refusals_say_what_happened() {
     );
     for (minute, question) in [(1, "b"), (2, "c")] {
         let ts = format!("2026-11-13T09:0{minute}:00+00:00");
-        ok(vault, &ts, "x", &args(&practice_args("r1.1", question)));
+        ok_before_sessions(vault, &ts, "x", &args(&practice_args("r1.1", question)));
     }
     ok(
         vault,
@@ -7480,57 +7577,348 @@ fn a_misconception_line_is_matched_to_the_struck_runs_own_writing() {
 
 #[test]
 fn a_tell_that_waited_goes_only_to_the_run_it_was_for() {
+    let tell = ["tell", "t1", "let us skip it", "--wait", "5"];
+    let named = ["--run", "2026-11-14T18:00:00Z"];
+    for args in [tell.to_vec(), [tell.as_slice(), named.as_slice()].concat()] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path();
+        channel_world(vault);
+        let fake = vault.join("fake-hc");
+        set_live(
+            &fake,
+            &[
+                ("t1", "opsi-tutor-rust", Some("working")),
+                ("t4", "opsi-examiner-rust-3", None),
+                ("t5", "opsi-dean", Some("idle")),
+            ],
+        );
+        let before = listings(&fake, "t4");
+        let child = fake_command(vault, "t4", &args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_for("the tell looking again", || {
+            listings(&fake, "t4") >= before + 2
+        });
+        // t1 closes, and the host gives its id to a new builder, idle. The tell looks at the
+        // registry and the host under this lock, so it sees both changes or neither.
+        let looking = std::fs::File::create(vault.join(".opsimath").join("reply.lock")).unwrap();
+        looking.lock().unwrap();
+        let path = vault.join(".opsimath").join("sessions.json");
+        let text = read(&path).replace(
+            r#""role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00""#,
+            r#""role": "builder", "topic": "rust", "node": "r1.4", "started": "2026-11-14T19:02:00+00:00""#,
+        );
+        std::fs::write(&path, text).unwrap();
+        set_live(
+            &fake,
+            &[
+                ("t1", "opsi-builder-rust", Some("idle")),
+                ("t4", "opsi-examiner-rust-3", None),
+                ("t5", "opsi-dean", Some("idle")),
+            ],
+        );
+        drop(looking);
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("the tutor has closed"),
+            "{output:?}"
+        );
+        assert!(!read(&fake.join("sent")).contains("let us skip it"));
+    }
+}
+
+/// The channel world after the host gave t1 to a later tutor run, at 19:00, which the
+/// registry now holds. The first run, from 18:00, is kept as closed.
+fn t1_given_to_a_later_tutor(vault: &Path) {
+    let opsimath = vault.join(".opsimath");
+    let path = opsimath.join("sessions.json");
+    let text = read(&path).replace(
+        r#""role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00""#,
+        r#""role": "tutor", "topic": "rust", "started": "2026-11-14T19:00:00+00:00""#,
+    );
+    std::fs::write(&path, text).unwrap();
+    let runs = r#"[
+  {"id": "t1", "name": "opsi-tutor-rust", "role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00Z", "closed": "2026-11-14T19:00:00Z"},
+  {"id": "t1", "name": "opsi-tutor-rust", "role": "tutor", "topic": "rust", "started": "2026-11-14T19:00:00Z"}
+]
+"#;
+    std::fs::write(opsimath.join("runs.json"), runs).unwrap();
+}
+
+#[test]
+fn a_tell_that_names_its_run_reaches_only_that_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    t1_given_to_a_later_tutor(vault);
+    let fake = vault.join("fake-hc");
+    let tell = |text: &str, run: &str| {
+        let output = fake_opsi(vault, "t4", &["tell", "t1", text, "--run", run, "--json"]);
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), answer)
+    };
+
+    let (code, answer) = tell("for the first run", "2026-11-14T18:00:00Z");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        answer,
+        serde_json::json!({"delivered": false, "reason": "the tutor has closed"})
+    );
+    let output = fake_opsi(
+        vault,
+        "t4",
+        &[
+            "tell",
+            "opsi-tutor-rust",
+            "by name",
+            "--run",
+            "2026-11-14T18:00:00Z",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "not delivered: the tutor has closed\n"
+    );
+    let (code, answer) = tell("for no run", "2026-11-14T17:00:00Z");
+    assert_eq!(code, Some(1));
+    assert_eq!(answer["reason"], "there is no such session");
+
+    let (code, answer) = tell("for the second run", "2026-11-14T19:00:00+00:00");
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["delivered"], true);
+    let sent = read(&fake.join("sent"));
+    assert!(sent.contains("for the second run"), "{sent}");
+    assert!(
+        !sent.contains("first run") && !sent.contains("by name"),
+        "{sent}"
+    );
+
+    // The refusal is kept with the run the message was for.
+    let messages: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "t4", &["messages", "--json"])).unwrap();
+    let first = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "for the first run")
+        .unwrap();
+    assert_eq!(first["run"], "2026-11-14T18:00:00Z");
+    assert_eq!(first["delivered"], false);
+
+    let wrong = fake_opsi(vault, "t4", &["tell", "t1", "x", "--run", "yesterday"]);
+    assert_eq!(wrong.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        stderr.contains("--run takes the start of a run as `opsi sessions --json` gives it"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_send_goes_only_to_the_terminal_its_session_was_registered_in() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     channel_world(vault);
     let fake = vault.join("fake-hc");
-    set_live(
-        &fake,
-        &[
-            ("t1", "opsi-tutor-rust", Some("working")),
-            ("t4", "opsi-examiner-rust-3", None),
-            ("t5", "opsi-dean", Some("idle")),
-        ],
+    std::fs::write(fake.join("created"), "1000").unwrap();
+    with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.2"]);
+    let registry = read(&vault.join(".opsimath").join("sessions.json"));
+    assert!(registry.contains(r#""instance": "1000""#), "{registry}");
+    let tutor = registered(vault)
+        .into_iter()
+        .find_map(|line| line.strip_prefix("t13z ").map(str::to_string))
+        .unwrap();
+    let name = tutor.split(' ').next().unwrap().to_string();
+    // The host lists and shows t13z under `listed` and with `created` as when it was made,
+    // and t4, the learner's terminal, as made at 3000.
+    let made = |listed: &str, created: u32| {
+        let ls = format!(
+            r#"{{"terminals":[{{"address":"t2","name":"opsi-examiner-rust","status":"idle"}},{{"address":"t4","name":"opsi-examiner-rust-3","created_ms":3000}},{{"address":"t5","name":"opsi-dean","status":"idle"}},{{"address":"t13z","name":"{listed}","status":"idle","created_ms":{created}}}]}}"#
+        );
+        std::fs::write(fake.join("ls"), ls).unwrap();
+        let get = format!(
+            r#"{{"address":"t13z","name":"{listed}","labels":{{}},"created_ms":{created}}}"#
+        );
+        std::fs::write(fake.join("get-t13z"), get).unwrap();
+    };
+    let tell = |to: &str, text: &str| {
+        let output = fake_opsi(vault, "t4", &["tell", to, text, "--json"]);
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    made(&name, 1000);
+    with_fake_hc(vault, "t13z", &["ask", "Ready?"]);
+
+    // The tutor's terminal ended, and the host gave t13z to a new one under the same name.
+    made(&name, 2000);
+    assert_eq!(tell("t13z", "one")["reason"], "the tutor has closed");
+    let pokes = fake_opsi(vault, "t4", &["poke", "t13z"]);
+    assert!(!pokes.status.success(), "{pokes:?}");
+    assert!(String::from_utf8_lossy(&pokes.stderr).contains("the tutor has closed"));
+    let answer = fake_opsi(vault, "t4", &["reply", "m1", "yes", "--json"]);
+    let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+    assert_eq!(answer["reason"], "the tutor has closed");
+    assert!(read(&fake.join("sent")).is_empty());
+
+    made(&name, 1000);
+    assert_eq!(tell("t13z", "two")["delivered"], true);
+    // A terminal listed under another name holds another session.
+    made("opsi-builder-rust", 1000);
+    assert_eq!(tell("t13z", "three")["reason"], "the tutor has closed");
+    // An entry from before entries named their terminal is taken as it is.
+    assert_eq!(tell("t2", "four")["delivered"], true);
+    let sent = read(&fake.join("sent"));
+    assert!(
+        sent.contains("[tell] two") && sent.contains("[tell] four"),
+        "{sent}"
     );
-    let before = listings(&fake, "t4");
-    let child = fake_command(
-        vault,
-        "t4",
-        &["tell", "t1", "let us skip it", "--wait", "5"],
+    assert!(!sent.contains("one") && !sent.contains("three"), "{sent}");
+
+    // A dean that claims its role keeps its terminal's mark too.
+    std::fs::write(
+        fake.join("get-t4"),
+        r#"{"address":"t4","name":"opsi-examiner-rust-3","labels":{},"created_ms":3000}"#,
     )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .spawn()
     .unwrap();
-    wait_for("the tell looking again", || {
-        listings(&fake, "t4") >= before + 2
-    });
-    // t1 closes, and the host gives its id to a new builder, idle. The tell looks at the
-    // registry and the host under this lock, so it sees both changes or neither.
-    let looking = std::fs::File::create(vault.join(".opsimath").join("reply.lock")).unwrap();
-    looking.lock().unwrap();
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    let registry = read(&vault.join(".opsimath").join("sessions.json"));
+    assert!(registry.contains(r#""instance": "3000""#), "{registry}");
+}
+
+#[test]
+fn a_terminal_that_took_a_sessions_id_is_never_that_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
     let path = vault.join(".opsimath").join("sessions.json");
     let text = read(&path).replace(
-        r#""role": "tutor", "topic": "rust", "started": "2026-11-14T18:00:00+00:00""#,
-        r#""role": "builder", "topic": "rust", "node": "r1.4", "started": "2026-11-14T19:02:00+00:00""#,
+        r#""id": "t1", "name": "opsi-tutor-rust","#,
+        r#""id": "t1", "name": "opsi-tutor-rust", "instance": "1000","#,
     );
     std::fs::write(&path, text).unwrap();
-    set_live(
-        &fake,
-        &[
-            ("t1", "opsi-builder-rust", Some("idle")),
-            ("t4", "opsi-examiner-rust-3", None),
-            ("t5", "opsi-dean", Some("idle")),
-        ],
+    let made = |created: u32| {
+        let ls = format!(
+            r#"{{"terminals":[{{"address":"t1","name":"opsi-tutor-rust","status":"idle","created_ms":{created}}},{{"address":"t2","name":"opsi-examiner-rust","status":"idle"}},{{"address":"t4","name":"opsi-examiner-rust-3"}},{{"address":"t5","name":"opsi-dean","status":"idle"}}]}}"#
+        );
+        std::fs::write(fake.join("ls"), ls).unwrap();
+        let get = format!(
+            r#"{{"address":"t1","name":"opsi-tutor-rust","labels":{{"herdr.space":"sp7","herdr.tab":"tb1"}},"created_ms":{created}}}"#
+        );
+        std::fs::write(fake.join("get-t1"), get).unwrap();
+    };
+    made(1000);
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+
+    // The tutor's terminal ended, and the host gave t1 to a new one under the same name.
+    made(2000);
+    let listed: serde_json::Value =
+        serde_json::from_str(&with_fake_hc(vault, "", &["sessions", "--json"])).unwrap();
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t5", "t2"], "not listed");
+    let said = fake_refused(vault, "t1", &["say", "hi"]);
+    assert!(said.contains("is not a session of this vault"), "{said}");
+    let focus = fake_opsi(vault, "", &["sessions", "focus", "t1", "--json"]);
+    let focus: serde_json::Value = serde_json::from_slice(&focus.stdout).unwrap();
+    assert_eq!(focus["reason"], "the tutor has closed");
+
+    // A command that drops ended sessions drops it, and kills nothing.
+    with_fake_hc(vault, "t4", &["role", "claim", "dean"]);
+    assert!(!registered(vault).iter().any(|line| line.starts_with("t1 ")));
+    let runs = read(&vault.join(".opsimath").join("runs.json"));
+    assert!(runs.contains(r#""closed""#), "{runs}");
+    // A strike of its run leaves the new terminal alone.
+    let struck = with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert!(!struck.contains("closed"), "{struck}");
+    assert_eq!(read(&fake.join("killed")), "");
+}
+
+#[test]
+fn a_strike_or_a_start_kills_only_the_terminal_that_was_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    // As the strike looks, t1 is the tutor; by the kill, the host has given t1 to another
+    // terminal, which the stand-in lists under another name.
+    let ls = read(&fake.join("ls"));
+    std::fs::write(
+        fake.join("ls-later"),
+        ls.replace("\"opsi-tutor-rust\"", "\"other\""),
+    )
+    .unwrap();
+    with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert_eq!(
+        read(&fake.join("killed")),
+        "",
+        "the other terminal lives on"
     );
-    drop(looking);
-    let output = child.wait_with_output().unwrap();
-    assert!(!output.status.success(), "{output:?}");
+    assert!(!registered(vault).iter().any(|line| line.starts_with("t1 ")));
+}
+
+#[test]
+fn listing_sessions_and_sending_ask_the_host_once_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let calls = |args: &[&str]| {
+        let _ = std::fs::remove_file(fake.join("calls"));
+        fake_opsi(vault, "", args);
+        read(&fake.join("calls"))
+    };
+    assert_eq!(calls(&["sessions"]), "connect\n");
+    assert_eq!(calls(&["sessions", "--json"]), "connect\n");
+    let sent = "connect\nconnect\nsend\n";
+    assert_eq!(
+        calls(&["tell", "t1", "hi", "--json"]),
+        sent,
+        "one look, a last look just before the send, and the send"
+    );
+    with_fake_hc(vault, "t1", &["ask", "Ready?"]);
+    let asked = read(&vault.join(".opsimath").join("messages.jsonl"));
+    let ask = asked.lines().last().unwrap();
+    let id: serde_json::Value = serde_json::from_str(ask).unwrap();
+    assert_eq!(calls(&["reply", id["id"].as_str().unwrap(), "yes"]), sent);
+}
+
+#[test]
+fn the_registry_and_the_host_change_only_while_no_send_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    let fake = vault.join("fake-hc");
+    with_fake_hc(vault, "t1", &["record", "rust", "r1.1", "lesson"]);
+    with_fake_hc(vault, "t5", &["strike", "t1", "--reason", "x"]);
+    assert_eq!(read(&fake.join("at-kill")), "t1 held registered\n");
+
+    // A send under way holds the lock, so the dean's release waits for it.
+    let sending = std::fs::File::create(vault.join(".opsimath").join("reply.lock")).unwrap();
+    sending.lock().unwrap();
+    let mut release = fake_command(vault, "t5", &["role", "release"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("the tutor has closed"),
-        "{output:?}"
+        release.try_wait().unwrap().is_none(),
+        "the release went on while a send looked"
     );
-    assert!(!read(&fake.join("sent")).contains("let us skip it"));
+    assert!(registered(vault).iter().any(|line| line.starts_with("t5 ")));
+    drop(sending);
+    let output = release.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!registered(vault).iter().any(|line| line.starts_with("t5 ")));
 }
 
 #[test]
@@ -8339,7 +8727,7 @@ fn a_registered_tutor_counts_as_open_when_opsi_cannot_list_the_sessions() {
     let stdout = fake_at_ok(vault, "dead99", at, &["check", "rust", "r1.1"]);
     assert!(
         stdout.ends_with(&unlisted(
-            "hc ls does not list this session (dead99), so its list cannot be trusted"
+            "hc does not list this session (dead99), so its list cannot be trusted"
         )),
         "{stdout}"
     );
@@ -8533,7 +8921,7 @@ fn a_struck_tutor_that_was_gone_holds_back_nothing_when_the_host_cannot_list() {
         &["strike", "t1", "--reason", "it wrote the solution"],
     );
     assert!(!registered(vault).iter().any(|line| line.starts_with("t1 ")));
-    // hc ls fails from now on.
+    // hc cannot list its terminals from now on.
     std::fs::remove_file(fake.join("ls")).unwrap();
     let stdout = fake_at_ok(
         vault,
@@ -9031,7 +9419,8 @@ fn a_new_dean_takes_over_the_conversation_of_the_last_dean_not_struck() {
         ),
         "{told}"
     );
-    set_live(&fake, &[learner, later]);
+    // The first dean still held its name, so the second has a name of its own.
+    set_live(&fake, &[learner, ("t13z", "opsi-dean-2", Some("idle"))]);
     let previous = fake_at_ok(vault, "t13z", &t(6), &["messages", "--previous"]);
     assert!(
         previous.starts_with(
@@ -9527,7 +9916,7 @@ fn an_attachment_on_an_exam_answer_is_what_the_grade_rests_on() {
     let t = at_minute;
     for (minute, question) in [(1, "q1"), (2, "q2"), (3, "q3")] {
         let at = format!("2026-11-10T09:{minute:02}:00+00:00");
-        ok(vault, &at, "setup", &args(&practice_args("r1.1", question)));
+        ok_before_sessions(vault, &at, "setup", &args(&practice_args("r1.1", question)));
     }
     let desk = tempfile::tempdir().unwrap();
     let work = desk.path().join("answer.rs");

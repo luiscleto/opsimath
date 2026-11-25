@@ -263,6 +263,7 @@ mod tests {
             topic: Some("rust".to_string()),
             node: None,
             started,
+            instance: None,
         }
     }
 
@@ -399,7 +400,7 @@ mod tests {
     fn a_registered_session_from_before_the_file_is_a_known_run() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        registry::add(root, entry("t1", at(0)), None).unwrap();
+        registry::add(&registry::hold(root).unwrap(), entry("t1", at(0)), None).unwrap();
         std::fs::remove_file(path(root)).unwrap();
         assert_eq!(all(root).unwrap().len(), 1);
         let _lock = vault::lock(root, "sessions").unwrap();

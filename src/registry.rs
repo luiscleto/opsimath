@@ -2,12 +2,13 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
-use crate::host::{Host, Live, herdr};
+use crate::host::{Host, Live, Registered, herdr};
 use crate::runs::{self, Follows};
 use crate::vault;
 
@@ -25,6 +26,21 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     pub started: Time,
+    /// What the host said tells this session's terminal from a later one it gives the same
+    /// id, when it could say. Only compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+}
+
+impl Entry {
+    /// The terminal this entry registered, for the host to tell it from a later one.
+    pub fn terminal(&self) -> Registered<'_> {
+        Registered {
+            id: &self.id,
+            name: &self.name,
+            instance: self.instance.as_deref(),
+        }
+    }
 }
 
 /// Registries written before entries named their host held only herdr-core sessions.
@@ -62,6 +78,35 @@ fn lock(root: &Path) -> Result<File> {
     vault::lock(root, "sessions")
 }
 
+/// The lock a send holds while it looks at the registry and the host's list and types into a
+/// session. Every change that could make the two disagree holds it too, so a send sees all of
+/// such a change or none of it: starting a session and registering it, closing one and
+/// unregistering it, claiming and releasing a role, dropping sessions that are gone. It is
+/// taken before the registry's own lock, never while that is held.
+pub struct Held {
+    root: PathBuf,
+    _lock: File,
+}
+
+const SENDS: &str = "reply";
+
+/// Waits for the sends lock of the vault at `root`.
+pub fn hold(root: &Path) -> Result<Held> {
+    Ok(Held {
+        root: root.to_path_buf(),
+        _lock: vault::lock(root, SENDS)?,
+    })
+}
+
+/// Like `hold`, but gives up at the deadline and then gives None.
+pub fn hold_by(root: &Path, deadline: Instant) -> Result<Option<Held>> {
+    let lock = vault::lock_by(root, SENDS, deadline)?;
+    Ok(lock.map(|lock| Held {
+        root: root.to_path_buf(),
+        _lock: lock,
+    }))
+}
+
 /// Adds an entry, replacing any with the same host and id, keeps it as a new run that
 /// `follows` an earlier one, if given, and the run it replaces as closed, and returns the registry as written. A run's start names it on
 /// every line it writes, so no two runs of one host and id share a start: a registration in
@@ -80,7 +125,8 @@ fn lock(root: &Path) -> Result<File> {
 /// If step 2 or 3 fails, the files the steps before it changed go back to what they held,
 /// so a replaced session that stays open stays registered, and a start that fails leaves no
 /// registration behind. A file that cannot be put back is named in the error.
-pub fn add(root: &Path, mut entry: Entry, follows: Option<Follows>) -> Result<Vec<Entry>> {
+pub fn add(held: &Held, mut entry: Entry, follows: Option<Follows>) -> Result<Vec<Entry>> {
+    let root = held.root.as_path();
     let _lock = lock(root)?;
     let registered = read(root)?;
     if registered.contains(&entry) {
@@ -137,7 +183,8 @@ pub fn add(root: &Path, mut entry: Entry, follows: Option<Follows>) -> Result<Ve
 
 /// Takes this host's session `id` out of the registry as opsi closes it, and closes its run
 /// at `now`, in one step under the lock.
-pub fn close(root: &Path, host: &str, id: &str, now: Time) -> Result<()> {
+pub fn close(held: &Held, host: &str, id: &str, now: Time) -> Result<()> {
+    let root = held.root.as_path();
     let _lock = lock(root)?;
     let (closed, kept): (Vec<Entry>, Vec<Entry>) = read(root)?
         .into_iter()
@@ -160,6 +207,13 @@ pub fn find(root: &Path, host: &dyn Host, target: &str) -> Result<Option<Entry>>
     Ok(index.map(|index| entries.swap_remove(index)))
 }
 
+/// The entry of the session that runs in `terminal`, on the host named `host`: registered
+/// under its id, and still that terminal.
+pub fn caller(root: &Path, host: &str, terminal: &Live) -> Result<Option<Entry>> {
+    let registered = entry(root, host, &terminal.id)?;
+    Ok(registered.filter(|entry| entry.terminal().holds(terminal)))
+}
+
 /// The entry of the session `id` on the host named `host`, if it has one.
 pub fn entry(root: &Path, host: &str, id: &str) -> Result<Option<Entry>> {
     let entries = read(root)?;
@@ -170,7 +224,7 @@ pub fn entry(root: &Path, host: &str, id: &str) -> Result<Option<Entry>> {
 
 /// What opsi knows about the live sessions of a vault.
 pub struct Sessions {
-    /// Registry entries of this host whose session is live.
+    /// Registry entries of this host whose terminal is live and still the one registered.
     pub entries: Vec<Entry>,
     /// Every live session on the host, in this vault or not.
     pub live: Vec<Live>,
@@ -186,7 +240,7 @@ impl Sessions {
         let live = host.live().context("listing the live sessions")?;
         let mut entries = Vec::new();
         for entry in &read {
-            if entry.host == host.name() && live.iter().any(|session| session.id == entry.id) {
+            if entry.host == host.name() && entry.terminal().in_list(&live).is_some() {
                 entries.push(entry.clone());
             }
         }
@@ -199,9 +253,11 @@ impl Sessions {
     }
 
     /// Removes from the registry the entries of this host that were in it at `load` and are
-    /// not live, and keeps their runs as closed at `now`. Entries added since, or of another
+    /// not live, their id gone or held by another terminal, and keeps their runs as closed at
+    /// `now`. Entries added since, or of another
     /// host, stay.
-    pub fn drop_gone(&self, root: &Path, now: Time) -> Result<()> {
+    pub fn drop_gone(&self, held: &Held, now: Time) -> Result<()> {
+        let root = held.root.as_path();
         let _lock = lock(root)?;
         let entries = read(root)?;
         let mut kept = Vec::new();
@@ -209,7 +265,7 @@ impl Sessions {
         for entry in entries {
             let gone = entry.host == self.host
                 && self.read.contains(&entry)
-                && !self.live.iter().any(|session| session.id == entry.id);
+                && !self.entries.contains(&entry);
             if gone {
                 dropped.push(entry);
             } else {
@@ -221,6 +277,11 @@ impl Sessions {
             write(root, &kept)?;
         }
         Ok(())
+    }
+
+    /// Whether the entry's session is live, as `load` found it.
+    pub fn is_open(&self, entry: &Entry) -> bool {
+        self.entries.contains(entry)
     }
 
     pub fn live(&self, id: &str) -> Option<&Live> {
@@ -254,6 +315,7 @@ mod tests {
             topic: topic.map(str::to_string),
             node: None,
             started: DateTime::parse_from_rfc3339("2026-11-14T19:02:11+00:00").unwrap(),
+            instance: None,
         }
     }
 
@@ -337,13 +399,52 @@ mod tests {
         .unwrap();
         let host = FakeHost::new(&["t1"], None);
         let sessions = Sessions::load(dir.path(), &host).unwrap();
-        add(dir.path(), entry("t7", "dean", None), None).unwrap();
+        add(&hold(dir.path()).unwrap(), entry("t7", "dean", None), None).unwrap();
         sessions
-            .drop_gone(dir.path(), entry("x", "dean", None).started)
+            .drop_gone(&hold(dir.path()).unwrap(), entry("x", "dean", None).started)
             .unwrap();
         let left = read(dir.path()).unwrap();
         assert_eq!(ids(&left), vec!["t1", "t2", "t7"]);
         assert_eq!(left[1].host, "other");
+    }
+
+    #[test]
+    fn only_the_terminal_that_was_registered_is_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut tutor = entry("t1", "tutor", Some("rust"));
+        tutor.instance = Some("a".to_string());
+        add(&hold(root).unwrap(), tutor.clone(), None).unwrap();
+        add(&hold(root).unwrap(), entry("t2", "examiner", None), None).unwrap();
+        // The host gave t1 to a later terminal, and t2 to one under another name.
+        let host = FakeHost::new(&["t1", "t2"], None);
+        host.set_instance("t1", "b");
+        host.live.borrow_mut()[1].name = Some("another".to_string());
+
+        let sessions = Sessions::load(root, &host).unwrap();
+        assert!(sessions.entries.is_empty(), "neither is listed");
+        let later = host.live.borrow()[0].clone();
+        assert_eq!(caller(root, "fake", &later).unwrap(), None);
+        let unsaid = Live {
+            instance: None,
+            ..later.clone()
+        };
+        assert_eq!(caller(root, "fake", &unsaid).unwrap(), None);
+        let registered = Live {
+            instance: Some("a".to_string()),
+            ..later
+        };
+        assert_eq!(
+            caller(root, "fake", &registered).unwrap(),
+            Some(tutor.clone())
+        );
+        assert!(!host.close(tutor.terminal()).unwrap());
+        assert_eq!(host.live.borrow().len(), 2, "nothing is killed");
+
+        sessions
+            .drop_gone(&hold(root).unwrap(), tutor.started)
+            .unwrap();
+        assert!(read(root).unwrap().is_empty(), "both have ended");
     }
 
     #[test]
@@ -364,7 +465,7 @@ mod tests {
         other.host = "other".to_string();
         write(dir.path(), &[other]).unwrap();
         assert_eq!(super::entry(dir.path(), "fake", "t4").unwrap(), None);
-        add(dir.path(), entry("t4", "tutor", None), None).unwrap();
+        add(&hold(dir.path()).unwrap(), entry("t4", "tutor", None), None).unwrap();
         let found = super::entry(dir.path(), "fake", "t4").unwrap().unwrap();
         assert_eq!(found.role, "tutor");
         assert_eq!(read(dir.path()).unwrap().len(), 2);
@@ -373,9 +474,14 @@ mod tests {
     #[test]
     fn adding_replaces_an_entry_with_the_same_id() {
         let dir = tempfile::tempdir().unwrap();
-        add(dir.path(), entry("t1", "tutor", Some("rust")), None).unwrap();
-        add(dir.path(), entry("t4", "tutor", None), None).unwrap();
-        let entries = add(dir.path(), entry("t4", "dean", None), None).unwrap();
+        add(
+            &hold(dir.path()).unwrap(),
+            entry("t1", "tutor", Some("rust")),
+            None,
+        )
+        .unwrap();
+        add(&hold(dir.path()).unwrap(), entry("t4", "tutor", None), None).unwrap();
+        let entries = add(&hold(dir.path()).unwrap(), entry("t4", "dean", None), None).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].role, "dean");
         assert_eq!(read(dir.path()).unwrap(), entries);
@@ -385,9 +491,14 @@ mod tests {
     fn a_run_that_cannot_be_kept_leaves_the_registry_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
+        add(
+            &hold(root).unwrap(),
+            entry("t1", "tutor", Some("rust")),
+            None,
+        )
+        .unwrap();
         block(root, "runs.json");
-        let error = add(root, entry("t2", "tutor", Some("go")), None).unwrap_err();
+        let error = add(&hold(root).unwrap(), entry("t2", "tutor", Some("go")), None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         let raw = std::fs::read_to_string(path(root)).unwrap();
@@ -405,10 +516,15 @@ mod tests {
     fn a_registry_that_cannot_be_written_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
+        add(
+            &hold(root).unwrap(),
+            entry("t1", "tutor", Some("rust")),
+            None,
+        )
+        .unwrap();
         let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
         block(root, "sessions.json");
-        let error = add(root, entry("t2", "tutor", Some("go")), None).unwrap_err();
+        let error = add(&hold(root).unwrap(), entry("t2", "tutor", Some("go")), None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(ids(&read(root).unwrap()), vec!["t1"]);
         assert_eq!(
@@ -421,12 +537,17 @@ mod tests {
     fn a_replaced_run_that_cannot_be_closed_leaves_both_files_as_they_were() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
+        add(
+            &hold(root).unwrap(),
+            entry("t1", "tutor", Some("rust")),
+            None,
+        )
+        .unwrap();
         let sessions_before = std::fs::read_to_string(path(root)).unwrap();
         block(root, "runs.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        let error = add(root, dean, None).unwrap_err();
+        let error = add(&hold(root).unwrap(), dean, None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(path(root)).unwrap(),
@@ -439,13 +560,18 @@ mod tests {
     fn a_replacement_whose_registry_cannot_be_written_leaves_both_files_as_they_were() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        add(root, entry("t1", "tutor", Some("rust")), None).unwrap();
+        add(
+            &hold(root).unwrap(),
+            entry("t1", "tutor", Some("rust")),
+            None,
+        )
+        .unwrap();
         let runs_before = std::fs::read_to_string(runs_path(root)).unwrap();
         let sessions_before = std::fs::read_to_string(path(root)).unwrap();
         block(root, "sessions.json");
         let mut dean = entry("t1", "dean", None);
         dean.started += chrono::Duration::hours(1);
-        let error = add(root, dean, None).unwrap_err();
+        let error = add(&hold(root).unwrap(), dean, None).unwrap_err();
         assert!(!format!("{error:#}").contains("could not put"), "{error:#}");
         assert_eq!(
             std::fs::read_to_string(runs_path(root)).unwrap(),
@@ -471,7 +597,7 @@ mod tests {
                 scope.spawn(move || {
                     for n in 0..25 {
                         add(
-                            root,
+                            &hold(root).unwrap(),
                             entry(&format!("t{thread}-{n}"), "builder", None),
                             None,
                         )

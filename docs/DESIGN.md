@@ -341,7 +341,8 @@ strikes are not study.
     opsimath.toml              settings
     AGENTS.md, CLAUDE.md       instructions for any agent that opens the vault
     .opsimath/state.json       derived, rewritten on every change, git-ignored
-    .opsimath/sessions.json    sessions: role, topic, node, host, host id
+    .opsimath/sessions.json    sessions: role, topic, node, host, host id,
+                               and what tells the terminal from a later one
     .opsimath/messages.jsonl   what sessions told and asked the learner, and
                                replies, each naming its run
     .opsimath/attachments/<message id>/
@@ -453,7 +454,11 @@ was asked to show, while that session is live.
 
 Session bookkeeping lives in the vault, not in the host.
 `.opsimath/sessions.json` records each session's role, topic, node, host and id
-on that host, so a host only has to run terminals. A host may keep a file of its
+on that host, so a host only has to run terminals. A host gives a closed
+terminal's id to later ones, so an id is not enough to know a terminal by.
+Where the host can say what tells a terminal from a later one under its id,
+the entry keeps that as `instance`, which opsi only compares; herdr-core gives
+the time hc made the terminal. A host may keep a file of its
 own there, named after it. The herdr-core host keeps `.opsimath/herdr-core.json`,
 whose `learner_space` is the herdr-app space a learner-facing session last
 started in or the dean was last claimed in. A learner-facing session opens in
@@ -462,6 +467,16 @@ vault; then in the remembered space, if `herdr-app ls` still lists it; then in
 the space the window shows. So a learner looking at another project's space
 when a surface starts their session still finds it with the vault's others.
 A missing, unreadable or stale file only skips that step.
+A registered session is live only while the terminal under its id is the one
+it registered: the same name, where the host lists one, and the same
+`instance`, where the entry has one. An entry without one, as written before
+opsi kept it, goes by its name. Listing sessions, finding the session a
+command runs in, dropping sessions that have ended, sending to a session and
+closing its terminal all go by this one rule, so a terminal that only took a
+closed session's id is never listed as that session, never acts as it, and is
+never closed in its place. The host's live list answers it for every session
+at once; herdr-core gets that list, with each terminal's name and creation
+time, from one `hc connect`.
 Listing sessions joins the registry with the host's live list and changes
 neither. `opsi start` and
 `opsi role claim` drop entries whose session has ended, and only those they read
@@ -470,10 +485,22 @@ opsi cannot trust, such as one that omits the session opsi runs in, is an error,
 never an empty list. The herdr-core host leaves out a terminal that sits at
 the prompt of its own shell: the agent started there has exited, or the
 terminal was restored without it, so the session has ended. A session that
-starts but cannot be registered is closed.
+starts but cannot be registered is closed, if the host lists it.
 A session opsi closes leaves `sessions.json` in the same step that closes its
 run. `opsi role release` does the same for a dean that claimed the role in
-place, and leaves its terminal open. A registration replaced by a new one under the same id is kept as a closed
+place, and leaves its terminal open.
+A send looks at the registry and the host's list under one lock,
+`.opsimath/reply.lock`, and holds it while it types. Every change that could
+make the two disagree holds the same lock: starting a session and registering
+it, closing a session and unregistering it, claiming and releasing the dean's
+role, dropping sessions that are gone, and closing a session to strike it. So a
+send never finds a new terminal under an id the registry still gives to an
+earlier session. This lock is taken before the registry's own,
+`.opsimath/sessions.lock`, and never while that one is held. Naming a new
+session's tab and bringing it to the front wait on the learner's window, so
+they come after the session is registered, outside the lock. A session that
+closes its own terminal leaves the registry first, since closing the terminal
+may end `opsi` itself. A registration replaced by a new one under the same id is kept as a closed
 run. A run begins when it was registered, unless another run of the id began
 in that second; then it begins in the next free one. No two runs of one id
 share a start, and each line names its own.
@@ -503,7 +530,7 @@ lists it, and `open` in its JSON says which. Its JSON gives each run's
 `results`: the reviews, gates and teach checks it graded that are neither
 struck nor void, set-aside ones included with their ruling, in the form
 `opsi today` gives the day's. The run's start is `run` in
-`sessions` and `messages` JSON too, and `opsi log --json` gives each record's
+`sessions`, `start` and `messages` JSON too, and `opsi log --json` gives each record's
 `session`.
 
 A dean or tutor run takes over from an earlier one, because the learner sees
@@ -532,12 +559,23 @@ sends it only while the question is open and the session is registered, live,
 and reported idle or done. Otherwise nothing is sent, and the reason is logged
 with the reply: the question was answered or replaced, or the session has
 ended, is working, is blocked on a prompt or reports no status. `--wait` waits
-for a working session to stop. A session's status comes from the agent CLI
+for a working session to stop. A send goes only into the terminal the session
+was registered with, by the rule above, checked when opsi looks and again in a
+fresh list just before it types; closing a session's terminal takes the same
+last look. A terminal that fails it counts as an ended session. Between that
+last look and the host typing or closing, the host could still give the id to
+another terminal: `hc send` and `hc kill` take no word on which terminal they
+are for. A session's status comes from the agent CLI
 through the host, so a CLI that reports none can take no replies. The learner
 can also speak first: `opsi tell` sends their words to the dean, tutor or
 examiner as `[tell] <text>`, under the same conditions and with the same
 `--wait`, except that no question is needed, and an open one stays open. It
-is logged as a `tell`, delivered or not. `say`, `ask`, `reply`, `tell` and
+is logged as a `tell`, delivered or not. `--run <TIME>` names the run the
+words are for, by its start as `opsi sessions --json` gives it. If the session
+registered under that id or name is another run, for as long as the tell
+waits, it is refused as a tell to an ended session is, and logged with the run
+it named. A surface passes `--run`, since the learner wrote to the session they
+saw. A reply needs no such flag: its question names its run. `say`, `ask`, `reply`, `tell` and
 `poke` work only with the channel on, and builders and scouts can neither post
 nor take a tell or poke.
 A reply or tell may carry files: `--attach <path>`, once per file, and then

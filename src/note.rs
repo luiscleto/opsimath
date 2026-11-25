@@ -299,6 +299,7 @@ mod tests {
             topic: Some("rust".to_string()),
             node: node.map(str::to_string),
             started: at("2026-11-14T23:30:00+00:00"),
+            instance: None,
         }
     }
 

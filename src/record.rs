@@ -752,6 +752,7 @@ module = "m"
             topic: Some("rust".to_string()),
             node: None,
             started: at(1, 9),
+            instance: None,
         };
         let refused = Source::resolve(some("s1"), None, some("t7"), Some(&registered));
         let error = refused.err().unwrap().to_string();

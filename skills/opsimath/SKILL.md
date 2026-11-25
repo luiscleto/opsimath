@@ -227,8 +227,9 @@ counts once, so a rerun gives feedback but adds nothing.
     opsi reply <ask> [text] [--attach PATH]... [--wait S]
                                           deliver the learner's answer to the asker,
                                           with files copied into the vault
-    opsi tell <id-or-name> [text] [--attach PATH]... [--wait S]
+    opsi tell <id-or-name> [text] [--attach PATH]... [--wait S] [--run TIME]
                                           deliver what the learner says unasked
+                                          (--run: only to the run begun at TIME)
     opsi messages [--session ID] [--after ID]
                                           what sessions said and asked, and replies
     opsi messages --previous [N] [--all]  from a dean or tutor: the last 30 messages

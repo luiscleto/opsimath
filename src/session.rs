@@ -359,7 +359,7 @@ pub fn sorted(entries: &[Entry]) -> Vec<Entry> {
 pub fn session_views(entries: &[Entry], live: &[Live], host: &dyn Host) -> Vec<SessionView> {
     let mut views = Vec::new();
     for entry in sorted(entries) {
-        let live = live.iter().find(|session| session.id == entry.id);
+        let live = entry.terminal().in_list(live);
         views.push(SessionView {
             id: entry.id.clone(),
             name: entry.name.clone(),
@@ -604,6 +604,7 @@ mod tests {
             },
             node: None,
             started: now(),
+            instance: None,
         }
     }
 
@@ -777,6 +778,7 @@ mod tests {
             name: Some(format!("name-{id}")),
             status: status.map(str::to_string),
             place: place.map(str::to_string),
+            instance: None,
         };
         let entries = vec![
             entry("t1", "tutor", "rust"),
