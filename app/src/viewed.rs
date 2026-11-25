@@ -1,13 +1,18 @@
 //! Prose as the text view is given it, checked with the view's own Markdown parser. A
 //! picture in a message arrives only as one of its files, and the view would load any
 //! address a picture in prose names, so no picture may be left for it to read; and only
-//! dollars that pass the formula rule may be left to mark a formula. No GPUI here.
+//! dollars that pass the formula rule may be left to mark a formula. What cannot be shown
+//! that way is shown as typed. No GPUI here.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use markdown::ParseOptions;
 use markdown::mdast::Node;
 
+use crate::markdown::plain_as_markdown;
 use crate::math;
 
 /// The options gpui-kit's text view parses Markdown with, for prose with raw HTML off.
@@ -21,226 +26,412 @@ fn options() -> ParseOptions {
 }
 
 /// The tree the view reads from `text`; none when the parser fails or panics, as it does
-/// on some inputs, in which case the view shows the text as it is written.
+/// on some inputs.
 pub fn tree(text: &str) -> Option<Node> {
-    let options = options();
+    parse(text, &options())
+}
+
+/// The tree of `text` read with no formulas: its links and code as the writer wrote them,
+/// whatever dollars stand around them.
+fn as_written(text: &str) -> Option<Node> {
+    let mut options = options();
+    options.constructs.math_text = false;
+    options.constructs.math_flow = false;
+    parse(text, &options)
+}
+
+fn parse(text: &str, options: &ParseOptions) -> Option<Node> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        markdown::to_mdast(text, &options)
+        markdown::to_mdast(text, options)
     }))
     .ok()?
     .ok()
 }
 
-/// Prose as the view is given it. Each picture the parser finds has its `[` escaped, and so
-/// has the link around it if there is one, so it reads as the text it is. Each formula in a
-/// sentence that fails `math::formula_at` has its opening dollars escaped. One that a `\$`
-/// cut short is given two dollars each side, the form the parser reads past a dollar in.
-/// A line that is `$$`, a formula and `$$` is set out on three lines, the form the parser
-/// takes as a formula on its own. The text is parsed again after each round of changes,
-/// and a round changes every picture but only the first formula that fails. When the
-/// rounds that the count of dollars and pictures allows are spent, every `$` and every
-/// `![` outside code is escaped. Code is never changed.
+/// The longest prose, in bytes, that is checked rather than shown as typed: every round
+/// parses it whole, and the parser is slow on some text, such as many links.
+pub const MOST_BYTES: usize = 64 * 1024;
+
+/// The longest prose, in bytes, checked while the window waits: the most the text view
+/// itself parses while it waits. Longer prose is checked away from the window.
+pub const WAITED_BYTES: usize = 4 * 1024;
+
+/// How many times the text is changed and parsed again before it is shown as typed.
+const ROUNDS: usize = 6;
+
+/// How many rounds may set a formula out as a block, or give one two dollars: each should
+/// settle in one, and one that does not is escaped instead.
+const SPECIAL_ROUNDS: usize = 2;
+
+/// Prose as the view is given it. In each round the text is parsed, and every picture the
+/// parser finds has its brackets escaped, so it reads as the text it is. A formula in a
+/// sentence that fails `math::formula_at` has its opening dollars escaped, but one whose
+/// opening dollar could not open a formula waits a round when an earlier one in its
+/// paragraph failed: escaping that one may pair its dollars otherwise. A formula alone in a
+/// paragraph outside lists and quotes, between `$$` and `$$`, is set out on lines of its
+/// own, the form the parser takes as a formula on its own; and one a `\$` cut short is given
+/// two dollars each side, the form the parser reads past a dollar in. When a round finds
+/// nothing to change, the result is checked against the text as written: no picture, every
+/// formula passes, every link goes where a link in the text went, and every piece of code
+/// is as written. Prose that fails that check, that does not settle in `ROUNDS`, or that is
+/// over `MOST_BYTES` is shown as typed, as the learner's own words are.
 pub fn escaped_for_view(text: &str) -> String {
-    let rounds = 2 * text.matches('$').count() + text.matches("![").count() + 2;
-    let mut given = text.to_string();
-    for _ in 0..rounds {
-        let Some(root) = tree(&given) else {
-            return given;
-        };
-        let mut changes = Changes::default();
-        find(&root, &given, None, &mut changes);
-        let changes = changes.all;
-        if changes.is_empty() {
-            return given;
-        }
-        given = apply(&given, changes);
+    if text.len() > MOST_BYTES {
+        return plain_as_markdown(text);
     }
-    escape_all(&given)
+    let (Some(written), Some(mut root)) = (as_written(text), tree(text)) else {
+        return plain_as_markdown(text);
+    };
+    let mut given = text.to_string();
+    let mut code = Vec::new();
+    code_ranges(&written, &mut code);
+    for round in 0..=ROUNDS {
+        let mut changes = Round {
+            text: &given,
+            code: &code,
+            special: round < SPECIAL_ROUNDS,
+            all: Vec::new(),
+        };
+        changes.find(&root, false, false, &mut false);
+        if changes.all.is_empty() {
+            return if checked(&written, &root, &given) {
+                given
+            } else {
+                plain_as_markdown(text)
+            };
+        }
+        if round == ROUNDS {
+            break;
+        }
+        let mut all = changes.all;
+        all.sort_by_key(|(range, _)| (range.start, range.end));
+        code = moved(&all, &code);
+        given = apply(&given, all);
+        root = match tree(&given) {
+            Some(root) => root,
+            None => break,
+        };
+    }
+    plain_as_markdown(text)
 }
 
-/// How many texts `given` keeps before it lets all of them go.
+/// How many texts `given` keeps, and how many bytes of them.
 const KEPT: usize = 512;
+const KEPT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Texts and what the view is given for each, with when each was last asked for.
+#[derive(Default)]
+struct Given {
+    all: HashMap<String, (Rc<str>, u64)>,
+    bytes: usize,
+    clock: u64,
+}
 
 thread_local! {
-    static GIVEN: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<str>>> =
-        std::cell::RefCell::default();
+    static GIVEN: RefCell<Given> = RefCell::default();
 }
 
 /// `escaped_for_view` of `text`, kept, since a row's prose is drawn again on every frame
 /// and parsing it is not free.
-pub fn given(text: &str) -> std::rc::Rc<str> {
-    if let Some(found) = GIVEN.with(|kept| kept.borrow().get(text).cloned()) {
-        return found;
-    }
-    let given: std::rc::Rc<str> = escaped_for_view(text).into();
+pub fn given(text: &str) -> Rc<str> {
+    kept(text).unwrap_or_else(|| keep(text, &escaped_for_view(text)))
+}
+
+/// What the view is given for `text`, when it is kept.
+pub fn kept(text: &str) -> Option<Rc<str>> {
     GIVEN.with(|kept| {
         let mut kept = kept.borrow_mut();
-        if kept.len() >= KEPT {
-            kept.clear();
+        kept.clock += 1;
+        let now = kept.clock;
+        let (given, used) = kept.all.get_mut(text)?;
+        *used = now;
+        Some(given.clone())
+    })
+}
+
+/// Keeps `given` as what the view is given for `text`, and hands it back. Past `KEPT`
+/// texts or `KEPT_BYTES`, the text asked for longest ago goes first.
+pub fn keep(text: &str, given: &str) -> Rc<str> {
+    let given: Rc<str> = given.into();
+    GIVEN.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let size = text.len() + given.len();
+        while kept.all.len() >= KEPT || (!kept.all.is_empty() && kept.bytes + size > KEPT_BYTES) {
+            let Some(oldest) = kept
+                .all
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(text, _)| text.clone())
+            else {
+                break;
+            };
+            if let Some((gone, _)) = kept.all.remove(&oldest) {
+                kept.bytes -= oldest.len() + gone.len();
+            }
         }
-        kept.insert(text.to_string(), given.clone());
+        kept.clock += 1;
+        let now = kept.clock;
+        kept.bytes += size;
+        if let Some((gone, _)) = kept.all.insert(text.to_string(), (given.clone(), now)) {
+            kept.bytes -= text.len() + gone.len();
+        }
     });
     given
+}
+
+#[cfg(test)]
+fn kept_bytes() -> usize {
+    GIVEN.with(|kept| {
+        let kept = kept.borrow();
+        let counted: usize = kept
+            .all
+            .iter()
+            .map(|(text, (given, _))| text.len() + given.len())
+            .sum();
+        assert_eq!(counted, kept.bytes);
+        counted
+    })
 }
 
 /// A change to the text: what replaces a range of it.
 type Change = (Range<usize>, String);
 
-/// The changes a round makes. Of the formulas in sentences only the first that fails the
-/// rule changes in a round: changing it changes how the parser pairs the dollars after it,
-/// so each later one is judged afresh once the text is read again.
-#[derive(Default)]
-struct Changes {
+/// The changes one round makes to `text`.
+struct Round<'a> {
+    text: &'a str,
+    /// Where the text holds code as written, in order.
+    code: &'a [Range<usize>],
+    /// Whether this round may set a formula out as a block or give it two dollars.
+    special: bool,
     all: Vec<Change>,
-    formula: bool,
 }
 
-/// The changes the nodes under `node` need, with the link they are in, if any.
-fn find(node: &Node, text: &str, link: Option<usize>, changes: &mut Changes) {
-    let range = node
-        .position()
-        .map(|position| position.start.offset..position.end.offset);
-    match (node, range) {
-        (Node::Image(_) | Node::ImageReference(_), Some(range)) => {
-            if text[range.start..].starts_with("![") {
-                escape(range.start + 1, &mut changes.all);
-            }
-            if let Some(link) = link {
-                escape(link, &mut changes.all);
-            }
-            return;
-        }
-        (Node::InlineMath(_), Some(range)) => {
-            if !changes.formula {
-                formula(text, range, changes);
-            }
-            return;
-        }
-        (Node::Code(_) | Node::InlineCode(_) | Node::Math(_), _) => return,
-        _ => {}
-    }
-    let link = match node {
-        Node::Link(_) | Node::LinkReference(_) => node
+impl Round<'_> {
+    /// The changes the nodes under `node` need. `contained` says it is in a list item or
+    /// a quote; `alone` says it is the only thing in a paragraph that is not; `failed` says
+    /// a formula before it in its paragraph failed this round.
+    fn find(&mut self, node: &Node, contained: bool, alone: bool, failed: &mut bool) {
+        let range = node
             .position()
-            .map(|position| position.start.offset)
-            .filter(|start| text[*start..].starts_with('[')),
-        _ => link,
-    };
-    for child in node.children().into_iter().flatten() {
-        find(child, text, link, changes);
+            .map(|position| position.start.offset..position.end.offset);
+        match (node, range) {
+            (Node::Image(_) | Node::ImageReference(_), Some(range)) => {
+                self.picture(range);
+                return;
+            }
+            (Node::InlineMath(_), Some(range)) => {
+                if math::formula_at(self.text, range.start, range.end).is_none() {
+                    self.formula(range, alone, *failed);
+                    *failed = true;
+                }
+                return;
+            }
+            (Node::Code(_) | Node::InlineCode(_) | Node::Math(_), _) => return,
+            _ => {}
+        }
+        let children = node.children().map_or(&[][..], Vec::as_slice);
+        if is_phrasing(node) {
+            for child in children {
+                self.find(child, contained, false, failed);
+            }
+            return;
+        }
+        let contained = contained || matches!(node, Node::ListItem(_) | Node::Blockquote(_));
+        let alone = !contained && matches!(node, Node::Paragraph(_)) && children.len() == 1;
+        let mut failed = false;
+        for child in children {
+            self.find(child, contained, alone, &mut failed);
+        }
+    }
+
+    /// A picture's brackets escaped, each that is not already, so no part of it opens or
+    /// closes a picture or a link.
+    fn picture(&mut self, range: Range<usize>) {
+        let text = self.text;
+        for (at, c) in text[range.clone()].char_indices() {
+            let at = range.start + at;
+            if (c == '[' || c == ']') && !escaped(text, at) {
+                self.all.push((at..at, "\\".to_string()));
+            }
+        }
+    }
+
+    /// What a formula in a sentence that fails the rule needs: three lines when it is
+    /// between `$$` and `$$` and `alone` in a paragraph outside lists and quotes; two
+    /// dollars each side when a `\$` inside cut it short and the whole passes; otherwise
+    /// its opening dollars escaped. When `failed`, a formula whose opening dollar could not
+    /// open one, or lies in code as written, waits for the next round.
+    fn formula(&mut self, range: Range<usize>, alone: bool, failed: bool) {
+        let text = self.text;
+        let source = &text[range.clone()];
+        let run = source.bytes().take_while(|b| *b == b'$').count();
+        if self.special {
+            if alone && let Some(block) = block(source) {
+                self.all.push((range, block));
+                return;
+            }
+            if let Some(end) = two_dollars(text, range.clone()) {
+                self.all.push((range.start..range.start, "$".to_string()));
+                self.all.push((end..end, "$".to_string()));
+                return;
+            }
+        }
+        let after = self.code.partition_point(|code| code.start <= range.start);
+        let in_code = after > 0 && self.code[after - 1].contains(&range.start);
+        if failed && (in_code || !opens(text, range.start, run)) {
+            return;
+        }
+        self.all
+            .push((range.start..range.start + run, "\\$".repeat(run)));
     }
 }
 
-/// A backslash before the mark at `at`, once.
-fn escape(at: usize, changes: &mut Vec<Change>) {
-    if !changes
-        .iter()
-        .any(|(range, _)| range.start == at && range.is_empty())
-    {
-        changes.push((at..at, "\\".to_string()));
-    }
+/// Whether `node` holds only text and marks inside a line, so formulas in it share one
+/// paragraph's dollars.
+fn is_phrasing(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Emphasis(_)
+            | Node::Strong(_)
+            | Node::Delete(_)
+            | Node::Link(_)
+            | Node::LinkReference(_)
+    )
 }
 
-/// What a formula in a sentence the parser found at `range` needs: nothing when it passes
-/// the rule; three lines when it is a line of its own between `$$` and `$$`; two dollars
-/// each side when a `\$` inside cut it short and the whole passes; otherwise its opening
-/// dollars escaped.
-fn formula(text: &str, range: Range<usize>, changes: &mut Changes) {
-    if math::formula_at(text, range.start, range.end).is_some() {
-        return;
-    }
-    changes.formula = true;
-    let source = &text[range.clone()];
-    let run = source.bytes().take_while(|b| *b == b'$').count();
-    if let Some(block) = on_lines_of_its_own(text, range.clone()) {
-        changes.all.push((range, block));
-        return;
-    }
-    if run == 1
-        && source[..source.len() - 1].ends_with('\\')
-        && let Some(end) = text[range.end..]
-            .find('$')
-            .map(|at| range.end + at + 1)
-            .filter(|end| {
-                math::formula_at(&with_two(text, range.start, *end), range.start, end + 2).is_some()
-            })
-    {
-        changes
-            .all
-            .push((range.start..range.start, "$".to_string()));
-        changes.all.push((end..end, "$".to_string()));
-        return;
-    }
-    changes
-        .all
-        .push((range.start..range.start + run, "\\$".repeat(run)));
+/// Whether the character at `at` has a backslash before it that escapes it: an odd run.
+fn escaped(text: &str, at: usize) -> bool {
+    let run = text[..at].bytes().rev().take_while(|b| *b == b'\\').count();
+    run % 2 == 1
 }
 
-/// `text` with the formula from `start` to `end` given two dollars each side.
-fn with_two(text: &str, start: usize, end: usize) -> String {
-    format!("{}${}${}", &text[..start], &text[start..end], &text[end..])
+/// Whether the `run` dollars at `at` could open a formula: no letter, digit or backslash
+/// before them, and no space after.
+fn opens(text: &str, at: usize, run: usize) -> bool {
+    let before = text[..at].chars().next_back();
+    let after = text[at + run..].chars().next();
+    !before.is_some_and(|c| c.is_alphanumeric() || c == '\\')
+        && after.is_some_and(|c| !c.is_whitespace())
 }
 
-/// A formula between `$$` and `$$` that is the only thing on its line, set out on three
-/// lines with what opens the line kept in front of each: quote marks as written, and
-/// anything else, such as a list item's marker, as spaces.
-fn on_lines_of_its_own(text: &str, range: Range<usize>) -> Option<String> {
-    let source = &text[range.clone()];
+/// A formula written `$$…$$` set out as `$$`, the formula, and `$$` on lines of their own.
+fn block(source: &str) -> Option<String> {
     let inner = source.strip_prefix("$$")?.strip_suffix("$$")?.trim();
     if inner.is_empty() || inner.contains("$$") {
         return None;
     }
-    let line_start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
-    let line_end = text[range.end..]
-        .find('\n')
-        .map_or(text.len(), |at| range.end + at);
-    let before = &text[line_start..range.start];
-    let after = &text[range.end..line_end];
-    let opens_line = before
-        .chars()
-        .all(|c| c.is_whitespace() || "> -*+.)".contains(c) || c.is_ascii_digit());
-    if !opens_line || !after.trim().is_empty() {
-        return None;
-    }
-    let prefix: String = before
-        .chars()
-        .map(|c| if c == '>' || c == '\t' { c } else { ' ' })
-        .collect();
-    Some(format!("$$\n{prefix}{inner}\n{prefix}$$"))
+    Some(format!("$$\n{inner}\n$$"))
 }
 
-/// `text` with `changes` made, each at its place in the text as it was.
-fn apply(text: &str, mut changes: Vec<Change>) -> String {
-    changes.sort_by_key(|(range, _)| std::cmp::Reverse((range.start, range.end)));
-    let mut out = text.to_string();
-    let mut limit = text.len();
+/// Where a formula with one dollar each side that a `\$` cut short ends, when given two
+/// dollars each side, the whole passes the rule.
+fn two_dollars(text: &str, range: Range<usize>) -> Option<usize> {
+    let source = &text[range.clone()];
+    let run = source.bytes().take_while(|b| *b == b'$').count();
+    if run != 1 || !source[..source.len() - 1].ends_with('\\') {
+        return None;
+    }
+    let end = range.end + text[range.end..].find('$')? + 1;
+    let before = text[..range.start].chars().next_back().map(String::from);
+    let after = text[end..].chars().next().map(String::from);
+    let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
+    let whole = format!("{before}${}${after}", &text[range.start..end]);
+    math::formula_at(&whole, before.len(), whole.len() - after.len()).map(|_| end)
+}
+
+/// Where `ranges` of a text are once `changes`, in order, are made to it.
+fn moved(changes: &[Change], ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut grown = Vec::with_capacity(changes.len() + 1);
+    grown.push(0isize);
+    for (range, new) in changes {
+        let last = grown.last().copied().unwrap_or(0);
+        grown.push(last + new.len() as isize - range.len() as isize);
+    }
+    let at = |at: usize| {
+        let before = changes.partition_point(|(range, _)| range.end <= at);
+        at.saturating_add_signed(grown[before])
+    };
+    ranges
+        .iter()
+        .map(|range| at(range.start)..at(range.end))
+        .collect()
+}
+
+/// `text` with `changes`, in order, made, each at its place in the text as it was.
+/// Changes do not overlap; one that would is left out.
+fn apply(text: &str, changes: Vec<Change>) -> String {
+    let added: usize = changes.iter().map(|(_, new)| new.len()).sum();
+    let mut out = String::with_capacity(text.len() + added);
+    let mut done = 0;
     for (range, replacement) in changes {
-        if range.end > limit {
+        if range.start < done {
             continue;
         }
-        out.replace_range(range.clone(), &replacement);
-        limit = range.start;
+        out.push_str(&text[done..range.start]);
+        out.push_str(&replacement);
+        done = range.end;
     }
+    out.push_str(&text[done..]);
     out
 }
 
-/// `text` with every `$` and every `![` outside code escaped: the last resort when the
-/// rounds did not settle.
-fn escape_all(text: &str) -> String {
-    let mut code = Vec::new();
-    if let Some(root) = tree(text) {
-        code_ranges(&root, &mut code);
+/// What the view will be given, checked against the text as written, read with no
+/// formulas: no picture, every formula in a sentence passes the rule, every link goes to
+/// an address a link in the text as written went to, and every piece of code written is
+/// still there as written.
+fn checked(written: &Node, root: &Node, given: &str) -> bool {
+    let mut before = Found::default();
+    before.walk(written, None);
+    let mut after = Found::default();
+    after.walk(root, Some(given));
+    if after.refused {
+        return false;
     }
-    let mut changes = Vec::new();
-    for (at, c) in text.char_indices() {
-        let in_code = code.iter().any(|range: &Range<usize>| range.contains(&at));
-        let mark = c == '$' || (c == '[' && text[..at].ends_with('!'));
-        let escaped = text[..at].ends_with('\\');
-        if mark && !in_code && !escaped {
-            changes.push((at..at, "\\".to_string()));
+    let links = after.links.iter().all(|link| before.links.contains(link));
+    let mut code = after.code;
+    let code = before.code.iter().all(|piece| {
+        code.iter()
+            .position(|kept| kept == piece)
+            .map(|at| code.swap_remove(at))
+            .is_some()
+    });
+    links && code
+}
+
+/// What a tree holds that `checked` compares.
+#[derive(Default)]
+struct Found {
+    links: HashSet<String>,
+    code: Vec<String>,
+    /// A picture, or a formula in a sentence that fails the rule.
+    refused: bool,
+}
+
+impl Found {
+    /// Walks `node`, judging formulas when given the `text` it was read from.
+    fn walk(&mut self, node: &Node, text: Option<&str>) {
+        match node {
+            Node::Image(_) | Node::ImageReference(_) => self.refused |= text.is_some(),
+            Node::InlineMath(_) => {
+                if let (Some(text), Some(position)) = (text, node.position()) {
+                    let (start, end) = (position.start.offset, position.end.offset);
+                    self.refused |= math::formula_at(text, start, end).is_none();
+                }
+            }
+            Node::Link(link) => {
+                self.links.insert(link.url.clone());
+            }
+            Node::LinkReference(link) => {
+                self.links.insert(format!("[{}]", link.identifier));
+            }
+            Node::Code(code) => self.code.push(code.value.clone()),
+            Node::InlineCode(code) => self.code.push(code.value.clone()),
+            _ => {}
+        }
+        for child in node.children().into_iter().flatten() {
+            self.walk(child, text);
         }
     }
-    apply(text, changes)
 }
 
 fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
@@ -260,7 +451,8 @@ fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{escaped_for_view, tree};
+    use super::{as_written, escaped_for_view, tree};
+    use crate::markdown::plain_as_markdown;
     use crate::math::formula_at;
     use markdown::mdast::Node;
 
@@ -277,6 +469,13 @@ mod tests {
     fn all(text: &str) -> Vec<Node> {
         let mut out = Vec::new();
         nodes(&tree(text).expect("the view's parser reads it"), &mut out);
+        out
+    }
+
+    /// The nodes of `text` as written, read with no formulas.
+    fn written(text: &str) -> Vec<Node> {
+        let mut out = Vec::new();
+        nodes(&as_written(text).expect("the parser reads it"), &mut out);
         out
     }
 
@@ -299,8 +498,20 @@ mod tests {
             .collect()
     }
 
+    /// How many formulas the view sets on lines of their own.
+    fn blocks(given: &str) -> usize {
+        all(given)
+            .iter()
+            .filter(|node| matches!(node, Node::Math(_)))
+            .count()
+    }
+
     fn code(text: &str) -> Vec<String> {
-        all(text)
+        code_in(all(text))
+    }
+
+    fn code_in(nodes: Vec<Node>) -> Vec<String> {
+        nodes
             .iter()
             .filter_map(|node| match node {
                 Node::Code(code) => Some(code.value.clone()),
@@ -311,7 +522,11 @@ mod tests {
     }
 
     fn addresses(text: &str) -> Vec<String> {
-        all(text)
+        addresses_in(all(text))
+    }
+
+    fn addresses_in(nodes: Vec<Node>) -> Vec<String> {
+        nodes
             .iter()
             .filter_map(|node| match node {
                 Node::Link(link) => Some(link.url.clone()),
@@ -372,22 +587,21 @@ mod tests {
             }
         }
         let mut kept = code(&given);
-        for written_code in code(written) {
+        for written_code in code_in(self::written(written)) {
             let found = kept.iter().position(|code| *code == written_code);
             assert!(
                 found.map(|at| kept.remove(at)).is_some(),
                 "code is never changed: {written_code:?} in {given:?}"
             );
         }
-        let pictured = pictures(written);
         for address in addresses(&given) {
             assert!(
-                !pictured.contains(&address) || addresses(written).contains(&address),
-                "{written:?} links to a picture's address, {address:?}: {given:?}"
+                addresses_in(self::written(written)).contains(&address),
+                "{written:?} links to {address:?}, which it never linked to: {given:?}"
             );
         }
         assert!(
-            only_escapes_added(written, &given),
+            given == plain_as_markdown(written) || only_escapes_added(written, &given),
             "{written:?} reads otherwise: {given:?}"
         );
         given
@@ -501,13 +715,109 @@ mod tests {
     }
 
     #[test]
-    fn a_formula_alone_on_a_line_between_two_dollars_becomes_a_block() {
-        assert_eq!(
-            escaped_for_view("> [!note]\n> $$ E = mc^2 $$\n> Then."),
-            "> [!note]\n> $$\n> E = mc^2\n> $$\n> Then."
-        );
+    fn a_line_that_only_ends_in_two_dollars_spoils_nothing_else() {
+        for (written, expected) in [
+            ("123 $$x$$\n\nValid formula: $y = 2$.", vec!["y = 2"]),
+            ("... $$x$$\n\nOhm: $V = IR$ and $R$.", vec!["V = IR", "R"]),
+            ("123 $$x$$\n\n\\\\$5$", vec![]),
+            ("123 $$x$$\n\n$a `echo $HOME` $", vec![]),
+            (
+                "123 $$x$$\n\n$a [![b](pic.png)](https://good.example)$",
+                vec!["a [![b](pic.png)](https://good.example)"],
+            ),
+        ] {
+            let given = holds(written);
+            assert_eq!(formulas(&given), expected, "{written:?} gives {given:?}");
+            assert_eq!(
+                blocks(&given),
+                0,
+                "{written:?} is set out as a block: {given:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_formula_becomes_a_block_only_alone_in_a_paragraph_outside_lists_and_quotes() {
         assert_eq!(escaped_for_view("$$x$$"), "$$\nx\n$$");
-        assert_eq!(escaped_for_view("- $$x$$"), "- $$\n  x\n  $$");
+        assert_eq!(
+            escaped_for_view("Then:\n\n  $$ E = mc^2 $$\n\nso."),
+            "Then:\n\n  $$\nE = mc^2\n$$\n\nso."
+        );
+        for written in [
+            "- $$x$$",
+            "> $$x$$",
+            "> [!note]\n> $$x$$",
+            "123 $$x$$",
+            "a\n$$x$$",
+        ] {
+            let given = holds(written);
+            assert_eq!(blocks(&given), 0, "{written:?} gives {given:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_in_a_link_never_leaves_a_link_to_its_address() {
+        for written in [
+            "[[bar ![a](https://evil.example/pic.png)](https://good.example)",
+            "[foo [bar ![a](https://evil.example/pic.png)](https://good.example)",
+            "![[a](https://evil.example/x.png)](y.png)",
+            "[![a](x.png)](https://t.example) [x ![b](https://evil.example/y.png)",
+        ] {
+            let given = holds(written);
+            assert!(
+                addresses(&given).iter().all(|url| !url.contains("evil")),
+                "{written:?} gives {given:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prose_too_large_or_too_tangled_shows_as_typed() {
+        let large = "a $x$ b ".repeat(super::MOST_BYTES / 8 + 1);
+        assert_eq!(escaped_for_view(&large), plain_as_markdown(&large));
+        let tangled = "a$b ".repeat(20);
+        assert_eq!(escaped_for_view(&tangled), plain_as_markdown(&tangled));
+        assert!(formulas(&escaped_for_view(&tangled)).is_empty());
+    }
+
+    /// Prose up to `WAITED_BYTES` is checked while the window waits; longer, up to
+    /// `MOST_BYTES`, away from it; longer still is shown as typed.
+    #[test]
+    fn many_dollars_or_pictures_take_little_time() {
+        let slower = if cfg!(debug_assertions) { 20 } else { 1 };
+        let ms = |ms: u64| std::time::Duration::from_millis(ms * slower);
+        for unit in [
+            "$1 ",
+            "![a](b) ",
+            "[a](b) ",
+            "$x$ ",
+            "\\$ $a$5 [",
+            "`$` $$x$$\n",
+            "a$b ",
+        ] {
+            for (bytes, bound) in [
+                (200 * 1024, ms(100)),
+                (super::WAITED_BYTES, ms(15)),
+                (super::MOST_BYTES, ms(1000)),
+            ] {
+                let text = unit.repeat(bytes / unit.len());
+                let start = std::time::Instant::now();
+                let given = escaped_for_view(&text);
+                let took = start.elapsed();
+                assert!(took < bound, "{unit:?} x {bytes} B took {took:?}");
+                assert!(pictures(&given).is_empty());
+                println!("{unit:?} x {bytes} B: {took:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_kept_prose_is_bounded_in_bytes() {
+        let long = "word ".repeat(super::MOST_BYTES / 5);
+        for at in 0..200 {
+            super::given(&format!("{at} {long}"));
+        }
+        assert!(super::kept_bytes() <= super::KEPT_BYTES);
     }
 
     #[test]
