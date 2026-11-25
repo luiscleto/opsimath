@@ -440,4 +440,17 @@ mod tests {
         );
         assert_eq!(plain_as_markdown("a\n\nb"), "a\\\n\u{a0}\\\nb");
     }
+
+    #[test]
+    fn every_line_ending_the_parser_reads_ends_a_line_of_the_learners_words() {
+        let typed = "a\n    one\r\n    two\r    three\r\r\n\n";
+        assert_eq!(
+            plain_as_markdown(typed),
+            plain_as_markdown(&typed.replace("\r\n", "\n").replace('\r', "\n"))
+        );
+        let given = plain_as_markdown("a\r\r    code\r> quote\r- item");
+        let tree = crate::viewed::tree(&given).expect("the view's parser reads it");
+        let root = tree.children().expect("a root holds blocks");
+        assert_eq!(root.len(), 1, "{given:?} reads as one paragraph: {root:?}");
+    }
 }

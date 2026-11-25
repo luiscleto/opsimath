@@ -1204,6 +1204,231 @@ mod tests {
     }
 
     #[test]
+    fn a_dollar_in_a_links_address_is_part_of_the_address() {
+        let java = "https://docs.oracle.com/javase/8/docs/api/java/util/Map$Entry.html";
+        for (written, links, expected) in [
+            (
+                "See https://example.com/$5 and $x = 1$.",
+                vec!["https://example.com/$5"],
+                vec!["x = 1"],
+            ),
+            (
+                "See <https://example.com/$5> and $x = 1$.",
+                vec!["https://example.com/$5"],
+                vec!["x = 1"],
+            ),
+            (
+                "See https://example.com/a$b and $x = 1$.",
+                vec!["https://example.com/a$b"],
+                vec!["x = 1"],
+            ),
+            (
+                "See [it](https://example.com/$5 \"costs $5\") and $x = 1$.",
+                vec!["https://example.com/$5"],
+                vec!["x = 1"],
+            ),
+            (
+                "See [it][r$5] and $x = 1$.\n\n[r$5]: https://example.com/$5",
+                vec![],
+                vec!["x = 1"],
+            ),
+            (
+                &format!(
+                    "A `Map.Entry` is at {java}, so lookups cost $O(1)$ and [the docs]({java}) say $n$ entries."
+                ),
+                vec![java, java],
+                vec!["O(1)", "n"],
+            ),
+            (
+                &format!("Read <{java}> for $O(1)$."),
+                vec![java],
+                vec!["O(1)"],
+            ),
+        ] {
+            let given = holds(written);
+            assert_ne!(
+                given,
+                plain_as_markdown(written),
+                "{written:?} shows as typed"
+            );
+            assert_eq!(addresses(&given), links, "{written:?} gives {given:?}");
+            assert_eq!(formulas(&given), expected, "{written:?} gives {given:?}");
+        }
+    }
+
+    #[test]
+    fn a_dollar_in_a_picture_is_escaped_once() {
+        for (written, given) in [
+            ("![$5](x.png)", "\\!\\[\\$5\\]\\(x\\.png\\)"),
+            (
+                "![$5 and $10](x.png)",
+                "\\!\\[\\$5 and \\$10\\]\\(x\\.png\\)",
+            ),
+            (
+                "![a](https://example.com/$5) costs $5",
+                "\\!\\[a\\]\\(https\\:\\/\\/example\\.com\\/\\$5\\) costs \\$5",
+            ),
+        ] {
+            assert_eq!(holds(written), given);
+        }
+    }
+
+    #[test]
+    fn a_line_ends_where_the_parser_ends_it() {
+        for ending in ["\n", "\r\n", "\r"] {
+            for text in [
+                format!("a{ending}{}", ">".repeat(WAITED_BYTES - 3)),
+                format!("a{ending}{}", ">".repeat(MOST_BYTES - 3)),
+                format!("a{ending}{}a", "- ".repeat(20)),
+                (0..20)
+                    .map(|depth| format!("{}- a{ending}", "  ".repeat(depth)))
+                    .collect(),
+            ] {
+                assert_eq!(check_for(&text), Check::AsTyped, "{ending:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn deep_indentation_alone_is_not_nesting() {
+        let diagram = format!("{0}+---+\n{0}| a |\n{0}+---+", " ".repeat(40));
+        for text in [
+            format!("A diagram:\n\n{diagram}\n\nso $x$."),
+            format!("> [!note]\n>{}x = 1\n\nso $x$.", " ".repeat(40)),
+            format!("- a step\n\n{}\tcode\n\nso $x$.", "\t".repeat(12)),
+        ] {
+            assert_eq!(check_for(&text), Check::Waiting, "{text:?}");
+            assert_eq!(formulas(&escaped_for_view(&text)), ["x"], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_quote_counts_once() {
+        let quoted = |depth: usize| format!("{}a $x$\n", "> ".repeat(depth)).repeat(3);
+        assert_eq!(check_for(&quoted(16)), Check::Waiting);
+        assert_eq!(formulas(&escaped_for_view(&quoted(16))), ["x"; 3]);
+        assert_eq!(check_for(&quoted(17)), Check::AsTyped);
+        let lazy = format!("{}a\nb\n{}- c", "- ".repeat(16), "  ".repeat(16));
+        assert_eq!(
+            check_for(&lazy),
+            Check::AsTyped,
+            "a lazy line keeps its nesting"
+        );
+    }
+
+    /// The worst prose for the parser's depth within the limits: every line ending and
+    /// every container mark, alone and mixed, nested as deep as the limits let it, at the
+    /// size the window waits for and the largest checked, and marks nested inside a line.
+    fn deepest() -> Vec<(String, String)> {
+        let endings = ["\n", "\r\n", "\r"];
+        let marks = [
+            "> ", ">", "- ", "* ", "+ ", "1. ", "1) ", "9999. ", "-\t", ">\t",
+        ];
+        let mut lines = Vec::new();
+        for ending in endings {
+            for mark in marks {
+                lines.push((
+                    format!("{mark} {ending:?}"),
+                    format!("{}a $x${ending}", mark.repeat(16)),
+                ));
+                lines.push((
+                    format!("{mark} past {ending:?}"),
+                    format!("{}a{ending}", mark.repeat(17)),
+                ));
+                lines.push((
+                    format!("{mark} bare {ending:?}"),
+                    format!("a{ending}{}", mark.repeat(MOST_BYTES)),
+                ));
+            }
+            let mixed: String = marks.iter().cycle().take(16).copied().collect();
+            lines.push((
+                format!("mixed {ending:?}"),
+                format!("{mixed}a{ending}b{ending}"),
+            ));
+            let stairs: String = (0..17)
+                .map(|depth| format!("{}- a{ending}", "  ".repeat(depth)))
+                .collect();
+            lines.push((format!("stairs {ending:?}"), stairs));
+            let lazy = format!(
+                "{}a{ending}b{ending}{}- c{ending}",
+                "- ".repeat(16),
+                "  ".repeat(16)
+            );
+            lines.push((format!("lazy {ending:?}"), lazy));
+        }
+        let all_endings: String = endings
+            .iter()
+            .cycle()
+            .zip(marks.iter().cycle())
+            .take(64)
+            .map(|(ending, mark)| format!("{}a{ending}", mark.repeat(16)))
+            .collect();
+        lines.push(("every ending".to_string(), all_endings));
+        let half = MOST_MARKS / 2;
+        lines.push((
+            "emphasis".to_string(),
+            format!("{}a{}", "*".repeat(half), "*".repeat(half)),
+        ));
+        lines.push((
+            "strong".to_string(),
+            format!("{}a{}", "**".repeat(half / 2), "**".repeat(half / 2)),
+        ));
+        lines.push((
+            "links".to_string(),
+            format!("{}a{}", "[".repeat(half), "](b)".repeat(half / 4)),
+        ));
+        lines.push((
+            "braces".to_string(),
+            format!("${}x{}$", "{".repeat(20_000), "}".repeat(20_000)),
+        ));
+        lines.push((
+            "groups".to_string(),
+            format!("${}x{}$", "\\left(".repeat(2_000), "\\right)".repeat(2_000)),
+        ));
+        lines.push(("sub".to_string(), format!("${}x$", "x^".repeat(10_000))));
+        let mut out = Vec::new();
+        for (name, line) in lines {
+            for bytes in [WAITED_BYTES, MOST_BYTES] {
+                let mut text = line.repeat(bytes / line.len().max(1) + 1);
+                while !text.is_char_boundary(bytes.min(text.len())) {
+                    text.pop();
+                }
+                text.truncate(bytes);
+                out.push((format!("{name} at {bytes} B"), text));
+            }
+        }
+        out
+    }
+
+    /// The whole check, and the view's own read of what it gives, run on a thread with a
+    /// smaller stack than any the app gives prose to.
+    #[test]
+    fn the_check_holds_on_a_small_stack_against_the_deepest_prose() {
+        let slower = if cfg!(debug_assertions) { 25 } else { 1 };
+        let bound = std::time::Duration::from_millis(400 * slower);
+        let mut slowest = std::time::Duration::ZERO;
+        for (name, text) in deepest() {
+            let (send, took) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    let start = std::time::Instant::now();
+                    check_for(&text);
+                    let given = escaped_for_view(&text);
+                    drop(tree(&given));
+                    let _ = send.send(start.elapsed());
+                })
+                .expect("a thread starts");
+            let took = took
+                .recv_timeout(bound)
+                .unwrap_or_else(|_| panic!("{name} did not return within {bound:?}"));
+            println!("{name}: {took:?}");
+            slowest = slowest.max(took);
+        }
+        println!("slowest: {slowest:?}");
+    }
+
+    #[test]
     fn short_prose_with_few_marks_is_checked_while_the_window_waits() {
         assert_eq!(check_for("Plain *words* and $x$."), Check::Waiting);
         let marked = worst("[*", WAITED_MARKS + 2, 2000);
