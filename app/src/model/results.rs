@@ -23,6 +23,14 @@ pub struct Results {
     pub next: Option<Next>,
 }
 
+impl Results {
+    /// The id of the text that gives the reason of outcome `index`, apart from any other
+    /// card's in the thread.
+    pub fn reason_id(&self, index: usize) -> String {
+        format!("result-{}-{index}", self.at.to_rfc3339())
+    }
+}
+
 /// One graded lesson on the results card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
@@ -558,5 +566,20 @@ mod tests {
             !rows.iter().any(|r| matches!(r, Row::Results(_))),
             "without the run's own list, its close and the next run bound it"
         );
+    }
+
+    #[test]
+    fn each_cards_reasons_are_named_apart_from_another_cards() {
+        let card = |when: &str| Results {
+            title: "Exam".into(),
+            at: at(when),
+            outcomes: Vec::new(),
+            latest: false,
+            next: None,
+        };
+        let earlier = card("2026-11-24T17:20:00Z");
+        let later = card("2026-11-25T09:40:00Z");
+        assert_ne!(earlier.reason_id(0), later.reason_id(0));
+        assert_ne!(earlier.reason_id(0), earlier.reason_id(1));
     }
 }

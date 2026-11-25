@@ -15,7 +15,7 @@ mod prose;
 
 pub use self::asides::hint;
 pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked_row};
-pub use self::chapters::EARLIER;
+pub use self::chapters::{EARLIER, writing_dots};
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
 };

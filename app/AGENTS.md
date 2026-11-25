@@ -32,6 +32,7 @@ code and holds no rules. Design: `../docs/APP.md`.
       chapters.rs        what each session's run said, as the thread's chapters
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next
+      motion.rs          how the dots beside "is writing" brighten in turn
       pictures.rs        how large a session's picture draws
       results.rs         the results card of an examiner's run
       room.rs            the exam room
@@ -77,8 +78,8 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/markdown.rs      the blocks opsi split a message into, as figures, formulas
                          and hints, the kinds of callout, and the learner's words as
                          Markdown
-    src/math.rs          which dollars in a session's prose mark a formula, and a
-                         formula typeset by RaTeX into a picture with its baseline
+    src/math.rs          the rule a formula in a sentence passes, and a formula
+                         typeset by RaTeX into a picture with its baseline
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
     src/day.rs           draws the day column and the day's parts of the home page
@@ -88,8 +89,10 @@ code and holds no rules. Design: `../docs/APP.md`.
                          and the app's own copies of pasted pictures
     src/confine.rs       where a file or folder opsi names really is, and whether it
                          lies inside the vault
-    src/picture.rs       whether the window may draw a picture, from the file's own
-                         header or text
+    src/picture.rs       whether the window may draw a picture: a raster, by its own
+                         bytes and the size its header gives
+    src/viewed.rs        prose as the text view is given it, checked with the view's
+                         own Markdown parser: no picture, and only formulas that pass
     src/files.rs         draws files: chips, the "+" attach button, the learner's
                          files, a session's files at their place, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
@@ -128,7 +131,7 @@ Plain Rust, written to be read by people new to Rust.
   handlers are the exception GPUI asks for.
 - Logic that needs no window lives in `model.rs` and `model/`, `views.rs` and `views/`,
   `syntax.rs`, `markdown.rs`, `math.rs`, `setup.rs`, `settings.rs`, `drafts.rs`, `confine.rs`,
-  `picture.rs`, `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
+  `picture.rs`, `viewed.rs`, `send.rs` and `watch.rs`, and is tested there. Drawing code stays out of them.
 - Comments are rare: only a reason the code cannot show.
 - Errors use `anyhow` with context. No `unwrap` or `expect` outside tests.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the

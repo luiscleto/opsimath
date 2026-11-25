@@ -1,7 +1,7 @@
 //! Whether the window may draw a picture, read from the file itself before anything decodes
-//! it: a raster picture's size from its header, and an SVG's text for anything that would
-//! make the renderer read another file. A vault is data anyone may have shaped, whatever
-//! its log says of a file.
+//! it: a PNG, JPEG, GIF or WebP, by its own bytes, of a size its header gives. The window
+//! draws no other kind, SVG least of all: an SVG is a program for whatever draws it. A
+//! vault is data anyone may have shaped, whatever its log says of a file.
 
 use std::fs::File;
 use std::io::Read;
@@ -11,53 +11,30 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Draw,
-    /// Over `MOST_PIXELS` on a side, or an SVG over `SVG_MOST_BYTES`.
+    /// Over `MOST_PIXELS` on a side.
     TooLarge,
-    /// An SVG that could make the renderer read another file.
-    ReachesOut,
-    /// Not a picture the window draws, whatever its name or the log says.
+    /// Not a picture the window draws, or one of no pixels, whatever its name or the log
+    /// says.
     Unreadable,
 }
 
-/// The largest side, in pixels, of a picture the window draws: a GPU keeps a picture in one
-/// texture, and some hold no more than this. GPUI draws an SVG no larger than this.
+/// The largest side, in device pixels, of a picture the window draws: a GPU keeps a picture
+/// in one texture, and some hold no more than this.
 pub const MOST_PIXELS: u32 = 4096;
 
 /// How much of a picture's start its header lies in, extra segments of a JPEG included.
 const HEADER_BYTES: u64 = 256 * 1024;
 
-/// The largest SVG the window reads, in bytes, as opsi allows a session.
-const SVG_MOST_BYTES: u64 = 8_000_000;
-
-/// Whether the window may draw the file at `path`, which opsi logged as `media`. Reads the
-/// file, so it runs away from the window.
-pub fn verdict(path: &Path, media: &str) -> Verdict {
-    let most = if media == "image/svg+xml" {
-        SVG_MOST_BYTES + 1
-    } else {
-        HEADER_BYTES
-    };
-    let mut bytes = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(most).read_to_end(&mut bytes));
-    if read.is_err() {
-        return Verdict::Unreadable;
-    }
-    if let Some((width, height)) = pixel_size(&bytes) {
-        return if width.max(height) > MOST_PIXELS {
-            Verdict::TooLarge
-        } else {
-            Verdict::Draw
-        };
-    }
-    if media != "image/svg+xml" || std::str::from_utf8(&bytes).is_err() || !is_svg(&bytes) {
-        return Verdict::Unreadable;
-    }
-    if bytes.len() as u64 > SVG_MOST_BYTES {
-        Verdict::TooLarge
-    } else if reaches_out(&bytes) {
-        Verdict::ReachesOut
-    } else {
-        Verdict::Draw
+/// Whether the window may draw the file at `path`, from its bytes alone: a PNG, JPEG, GIF or
+/// WebP whose header gives its size. Reads the file, so it runs away from the window.
+pub fn verdict(path: &Path) -> Verdict {
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut head));
+    match read.ok().and_then(|_| pixel_size(&head)) {
+        Some((width, height)) if width.min(height) == 0 => Verdict::Unreadable,
+        Some((width, height)) if width.max(height) > MOST_PIXELS => Verdict::TooLarge,
+        Some(_) => Verdict::Draw,
+        None => Verdict::Unreadable,
     }
 }
 
@@ -119,81 +96,6 @@ fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Whether text is an SVG drawing: after any byte order mark, XML declaration, comments,
-/// processing instructions and document type, its first element is `svg`, in any case and
-/// with any namespace prefix.
-fn is_svg(text: &[u8]) -> bool {
-    let mut rest = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
-    loop {
-        rest = rest.trim_ascii_start();
-        let skipped = if rest.starts_with(b"<?") {
-            after(rest, b"?>")
-        } else if rest.starts_with(b"<!--") {
-            after(rest, b"-->")
-        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case(b"<!doctype") {
-            after_doctype(rest)
-        } else {
-            break;
-        };
-        match skipped {
-            Some(next) => rest = next,
-            None => return false,
-        }
-    }
-    match rest.strip_prefix(b"<") {
-        Some(tag) => tag_name(tag).is_some_and(|name| name.eq_ignore_ascii_case(b"svg")),
-        None => false,
-    }
-}
-
-/// The local name of the tag that starts `tag`, without its prefix, when a space, `>` or
-/// `/` ends it.
-fn tag_name(tag: &[u8]) -> Option<&[u8]> {
-    let end = tag
-        .iter()
-        .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))?;
-    let name = &tag[..end];
-    Some(match name.iter().rposition(|b| *b == b':') {
-        Some(colon) => &name[colon + 1..],
-        None => name,
-    })
-}
-
-/// What follows the first `end` in `text`.
-fn after<'t>(text: &'t [u8], end: &[u8]) -> Option<&'t [u8]> {
-    let at = text.windows(end.len()).position(|window| window == end)?;
-    Some(&text[at + end.len()..])
-}
-
-/// What follows a document type declaration, whose internal subset in brackets may hold `>`.
-fn after_doctype(text: &[u8]) -> Option<&[u8]> {
-    let mut depth = 0;
-    for (at, byte) in text.iter().enumerate() {
-        match byte {
-            b'[' => depth += 1,
-            b']' => depth -= 1,
-            b'>' if depth <= 0 => return Some(&text[at + 1..]),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Whether an SVG holds an `image` or `feImage` element, under any prefix and in any case,
-/// which usvg loads from any path it names, or declares an XML entity, whose text could
-/// become such an element once expanded.
-fn reaches_out(svg: &[u8]) -> bool {
-    let entity = svg
-        .windows(8)
-        .any(|window| window.eq_ignore_ascii_case(b"<!entity"));
-    let linking = |at: usize| {
-        tag_name(&svg[at + 1..]).is_some_and(|name| {
-            name.eq_ignore_ascii_case(b"image") || name.eq_ignore_ascii_case(b"feimage")
-        })
-    };
-    entity || (0..svg.len()).any(|at| svg[at] == b'<' && linking(at))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Verdict, verdict};
@@ -216,69 +118,50 @@ mod tests {
 
     #[test]
     fn a_raster_picture_is_drawn_only_when_its_header_says_it_fits() {
+        assert_eq!(verdict(&file("plot.png", &png(640, 480))), Verdict::Draw);
         assert_eq!(
-            verdict(&file("plot.png", &png(640, 480)), "image/png"),
-            Verdict::Draw
-        );
-        assert_eq!(
-            verdict(&file("wide.png", &png(20_000, 100)), "image/png"),
+            verdict(&file("wide.png", &png(20_000, 100))),
             Verdict::TooLarge
         );
         assert_eq!(
-            verdict(&file("tall.png", &png(100, 4097)), "image/png"),
+            verdict(&file("tall.png", &png(100, 4097))),
             Verdict::TooLarge
         );
+        for (name, header) in [
+            ("flat.png", png(640, 0)),
+            ("thin.png", png(0, 480)),
+            ("none.gif", b"GIF89a\x00\x00\x00\x00".to_vec()),
+        ] {
+            assert_eq!(
+                verdict(&file(name, &header)),
+                Verdict::Unreadable,
+                "{name}: a side of no pixels is no picture"
+            );
+        }
         assert_eq!(
-            verdict(&file("text.png", b"not a picture"), "image/png"),
+            verdict(&file("text.png", b"not a picture")),
             Verdict::Unreadable,
-            "whatever the log says of it"
+            "whatever its name says"
         );
         assert_eq!(
-            verdict(&file("gif.png", b"GIF89a\x40\x01\xf0\x00"), "image/png"),
+            verdict(&file("gif.png", b"GIF89a\x40\x01\xf0\x00")),
             Verdict::Draw,
             "the bytes say what it is"
         );
         assert_eq!(
-            verdict(
-                &file("photo.heic", b"\x00\x00\x00\x18ftypheic"),
-                "image/heic"
-            ),
+            verdict(&file("photo.heic", b"\x00\x00\x00\x18ftypheic")),
             Verdict::Unreadable
         );
         assert_eq!(
-            verdict(&PathBuf::from("/nowhere/at/all.png"), "image/png"),
+            verdict(&PathBuf::from("/nowhere/at/all.png")),
             Verdict::Unreadable
         );
     }
 
     #[test]
-    fn an_svg_is_drawn_only_when_it_reads_no_other_file() {
-        let plain = br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h9"/></svg>"#;
-        assert_eq!(
-            verdict(&file("plain.svg", plain), "image/svg+xml"),
-            Verdict::Draw
-        );
-        for (name, svg) in [
-            ("linked.svg", r#"<svg><image href="/etc/passwd"/></svg>"#),
-            ("prefixed.svg", r#"<s:svg><s:Image href="a.png"/></s:svg>"#),
-            ("filtered.svg", r#"<svg><feImage href="b.png"/></svg>"#),
-            (
-                "entity.svg",
-                r#"<!DOCTYPE svg [<!ENTITY i "x">]><svg>&i;</svg>"#,
-            ),
-        ] {
-            assert_eq!(
-                verdict(&file(name, svg.as_bytes()), "image/svg+xml"),
-                Verdict::ReachesOut,
-                "{name}"
-            );
-        }
-        let gzip = file("packed.svg", b"\x1f\x8b\x08\x00");
-        assert_eq!(verdict(&gzip, "image/svg+xml"), Verdict::Unreadable);
-        let huge = format!("<svg>{}</svg>", " ".repeat(8_000_001));
-        assert_eq!(
-            verdict(&file("huge.svg", huge.as_bytes()), "image/svg+xml"),
-            Verdict::TooLarge
-        );
+    fn an_svg_is_never_drawn_whatever_it_holds() {
+        let plain = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9"/></svg>"#;
+        assert_eq!(verdict(&file("plain.svg", plain)), Verdict::Unreadable);
+        assert_eq!(verdict(&file("plain.png", plain)), Verdict::Unreadable);
     }
 }

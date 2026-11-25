@@ -26,6 +26,7 @@ mod syntax;
 mod terminal;
 mod theme;
 mod thread;
+mod viewed;
 mod views;
 mod watch;
 mod window;

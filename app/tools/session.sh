@@ -10,12 +10,16 @@ set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 run=$app/target/session
 rt=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/opsimath-session.XXXXXX")
-# Portals and gvfs may mount folders of their own in it; they go first.
+# Portals and gvfs may mount folders of their own in it, and a portal may still be
+# stopping when sway exits; their folders go first, for a few seconds if need be.
 cleanup() {
-  for mount in "$rt"/*; do
-    if mountpoint -q "$mount"; then fusermount3 -uz "$mount" 2>/dev/null || true; fi
+  for _ in 1 2 3 4 5; do
+    for mount in "$rt"/*; do
+      if mountpoint -q "$mount"; then fusermount3 -uz "$mount" 2>/dev/null || true; fi
+    done
+    rm -rf "$rt" 2>/dev/null && [ ! -e "$rt" ] && return
+    sleep 1
   done
-  rm -rf "$rt"
 }
 trap cleanup EXIT
 mkdir -p "$run"

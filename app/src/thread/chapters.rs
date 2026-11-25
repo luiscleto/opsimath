@@ -6,7 +6,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::model::Head;
+use std::time::Duration;
+
+use crate::model::{self, Head};
 use crate::subjects::OnKey;
 use crate::theme::SANS;
 use crate::views::Role;
@@ -250,13 +252,6 @@ pub(super) fn ended(text: &str, frame: &Frame) -> AnyElement {
 
 pub(super) fn writing(role: Role, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let dot = |opacity: f32| {
-        div()
-            .size(px(5.))
-            .rounded_full()
-            .bg(p.muted)
-            .opacity(opacity)
-    };
     h_flex()
         .w(frame.measure)
         .mt(px(22.))
@@ -264,13 +259,32 @@ pub(super) fn writing(role: Role, frame: &Frame) -> AnyElement {
         .items_center()
         .text_size(px(13.))
         .text_color(p.muted)
-        .child(
-            h_flex()
-                .gap(px(4.))
-                .child(dot(0.45))
-                .child(dot(0.7))
-                .child(dot(0.95)),
-        )
+        .child(writing_dots("writing-dots", p.muted))
         .child(format!("The {} is writing", role.name()))
         .into_any_element()
+}
+
+/// How long the brightness takes to pass along the dots and come round again.
+const WAVE: Duration = Duration::from_millis(1200);
+
+/// The most frames a second the dots ask for. Each frame draws the window's view again, so
+/// they ask for no more than a gentle wave needs.
+const WAVE_FPS: f32 = 24.;
+
+/// Three dots in `color` that brighten in turn while a session writes, on the app's shared
+/// animation clock, so every set of them moves together. With reduced motion asked for,
+/// they stay still.
+pub fn writing_dots(id: &'static str, color: Hsla) -> impl IntoElement {
+    let animation = Animation::new(WAVE).repeat_synced().with_max_fps(WAVE_FPS);
+    h_flex()
+        .gap(px(4.))
+        .with_animation(id, animation, move |row, delta| {
+            row.children((0..3).map(|index| {
+                div()
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(color)
+                    .opacity(model::wave(delta, index, 3))
+            }))
+        })
 }

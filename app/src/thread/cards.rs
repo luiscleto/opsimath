@@ -124,11 +124,10 @@ pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> A
     } = actions;
     let p = frame.palette;
     let last = results.outcomes.len().saturating_sub(1);
-    let outcomes = results
-        .outcomes
-        .iter()
-        .enumerate()
-        .map(|(index, outcome)| result_row(index, outcome, index == last, &on_appeal, frame));
+    let outcomes = results.outcomes.iter().enumerate().map(|(index, outcome)| {
+        let id = results.reason_id(index);
+        result_row(&id, outcome, index == last, &on_appeal, frame)
+    });
     let next = match &results.next {
         Some(Next { step: next, beyond }) => {
             let label = if is_lesson(next) {
@@ -219,13 +218,7 @@ pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> A
         .into_any_element()
 }
 
-fn result_row(
-    index: usize,
-    outcome: &Outcome,
-    last: bool,
-    on_appeal: &OnAppeal,
-    frame: &Frame,
-) -> Div {
+fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, frame: &Frame) -> Div {
     let p = frame.palette;
     let mark = if outcome.passed {
         div()
@@ -293,12 +286,7 @@ fn result_row(
         (Some(reason), _) => Some(
             div()
                 .mt(px(7.))
-                .child(prose(
-                    &format!("result-{index}"),
-                    reason.clone(),
-                    Voice::reason(frame),
-                    frame,
-                ))
+                .child(prose(id, reason.clone(), Voice::reason(frame), frame))
                 .into_any_element(),
         ),
         (None, false) if !outcome.set_aside => Some(
@@ -338,8 +326,12 @@ fn result_row(
                         "Think this grade is wrong? Appeal it and the dean will rule on it.",
                     ))
                     .child(
-                        quiet_button(("appeal", index), "Appeal this result", p)
-                            .on_click(move |_, window, cx| on_appeal(&draft, window, cx)),
+                        quiet_button(
+                            SharedString::from(format!("{id}-appeal")),
+                            "Appeal this result",
+                            p,
+                        )
+                        .on_click(move |_, window, cx| on_appeal(&draft, window, cx)),
                     )
                     .into_any_element(),
             )

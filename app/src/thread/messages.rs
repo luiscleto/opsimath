@@ -141,7 +141,7 @@ pub(super) fn learner(message: &Message, frame: &Frame) -> AnyElement {
                 .rounded(px(12.))
                 .bg(p.sunk)
                 .when(message.delivered == Some(false), |el| el.opacity(0.7))
-                .when(!message.text.trim().is_empty(), |el| {
+                .when(message.has_words(), |el| {
                     el.child(prose(
                         &message.id,
                         plain_as_markdown(&message.text),
@@ -150,7 +150,7 @@ pub(super) fn learner(message: &Message, frame: &Frame) -> AnyElement {
                     ))
                 })
                 .when(
-                    message.text.trim().is_empty() && message.attachments.is_empty(),
+                    !message.has_words() && message.attachments.is_empty(),
                     |el| el.child(div().h(px(4.))),
                 )
                 .children(frame.files.as_ref().and_then(|shelf| {

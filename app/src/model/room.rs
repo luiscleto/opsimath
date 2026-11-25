@@ -141,6 +141,7 @@ mod tests {
             path: Some(".opsimath/attachments/m3/plot.png".into()),
             size: 2048,
             media: "image/png".into(),
+            scale: None,
         }];
         let plan = today(vec![step(
             StepKind::Gate,

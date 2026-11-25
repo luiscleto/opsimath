@@ -3,6 +3,7 @@
 //! anyone may have shaped, and the system's opener runs whatever it is handed.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::picture::{self, Verdict};
@@ -49,6 +50,16 @@ pub struct FoundFile {
     pub path: PathBuf,
     /// For a file logged as a picture, whether the window may draw it, from its bytes.
     pub picture: Option<Verdict>,
+    /// As a session's file, whether the system's opener may have it: see
+    /// `Attachment::system_opens`.
+    pub opens: bool,
+}
+
+/// The first bytes of the file at `path`, enough for any type's signature.
+fn head(path: &Path) -> Vec<u8> {
+    let mut head = Vec::new();
+    let _ = std::fs::File::open(path).and_then(|file| file.take(64).read_to_end(&mut head));
+    head
 }
 
 /// Where the files of `messages` are, each only when it is a plain file in its message's
@@ -67,8 +78,13 @@ pub fn found_files(vault: Option<&Path>, messages: &anyhow::Result<Vec<Message>>
                 let picture = file
                     .media
                     .starts_with("image/")
-                    .then(|| picture::verdict(&path, &file.media));
-                Some(FoundFile { path, picture })
+                    .then(|| picture::verdict(&path));
+                let opens = file.system_opens(&path, &head(&path));
+                Some(FoundFile {
+                    path,
+                    picture,
+                    opens,
+                })
             });
             (message.id.clone(), paths.collect())
         })

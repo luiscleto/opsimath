@@ -334,18 +334,20 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                             "Your answer. Could not confirm that it arrived."
                         }),
                 )
-                .child(thread::prose(
-                    &answer.id,
-                    markdown::plain_as_markdown(&answer.text),
-                    Voice {
-                        family: SANS,
-                        size: 16.,
-                        line: 1.6,
-                        ink: x.ink,
-                        code: x.card,
-                    },
-                    frame,
-                ))
+                .when(answer.has_words(), |el| {
+                    el.child(thread::prose(
+                        &answer.id,
+                        markdown::plain_as_markdown(&answer.text),
+                        Voice {
+                            family: SANS,
+                            size: 16.,
+                            line: 1.6,
+                            ink: x.ink,
+                            code: x.card,
+                        },
+                        frame,
+                    ))
+                })
                 .children(frame.files.as_ref().and_then(|shelf| {
                     files::attachments(&answer.id, &answer.attachments, shelf, frame.palette)
                 })),
@@ -398,20 +400,13 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
 }
 
 fn writing(text: &str, color: Hsla) -> Div {
-    let dot = |opacity: f32| div().size(px(5.)).rounded_full().bg(color).opacity(opacity);
     h_flex()
         .mt(px(14.))
         .gap(px(10.))
         .items_center()
         .text_size(px(13.))
         .text_color(color)
-        .child(
-            h_flex()
-                .gap(px(4.))
-                .child(dot(0.45))
-                .child(dot(0.7))
-                .child(dot(0.95)),
-        )
+        .child(thread::writing_dots("room-writing-dots", color))
         .child(text.to_string())
 }
 
@@ -509,7 +504,10 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
             let files = shelf.and_then(|shelf| {
                 files::attachments(&message.id, &message.attachments, shelf, frame.palette)
             });
-            let mut words = vec![thread::prose(&message.id, text, voice, frame)];
+            let mut words = Vec::new();
+            if message.has_words() {
+                words.push(thread::prose(&message.id, text, voice, frame));
+            }
             words.extend(files.map(IntoElement::into_any_element));
             words
         } else {

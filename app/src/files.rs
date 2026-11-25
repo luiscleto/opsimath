@@ -272,13 +272,15 @@ pub struct Shelf {
     /// for good.
     pub images: Entity<RetainAllImageCache>,
     /// Opens a picture larger.
-    pub on_view: OnPath,
+    pub on_view: OnView,
     /// Opens a file with the system's opener.
     pub on_open: OnPath,
 }
 
 /// Acts on a file.
 pub type OnPath = Rc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
+/// Opens a message's picture, at a path, larger.
+pub type OnView = Rc<dyn Fn(&Path, &Attachment, &mut Window, &mut App) + 'static>;
 
 /// A message's files under its text: pictures small, which open larger, and other files
 /// as a row with name, type and size, which open with the system's opener. Only a file
@@ -296,6 +298,7 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     let pictures = pictures.filter_map(|index| {
         let path = full(index)?.path;
         let key = path.clone();
+        let file = files.get(index)?.clone();
         let on_view = shelf.on_view.clone();
         Some(
             div()
@@ -307,7 +310,7 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(|el| el.border_color(p.ink2))
-                .on_click(move |_, window, cx| on_view(&key, window, cx))
+                .on_click(move |_, window, cx| on_view(&key, &file, window, cx))
                 .bg(p.sunk)
                 .child(
                     img(path)
@@ -320,7 +323,9 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     });
     let rows = others.map(|(index, file)| {
         let found = full(index);
-        let note = found.as_ref().and_then(|found| not_shown(found.picture));
+        let note = found
+            .as_ref()
+            .and_then(|found| not_shown(found.picture, &file.media));
         h_flex().child(file_row(
             id,
             index,
@@ -340,12 +345,15 @@ pub fn attachments(id: &str, files: &[Attachment], shelf: &Shelf, p: Palette) ->
     )
 }
 
-/// Why a picture shows as a row, in words, by what the window found in its bytes.
-fn not_shown(picture: Option<Verdict>) -> Option<&'static str> {
+/// Why a picture shows as a row, in words, by what the window found in its bytes and the
+/// kind opsi logged it as.
+fn not_shown(picture: Option<Verdict>, media: &str) -> Option<&'static str> {
     match picture? {
-        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
         Verdict::TooLarge => Some("too large to show here"),
-        Verdict::ReachesOut => Some("not shown: it links to other files"),
+        Verdict::Unreadable if media == "image/svg+xml" => {
+            Some("pictures of this kind are not shown here")
+        }
+        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
     }
 }
 
@@ -465,8 +473,8 @@ pub fn session_file(
     }
 }
 
-/// The size a picture draws at: its own, in the window's pixels, once it is read. Only a
-/// picture whose verdict is `Draw` comes here, since reading it decodes it.
+/// A picture's size in pixels, once it is read. Only a picture whose verdict is `Draw`
+/// comes here, since reading it decodes it.
 fn picture_size(
     path: &Path,
     images: &Entity<RetainAllImageCache>,
@@ -479,13 +487,7 @@ fn picture_size(
         return Some(Err(()));
     };
     let size = image.size(0);
-    // GPUI draws an SVG at this many times its own size, for sharp edges, and keeps the
-    // scale to itself.
-    let svg = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
-    let scale = if svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
-    let (width, height) = (size.width.0 as f32 / scale, size.height.0 as f32 / scale);
+    let (width, height) = (size.width.0 as f32, size.height.0 as f32);
     Some(if width > 0. && height > 0. {
         Ok(Size { width, height })
     } else {
@@ -517,10 +519,11 @@ impl RenderOnce for SessionFile {
             (Some(Ok(size)), Some(path)) => {
                 let tallest = f32::from(window.viewport_size().height) - PANE_CHROME;
                 let (width, height) = model::fit(
-                    (size.width, size.height),
+                    self.file.drawn_size((size.width, size.height)),
                     (room, tallest.max(SHORTEST) - 2. * PLATE_INSET),
                 );
                 let key = path.clone();
+                let file = self.file.clone();
                 let on_view = self.shelf.on_view.clone();
                 v_flex()
                     .w(self.widths.widest)
@@ -539,7 +542,7 @@ impl RenderOnce for SessionFile {
                             .bg(p.plate)
                             .cursor_pointer()
                             .hover(|el| el.border_color(p.ink2))
-                            .on_click(move |_, window, cx| on_view(&key, window, cx))
+                            .on_click(move |_, window, cx| on_view(&key, &file, window, cx))
                             .child(
                                 img(path)
                                     .image_cache(&self.shelf.images)
@@ -562,13 +565,11 @@ impl RenderOnce for SessionFile {
                         .bg(p.sunk),
                 ),
             (_, path) => {
-                let opens = path
-                    .as_deref()
-                    .is_some_and(|path| self.file.system_opens(path));
+                let opens = self.found.as_ref().is_some_and(|found| found.opens);
                 let note = self
                     .found
                     .as_ref()
-                    .and_then(|found| not_shown(found.picture));
+                    .and_then(|found| not_shown(found.picture, &self.file.media));
                 v_flex()
                     .w(self.widths.widest)
                     .my(px(10.))
@@ -598,13 +599,19 @@ impl RenderOnce for SessionFile {
 #[derive(IntoElement)]
 pub struct Viewer {
     path: PathBuf,
+    file: Attachment,
     images: Entity<RetainAllImageCache>,
     on_close: OnNothing,
 }
 
-pub fn viewer(path: &Path, images: &Entity<RetainAllImageCache>, on_close: OnNothing) -> Viewer {
+pub fn viewer(
+    (path, file): &(PathBuf, Attachment),
+    images: &Entity<RetainAllImageCache>,
+    on_close: OnNothing,
+) -> Viewer {
     Viewer {
-        path: path.to_path_buf(),
+        path: path.clone(),
+        file: file.clone(),
         images: images.clone(),
         on_close,
     }
@@ -620,7 +627,10 @@ impl RenderOnce for Viewer {
         let room_w = f32::from(viewport.width) - 2. * (VIEWER_MARGIN + PLATE_INSET);
         let room_h = f32::from(viewport.height) - 2. * (VIEWER_MARGIN + PLATE_INSET);
         let shown = match picture_size(&self.path, &self.images, window, cx) {
-            Some(Ok(size)) => Some(model::fit((size.width, size.height), (room_w, room_h))),
+            Some(Ok(size)) => Some(model::fit(
+                self.file.drawn_size((size.width, size.height)),
+                (room_w, room_h),
+            )),
             _ => None,
         };
         let on_close = self.on_close;

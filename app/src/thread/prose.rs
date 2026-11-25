@@ -1,15 +1,17 @@
 //! Markdown set in a voice: a session's, the learner's, or a grade's reason, with links
 //! that only open web addresses.
 
+use std::sync::Arc;
+
 use gpui_kit::base::text::MarkdownExtensions;
 use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::*;
 
 use gpui_kit::component::tooltip::Tooltip;
 
-use crate::math::escaped_for_view;
 use crate::model;
 use crate::theme::{MONO, SANS, SERIF};
+use crate::viewed;
 
 use super::Frame;
 use super::asides::with_callouts;
@@ -61,7 +63,7 @@ impl Voice {
 /// read as the text they are.
 pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let text = escaped_for_view(&text);
+    let text = viewed::given(&text).to_string();
     let inline = StyleRefinement::default()
         .bg(voice.code)
         .rounded(px(4.))
@@ -99,16 +101,24 @@ pub fn prose(id: &str, text: String, voice: Voice, frame: &Frame) -> AnyElement 
                 ))
                 .plugin(InlineFormula)
                 .plugin(DisplayFormula {
+                    prose: SharedString::from(id.to_string()),
                     size: voice.size,
                     ink: voice.ink,
                 })
                 // Anything a session wrote may hold a link: only a web address is one,
                 // with where it leads shown before it is followed.
+                // `escaped_for_view` leaves no picture in prose; should one get past it, it
+                // loads nothing.
+                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| Some(Err(no_picture())))))
                 .link(|link, _| model::web_link(&link.url).then(|| link.clone()))
                 .link_tooltip(|url, window, cx| web_tooltip(url, window, cx))
                 .on_link_click(|url, _, _, cx| open_web(url, cx)),
         )
         .into_any_element()
+}
+
+fn no_picture() -> ImageCacheError {
+    ImageCacheError::Other(Arc::new(anyhow::anyhow!("prose draws no picture")))
 }
 
 /// Opens a web address with the system's browser, and nothing that is not one.

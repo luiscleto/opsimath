@@ -36,10 +36,10 @@ impl Render for Workspace {
                 images.clear(window, cx);
             }
         });
-        let viewer = self.viewing.as_ref().map(|path| {
+        let viewer = self.viewing.as_ref().map(|viewing| {
             let entity = cx.entity();
             files::viewer(
-                path,
+                viewing,
                 &self.images,
                 Rc::new(move |_, cx| {
                     entity.update(cx, |this, cx| {

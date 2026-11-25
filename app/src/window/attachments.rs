@@ -20,9 +20,9 @@ impl Workspace {
         Some(Shelf {
             files: self.attachment_files.clone(),
             images: self.images.clone(),
-            on_view: Rc::new(move |path, _, cx| {
+            on_view: Rc::new(move |path, file, _, cx| {
                 viewer.update(cx, |this, cx| {
-                    this.viewing = Some(path.to_path_buf());
+                    this.viewing = Some((path.to_path_buf(), file.clone()));
                     cx.notify();
                 })
             }),

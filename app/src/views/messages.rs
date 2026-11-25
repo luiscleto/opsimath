@@ -143,6 +143,67 @@ const OPENED: [(&str, &[&str]); 10] = [
     ("video/x-matroska", &["mkv"]),
 ];
 
+/// The type of audio, video or PDF that `head` starts as, by the signatures opsi reads a
+/// file's type from.
+fn opened_type(head: &[u8]) -> Option<&'static str> {
+    let starts = [
+        (b"%PDF-".as_slice(), "application/pdf"),
+        (b"OggS", "audio/ogg"),
+        (b"fLaC", "audio/flac"),
+    ];
+    if let Some((_, media)) = starts.iter().find(|(start, _)| head.starts_with(start)) {
+        return Some(media);
+    }
+    if head.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Some(match doc_type(head) {
+            Some(b"webm") => "video/webm",
+            _ => "video/x-matroska",
+        });
+    }
+    let id3 =
+        head.len() >= 5 && head.starts_with(b"ID3") && (2..=4).contains(&head[3]) && head[4] == 0;
+    if id3 || is_mp3_frame(head) {
+        return Some("audio/mpeg");
+    }
+    let (kind, brand) = (head.get(4..8)?, head.get(8..12)?);
+    if head.starts_with(b"RIFF") {
+        return (brand == b"WAVE").then_some("audio/wav");
+    }
+    if kind != b"ftyp" {
+        return None;
+    }
+    match brand {
+        b"M4A " => Some("audio/mp4"),
+        b"qt  " => Some("video/quicktime"),
+        b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"M4V " => Some("video/mp4"),
+        _ => None,
+    }
+}
+
+/// Whether `head` starts with the frame header of an MPEG layer III sound, as an MP3 file
+/// without an ID3 tag does.
+fn is_mp3_frame(head: &[u8]) -> bool {
+    let [0xff, second, ..] = head else {
+        return false;
+    };
+    let version = (second >> 3) & 0b11;
+    let layer = (second >> 1) & 0b11;
+    second & 0xe0 == 0xe0 && version != 0b01 && layer == 0b01
+}
+
+/// The document type an EBML header names, `matroska` or `webm`.
+fn doc_type(head: &[u8]) -> Option<&[u8]> {
+    let header = &head[..head.len().min(64)];
+    let at = header
+        .windows(2)
+        .position(|window| window == [0x42, 0x82])?;
+    let size = *header.get(at + 2)?;
+    if size & 0x80 == 0 {
+        return None;
+    }
+    header.get(at + 3..at + 3 + usize::from(size & 0x7f))
+}
+
 /// A file sent with a message, as opsi kept it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Attachment {
@@ -155,29 +216,52 @@ pub struct Attachment {
     pub size: u64,
     #[serde(rename = "type")]
     pub media: String,
+    /// How many of the picture's pixels make one of the window's, from a name such as
+    /// `circuit@2x.png`: 1, 2 or 3. An opsi too old to give it gives none.
+    #[serde(default)]
+    pub scale: Option<u32>,
 }
 
 impl Message {
+    /// It holds words, not only files.
+    pub fn has_words(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
     pub fn is_open_question(&self) -> bool {
         self.kind == Kind::Ask && self.state == Some(AskState::Open) && !self.struck
     }
 }
 
 impl Attachment {
-    /// A session's file that the system's opener may have, at `copy`: logged as audio,
-    /// video or a PDF, with an extension of that type, by the table opsi checks a session's
-    /// files against. A session's words are not the learner's, and the system's opener
-    /// runs a file by its name, so anything else opens, if at all, only in the app.
-    pub fn system_opens(&self, copy: &Path) -> bool {
+    /// The size a picture of `pixels` is drawn at, before it is fitted to its room: its
+    /// pixels divided by its scale, so a picture made at twice the size is sharp on a dense
+    /// screen and the size its maker meant on any.
+    pub fn drawn_size(&self, pixels: (f32, f32)) -> (f32, f32) {
+        let scale = match self.scale {
+            Some(scale @ 1..=3) => scale as f32,
+            _ => 1.,
+        };
+        (pixels.0 / scale, pixels.1 / scale)
+    }
+
+    /// A session's file that the system's opener may have, at `copy`, whose first bytes are
+    /// `head`: logged as audio, video or a PDF, with an extension of that type, by the table
+    /// opsi checks a session's files against, and bytes that start as that type's do, by
+    /// the signatures opsi reads. A session's words are not the learner's, and an opener
+    /// may run a file by its name or by its bytes, so anything else opens, if at all, only
+    /// in the app.
+    pub fn system_opens(&self, copy: &Path, head: &[u8]) -> bool {
         let extension = copy
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_ascii_lowercase);
         let opened = OPENED.iter().find(|(media, _)| *media == self.media);
-        match (opened, extension) {
+        let named = match (opened, extension) {
             (Some((_, extensions)), Some(extension)) => extensions.contains(&extension.as_str()),
             _ => false,
-        }
+        };
+        named && opened_type(head) == Some(self.media.as_str())
     }
 }
 
@@ -351,31 +435,88 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_file_opens_outside_the_app_only_as_audio_video_or_pdf_named_so() {
+    fn a_sessions_file_opens_outside_the_app_only_as_audio_video_or_pdf_in_name_and_bytes() {
         let file = |media: &str| Attachment {
             name: "f".into(),
             path: None,
             size: 1,
             media: media.into(),
+            scale: None,
         };
-        for (media, copy) in [
-            ("audio/ogg", "tone.opus"),
-            ("audio/mpeg", "tone.MP3"),
-            ("video/mp4", "clip.m4v"),
-            ("application/pdf", "notes.pdf"),
+        let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00".as_slice();
+        let webm = b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm\x42\x87".as_slice();
+        for (media, copy, head) in [
+            ("audio/ogg", "tone.opus", b"OggS\x00\x02".as_slice()),
+            ("audio/mpeg", "tone.MP3", b"ID3\x03\x00\x00".as_slice()),
+            ("audio/mpeg", "tone.mp3", b"\xff\xfb\x90\x64".as_slice()),
+            (
+                "audio/wav",
+                "tone.wav",
+                b"RIFF\x00\x00\x00\x00WAVEfmt ".as_slice(),
+            ),
+            ("audio/flac", "tone.flac", b"fLaC\x00".as_slice()),
+            ("video/mp4", "clip.m4v", mp4),
+            ("video/webm", "clip.webm", webm),
+            ("application/pdf", "notes.pdf", b"%PDF-1.7\n".as_slice()),
         ] {
-            assert!(file(media).system_opens(Path::new(copy)), "{media} {copy}");
+            assert!(
+                file(media).system_opens(Path::new(copy), head),
+                "{media} {copy}"
+            );
         }
-        for (media, copy) in [
-            ("application/pdf", "run.desktop"),
-            ("audio/ogg", "tone.sh"),
-            ("video/mp4", "clip.mkv"),
-            ("video/mp4", "clip"),
-            ("image/png", "plot.png"),
-            ("text/html", "page.html"),
-            ("application/x-executable", "a.pdf"),
+        for (media, copy, head) in [
+            (
+                "application/pdf",
+                "notes.pdf",
+                b"#!/bin/sh\nrm -rf ~\n".as_slice(),
+            ),
+            ("application/pdf", "run.desktop", b"%PDF-1.7\n".as_slice()),
+            ("audio/ogg", "tone.sh", b"OggS\x00".as_slice()),
+            ("video/mp4", "clip.mkv", mp4),
+            (
+                "video/webm",
+                "clip.webm",
+                b"\x1a\x45\xdf\xa3\x9f\x42\x82\x88matroska".as_slice(),
+            ),
+            ("audio/mpeg", "tone.mp3", b"\xff\xd8\xff\xe0".as_slice()),
+            ("video/mp4", "clip", mp4),
+            ("image/png", "plot.png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("text/html", "page.html", b"<html>".as_slice()),
         ] {
-            assert!(!file(media).system_opens(Path::new(copy)), "{media} {copy}");
+            assert!(
+                !file(media).system_opens(Path::new(copy), head),
+                "{media} {copy}"
+            );
         }
+    }
+
+    #[test]
+    fn a_message_of_files_alone_has_no_words() {
+        let json = r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t2","role":"examiner","kind":"tell","text":" \n"},
+                       {"id":"m2","ts":"2026-11-24T16:00:00Z","session":"t2","role":"examiner","kind":"tell","text":"see"}]"#;
+        let messages: Vec<Message> = parse("messages", json).unwrap();
+        assert!(!messages[0].has_words());
+        assert!(messages[1].has_words());
+    }
+
+    #[test]
+    fn a_picture_is_drawn_at_its_pixels_divided_by_the_scale_opsi_gives() {
+        let json = r#"[{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t2","role":"tutor","kind":"say","text":"x",
+          "attachments":[{"name":"circuit@2x.png","size":9,"type":"image/png","width":1600,"height":900,"scale":2},
+                         {"name":"plot.png","size":9,"type":"image/png","width":640,"height":480},
+                         {"name":"odd@2x.png","size":9,"type":"image/png","scale":7}]}]"#;
+        let messages: Vec<Message> = parse("messages", json).unwrap();
+        let files = &messages[0].attachments;
+        assert_eq!(files[0].drawn_size((1600., 900.)), (800., 450.));
+        assert_eq!(
+            files[1].drawn_size((640., 480.)),
+            (640., 480.),
+            "no scale is one"
+        );
+        assert_eq!(
+            files[2].drawn_size((640., 480.)),
+            (640., 480.),
+            "a scale opsi does not give is one"
+        );
     }
 }

@@ -35,7 +35,9 @@ use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
 use crate::theme::{self, Choice, Palette};
 use crate::thread::{Frame, MEASURE, WIDE};
-use crate::views::{Limits, Loaded, MapTopic, Message, Role, Session, Source, Time, Today};
+use crate::views::{
+    Attachment, Limits, Loaded, MapTopic, Message, Role, Session, Source, Time, Today,
+};
 use crate::{confine, send};
 
 use self::lab_drawer::{Checking, LabState};
@@ -133,7 +135,7 @@ pub struct Workspace {
     /// workspace.
     images: Entity<RetainAllImageCache>,
     /// A picture of a message opened larger.
-    viewing: Option<PathBuf>,
+    viewing: Option<(PathBuf, Attachment)>,
 
     /// The examiner's run whose room the learner stepped out of.
     left_room: Option<Time>,

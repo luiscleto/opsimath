@@ -79,7 +79,7 @@ struct FormulaFigure {
 }
 
 impl RenderOnce for FormulaFigure {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let FormulaFigure {
             id,
             formula,
@@ -99,9 +99,7 @@ impl RenderOnce for FormulaFigure {
         };
         let room = f32::from(look.widest);
         let size = math::fitted_size(laid.width, voice.size * DISPLAY_SCALE, room);
-        // Each size is a picture of its own; half pixels keep a resize from making hundreds.
-        let size = (size * 2.).floor() / 2.;
-        let Some(drawn) = drawn(&formula, true, size, voice.ink, window.scale_factor()) else {
+        let Some(drawn) = drawn(&formula, true, size, voice.ink, window, cx) else {
             return source();
         };
         let width = px(drawn.width).max(look.narrowest).min(look.widest);
@@ -172,9 +170,20 @@ impl RenderOnce for FormulaFigure {
 /// between `$$` lines or in a `math` fence, and draws it centred in `ink` at the display
 /// size for `size`. One wider than the prose scrolls sideways. One that does not parse
 /// stays a code block of its source. Selecting and copying it gives its source.
+#[derive(Clone)]
 pub struct DisplayFormula {
+    /// The prose's own id, which names each formula in it apart from every other in the
+    /// window.
+    pub prose: SharedString,
     pub size: f32,
     pub ink: Hsla,
+}
+
+impl DisplayFormula {
+    /// The id of the formula at byte `at` of the prose.
+    fn element_id(&self, at: usize) -> SharedString {
+        format!("{}-formula-{at}", self.prose).into()
+    }
 }
 
 impl MarkdownPlugin for DisplayFormula {
@@ -206,7 +215,7 @@ impl MarkdownPlugin for DisplayFormula {
         )
     }
 
-    fn render(&self, node: &MarkdownNode, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let at = node.source_range().map_or(0, |range| range.start);
         let drawn = node.data::<String>().and_then(|formula| {
             drawn(
@@ -214,14 +223,15 @@ impl MarkdownPlugin for DisplayFormula {
                 true,
                 self.size * DISPLAY_SCALE,
                 self.ink,
-                window.scale_factor(),
+                window,
+                cx,
             )
         });
         let Some(drawn) = drawn else {
             return div().child(node.as_text().to_string()).into_any_element();
         };
         div()
-            .id(SharedString::from(format!("display-formula-{at}")))
+            .id(self.element_id(at))
             .w_full()
             .my(px(4.))
             .flex()
@@ -243,8 +253,8 @@ impl MarkdownPlugin for DisplayFormula {
     }
 }
 
-/// Claims `$…$` in a session's prose, as `math::escaped_for_view` leaves it, and draws
-/// it on the line's baseline. A span whose formula does not parse stays the text it was.
+/// Claims `$…$` in a session's prose, as `viewed::escaped_for_view` leaves it, when it
+/// passes `math::formula_at`, and draws it on the line's baseline.
 /// Selecting and copying it gives its source, dollars included.
 pub struct InlineFormula;
 
@@ -262,7 +272,8 @@ impl MarkdownPlugin for InlineFormula {
             return None;
         };
         let source = cx.node_source(node)?;
-        let formula = math::drawn_inline(source)?;
+        let position = node.position()?;
+        let formula = math::formula_at(cx.source(), position.start.offset, position.end.offset)?;
         Some(
             MarkdownNode::new("formula", formula.to_string())
                 .text(source)
@@ -276,12 +287,12 @@ impl MarkdownPlugin for InlineFormula {
         node: &MarkdownNode,
         context: &InlineRenderContext,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Option<InlineElement> {
         let formula = node.data::<String>()?;
         let size = f32::from(context.font_size()) * INLINE_SCALE;
         let ink = context.text_style().color;
-        let drawn = drawn(formula, false, size, ink, window.scale_factor())?;
+        let drawn = drawn(formula, false, size, ink, window, cx)?;
         // The picture's padding guards the glyphs' edges, not the space beside them.
         let picture = img(drawn.image)
             .w(px(drawn.width))
@@ -312,7 +323,34 @@ const KEPT: usize = 400;
 
 thread_local! {
     static LAID: RefCell<HashMap<(String, bool), Laying>> = RefCell::new(HashMap::new());
-    static DRAWN: RefCell<HashMap<Key, Option<Drawn>>> = RefCell::new(HashMap::new());
+    static DRAWN: RefCell<Kept> = RefCell::new(Kept::default());
+}
+
+/// Formula pictures by what drew them, at most `KEPT` of them. Past that all go at once, and
+/// `keep` hands back the pictures it let go: GPUI keeps each picture an `img` has drawn, and
+/// its texture, until told to let it go too.
+#[derive(Default)]
+struct Kept {
+    all: HashMap<Key, Option<Drawn>>,
+}
+
+impl Kept {
+    fn get(&self, key: &Key) -> Option<Option<Drawn>> {
+        self.all.get(key).cloned()
+    }
+
+    fn keep(&mut self, key: Key, made: Option<Drawn>) -> Vec<Arc<Image>> {
+        let gone = if self.all.len() >= KEPT && !self.all.contains_key(&key) {
+            self.all
+                .drain()
+                .filter_map(|(_, drawn)| drawn.map(|drawn| drawn.image))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.all.insert(key, made);
+        gone
+    }
 }
 
 // Each frame draws every formula again; laying out and rasterising once per look keeps
@@ -329,7 +367,17 @@ fn laid(formula: &str, display: bool) -> Option<Rc<Laid>> {
     })
 }
 
-fn drawn(formula: &str, display: bool, size: f32, ink: Hsla, scale: f32) -> Option<Drawn> {
+/// A formula's picture at a size, ink and scale, made once and kept. Pictures let go are
+/// taken out of GPUI's store and the window's textures.
+fn drawn(
+    formula: &str,
+    display: bool,
+    size: f32,
+    ink: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Drawn> {
+    let scale = window.scale_factor();
     let Rgba { r, g, b, a } = ink.into();
     let key = (
         formula.to_string(),
@@ -338,7 +386,7 @@ fn drawn(formula: &str, display: bool, size: f32, ink: Hsla, scale: f32) -> Opti
         [r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits()],
         scale.to_bits(),
     );
-    if let Some(kept) = DRAWN.with(|all| all.borrow().get(&key).cloned()) {
+    if let Some(kept) = DRAWN.with(|all| all.borrow().get(&key)) {
         return kept;
     }
     let made = laid(formula, display)
@@ -349,12 +397,60 @@ fn drawn(formula: &str, display: bool, size: f32, ink: Hsla, scale: f32) -> Opti
             height: typeset.height,
             baseline: typeset.baseline,
         });
-    DRAWN.with(|all| {
-        let mut all = all.borrow_mut();
-        if all.len() > KEPT {
-            all.clear();
+    let gone = DRAWN.with(|all| all.borrow_mut().keep(key, made.clone()));
+    for image in gone {
+        if let Some(render) = image.clone().get_render_image(window, cx) {
+            cx.drop_image(render, Some(window));
         }
-        all.insert(key, made.clone());
-    });
+        image.remove_asset(cx);
+    }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DisplayFormula, Drawn, KEPT, Kept};
+    use gpui_kit::{Image, ImageFormat};
+    use std::sync::Arc;
+
+    fn picture(byte: u8) -> Option<Drawn> {
+        Some(Drawn {
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, vec![byte])),
+            width: 1.,
+            height: 1.,
+            baseline: 1.,
+        })
+    }
+
+    #[test]
+    fn a_formula_on_its_own_line_is_named_by_its_prose_and_its_place() {
+        let one = DisplayFormula {
+            prose: "m4-0".into(),
+            size: 17.,
+            ink: gpui_kit::black(),
+        };
+        let other = DisplayFormula {
+            prose: "m9-2".into(),
+            ..one.clone()
+        };
+        assert_ne!(one.element_id(0), other.element_id(0));
+        assert_ne!(one.element_id(0), one.element_id(12));
+    }
+
+    #[test]
+    fn pictures_let_go_are_handed_back_to_be_freed() {
+        let mut kept = Kept::default();
+        let key = |at: usize| (format!("x_{at}"), true, 0, [0; 4], 0);
+        for at in 0..KEPT {
+            assert!(kept.keep(key(at), picture(at as u8)).is_empty());
+        }
+        assert!(
+            kept.keep(key(0), picture(0)).is_empty(),
+            "the same one again"
+        );
+        let gone = kept.keep(key(KEPT), None);
+        assert_eq!(gone.len(), KEPT, "every picture kept goes, to be freed");
+        assert!(kept.get(&key(KEPT)).is_some());
+        assert!(kept.get(&key(0)).is_none());
+    }
 }
