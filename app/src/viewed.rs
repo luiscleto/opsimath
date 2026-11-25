@@ -49,19 +49,27 @@ fn parse(text: &str, options: &ParseOptions) -> Option<Node> {
 }
 
 /// The marks that make the parser's work grow faster than the text: brackets, the marks of
-/// emphasis and strike-through, table pipes, and runs of backticks and dollars, which the
-/// parser matches by length. Parsing text with many of them in one paragraph takes time
-/// that grows with their count squared.
+/// emphasis and strike-through, table pipes, runs of backticks and dollars, which the
+/// parser matches by length, and line endings. Parsing text with many of them in one
+/// paragraph takes time that grows with their count squared.
 fn marks(text: &str) -> usize {
-    text.bytes()
+    let marks = text
+        .bytes()
         .filter(|b| matches!(b, b'[' | b'*' | b'_' | b'~' | b'|' | b'`' | b'$'))
-        .count()
+        .count();
+    marks + line_endings(text)
 }
 
-/// Prose checked while the window waits is at most this many bytes and marks, and settles
-/// within this many parses; other prose is checked away from the window.
+fn line_endings(text: &str) -> usize {
+    crate::markdown::lines(text).count().saturating_sub(1)
+}
+
+/// Prose checked while the window waits is at most this many bytes, marks and line
+/// endings, and settles within this many parses; other prose is checked away from the
+/// window. A line ending costs the parser more than a mark.
 pub const WAITED_BYTES: usize = 4 * 1024;
 const WAITED_MARKS: usize = 512;
+const WAITED_LINE_ENDINGS: usize = 128;
 const WAITED_PARSES: usize = 4;
 
 /// Prose over this many bytes or marks, or with quotes and lists nested deeper than this,
@@ -98,27 +106,32 @@ pub fn check_for(text: &str) -> Check {
     let marks = marks(text);
     if marks > MOST_MARKS || nesting(text) > MOST_NESTING {
         Check::AsTyped
-    } else if text.len() <= WAITED_BYTES && marks <= WAITED_MARKS {
+    } else if text.len() <= WAITED_BYTES
+        && marks <= WAITED_MARKS
+        && line_endings(text) <= WAITED_LINE_ENDINGS
+    {
         Check::Waiting
     } else {
         Check::Away
     }
 }
 
-/// At least how deep quotes and lists nest in `text`, read without parsing it: on each
-/// line, the quote and list marks that start it, and the containers its indentation may
-/// carry on, two spaces each. A line deeper in than the line above holds a mark for each
-/// container it opens, and lies in the others by its indentation or its own `>`.
+/// At most how deep quotes and lists nest in `text`, read without parsing it, line by line
+/// as the parser reads lines. Before its first other character, a line holds quote marks,
+/// list marks and indentation. Each container it carries on takes a `>` or two columns of
+/// indentation besides the space after a mark, and each it opens takes a mark. A line that
+/// carries on fewer, and opens none, may still lie in all the containers open above it, as
+/// a lazy line of their paragraph or a blank line in their list.
 fn nesting(text: &str) -> usize {
-    let mut deepest = 0;
-    for line in text.lines() {
+    let mut open = 0;
+    for line in crate::markdown::lines(text) {
         let bytes = line.as_bytes();
-        let (mut marks, mut spaces, mut at) = (0, 0, 0);
+        let (mut marks, mut columns, mut spaced_marks, mut at) = (0, 0, 0, 0);
         let spaced = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
         loop {
             match bytes.get(at) {
-                Some(b' ') => spaces += 1,
-                Some(b'\t') => spaces += 4,
+                Some(b' ') => columns += 1,
+                Some(b'\t') => columns += 4,
                 Some(b'>') => marks += 1,
                 Some(b'-' | b'+' | b'*') if spaced(at + 1) => marks += 1,
                 Some(b'0'..=b'9') => {
@@ -135,11 +148,15 @@ fn nesting(text: &str) -> usize {
                 }
                 _ => break,
             }
+            if !spaced(at) && matches!(bytes.get(at + 1), Some(b' ' | b'\t')) {
+                spaced_marks += 1;
+            }
             at += 1;
         }
-        deepest = deepest.max(marks + spaces / 2);
+        let indented = (columns - spaced_marks) / 2;
+        open = (open + marks).min(open.max(marks + indented));
     }
-    deepest
+    open
 }
 
 /// Prose as the view is given it. In each round the text is parsed, and every picture the
@@ -492,9 +509,11 @@ impl Round<'_> {
 }
 
 impl Round<'_> {
-    /// Every run of dollars outside code and outside a formula of `root` that passes the
-    /// rule, escaped when it can neither open a formula nor close one: such a dollar is
-    /// never part of one, and escaping them all at once leaves fewer to pair otherwise.
+    /// Every run of dollars outside code, outside a formula of `root` that passes the
+    /// rule, and outside the addresses of links and pictures, escaped when it can neither
+    /// open a formula nor close one: such a dollar is never part of one, and escaping them
+    /// all at once leaves fewer to pair otherwise. A backslash is a character of its own in
+    /// an address written `<…>` or bare, and the picture's own escape covers a picture.
     fn stray_dollars(&mut self, root: &Node) {
         let text = self.text;
         let mut kept: Vec<Range<usize>> = [self.code, &self.special_formulas].concat();
@@ -505,6 +524,23 @@ impl Round<'_> {
                 .map(|position| position.start.offset..position.end.offset);
             match (node, range) {
                 (Node::Math(_), Some(range)) => kept.push(range),
+                (Node::Link(_), Some(range)) if text[range.clone()].starts_with('[') => {
+                    let words_end = node
+                        .children()
+                        .and_then(|words| words.last())
+                        .and_then(Node::position)
+                        .map_or(range.start + 1, |position| position.end.offset);
+                    kept.push(words_end..range.end);
+                    left.extend(node.children().into_iter().flatten());
+                }
+                (
+                    Node::Link(_)
+                    | Node::LinkReference(_)
+                    | Node::Definition(_)
+                    | Node::Image(_)
+                    | Node::ImageReference(_),
+                    Some(range),
+                ) => kept.push(range),
                 (Node::InlineMath(_), Some(range))
                     if math::formula_at(text, range.start, range.end).is_some() =>
                 {
@@ -706,8 +742,8 @@ fn code_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Away, Check, MOST_BYTES, MOST_MARKS, WAITED_BYTES, WAITED_MARKS, WAITED_PARSES, as_written,
-        check_for, escaped, escaped_for_view, tree, waited,
+        Away, Check, MOST_BYTES, MOST_MARKS, WAITED_BYTES, WAITED_LINE_ENDINGS, WAITED_MARKS,
+        WAITED_PARSES, as_written, check_for, escaped, escaped_for_view, tree, waited,
     };
     use crate::markdown::plain_as_markdown;
     use crate::math::formula_at;
@@ -1114,7 +1150,7 @@ mod tests {
                 format!(
                     "{row}{}{}",
                     "|-".repeat(30) + "|\n",
-                    row.repeat(marks / 31 - 2)
+                    row.repeat(marks / 32 - 2)
                 )
             }
             "rising `" | "rising $" => {
@@ -1128,6 +1164,8 @@ mod tests {
                 }
                 text
             }
+            "lines" => "a\n".repeat(marks),
+            "[*\r" => "[*\r".repeat(marks / 3),
             "prices" => "$5 ".repeat(marks),
             "a$b" => "a$b ".repeat(marks),
             "$x $y" => "$x $y ".repeat(marks / 2),
@@ -1135,7 +1173,7 @@ mod tests {
             "nested lists" => (0..12)
                 .map(|depth| format!("{}- a\n", "  ".repeat(depth)))
                 .collect::<String>()
-                .repeat(bytes / 200),
+                .repeat(marks / 12),
             _ => unreachable!("{shape}"),
         };
         while text.len() < bytes {
@@ -1145,8 +1183,10 @@ mod tests {
         text
     }
 
-    const SHAPES: [&str; 13] = [
+    const SHAPES: [&str; 15] = [
         "words",
+        "lines",
+        "[*\r",
         "[*",
         "*a_",
         "~~a",
@@ -1166,7 +1206,11 @@ mod tests {
         let slower = if cfg!(debug_assertions) { 25 } else { 1 };
         let ms = |ms: u64| std::time::Duration::from_millis(ms * slower);
         for shape in SHAPES {
-            let text = worst(shape, WAITED_MARKS, WAITED_BYTES);
+            let mut text = worst(shape, WAITED_MARKS, WAITED_BYTES);
+            if check_for(&text) != Check::Waiting {
+                text = worst(shape, WAITED_LINE_ENDINGS, WAITED_BYTES);
+            }
+            assert_eq!(check_for(&text), Check::Waiting, "{shape}");
             let start = std::time::Instant::now();
             let _ = escaped(&text, WAITED_PARSES);
             let took = start.elapsed();
@@ -1364,6 +1408,9 @@ mod tests {
             .map(|(ending, mark)| format!("{}a{ending}", mark.repeat(16)))
             .collect();
         lines.push(("every ending".to_string(), all_endings));
+        for ending in endings {
+            lines.push((format!("short lines {ending:?}"), format!("a{ending}")));
+        }
         let half = MOST_MARKS / 2;
         lines.push((
             "emphasis".to_string(),
@@ -1401,7 +1448,7 @@ mod tests {
     }
 
     /// The whole check, and the view's own read of what it gives, run on a thread with a
-    /// smaller stack than any the app gives prose to.
+    /// smaller stack than any the app gives prose to; the check returns in time.
     #[test]
     fn the_check_holds_on_a_small_stack_against_the_deepest_prose() {
         let slower = if cfg!(debug_assertions) { 25 } else { 1 };
@@ -1409,19 +1456,20 @@ mod tests {
         let mut slowest = std::time::Duration::ZERO;
         for (name, text) in deepest() {
             let (send, took) = std::sync::mpsc::channel();
-            std::thread::Builder::new()
+            let read = std::thread::Builder::new()
                 .stack_size(1024 * 1024)
                 .spawn(move || {
                     let start = std::time::Instant::now();
                     check_for(&text);
                     let given = escaped_for_view(&text);
-                    drop(tree(&given));
                     let _ = send.send(start.elapsed());
+                    drop(tree(&given));
                 })
                 .expect("a thread starts");
             let took = took
                 .recv_timeout(bound)
                 .unwrap_or_else(|_| panic!("{name} did not return within {bound:?}"));
+            read.join().expect("the view reads what the check gives");
             println!("{name}: {took:?}");
             slowest = slowest.max(took);
         }

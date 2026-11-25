@@ -157,11 +157,32 @@ pub fn longest_backtick_run(text: &str) -> usize {
     text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
 }
 
+/// The lines of `text` as Markdown reads them: each ends at `\n`, `\r\n` or a bare `\r`,
+/// and, as with `str::lines`, a last line break ends the last line rather than starting
+/// an empty one.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = (!text.is_empty()).then_some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let Some(end) = text.find(['\n', '\r']) else {
+            rest = None;
+            return Some(text);
+        };
+        let ending = if text[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        rest = Some(&text[end + ending..]).filter(|rest| !rest.is_empty());
+        Some(&text[..end])
+    })
+}
+
 /// The learner's words, shown exactly as typed: every character Markdown could read as
 /// markup is escaped, and each line break is kept.
 pub fn plain_as_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in lines(text).enumerate() {
         if index > 0 {
             out.push_str("\\\n");
         }
