@@ -353,6 +353,9 @@ strikes are not study.
     .opsimath/day.json         the minutes the learner gave for today
     .opsimath/runs.json        every run opsi registered, kept after it closes,
                                and the earlier run a dean or tutor run follows
+    .opsimath/instructions.json
+                               a hash of what each registered dean, tutor and
+                               examiner run last read with `opsi role show`
     .opsimath/herdr-core.json  the herdr-core host's own bookkeeping: the
                                herdr-app space the learner's sessions were
                                last in
@@ -630,6 +633,25 @@ session, prints the earlier run's last 30 messages, `--all` every one, and
 `--previous 2` the run before that. It says plainly when the session follows
 none, and in one line when the earlier run follows another. A message still
 reaches only the run it was sent to; what passes on is the record of it.
+
+A dean, tutor or examiner reads its instructions once, with
+`opsi role show <role>`, and may stay open for days. What `role show` prints
+changes when opsi is updated or `[learner] channel` is switched. When a
+registered session runs `role show` for its own role, opsi keeps a hash of what
+it printed, for that run, in `.opsimath/instructions.json`. Each command that
+finds the session it runs in, such as `say`, `ask`, `record`, `note`, `check`,
+`appeal`, `rule`, `strike`, `start`, `role claim` and `messages --previous`,
+then compares that hash with what `role show` would print now. When they
+differ, or the run has no hash, opsi writes one line to stderr after the
+command's own output: "Your instructions have changed since you read them. Run
+`opsi role show dean` and follow what is new." The line comes only after a
+command that succeeded, and repeats until the session reads its instructions
+again. Stdout stays the same, with or without `--json`. Builders and scouts
+never get the line. A `role show` outside a vault or a host, by a session that
+is not registered, or for another role prints the same text and records
+nothing. Recording waits at most 0.2 seconds for the file's lock, and a
+`role show` that cannot record still succeeds; the session then gets the line
+on its next command. Each write drops the hashes of runs no longer registered.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with

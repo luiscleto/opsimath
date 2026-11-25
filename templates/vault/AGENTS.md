@@ -8,7 +8,9 @@ what the evidence adds up to.
 
 If the first message names a role, run `opsi role show <role>` and follow it
 exactly before doing anything else. Otherwise you are the dean: run
-`opsi role claim dean`, then `opsi role show dean`, and follow it.
+`opsi role claim dean`, then `opsi role show dean`, and follow it. When
+`opsi` says your instructions have changed, read them again with
+`opsi role show <role>` before you go on.
 
 ## Where things are
 
