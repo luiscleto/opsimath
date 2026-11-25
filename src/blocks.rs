@@ -193,81 +193,119 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// that a fence of at least as many of the same character, also after at most three
 /// spaces, closes. Lines indented four spaces or a tab are code when they start the text or
 /// follow a blank line or a block, outside a list. A line that is `$$` opens a formula that
-/// the next such line closes, and a line that is `$$`, a formula and `$$` is one; each is
-/// code with the info string `math`, and a `$$` that nothing closes is prose. A placing line
-/// is `![caption](name)` after at most three spaces with only spaces after it, where the
-/// caption runs to the first `](` and the name holds only ASCII letters, digits, `.`, `-`
-/// and `_`.
+/// the next `$$` line closes, when that line is outside code as the lines between read with
+/// the first `$$` as prose; a `$$` that nothing closes is prose. A line that is `$$`, a
+/// formula and `$$` is a formula too. Each formula is code with the info string `math`. A
+/// placing line is `![caption](name)` after at most three spaces with only spaces after it,
+/// where the caption runs to the first `](` and the name is a file name: ASCII letters,
+/// digits, `.`, `-` and `_`, not starting with `.` or `-`.
 ///
 /// A list item, and a quote, holds the lines after it that are indented to its content,
-/// and a line of words that continues its paragraph; a blank line followed by a line less
-/// indented, or a fence, heading, rule or `$$` line, ends it. Everything in one is prose:
-/// its fences, formulas and placing lines too.
+/// and a line of words that continues its paragraph. A line less indented that continues
+/// no paragraph ends it, as does a quote, fence, heading, rule or formula line. Everything
+/// in one is prose: its fences, formulas and placing lines too.
 fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
-    let mut out = Vec::new();
-    // The first line with words of the prose being read; blank lines before it go with
-    // the piece before.
-    let mut prose: Option<usize> = None;
-    let mut fenced: Option<Fenced> = None;
-    let mut indented: Option<(usize, Vec<String>)> = None;
-    // Blank lines met inside an indented block, which stay in it only if code follows.
-    let mut blanks = 0;
-    // The line before was blank, or there was none, or it ended a block.
-    let mut after_break = true;
-    let mut previous_blank = false;
-    // The column the content of the open list item starts at.
-    let mut list: Option<usize> = None;
-    let mut quote = false;
-    // The line before was words of a paragraph, which a line of words may continue.
-    let mut paragraph = false;
     let all: Vec<&str> = lines(text).map(|(_, line)| line).collect();
-    // A formula between lines of two dollars: its first line and its lines so far.
-    let mut math: Option<(usize, Vec<&str>)> = None;
-    for (index, line) in all.iter().copied().enumerate() {
-        if let Some((_, formula)) = &mut math {
+    let mut reader = Reader::new();
+    let mut out = Vec::new();
+    for index in 0..all.len() {
+        reader.read(&all, index, true, &mut out);
+    }
+    reader.finish(&mut out);
+    out
+}
+
+/// What the lines read so far leave open.
+#[derive(Clone)]
+struct Reader {
+    /// The first line with words of the prose being read; blank lines before it go with
+    /// the piece before.
+    prose: Option<usize>,
+    fenced: Option<Fenced>,
+    indented: Option<(usize, Vec<String>)>,
+    /// Blank lines met inside an indented block, which stay in it only if code follows.
+    blanks: usize,
+    previous_blank: bool,
+    /// The column the content of each open list item starts at, the innermost last.
+    items: Vec<usize>,
+    quote: bool,
+    /// The fence open in the quote: its character and how many of it.
+    quote_fence: Option<(char, usize)>,
+    /// The line before was words of a paragraph, which a line of words may continue.
+    paragraph: bool,
+    /// The first line of a formula between lines of two dollars.
+    math: Option<usize>,
+}
+
+impl Reader {
+    fn new() -> Reader {
+        Reader {
+            prose: None,
+            fenced: None,
+            indented: None,
+            blanks: 0,
+            previous_blank: false,
+            items: Vec::new(),
+            quote: false,
+            quote_fence: None,
+            paragraph: false,
+            math: None,
+        }
+    }
+
+    /// Reads line `index` of `all`. A `$$` line may open a formula only when `formulas`
+    /// is set.
+    fn read<'t>(
+        &mut self,
+        all: &[&'t str],
+        index: usize,
+        formulas: bool,
+        out: &mut Vec<(usize, Piece<'t>)>,
+    ) {
+        let line = all[index];
+        if let Some(first) = self.math {
             if is_dollars(line) {
-                if let Some((first, formula)) = math.take() {
-                    out.push((first, math_piece(formula.join("\n"))));
-                }
-                after_break = true;
-                previous_blank = false;
-                paragraph = false;
-            } else {
-                formula.push(line);
+                out.push((first, math_piece(all[first + 1..index].join("\n"))));
+                self.math = None;
+                self.previous_blank = false;
+                self.paragraph = false;
             }
-            continue;
+            return;
         }
-        if let Some(block) = &mut fenced {
-            let column = indent(line);
-            let closing = column >= block.base
+        let column = indent(line);
+        if let Some(block) = &mut self.fenced {
+            if block.in_prose && column < block.base && !line.trim().is_empty() {
+                self.fenced = None;
+                self.paragraph = false;
+            } else if column >= block.base
                 && column - block.base < 4
-                && closes(line.trim(), block.mark, block.count);
-            if !closing {
-                block.lines.push(strip_spaces(line, block.indent));
-                continue;
-            }
-            if let Some(block) = fenced.take()
-                && !block.in_prose
+                && closes(line.trim(), block.mark, block.count)
             {
-                out.push((block.first, block.into_piece()));
-                after_break = true;
+                if let Some(block) = self.fenced.take()
+                    && !block.in_prose
+                {
+                    out.push((block.first, block.into_piece()));
+                }
+                self.previous_blank = false;
+                self.paragraph = false;
+                return;
+            } else {
+                block.lines.push(strip_spaces(line, block.indent));
+                return;
             }
-            previous_blank = false;
-            paragraph = false;
-            continue;
         }
-        if let Some((_, code)) = &mut indented {
+        if let Some((_, code)) = &mut self.indented {
             if line.trim().is_empty() {
-                blanks += 1;
-                continue;
+                self.blanks += 1;
+                return;
             }
             if let Some(more) = outdent(line) {
-                code.extend(std::iter::repeat_n(String::new(), blanks));
+                code.extend(std::iter::repeat_n(String::new(), self.blanks));
                 code.push(more.to_string());
-                blanks = 0;
-                continue;
+                self.blanks = 0;
+                return;
             }
-            if let Some((first, code)) = indented.take() {
+            if let Some((first, code)) = self.indented.take() {
                 out.push((
                     first,
                     Piece::Code {
@@ -276,74 +314,72 @@ fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
                     },
                 ));
             }
-            after_break = blanks > 0;
-            previous_blank = blanks > 0;
-            blanks = 0;
+            self.previous_blank = self.blanks > 0;
+            self.blanks = 0;
         }
         if line.trim().is_empty() {
-            after_break = true;
-            previous_blank = true;
-            quote = false;
-            paragraph = false;
-            continue;
+            self.previous_blank = true;
+            self.quote = false;
+            self.quote_fence = None;
+            self.paragraph = false;
+            return;
         }
-        let column = indent(line);
+        let words = line.trim_start();
+        let opens = formulas && is_dollars(line) && self.closes_formula(all, index);
         let block_start = column < 4
-            && (opening(line.trim_start()).is_some()
+            && (opening(words).is_some()
                 || is_heading(line)
                 || is_rule(line)
-                || line.trim() == "$$"
+                || words.starts_with('>')
+                || opens
                 || one_line_formula(line).is_some());
-        let lazy = paragraph && !previous_blank && !block_start;
-        let item = !is_rule(line) && (column < 4 || list.is_some()) && is_list_item(line);
+        let held = self.items.last().is_some_and(|content| column >= *content);
+        let open = self.quote || !self.items.is_empty();
+        // A paragraph this line would only lazily continue is no paragraph the item breaks.
+        let breaks = self.paragraph && !self.previous_blank && (held || !open);
+        let item = !is_rule(line)
+            && is_list_item(line)
+            && column - self.container(column) < 4
+            && (!breaks || interrupts(words));
+        let lazy = self.paragraph && !self.previous_blank && !block_start && !item && !held;
+        if !lazy {
+            self.items.retain(|content| *content <= column);
+        }
+        let quoted = words.starts_with('>') && column - self.container(column) < 4;
         if item {
-            list = Some(content_column(line));
-        } else if list.is_some_and(|content| column < content && !lazy) {
-            list = None;
+            self.items.push(content_column(line));
         }
-        let quoted = column < 4 && line.trim_start().starts_with('>');
-        quote = quoted || (quote && lazy);
-        previous_blank = false;
-        if let Some(content) = list.filter(|_| !quote) {
-            if !item
-                && column >= content
-                && column - content < 4
-                && let Some((mark, count, _)) = opening(line.trim_start())
-            {
-                fenced = Some(Fenced {
-                    first: index,
-                    mark,
-                    count,
-                    base: content,
-                    indent: column,
-                    info: String::new(),
-                    lines: Vec::new(),
-                    in_prose: true,
-                });
-                paragraph = false;
-            } else {
-                paragraph = true;
+        let was_quote = self.quote;
+        self.quote = quoted || (self.quote && lazy);
+        if !self.quote {
+            self.quote_fence = None;
+        }
+        let after_blank = self.previous_blank;
+        self.previous_blank = false;
+        if self.quote || !self.items.is_empty() {
+            if quoted {
+                if !was_quote {
+                    self.paragraph = false;
+                }
+                self.read_quote(line);
+            } else if !lazy {
+                self.read_item(line, index, item, after_blank);
             }
-            prose.get_or_insert(index);
-            after_break = false;
-            continue;
+            self.prose.get_or_insert(index);
+            return;
         }
-        if quote || list.is_some() {
-            prose.get_or_insert(index);
-            after_break = false;
-            paragraph = true;
-            continue;
-        }
-        if after_break && let Some(code) = outdent(line) {
-            flush(&mut prose, &mut out);
-            indented = Some((index, vec![code.to_string()]));
-            continue;
+        if !self.paragraph
+            && let Some(code) = outdent(line)
+        {
+            flush(&mut self.prose, out);
+            self.indented = Some((index, vec![code.to_string()]));
+            return;
         }
         if column < 4
-            && let Some((mark, count, info)) = opening(line.trim_start())
+            && let Some((mark, count, info)) = opening(words)
         {
-            flush(&mut prose, &mut out);
-            fenced = Some(Fenced {
+            flush(&mut self.prose, out);
+            self.fenced = Some(Fenced {
                 first: index,
                 mark,
                 count,
@@ -353,49 +389,138 @@ fn pieces(text: &str) -> Vec<(usize, Piece<'_>)> {
                 lines: Vec::new(),
                 in_prose: false,
             });
-            continue;
+            return;
         }
-        if column < 4 {
-            if let Some(formula) = one_line_formula(line) {
-                flush(&mut prose, &mut out);
-                out.push((index, math_piece(formula.to_string())));
-                after_break = true;
-                paragraph = false;
-                continue;
-            }
-            if is_dollars(line) && all[index + 1..].iter().any(|later| is_dollars(later)) {
-                flush(&mut prose, &mut out);
-                math = Some((index, Vec::new()));
-                continue;
-            }
+        if column < 4
+            && let Some(formula) = one_line_formula(line)
+        {
+            flush(&mut self.prose, out);
+            out.push((index, math_piece(formula.to_string())));
+            self.paragraph = false;
+            return;
+        }
+        if opens {
+            flush(&mut self.prose, out);
+            self.math = Some(index);
+            return;
         }
         if let Some((caption, name)) = placement(line) {
-            flush(&mut prose, &mut out);
+            flush(&mut self.prose, out);
             out.push((index, Piece::Place { caption, name }));
-            after_break = true;
-            paragraph = false;
-            continue;
+            self.paragraph = true;
+            return;
         }
-        prose.get_or_insert(index);
-        after_break = false;
-        paragraph = !is_heading(line) && !is_rule(line);
+        self.prose.get_or_insert(index);
+        self.paragraph = !is_heading(line) && !is_rule(line);
     }
-    if let Some(block) = fenced
-        && !block.in_prose
-    {
-        out.push((block.first, block.into_piece()));
+
+    /// Whether the `$$` line at `index` opens a formula: the next `$$` line is outside
+    /// code when the lines up to it are read with this one as prose.
+    fn closes_formula(&self, all: &[&str], index: usize) -> bool {
+        let Some(close) = (index + 1..all.len()).find(|&later| is_dollars(all[later])) else {
+            return false;
+        };
+        let mut ahead = self.clone();
+        let mut ignored = Vec::new();
+        for later in index..close {
+            ahead.read(all, later, false, &mut ignored);
+        }
+        match &ahead.fenced {
+            Some(block) => block.in_prose && indent(all[close]) < block.base,
+            None => true,
+        }
     }
-    if let Some((first, code)) = indented {
-        out.push((
-            first,
-            Piece::Code {
+
+    /// The column the content of the innermost list item that holds a line at `column`
+    /// starts at, 0 outside any.
+    fn container(&self, column: usize) -> usize {
+        self.items
+            .iter()
+            .rev()
+            .find(|content| **content <= column)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Reads a line of the innermost list item, its first when `item` is set, for whether
+    /// it opens a fence or holds words a later line may continue.
+    fn read_item(&mut self, line: &str, index: usize, item: bool, after_blank: bool) {
+        let Some(&content) = self.items.last() else {
+            return;
+        };
+        let (inner, relative) = if item {
+            let start = indent(line) + marker_width(line.trim_start()).unwrap_or(0);
+            let rest = &line.trim_start()[start - indent(line)..];
+            let spaces = indent_from(start, rest) - start;
+            (rest.trim_start(), if spaces > 4 { spaces - 1 } else { 0 })
+        } else {
+            (line.trim_start(), indent(line) - content)
+        };
+        if relative >= 4 {
+            self.paragraph &= !after_blank && !item;
+            return;
+        }
+        if let Some((mark, count, _)) = opening(inner) {
+            self.fenced = Some(Fenced {
+                first: index,
+                mark,
+                count,
+                base: content,
+                indent: content,
                 info: String::new(),
-                text: code.join("\n"),
-            },
-        ));
+                lines: Vec::new(),
+                in_prose: true,
+            });
+            self.paragraph = false;
+            return;
+        }
+        self.paragraph = !inner.is_empty() && !is_heading(inner) && !is_rule(inner);
     }
-    flush(&mut prose, &mut out);
-    out
+
+    /// Reads a line of a quote, for whether it opens or closes a fence or holds words a
+    /// later line may continue.
+    fn read_quote(&mut self, line: &str) {
+        let mut inner = line;
+        while let Some(rest) = inner.trim_start_matches(' ').strip_prefix('>') {
+            inner = rest.strip_prefix(' ').unwrap_or(rest);
+        }
+        let words = inner.trim_start();
+        if let Some((mark, count)) = self.quote_fence {
+            if indent(inner) < 4 && closes(words, mark, count) {
+                self.quote_fence = None;
+            }
+            self.paragraph = false;
+        } else if indent(inner) < 4 {
+            match opening(words) {
+                Some((mark, count, _)) => {
+                    self.quote_fence = Some((mark, count));
+                    self.paragraph = false;
+                }
+                None => {
+                    self.paragraph = !words.is_empty() && !is_heading(words) && !is_rule(words);
+                }
+            }
+        }
+    }
+
+    /// Ends what is still open at the end of the text.
+    fn finish<'t>(mut self, out: &mut Vec<(usize, Piece<'t>)>) {
+        if let Some(block) = self.fenced
+            && !block.in_prose
+        {
+            out.push((block.first, block.into_piece()));
+        }
+        if let Some((first, code)) = self.indented {
+            out.push((
+                first,
+                Piece::Code {
+                    info: String::new(),
+                    text: code.join("\n"),
+                },
+            ));
+        }
+        flush(&mut self.prose, out);
+    }
 }
 
 /// A formula on its own line, given as a fenced block with the info string `math` gives it.
@@ -420,6 +545,7 @@ fn one_line_formula(line: &str) -> Option<&str> {
 /// A fenced code block being read: its first line, its fence's character and how many of
 /// it, the column its container's content starts at and the fence's own, and its lines.
 /// One inside a list item stays in the item's prose.
+#[derive(Clone)]
 struct Fenced {
     first: usize,
     mark: char,
@@ -492,7 +618,8 @@ fn is_rule(line: &str) -> bool {
 
 /// The caption and the name of a placing line: at most three spaces, `![`, the caption,
 /// which runs to the first `](` and so may hold brackets but no `](`, a name of only ASCII
-/// letters, digits, `.`, `-` and `_`, `)`, then only spaces.
+/// letters, digits, `.`, `-` and `_` that starts with none of `.` and `-`, `)`, then only
+/// spaces.
 fn placement(line: &str) -> Option<(&str, &str)> {
     let words = line.trim_start_matches(' ');
     if line.len() - words.len() > 3 {
@@ -504,6 +631,7 @@ fn placement(line: &str) -> Option<(&str, &str)> {
         .strip_suffix(')')?;
     let (caption, name) = inner.split_once("](")?;
     let plain = !name.is_empty()
+        && !name.starts_with(['.', '-'])
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
@@ -512,8 +640,13 @@ fn placement(line: &str) -> Option<(&str, &str)> {
 
 /// How far a line is indented, a tab reaching the next multiple of four.
 fn indent(line: &str) -> usize {
-    let mut column = 0;
-    for c in line.chars() {
+    indent_from(0, line)
+}
+
+/// The column past the spaces and tabs that start `text`, which starts at column `start`.
+fn indent_from(start: usize, text: &str) -> usize {
+    let mut column = start;
+    for c in text.chars() {
         match c {
             ' ' => column += 1,
             '\t' => column += 4 - column % 4,
@@ -544,6 +677,13 @@ fn is_list_item(line: &str) -> bool {
     marker_width(line.trim_start()).is_some()
 }
 
+/// Whether the list item that starts `words` may start in the middle of a paragraph: it
+/// holds words, and its marker is a bullet or the number 1.
+fn interrupts(words: &str) -> bool {
+    let width = marker_width(words).unwrap_or(0);
+    !words[width..].trim().is_empty() && (width == 1 || words.starts_with('1') && width == 2)
+}
+
 /// How wide the list marker that starts `words` is.
 fn marker_width(words: &str) -> Option<usize> {
     let digits = words.chars().take_while(char::is_ascii_digit).count();
@@ -556,10 +696,20 @@ fn marker_width(words: &str) -> Option<usize> {
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(width)
 }
 
-/// The column a list item's content starts at: past its marker and the space after it.
+/// The column a list item's content starts at: past its marker and the one to four spaces
+/// after it, or one space past the marker when the item holds no words on that line or
+/// they are indented code.
 fn content_column(line: &str) -> usize {
     let words = line.trim_start();
-    indent(line) + marker_width(words).unwrap_or(0) + 1
+    let width = marker_width(words).unwrap_or(0);
+    let marker_end = indent(line) + width;
+    let rest = &words[width..];
+    let start = indent_from(marker_end, rest);
+    if start - marker_end <= 4 && !rest.trim().is_empty() {
+        start
+    } else {
+        marker_end + 1
+    }
 }
 
 #[cfg(test)]
@@ -1018,9 +1168,108 @@ mod tests {
         let unclosed = "- Step\n  ```\n  code\n\nAfter.\n![a](a.png)";
         assert_eq!(
             parts(unclosed, &["a.png"]),
-            [prose(unclosed), file(0, "")],
-            "a fence the item never closes runs to the end, as Markdown reads it"
+            [prose("- Step\n  ```\n  code\n\nAfter."), file(0, "a")],
+            "a line less indented than the item ends it and the fence it never closed"
         );
+    }
+
+    #[test]
+    fn two_dollars_close_only_outside_code() {
+        let body = "Costs:\n$$\nfive\n\n```tex\n$$\nx\n$$\n```\n![a](a.png)";
+        assert_eq!(
+            parts(body, &["a.png"]),
+            [
+                prose("Costs:\n$$\nfive"),
+                code("tex", "$$\nx\n$$"),
+                file(0, "a")
+            ]
+        );
+        let tildes = "$$\nfive\n~~~\n$$\n~~~\n$$\ny\n$$";
+        assert_eq!(
+            parts(tildes, &[]),
+            [prose("$$\nfive"), code("", "$$"), code("math", "y")],
+            "two dollars after the fence open a formula of their own"
+        );
+    }
+
+    #[test]
+    fn a_list_item_or_a_quote_ends_where_markdown_ends_it() {
+        let files = ["a.png"];
+        assert_eq!(
+            parts("- item\n> quote\n\n  ![a](a.png)", &files),
+            [prose("- item\n> quote"), file(0, "a")],
+            "a quote ends the list"
+        );
+        let code_in_item = "- item\n\n      - old\n\n  ![in list](a.png)";
+        assert_eq!(
+            parts(code_in_item, &files),
+            [prose(code_in_item), file(0, "")],
+            "a list marker in the item's indented code starts no item"
+        );
+        assert_eq!(
+            parts("- # Heading\n![a](a.png)", &files),
+            [prose("- # Heading"), file(0, "a")],
+            "a heading in an item is no paragraph to continue"
+        );
+        assert_eq!(
+            parts("> # Heading\n![a](a.png)", &files),
+            [prose("> # Heading"), file(0, "a")]
+        );
+        assert_eq!(
+            parts("- item\n  ```rust\n  x\n```\n![a](a.png)", &files),
+            [
+                prose("- item\n  ```rust\n  x"),
+                code("", "![a](a.png)"),
+                file(0, "")
+            ],
+            "a fence at the margin ends the item and its fence, and opens one of its own"
+        );
+        assert_eq!(
+            parts("> ```\n![a](a.png)", &files),
+            [prose("> ```"), file(0, "a")],
+            "a fence in a quote is no paragraph to continue"
+        );
+    }
+
+    #[test]
+    fn code_and_items_start_where_markdown_starts_them() {
+        let files = ["a.png"];
+        assert_eq!(
+            parts("> # Quote\n    code", &[]),
+            [prose("> # Quote"), code("", "code")],
+            "indented code may follow anything but a paragraph"
+        );
+        assert_eq!(
+            parts("![a](a.png)\n    more", &files),
+            [file(0, "a"), prose("    more")],
+            "a placing line is a paragraph's line, which an indented line continues"
+        );
+        assert_eq!(
+            parts("Words\n2. not an item\n![a](a.png)", &files),
+            [prose("Words\n2. not an item"), file(0, "a")],
+            "only an item numbered 1 or bulleted breaks a paragraph"
+        );
+        assert_eq!(
+            parts("10. item\n    ```\n    ```\n![a](a.png)", &files),
+            [prose("10. item\n    ```\n    ```"), file(0, "a")],
+            "a fence indented to the item's content is in the item"
+        );
+        let nested = "- a\n  - b\n\n  ![in the outer item](a.png)";
+        assert_eq!(parts(nested, &files), [prose(nested), file(0, "")]);
+        assert_eq!(
+            parts("1. a\n  b\n$$\nx\n$$", &[]),
+            [prose("1. a\n  b"), code("math", "x")],
+            "a formula breaks a paragraph it would only lazily continue"
+        );
+    }
+
+    #[test]
+    fn a_placing_name_is_a_file_name() {
+        for body in ["![a](.)", "![a](..)", "![a](.hidden.png)", "![a](-x.png)"] {
+            assert_eq!(parts(body, &[]), [prose(body)], "{body:?}");
+            assert!(placed(body).is_empty(), "{body:?} is not refused");
+        }
+        assert_eq!(placed("![a](a-b.c.png)"), ["a-b.c.png"]);
     }
 
     #[test]
