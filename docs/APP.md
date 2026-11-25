@@ -288,8 +288,10 @@ the result with the text as written, read with no formulas. No picture may be
 left, every formula must pass the rule, every link must go to an address that
 a link in the text as written went to, and every piece of code must be as
 written. Prose that fails that check or has not settled in six rounds shows as
-typed, as the learner's own words do: every word is there, with no formula, no
-link and nothing drawn.
+typed, as the learner's own words do: every word, space, blank line and line
+break is where it was typed, a tab reaches the next stop of four characters,
+lines wrap at spaces, and there is no formula, no link and nothing drawn.
+Selected and copied, it gives back the text as typed, tabs and all.
 
 The parser's work grows with the square of some marks in a paragraph:
 brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars, and line
@@ -320,10 +322,8 @@ The text view parses prose too, and that must not hold up the window either.
 Prose within the limits for checking while the window waits is parsed there,
 in a few milliseconds. Any other prose is handed to the view once the frame
 is drawn, and the view parses it away from the window and shows it when it is
-ready. Prose shown as typed is cut at its line breaks into pieces of at most
-64 KB and 2,048 lines, each parsed on its own, so a long compiler log shows
-in full however large it is. Selecting text stays within one piece, which
-matters only for text past those sizes.
+ready. Prose shown as typed is not parsed at all: it is laid out as the
+text it is, so a long compiler log shows in full however large it is.
 
 A session's prose may hold callouts. A quote whose first line is `[!note]`,
 `[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box

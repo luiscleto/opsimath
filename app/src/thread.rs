@@ -20,7 +20,7 @@ pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
 };
 pub use self::formulas::{end_frame_once_drawn as end_formula_frame, formula_figure};
-pub use self::prose::{Voice, open_web, prose, web_tooltip};
+pub use self::prose::{Voice, open_web, prose, typed, web_tooltip};
 
 use std::rc::Rc;
 

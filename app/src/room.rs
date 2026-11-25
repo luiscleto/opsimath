@@ -335,9 +335,9 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                         }),
                 )
                 .when(answer.has_words(), |el| {
-                    el.child(thread::prose(
+                    el.child(thread::typed(
                         &answer.id,
-                        markdown::plain_as_markdown(&answer.text),
+                        answer.text.clone(),
                         Voice {
                             family: SANS,
                             size: 16.,
@@ -499,14 +499,18 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
             )
         };
         let words: Vec<AnyElement> = if message.kind == Kind::Tell {
-            let text = markdown::plain_as_markdown(&message.text);
             let shelf = frame.files.as_ref();
             let files = shelf.and_then(|shelf| {
                 files::attachments(&message.id, &message.attachments, shelf, frame.palette)
             });
             let mut words = Vec::new();
             if message.has_words() {
-                words.push(thread::prose(&message.id, text, voice, frame));
+                words.push(thread::typed(
+                    &message.id,
+                    message.text.clone(),
+                    voice,
+                    frame,
+                ));
             }
             words.extend(files.map(IntoElement::into_any_element));
             words

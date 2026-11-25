@@ -1,6 +1,8 @@
 //! What opsi split a message into, as the app draws it: prose, code figures, hints and
-//! files; the callouts a session's prose may hold; and the learner's words as Markdown
-//! that shows them exactly as typed. No GPUI here.
+//! files; the callouts a session's prose may hold; and words as typed, as the window
+//! draws them and as Markdown that reads as nothing else. No GPUI here.
+
+use std::ops::Range;
 
 use crate::views::{Message, TextBlock};
 
@@ -203,8 +205,9 @@ pub fn is_plain(text: &str) -> bool {
     true
 }
 
-/// The learner's words, shown exactly as typed: every character Markdown could read as
-/// markup is escaped, and each line break is kept.
+/// Words as typed, as Markdown that reads as those words and their line breaks and
+/// nothing else: every character Markdown could read as markup is escaped, and each line
+/// break is kept.
 pub fn plain_as_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     for (index, line) in lines(text).enumerate() {
@@ -231,10 +234,87 @@ pub fn plain_as_markdown(text: &str) -> String {
     out
 }
 
+/// Columns between tab stops in words drawn as typed.
+const TAB: usize = 4;
+
+/// Words as typed, as the window draws them. Its text lays out a line feed as a line break
+/// and a tab as one space wide, so `shown` has each line ending as a line feed and each tab
+/// as spaces to the next tab stop, and every other character as typed; `typed` gives back
+/// the bytes typed behind any part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed {
+    pub shown: String,
+    swaps: Vec<Swap>,
+}
+
+/// Bytes typed that are drawn as other bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Swap {
+    shown: Range<usize>,
+    typed: Range<usize>,
+}
+
+impl Typed {
+    pub fn new(text: &str) -> Typed {
+        let mut shown = String::with_capacity(text.len());
+        let mut swaps = Vec::new();
+        let mut column = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            let start = shown.len();
+            let typed = match c {
+                '\t' => {
+                    let width = TAB - column % TAB;
+                    shown.extend(std::iter::repeat_n(' ', width));
+                    column += width;
+                    at..at + 1
+                }
+                '\r' => {
+                    shown.push('\n');
+                    column = 0;
+                    let crlf = chars.next_if(|(_, next)| *next == '\n').is_some();
+                    at..at + if crlf { 2 } else { 1 }
+                }
+                _ => {
+                    shown.push(c);
+                    column = if c == '\n' { 0 } else { column + 1 };
+                    continue;
+                }
+            };
+            if shown.len() - start != typed.len() {
+                swaps.push(Swap {
+                    shown: start..shown.len(),
+                    typed,
+                });
+            }
+        }
+        Typed { shown, swaps }
+    }
+
+    /// The bytes typed behind `shown`, a range of what is drawn. A range that begins or
+    /// ends among the spaces drawn for one tab takes in the whole tab.
+    pub fn typed(&self, shown: Range<usize>) -> Range<usize> {
+        self.typed_at(shown.start, false)..self.typed_at(shown.end, true)
+    }
+
+    fn typed_at(&self, shown: usize, up: bool) -> usize {
+        let before = self.swaps.partition_point(|swap| swap.shown.end <= shown);
+        if let Some(swap) = self.swaps.get(before)
+            && swap.shown.start < shown
+        {
+            return if up { swap.typed.end } else { swap.typed.start };
+        }
+        match before.checked_sub(1).map(|at| &self.swaps[at]) {
+            Some(swap) => swap.typed.end + (shown - swap.shown.end),
+            None => shown,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Block, Callout, Hint, Part, copied_text, figures, is_plain, message_blocks,
+        Block, Callout, Hint, Part, Typed, copied_text, figures, is_plain, message_blocks,
         plain_as_markdown,
     };
     use crate::viewed::escaped_for_view;
@@ -469,6 +549,34 @@ mod tests {
             copied_text(&part("make", "all:\n\tcc -o x x.c  \n")),
             "all:\n\tcc -o x x.c  "
         );
+    }
+
+    #[test]
+    fn words_drawn_as_typed_keep_every_space_tab_and_blank_line() {
+        let typed = "x    1    22\n   333   4  \n\n\tend\tab\t\n  ";
+        assert_eq!(
+            Typed::new(typed).shown,
+            "x    1    22\n   333   4  \n\n    end ab  \n  "
+        );
+        assert_eq!(Typed::new("a\r\nb\rc").shown, "a\nb\nc");
+        assert_eq!(Typed::new("\u{a0}é\t1").shown, "\u{a0}é  1");
+    }
+
+    #[test]
+    fn copying_what_is_drawn_gives_back_the_bytes_typed() {
+        let typed = "1\t2  3\r\n\t\t4";
+        let words = Typed::new(typed);
+        assert_eq!(words.shown, "1   2  3\n        4");
+        let copied = |shown: std::ops::Range<usize>| &typed[words.typed(shown)];
+        assert_eq!(copied(0..words.shown.len()), typed);
+        assert_eq!(copied(0..1), "1");
+        assert_eq!(copied(1..2), "\t", "a part of a tab's spaces is the tab");
+        assert_eq!(copied(2..6), "\t2 ");
+        assert_eq!(copied(4..8), "2  3");
+        assert_eq!(copied(8..9), "\r\n");
+        assert_eq!(copied(9..17), "\t\t");
+        assert_eq!(copied(12..18), "\t\t4");
+        assert_eq!(copied(18..18), "");
     }
 
     #[test]

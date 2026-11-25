@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::files;
 
-use crate::markdown::{Block, message_blocks, plain_as_markdown};
+use crate::markdown::{Block, message_blocks};
 use crate::model;
 use crate::theme::SANS;
 use crate::views::{Message, Time};
@@ -16,7 +16,7 @@ use super::Frame;
 use super::asides::hint;
 use super::figures::{Figure, figure};
 use super::formulas::formula_row;
-use super::prose::{Voice, prose};
+use super::prose::{Voice, prose, typed};
 
 fn who(name: &str, ts: Time, frame: &Frame) -> Div {
     let p = frame.palette;
@@ -142,9 +142,9 @@ pub(super) fn learner(message: &Message, frame: &Frame) -> AnyElement {
                 .bg(p.sunk)
                 .when(message.delivered == Some(false), |el| el.opacity(0.7))
                 .when(message.has_words(), |el| {
-                    el.child(prose(
+                    el.child(typed(
                         &message.id,
-                        plain_as_markdown(&message.text),
+                        message.text.clone(),
                         Voice::learner(frame),
                         frame,
                     ))
