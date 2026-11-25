@@ -44,6 +44,13 @@
 #   a few minutes ago, with the test runner's output. lab-passed: its check passed.
 #   lab-example: as lab-failed, and the lab has a worked example. lab-held: the learner
 #   ran the check while the tutor is open, so opsi left its record to the tutor.
+# math: as lesson, and the tutor's last message holds formulas on their own lines: a
+#   fraction, a sum with limits, a 3x3 matrix and an aligned derivation.
+# math-prose: as lesson, and the tutor's last message holds formulas in sentences, prices
+#   and shell variables that are not formulas, a formula that does not parse, and one
+#   wider than the column.
+# exam-math: an examiner's question holds formulas, and so does its answer to the
+#   learner's question about it.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
@@ -262,7 +269,7 @@ esac
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | results | subjects | beyond) back=1440 ;; esac
+case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | exam-math | results | subjects | beyond) back=1440 ;; esac
 mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))
@@ -567,6 +574,37 @@ exam | exam-blocked)
   keep "$dean"
   keep "$exam"
   ;;
+exam-math)
+  register "$dean"
+  echo '{"address":"t2","name":"opsi-examiner","labels":{}}' >"$fake/get-t2"
+  exam=$(entry t2 opsi-examiner examiner "" 30)
+  register "$dean,$exam"
+  live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+  as t2 28 say "One question on circuits. No hints, and feedback once at the end."
+  HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 23) "$opsi" --vault "$dir" ask "$(cat <<'EOF'
+A capacitor $C$ charges through a resistor $R$ from a source $V_0$. Its voltage is
+
+$$
+v(t) = V_0 \left(1 - e^{-t/RC}\right)
+$$
+
+Show that at $t = RC$ it has reached about $63\%$ of $V_0$, and say what $\lim_{t \to \infty} v(t)$ is.
+EOF
+)" >/dev/null
+  as "" 21 tell t2 'Is e here the number 2.718? And do the $5 parts matter?'
+  as t2 20 say "$(cat <<'EOF'
+Yes, $e \approx 2.718$, the base of the natural logarithm, so
+
+$$
+e^{-1} = \frac{1}{e} \approx 0.368
+$$
+
+What the parts cost does not matter here.
+EOF
+)"
+  keep "$dean"
+  keep "$exam"
+  ;;
 results | subjects | beyond)
   register "$dean"
   examiner
@@ -597,7 +635,62 @@ results | subjects | beyond)
     ;;
   esac
   [ "$scene" = blocked ] && live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust blocked)"
-  as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
+  case $scene in
+  math)
+    as t1 3 say "$(cat <<'EOF'
+The quadratic formula gives both roots at once:
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+
+The first $n$ whole numbers add up to
+
+$$ \sum_{i=1}^{n} i = \frac{n(n+1)}{2} $$
+
+A turn by $\theta$ about the $z$ axis:
+
+```math
+R_z(\theta) = \begin{pmatrix} \cos\theta & -\sin\theta & 0 \\ \sin\theta & \cos\theta & 0 \\ 0 & 0 & 1 \end{pmatrix}
+```
+
+And the chain rule, a step at a time:
+
+$$
+\begin{aligned}
+\frac{d}{dx} \sin(x^2) &= \cos(x^2) \cdot \frac{d}{dx} x^2 \\
+&= \cos(x^2) \cdot 2x \\
+&= 2x \cos(x^2) \\
+&\approx 2x \quad \text{for small } x
+\end{aligned}
+$$
+EOF
+)"
+    ;;
+  math-prose)
+    as t1 3 say "$(cat <<'EOF'
+Ohm's law, $V = IR$, ties the three together: with a fixed resistance, doubling the current $I$ doubles the drop, and the same reading carries over to the update $\theta_{t+1} = \theta_t - \eta \nabla L(\theta_t)$ you will meet later.
+
+The kit costs $5 and the cable $10, so $15 in all. Before you build, run `echo $HOME` and check that $PATH holds the toolchain.
+
+This one is mistyped, $\frac{1}{$, and so is the next:
+
+$$
+\frac{1}{
+$$
+
+A series written out at length:
+
+$$
+f(x) = a_0 + a_1 x + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5 + a_6 x^6 + a_7 x^7 + a_8 x^8 + a_9 x^9 + a_{10} x^{10} + a_{11} x^{11} + \cdots
+$$
+EOF
+)"
+    ;;
+  *)
+    as t1 2 ask "Let's test that. Write line 3 without \`?\`, as a \`match\` on \`s.parse::<u16>()\`. What goes in each arm?"
+    ;;
+  esac
   ;;
 esac
 echo "PATH=$dir/fake-bin:\$PATH"
