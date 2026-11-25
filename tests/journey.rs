@@ -11948,16 +11948,20 @@ fn gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
     bytes
 }
 
-/// An animated WebP of `frames` frames on a canvas of this size.
+/// An animated WebP of `frames` frames on a canvas of this size, each a lossless picture
+/// two by two pixels in its corner.
 fn animated_webp(width: u32, height: u32, frames: usize) -> Vec<u8> {
     let mut chunks = b"VP8X\x0a\x00\x00\x00\x02\x00\x00\x00".to_vec();
     chunks.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
     chunks.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
     chunks.extend_from_slice(b"ANIM\x06\x00\x00\x00\xff\xff\xff\xff\x00\x00");
     for _ in 0..frames {
-        chunks.extend_from_slice(b"ANMF\x1e\x00\x00\x00");
+        chunks.extend_from_slice(b"ANMF\x50\x00\x00\x00");
         chunks.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 100, 0, 0, 0]);
-        chunks.extend_from_slice(b"VP8L\x05\x00\x00\x00\x2f\x01\x40\x00\x00\x00");
+        chunks.extend_from_slice(b"VP8L\x38\x00\x00\x00");
+        chunks.extend_from_slice(
+            b"\x2f\x01\x40\x00\x10\xcd\x55\x20\x22\x02\x1e\x88\x04\x00\x00\x00\x00\x80\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x05\x00\x00\x44\x44\x1e",
+        );
     }
     let mut bytes = b"RIFF".to_vec();
     bytes.extend_from_slice(&(chunks.len() as u32 + 4).to_le_bytes());
@@ -12035,6 +12039,30 @@ fn a_sessions_animated_picture_fits_in_memory_once_every_frame_is_decoded() {
             (4096.into(), 4096.into(), None),
         ]
     );
+}
+
+#[test]
+fn a_sessions_gif_with_a_block_no_decoder_reads_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let desk = tempfile::tempdir().unwrap();
+    let mut stray = gif(2, 2, 1);
+    stray.pop();
+    stray.push(0x00);
+    let path = desk.path().join("dot.gif");
+    std::fs::write(&path, &stray).unwrap();
+    let refused = fake_at_refused(
+        vault,
+        "t1",
+        &at_minute(1),
+        &["say", "Look.", "--attach", path.to_str().unwrap()],
+    );
+    assert_eq!(
+        refused,
+        "error: dot.gif is not a GIF: it reads as bytes of no type opsi knows\n"
+    );
+    assert_eq!(kept_copies(vault), (Vec::new(), 0));
 }
 
 #[test]

@@ -10,6 +10,10 @@ use image::{AnimationDecoder, DynamicImage, ExtendedColorType, Rgba};
 
 use super::{Kind, Shape, Verdict, judge, read, shape};
 
+/// opsi's walk, which judges a session's picture before it reaches a vault.
+#[path = "../../../src/attach/walk.rs"]
+mod opsi;
+
 /// Past this many frames read, the decoder is taken to read for ever.
 const LOOPS: usize = 10_000;
 
@@ -47,9 +51,22 @@ fn decoded(bytes: &[u8]) -> Option<usize> {
     }
 }
 
-/// The walk's frames of `bytes`, a GIF or WebP; none when it is no picture.
+/// The walk's frames of `bytes`, a GIF or WebP; none when it is no picture. opsi's walk
+/// reads it as the window's does.
 fn walked(bytes: &[u8]) -> Option<u32> {
-    shape(bytes).map(|Shape { frames, .. }| frames)
+    let walked = shape(bytes);
+    let by_opsi = if bytes.starts_with(b"GIF") {
+        opsi::gif(bytes)
+    } else {
+        opsi::webp(bytes, bytes.len() as u64)
+    };
+    let by_opsi = by_opsi.expect("bytes in memory read").map(|walked| Shape {
+        width: walked.width,
+        height: walked.height,
+        frames: walked.frames,
+    });
+    assert_eq!(walked, by_opsi, "opsi reads {bytes:?} as the window does");
+    walked.map(|Shape { frames, .. }| frames)
 }
 
 /// Numbers that look random and are the same on every run.
@@ -248,6 +265,7 @@ fn a_gif_the_decoder_could_read_for_ever_is_no_picture() {
     ] {
         let bytes = [ended, tail].concat();
         assert_eq!(judge(&bytes), Verdict::Unreadable, "{name}");
+        assert_eq!(walked(&bytes), None, "{name}");
     }
     for (name, tail) in [
         ("a padding byte", &b"\x00"[..]),
@@ -363,6 +381,7 @@ fn a_moving_webp_counts_every_frame_the_decoder_decodes() {
     let size = trailing.len() as u32 - 8;
     trailing[4..8].copy_from_slice(&size.to_le_bytes());
     assert_eq!(judge(&trailing), Verdict::Unreadable, "a second VP8X");
+    assert_eq!(walked(&trailing), None, "a second VP8X");
 
     let mut empty = b"VP8X\x00\x00\x00\x00\x02\x00\x00\x00".to_vec();
     empty.extend_from_slice(&999u32.to_le_bytes()[..3]);
@@ -377,6 +396,7 @@ fn a_moving_webp_counts_every_frame_the_decoder_decodes() {
         Verdict::Unreadable,
         "a VP8X of no bytes"
     );
+    assert_eq!(walked(&riff(&empty)), None, "a VP8X of no bytes");
 }
 
 #[test]
@@ -485,7 +505,7 @@ fn broken(made: &Made, dice: &mut Dice) -> Vec<(Vec<u8>, bool)> {
 fn the_walk_counts_the_frames_the_decoder_decodes_and_the_decoder_ends() {
     let mut dice = Dice(0x5eed_1234_abcd);
     let mut checked = (0, 0, 0);
-    for round in 0..300 {
+    for round in 0..400 {
         let made = if round % 2 == 0 {
             random_gif(&mut dice)
         } else {

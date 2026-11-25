@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+mod walk;
+
 /// The longest file name a copy gets, in bytes, extension and any `-2` included.
 const NAME_BYTES: usize = 100;
 
@@ -567,10 +569,28 @@ fn copy(
         target.write_all(chunk).with_context(into)?;
     }
     target.sync_all().with_context(into)?;
-    let media_type = media_type(&head[..head.len().min(SNIFF_BYTES)], name);
-    let pixels = pixel_size(&head, media_type);
-    target.seek(SeekFrom::Start(0)).with_context(into)?;
-    let frames = frame_count(BufReader::new(&mut target), media_type).with_context(into)?;
+    let mut media_type = media_type(&head[..head.len().min(SNIFF_BYTES)], name);
+    let mut pixels = pixel_size(&head, media_type);
+    let mut frames = None;
+    if matches!(media_type, "image/gif" | "image/webp") {
+        target.seek(SeekFrom::Start(0)).with_context(into)?;
+        let bytes = BufReader::new(&mut target);
+        let walked = if media_type == "image/gif" {
+            walk::gif(bytes)
+        } else {
+            walk::webp(bytes, size)
+        };
+        match walked.with_context(into)? {
+            Some(walked) => {
+                pixels = Some((walked.width, walked.height)).filter(|(w, h)| *w > 0 && *h > 0);
+                frames = Some(walked.frames);
+            }
+            None => {
+                media_type = "application/octet-stream";
+                pixels = None;
+            }
+        }
+    }
     Ok(Ok(Attachment {
         name: name.to_string(),
         path: None,
@@ -919,23 +939,15 @@ fn doc_type(head: &[u8]) -> Option<&[u8]> {
     header.get(at + 3..at + 3 + length)
 }
 
-/// The width and height a PNG, JPEG, GIF or WebP gives in its header, read without decoding
-/// the picture. None when the bytes hold no such header, or it gives a side of 0 pixels.
-pub fn pixel_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
+/// The width and height a PNG or JPEG gives in its header, read without decoding the
+/// picture. None when the bytes hold no such header, or it gives a side of 0 pixels. A GIF's
+/// or WebP's size comes from walking all of it.
+fn pixel_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
     header_size(bytes, media_type).filter(|(width, height)| *width > 0 && *height > 0)
 }
 
 fn header_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
-    let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
-    let le24 = |at: usize| {
-        Some(u32::from_le_bytes([
-            *bytes.get(at)?,
-            *bytes.get(at + 1)?,
-            *bytes.get(at + 2)?,
-            0,
-        ]))
-    };
     match media_type {
         "image/png" => {
             if bytes.get(12..16)? != b"IHDR" {
@@ -945,18 +957,6 @@ fn header_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
             let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
             Some((width, height))
         }
-        "image/gif" => Some((u32::from(le16(6)?), u32::from(le16(8)?))),
-        "image/webp" => match bytes.get(12..16)? {
-            b"VP8 " if bytes.get(23..26)? == [0x9d, 0x01, 0x2a] => {
-                Some((u32::from(le16(26)? & 0x3fff), u32::from(le16(28)? & 0x3fff)))
-            }
-            b"VP8L" if *bytes.get(20)? == 0x2f => {
-                let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
-                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
-            }
-            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
-            _ => None,
-        },
         "image/jpeg" => {
             let mut at = 2;
             loop {
@@ -1001,120 +1001,6 @@ fn grouped(number: u64) -> String {
         shown.push(digit);
     }
     shown
-}
-
-/// How many frames a GIF or WebP holds, counted by walking the GIF's blocks or the WebP's
-/// chunks without decoding a frame. A frame cut short by the end of the file counts. None
-/// for other types.
-fn frame_count(mut bytes: impl Read, media_type: &str) -> std::io::Result<Option<u32>> {
-    match media_type {
-        "image/gif" => gif_frames(&mut bytes).map(Some),
-        "image/webp" => webp_frames(&mut bytes).map(Some),
-        _ => Ok(None),
-    }
-}
-
-/// The image descriptors of a GIF, up to its trailer or a block it cannot be.
-fn gif_frames(bytes: &mut impl Read) -> std::io::Result<u32> {
-    let mut screen = [0; 13];
-    if !fill(bytes, &mut screen)? || !skip(bytes, colour_table(screen[10]))? {
-        return Ok(0);
-    }
-    let mut frames = 0;
-    loop {
-        match next_byte(bytes)? {
-            Some(0x2c) => {
-                frames += 1;
-                let mut descriptor = [0; 9];
-                let read = fill(bytes, &mut descriptor)?
-                    && skip(bytes, colour_table(descriptor[8]))?
-                    && next_byte(bytes)?.is_some()
-                    && skip_sub_blocks(bytes)?;
-                if !read {
-                    return Ok(frames);
-                }
-            }
-            Some(0x21) => {
-                if next_byte(bytes)?.is_none() || !skip_sub_blocks(bytes)? {
-                    return Ok(frames);
-                }
-            }
-            _ => return Ok(frames),
-        }
-    }
-}
-
-/// The size in bytes of the colour table that a GIF's packed field gives.
-fn colour_table(packed: u8) -> u64 {
-    if packed & 0x80 == 0 {
-        return 0;
-    }
-    3 << ((packed & 0x07) + 1)
-}
-
-/// Skips a GIF's data sub-blocks up to the empty one that ends them; false at the file's end.
-fn skip_sub_blocks(bytes: &mut impl Read) -> std::io::Result<bool> {
-    loop {
-        match next_byte(bytes)? {
-            None => return Ok(false),
-            Some(0) => return Ok(true),
-            Some(length) => {
-                if !skip(bytes, u64::from(length))? {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-}
-
-/// The `ANMF` chunks of a WebP whose `VP8X` chunk marks it animated, and 1 for any other.
-fn webp_frames(bytes: &mut impl Read) -> std::io::Result<u32> {
-    let mut riff = [0; 12];
-    if !fill(bytes, &mut riff)? {
-        return Ok(1);
-    }
-    let mut animated = false;
-    let mut frames = 0;
-    let mut chunk = [0; 8];
-    while fill(bytes, &mut chunk)? {
-        let size = u64::from(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
-        let mut rest = size + size % 2;
-        match &chunk[..4] {
-            b"VP8X" => {
-                let Some(flags) = next_byte(bytes)? else {
-                    break;
-                };
-                animated = flags & 0x02 != 0;
-                rest = rest.saturating_sub(1);
-            }
-            b"ANMF" => frames += 1,
-            _ => {}
-        }
-        if !skip(bytes, rest)? {
-            break;
-        }
-    }
-    Ok(if animated { frames } else { 1 })
-}
-
-/// Fills `buffer`; false when the file ends first.
-fn fill(bytes: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<bool> {
-    match bytes.read_exact(buffer) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-fn next_byte(bytes: &mut impl Read) -> std::io::Result<Option<u8>> {
-    let mut byte = [0];
-    Ok(fill(bytes, &mut byte)?.then_some(byte[0]))
-}
-
-/// Reads past `count` bytes; false when the file ends first.
-fn skip(bytes: &mut impl Read, count: u64) -> std::io::Result<bool> {
-    let skipped = std::io::copy(&mut bytes.take(count), &mut std::io::sink())?;
-    Ok(skipped == count)
 }
 
 /// The type of a binary format whose signature starts `head`.
@@ -1596,25 +1482,13 @@ mod tests {
         png.extend_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0, 10]);
         assert_eq!(pixel_size(&png, "image/png"), Some((5000, 10)));
         assert_eq!(pixel_size(b"\x89PNG\r\n\x1a\nIHDR", "image/png"), None);
-        assert_eq!(
-            pixel_size(b"GIF89a\x40\x01\xf0\x00", "image/gif"),
-            Some((320, 240))
-        );
         let jpeg = [
             0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02,
             0x58, 0x03, 0x20,
         ];
         assert_eq!(pixel_size(&jpeg, "image/jpeg"), Some((800, 600)));
         assert_eq!(pixel_size(&jpeg[..12], "image/jpeg"), None);
-        let lossy =
-            b"RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00\x00\x00\x00\x9d\x01\x2a\x80\x02\xe0\x01";
-        assert_eq!(pixel_size(lossy, "image/webp"), Some((640, 480)));
-        let lossless = b"RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00\x2f\x3f\xc0\x77\x00";
-        assert_eq!(pixel_size(lossless, "image/webp"), Some((64, 480)));
-        let extended =
-            b"RIFF\x00\x00\x00\x00WEBPVP8X\x00\x00\x00\x00\x00\x00\x00\x00\x87\x13\x00\x09\x00\x00";
-        assert_eq!(pixel_size(extended, "image/webp"), Some((5000, 10)));
-        assert_eq!(pixel_size(b"GIF89a\x00\x00\xf0\x00", "image/gif"), None);
+        assert_eq!(pixel_size(b"GIF89a\x40\x01\xf0\x00", "image/gif"), None);
         let mut flat = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
         flat.extend_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0, 0]);
         assert_eq!(
@@ -1809,39 +1683,161 @@ mod tests {
         );
     }
 
-    #[test]
-    fn frames_are_counted_from_the_blocks_and_chunks_without_decoding() {
-        let mut gif = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
-        gif.extend_from_slice(b"\x21\xfe\x03abc\x00");
-        for _ in 0..3 {
-            gif.extend_from_slice(b"\x21\xf9\x04\x04\x05\x00\x00\x00");
-            gif.extend_from_slice(
-                b"\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x80\x00\x00\x00\xff\xff\xff",
+    /// A GIF `width` by `height` of `frames` frames, each two by two pixels in its corner.
+    fn gif(width: u16, height: u16, frames: usize) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(b"\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xfe\x03abc\x00");
+        for _ in 0..frames {
+            bytes.extend_from_slice(b"\x21\xf9\x04\x04\x05\x00\x00\x00");
+            bytes.extend_from_slice(b"\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00");
+            bytes.extend_from_slice(b"\x02\x02\x84\x51\x00");
+        }
+        bytes.push(0x3b);
+        bytes
+    }
+
+    /// A lossless picture of two by two pixels, as its `VP8L` chunk.
+    const LOSSLESS: &[u8] = b"VP8L\x38\x00\x00\x00\x2f\x01\x40\x00\x10\xcd\x55\x20\x22\x02\x1e\x88\x04\x00\x00\x00\x00\x80\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x05\x00\x00\x44\x44\x1e";
+
+    /// A WebP of RIFF size `size`, or the size of its chunks when none.
+    fn riff(chunks: &[u8], size: Option<u32>) -> Vec<u8> {
+        let size = size.unwrap_or(chunks.len() as u32 + 4);
+        [b"RIFF", &size.to_le_bytes()[..], b"WEBP", chunks].concat()
+    }
+
+    /// The chunks of an animated WebP `width` by `height` of `frames` frames, each two by
+    /// two pixels in its corner.
+    fn animated(width: u32, height: u32, frames: usize) -> Vec<u8> {
+        let mut chunks = b"VP8X\x0a\x00\x00\x00\x12\x00\x00\x00".to_vec();
+        chunks.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        chunks.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        chunks.extend_from_slice(b"ANIM\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        for _ in 0..frames {
+            chunks.extend_from_slice(b"ANMF\x50\x00\x00\x00");
+            chunks.extend_from_slice(
+                b"\x00\x00\x00\x00\x00\x00\x01\x00\x00\x01\x00\x00\x64\x00\x00\x00",
             );
-            gif.extend_from_slice(b"\x02\x02\x84\x51\x00");
+            chunks.extend_from_slice(LOSSLESS);
         }
-        let ended = [gif.as_slice(), b"\x3b\x2c\x2c"].concat();
-        assert_eq!(frame_count(ended.as_slice(), "image/gif").unwrap(), Some(3));
-        assert_eq!(
-            frame_count(&gif[..gif.len() - 3], "image/gif").unwrap(),
-            Some(3),
-            "a frame cut short still counts"
-        );
-        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02".to_vec();
-        webp.extend_from_slice(&[0; 9]);
-        for _ in 0..4 {
-            webp.extend_from_slice(b"ANMF\x03\x00\x00\x00abc\x00");
+        chunks
+    }
+
+    /// What `stage` makes of a file of `bytes` named `name` from `sender`: the copy, or why
+    /// it is refused.
+    fn staged(name: &str, bytes: &[u8], sender: Sender) -> Result<Attachment, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = tempfile::tempdir().unwrap();
+        let file = desk.path().join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let limits = Limits {
+            max_files: 8,
+            max_mb: 10,
+        };
+        let mut staged = stage(dir.path(), &[file], limits, sender)
+            .unwrap()?
+            .unwrap();
+        let refused = staged.refused_for_session();
+        let copy = staged.attachments().remove(0);
+        staged.remove();
+        match (sender, refused) {
+            (Sender::Session, Some(refused)) => Err(refused),
+            _ => Ok(copy),
         }
-        assert_eq!(frame_count(webp.as_slice(), "image/webp").unwrap(), Some(4));
-        webp[20] = 0;
+    }
+
+    #[test]
+    fn frames_are_counted_by_walking_every_block_and_chunk() {
+        let shape = |name: &str, bytes: &[u8]| {
+            let copy = staged(name, bytes, Sender::Session).unwrap();
+            (copy.width, copy.height, copy.frames)
+        };
         assert_eq!(
-            frame_count(webp.as_slice(), "image/webp").unwrap(),
-            Some(1),
-            "frames in a WebP not marked animated are never shown"
+            shape("wave.gif", &gif(4, 3, 3)),
+            (Some(4), Some(3), Some(3))
         );
+        assert_eq!(shape("dot.gif", &gif(2, 2, 1)), (Some(2), Some(2), None));
+        let moving = riff(&animated(4, 3, 4), None);
+        assert_eq!(shape("wave.webp", &moving), (Some(4), Some(3), Some(4)));
+        let still = riff(LOSSLESS, None);
+        assert_eq!(shape("dot.webp", &still), (Some(2), Some(2), None));
+    }
+
+    #[test]
+    fn a_gif_or_webp_is_one_only_when_all_of_it_reads_as_one() {
+        let good = gif(2, 2, 1);
+        let ended = &good[..good.len() - 1];
+        let mut gifs = vec![
+            [ended, b"\x00"].concat(),
+            [ended, b"\x42"].concat(),
+            [ended, b"\x21\x55\x00"].concat(),
+            [ended, b"\x3b\x00"].concat(),
+            ended.to_vec(),
+        ];
+        let mut outside = gif(2, 2, 1);
+        outside[good.len() - 10] = 3;
+        gifs.push(outside);
+        let mut short_control = gif(2, 2, 2);
+        let control = short_control.len() - 1 - 23 + 2;
+        short_control[control] = 3;
+        short_control.remove(control + 1);
+        gifs.push(short_control);
+        for bytes in &gifs {
+            assert_eq!(
+                staged("plot.gif", bytes, Sender::Session).unwrap_err(),
+                "plot.gif is not a GIF: it reads as bytes of no type opsi knows",
+                "{bytes:?}"
+            );
+            let kept = staged("plot.gif", bytes, Sender::Learner).unwrap();
+            assert_eq!(
+                (kept.media_type.as_str(), kept.width, kept.frames),
+                ("application/octet-stream", None, None)
+            );
+        }
+
+        let mut trailing = animated(1000, 1000, 20);
+        trailing.extend_from_slice(b"VP8X\x0a\x00\x00\x00\x00\x00\x00\x00\xe7\x03\x00\xe7\x03\x00");
+        let mut empty = b"VP8X\x00\x00\x00\x00\x02\x00\x00\x00\xe7\x03\x00\x00\x04\x00".to_vec();
+        empty.extend_from_slice(&animated(1000, 1025, 20)[18..]);
+        let moving = animated(4, 3, 2);
+        for bytes in [
+            riff(&trailing, None),
+            riff(&empty, None),
+            riff(&moving, Some(moving.len() as u32 + 2)),
+            riff(&[&moving[..], b"EXIF\x01\x00\x00\x00x"].concat(), None),
+            riff(&moving[..moving.len() - 1], None),
+            riff(
+                &[&moving[..18], b"VP8L\x00\x00\x00\x00", &moving[18..]].concat(),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                staged("wave.webp", &bytes, Sender::Session).unwrap_err(),
+                "wave.webp is not a WebP: it reads as bytes of no type opsi knows",
+                "{bytes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_pictures_sides_and_frames_multiply_without_overflow() {
+        let side = 1 << 24;
+        let huge = Attachment {
+            name: "huge.webp".to_string(),
+            path: None,
+            size: 1,
+            media_type: "image/webp".to_string(),
+            width: Some(side),
+            height: Some(side),
+            frames: Some(u32::MAX),
+            scale: Some(1),
+            sha256: String::new(),
+        };
         assert_eq!(
-            frame_count(b"\x89PNG".as_slice(), "image/png").unwrap(),
-            None
+            refuse_picture(&huge, "a WebP").unwrap(),
+            "huge.webp is 16777216 by 16777216 pixels, over 4096 on a side; scale it down and \
+             attach it again"
         );
     }
 
