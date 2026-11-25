@@ -202,6 +202,18 @@ impl State {
     }
 }
 
+/// A level in the learner's words, as their panel shows it.
+pub fn level_words(level: u8) -> &'static str {
+    match level {
+        0 => "not started",
+        1 => "heard of it",
+        2 => "can follow along",
+        3 => "can do with help",
+        4 => "can do alone",
+        _ => "can teach it",
+    }
+}
+
 /// Whether an exam, review or teach-back had something to examine, as `opsi record` checks
 /// when it is recorded: a review needs a card, an exam level 3, a teach-back level 4.
 fn examinable(kind: Kind, progress: &Progress, card: bool) -> bool {

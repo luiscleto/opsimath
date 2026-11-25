@@ -1420,15 +1420,7 @@ fn print_outcome(outcome: &Outcome) {
     for warning in &outcome.warnings {
         eprintln!("warning: {warning}");
     }
-    let mut line = format!("{}: level {}", outcome.key, outcome.level);
-    if outcome.provisional {
-        line.push_str(" (placed, unconfirmed)");
-    }
-    match outcome.next_review {
-        Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
-        None => line.push_str(", no review scheduled yet"),
-    }
-    println!("{line}");
+    println!("{}", outcome.line());
 }
 
 fn check(topic: &str, node: &str, assisted: bool, no_record: bool, json: bool) -> Result<i32> {
@@ -1608,7 +1600,8 @@ fn run_check(
     match outcome {
         Some(outcome) if json => {
             view.outcome = Some(lab::LevelLine {
-                level: outcome.level,
+                level_before: outcome.level_before,
+                level_after: outcome.level_after,
                 provisional: outcome.provisional,
                 next_review: outcome.next_review,
             });

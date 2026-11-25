@@ -247,7 +247,9 @@ fn a_learner_across_several_days() {
         ],
     );
     assert_eq!(
-        third, "rust/r1.1: level 3, next review 2026-11-05\n",
+        third,
+        "rust/r1.1: level 2 to 3 (can follow along to can do with help), next review \
+         2026-11-05\n",
         "the streak confirms the placement, so the level no longer waits on an examiner"
     );
     let afternoon = "2026-11-02T15:00:00+00:00";
@@ -330,7 +332,9 @@ fn a_learner_across_several_days() {
         &["record", "rust", "r1.1", "gate", "pass"],
     );
     assert!(
-        gate.starts_with("rust/r1.1: level 4, next review "),
+        gate.starts_with(
+            "rust/r1.1: level 3 to 4 (can do with help to can do alone), next review "
+        ),
         "{gate}"
     );
     assert_eq!(map_line(vault, day2, "r1.1"), "[████████░░]  4/5");
@@ -398,7 +402,9 @@ fn a_learner_across_several_days() {
         &["record", "rust", "r1.1", "review", "fail"],
     );
     assert!(
-        failed.starts_with("rust/r1.1: level 3, next review "),
+        failed.starts_with(
+            "rust/r1.1: level 4 to 3 (can do alone to can do with help), next review "
+        ),
         "{failed}"
     );
     assert_eq!(map_line(vault, later, "r1.1"), "[██████░░░░]  3/5");
@@ -2383,7 +2389,10 @@ fn a_record_counts_once_when_the_state_file_cannot_be_written() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stdout}\n{stderr}");
-    assert_eq!(stdout, "rust/r1.1: level 1, no review scheduled yet\n");
+    assert_eq!(
+        stdout,
+        "rust/r1.1: level 0 to 1 (not started to heard of it), no review scheduled yet\n"
+    );
     assert!(stderr.contains("warning: could not write"), "{stderr}");
     assert!(stderr.contains("state.json"), "{stderr}");
     assert_eq!(log_lines(vault), 1);
@@ -4298,11 +4307,16 @@ fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
     let vault = dir.path();
     three_topic_vault(vault);
     // beta/b placed at 4 gets a review due on 5 November.
-    ok(
+    let placed = ok(
         vault,
         "2026-11-02T10:30:00+00:00",
         "dean-1",
         &["record", "beta", "b", "diagnostic", "--level", "4"],
+    );
+    assert_eq!(
+        placed,
+        "beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next \
+         review 2026-11-05\n"
     );
 
     // For today: alpha is out of 3 November and back on the 4th.
@@ -4856,7 +4870,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     let ruled = role_ok(vault, later, "dean-1", "dean", &reason);
     assert_eq!(
         ruled,
-        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: level 2, next review 2026-11-04\n"
+        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 2 (can follow along), next review 2026-11-04\n"
     );
     let line = last_log_line(vault);
     assert_eq!(line["kind"], "ruling");
@@ -9162,7 +9176,10 @@ fn a_check_whose_output_cannot_be_kept_still_counts() {
             "{stderr}"
         );
         if args.len() == 3 {
-            assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+            assert!(
+                stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+                "{stdout}"
+            );
         }
     }
     assert_eq!(log_lines(vault), 1);
@@ -9442,7 +9459,10 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
 
     // The tutor's own check records.
     let stdout = fake_at_ok(vault, "t1", &at(11), &["check", "rust", "r1.1"]);
-    assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+    assert!(
+        stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+        "{stdout}"
+    );
     assert_eq!(lab_records(vault), 1);
     let check = &lab_json(vault, &at(11), "r1.1")["last_check"];
     assert_eq!(check["recorded"], true);
@@ -9455,7 +9475,10 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
         &at(12),
         &["check", "rust", "r1.1", "--assisted"],
     );
-    assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+    assert!(
+        stdout.contains("rust/r1.1: stays at level 2 (can follow along)"),
+        "{stdout}"
+    );
     assert_eq!(lab_records(vault), 2);
     let check = &lab_json(vault, &at(12), "r1.1")["last_check"];
     assert_eq!(
@@ -9482,7 +9505,10 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     // A tutor opened for another lesson of the subject holds back only its own.
     tutor_for(vault, "r1.3");
     let stdout = fake_at_ok(vault, "t4", &at(14), &["check", "rust", "r1.1"]);
-    assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+    assert!(
+        stdout.contains("rust/r1.1: stays at level 2 (can follow along)"),
+        "{stdout}"
+    );
     assert_eq!(lab_records(vault), 3);
     let stdout = fake_at_ok(vault, "t4", &at(15), &["check", "rust", "r1.3"]);
     assert!(stdout.ends_with(&held_back("r1.3")), "{stdout}");
@@ -9495,7 +9521,10 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     )
     .unwrap();
     let stdout = fake_at_ok(vault, "t4", &at(16), &["check", "rust", "r1.3"]);
-    assert!(stdout.contains("rust/r1.3: level 2"), "{stdout}");
+    assert!(
+        stdout.contains("rust/r1.3: level 0 to 2 (not started to can follow along)"),
+        "{stdout}"
+    );
     assert_eq!(lab_records(vault), 4);
 }
 
@@ -9524,7 +9553,10 @@ fn a_struck_tutor_holds_back_no_check() {
         "2026-11-14T19:30:00+00:00",
         &["check", "rust", "r1.1"],
     );
-    assert!(stdout.contains("rust/r1.1: level 2"), "{stdout}");
+    assert!(
+        stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("not recorded"), "{stdout}");
     assert_eq!(lab_records(vault), 2);
 }
@@ -9572,7 +9604,9 @@ fn check_json_gives_the_outcome_as_fields_and_the_checkers_output_on_stderr() {
     );
     assert_eq!(
         view["outcome"],
-        serde_json::json!({"level": 2, "provisional": false, "next_review": null})
+        serde_json::json!({
+            "level_before": 0, "level_after": 2, "provisional": false, "next_review": null
+        })
     );
 
     // A checker that cannot run is opsi's error, not a failing check: opsi exits 2, and the

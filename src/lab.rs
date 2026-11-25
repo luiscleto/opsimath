@@ -114,7 +114,9 @@ impl CheckView {
 
 #[derive(Debug, Serialize)]
 pub struct LevelLine {
-    pub level: u8,
+    /// The lesson's level just before the check's record and just after it.
+    pub level_before: u8,
+    pub level_after: u8,
     /// Placed by a diagnostic and not yet confirmed.
     pub provisional: bool,
     pub next_review: Option<Time>,

@@ -596,12 +596,44 @@ fn check_shape(record: &Record) -> Result<()> {
 /// What the learner sees after a record is appended.
 pub struct Outcome {
     pub key: String,
-    pub level: u8,
+    /// The node's level just before the record and just after it.
+    pub level_before: u8,
+    pub level_after: u8,
     pub provisional: bool,
     pub next_review: Option<Time>,
     pub notes: Vec<String>,
     /// Problems after the append, which leave the record counted.
     pub warnings: Vec<String>,
+}
+
+impl Outcome {
+    /// What opsi prints for the record: how the node's level moved, in numbers and in the
+    /// learner's words, whether it is a placement not yet confirmed, and its next review.
+    pub fn line(&self) -> String {
+        let (before, after) = (self.level_before, self.level_after);
+        let mut line = if before == after {
+            format!(
+                "{}: stays at level {after} ({})",
+                self.key,
+                state::level_words(after)
+            )
+        } else {
+            format!(
+                "{}: level {before} to {after} ({} to {})",
+                self.key,
+                state::level_words(before),
+                state::level_words(after)
+            )
+        };
+        if self.provisional {
+            line.push_str(", placed, unconfirmed");
+        }
+        match self.next_review {
+            Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
+            None => line.push_str(", no review scheduled yet"),
+        }
+        line
+    }
 }
 
 /// Validates and appends under the vault's log lock, so validation sees the log it appends
@@ -655,7 +687,8 @@ pub fn append(
     let key = node_key(topic, &record.node);
     let node = after.node(&key);
     Ok(Outcome {
-        level: after.level(&key),
+        level_before: before.level(&key),
+        level_after: after.level(&key),
         provisional: node.is_some_and(|n| n.progress.provisional),
         next_review: node
             .and_then(|n| n.card.as_ref())
