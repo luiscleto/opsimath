@@ -57,7 +57,7 @@ impl Workspace {
         });
         self.pin = None;
         self.pin_box(cx);
-        self.notice = None;
+        self.notices.sent = None;
         self.rebuild(cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
@@ -70,8 +70,8 @@ impl Workspace {
         let typed = self.reply_box.read(cx).value().to_string();
         let (text, first) = match self.box_state(Which::Thread).appeal(&typed, draft) {
             Appealed::Occupied => {
-                self.notice = Some(Notice::Occupied(self.recipient().role()));
-                self.notice_box = Which::Thread;
+                self.notices.sent =
+                    Some((Notice::Occupied(self.recipient().role()), Which::Thread));
                 self.focus_reply_box(window, cx);
                 cx.notify();
                 return;
@@ -113,11 +113,12 @@ impl Workspace {
         }
         let recipient = self.recipient();
         if let Recipient::Closed(role) = recipient {
-            self.notice = Some(Notice::Refused {
+            self.notices.wrote();
+            let refused = Notice::Refused {
                 role,
                 reason: "it has closed".into(),
-            });
-            self.notice_box = Which::Thread;
+            };
+            self.notices.sent = Some((refused, Which::Thread));
             cx.notify();
             return;
         }
@@ -180,7 +181,7 @@ impl Workspace {
         let mark = self.messages().last().map(|m| m.id.clone());
         self.sending = Some(role);
         self.sending_box = Some(which);
-        self.notice = None;
+        self.notices.wrote();
         self.rebuild(cx);
         self.scroller
             .update(cx, |state, cx| state.scroll_to_end(cx));
@@ -236,16 +237,15 @@ impl Workspace {
                     field.update(cx, |state, cx| state.set_value(rest, window, cx));
                 }
                 // A sent home box goes on in the thread's box, so a notice for it shows there.
-                this.notice_box = if which == Which::Dean && delivered {
+                let notice_box = if which == Which::Dean && delivered {
                     Which::Thread
                 } else {
                     which
                 };
-                match outcome {
+                let notice = match outcome {
                     Some(Delivery {
                         delivered: true, ..
                     }) => {
-                        this.notice = send::warned(Role::Dean, warnings);
                         if which == Which::Dean {
                             this.pick = Some(Pick {
                                 role: Role::Dean,
@@ -257,6 +257,7 @@ impl Workspace {
                             this.land(None, cx);
                             this.focus_reply_box(window, cx);
                         }
+                        send::warned(Role::Dean, warnings)
                     }
                     Some(Delivery { reason, .. }) => {
                         let reason = reason.unwrap_or_else(|| "opsi gave no reason".into());
@@ -266,10 +267,11 @@ impl Workspace {
                         {
                             this.forget_run(id, *run);
                         }
-                        this.notice = Some(Notice::Refused { role, reason });
+                        Some(Notice::Refused { role, reason })
                     }
-                    None => this.notice = Some(Notice::Unconfirmed(role)),
-                }
+                    None => Some(Notice::Unconfirmed(role)),
+                };
+                this.notices.sent = notice.map(|notice| (notice, notice_box));
                 this.refresh(cx);
                 this.rebuild(cx);
             });
@@ -285,12 +287,12 @@ impl Workspace {
     }
 
     /// What the window keeps for a box beside its words, with the thread box's pin, appeals
-    /// and the notice, for the model to change.
+    /// and the notices, for the model to change.
     pub(super) fn box_state(&mut self, which: Which) -> ReplyBox<'_> {
         ReplyBox {
             pin: &mut self.pin,
             appealing: &mut self.appealing,
-            notice: &mut self.notice,
+            notices: &mut self.notices,
             draft: self.drafts.entry(which).or_default(),
         }
     }
@@ -319,16 +321,13 @@ impl Workspace {
         )
     }
 
-    /// The notice in words, if it shows. In the thread, a refusal the thread already shows
-    /// under the message leaves its reason out; elsewhere the notice is all the learner sees.
-    pub(super) fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Option<String> {
-        if !boxes.contains(&self.notice_box) {
-            return None;
-        }
-        let notice = self.notice.as_ref()?;
+    /// The notices under the box on screen, `boxes`, in words. In the thread, a refusal the
+    /// thread already shows under the message leaves its reason out; elsewhere the notice is
+    /// all the learner sees.
+    pub(super) fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Vec<String> {
         let recipient = self.recipient();
         let thread = in_thread.then(|| (&recipient, self.last_reason()));
-        send::notice_under(notice, thread)
+        self.notices.under(boxes, thread)
     }
 
     /// The reason the thread shows under the last thing the learner sent.

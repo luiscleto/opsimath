@@ -15,10 +15,7 @@ use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
 /// and the step.
 pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement {
     let Card {
-        starting,
-        error,
-        on_start,
-        ..
+        starting, on_start, ..
     } = actions;
     let p = frame.palette;
     let (label, words) = start_words(&next.step);
@@ -70,19 +67,10 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
                         .child(words),
                 ),
         )
-        .when_some(error, |el, error| el.child(start_error(error, p)))
         .into_any_element()
 }
 
 const BEYOND: &str = "Done for today. If you have more time:";
-
-fn start_error(error: &str, p: Palette) -> Div {
-    div()
-        .mt(px(10.))
-        .text_size(px(13.))
-        .text_color(p.ink2)
-        .child(format!("Could not start it: {error}"))
-}
 
 /// A card of the tool's own in the thread: raised, ruled and shadowed.
 fn raised_card(frame: &Frame) -> Div {
@@ -131,7 +119,6 @@ fn start_button(label: String, starting: bool, on_start: OnClick, p: Palette) ->
 pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
     let Card {
         starting,
-        error,
         on_start,
         on_appeal,
     } = actions;
@@ -226,8 +213,7 @@ pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> A
                     .border_color(p.rule)
                     .bg(p.column)
                     .rounded_b(px(14.))
-                    .child(next)
-                    .when_some(error, |el, error| el.child(start_error(error, p))),
+                    .child(next),
             )
         })
         .into_any_element()

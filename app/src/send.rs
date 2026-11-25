@@ -1,16 +1,19 @@
 //! What a send does, without a window: answer the open question or tell a session
 //! through opsi, starting a dean first when the box writes to one that is not open, and
-//! the words a box shows when a send did not simply arrive.
+//! what the boxes show when a send did not simply arrive or a press of Start did not
+//! simply work.
 
 use std::path::PathBuf;
 
 use chrono::Local;
 
+use crate::drafts::Which;
 use crate::model::{self, Recipient};
 use crate::opsi::{Opsi, TOO_OLD, To};
 use crate::views::{Delivery, Kind, Role, Started, Time};
 
-/// What happened to the last message the learner sent, when it did not simply arrive.
+/// What a box says when a send did not simply arrive, or a press of Start did not simply
+/// work.
 pub enum Notice {
     Refused {
         role: Role,
@@ -25,11 +28,25 @@ pub enum Notice {
         role: Role,
         warnings: Vec<String>,
     },
+    /// A press of Start did not work, for this reason.
+    NotStarted(String),
 }
 
 /// The notice of a start that worked, when opsi gave warnings with it.
 pub fn warned(role: Role, warnings: Vec<String>) -> Option<Notice> {
     (!warnings.is_empty()).then_some(Notice::Warned { role, warnings })
+}
+
+/// The notice a press of Start leaves: why it did not work, or what opsi warned of when
+/// it did.
+pub fn after_start(result: &anyhow::Result<Started>) -> Option<Notice> {
+    match result {
+        Ok(started) => match model::start_outcome(started) {
+            Ok(role) => warned(role.unwrap_or(Role::Other), started.warnings.clone()),
+            Err(reason) => Some(Notice::NotStarted(reason)),
+        },
+        Err(error) => Some(Notice::NotStarted(format!("{error:#}"))),
+    }
 }
 
 /// What a notice says. `shown`: the thread already shows a refusal's reason.
@@ -56,6 +73,7 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
             role.name(),
             warnings.join("; ")
         ),
+        Notice::NotStarted(reason) => format!("Could not start it: {reason}."),
     }
 }
 
@@ -68,7 +86,10 @@ pub fn shown(notice: &Notice, closed_above: Option<Role>) -> bool {
         Notice::Refused { role, reason } => {
             !(closed_above == Some(*role) && model::says_closed(reason, *role))
         }
-        Notice::Unconfirmed(_) | Notice::Occupied(_) | Notice::Warned { .. } => true,
+        Notice::Unconfirmed(_)
+        | Notice::Occupied(_)
+        | Notice::Warned { .. }
+        | Notice::NotStarted(_) => true,
     }
 }
 
@@ -88,6 +109,53 @@ pub fn notice_under(notice: &Notice, thread: Option<(&Recipient, Option<&str>)>)
         _ => false,
     };
     Some(notice_words(notice, thread_shows))
+}
+
+/// What the boxes have to say. A send's notice and a start's are kept apart, as a start
+/// can end while a send is on its way and the other way round.
+#[derive(Default)]
+pub struct Notices {
+    /// What the last send left, and the box it is about.
+    pub sent: Option<(Notice, Which)>,
+    /// What the last press of Start left, wherever it was pressed.
+    pub started: Option<Notice>,
+}
+
+impl Notices {
+    /// Start is pressed: what the last one said no longer holds.
+    pub fn start_pressed(&mut self) {
+        self.started = None;
+    }
+
+    pub fn start_ended(&mut self, result: &anyhow::Result<Started>) {
+        self.started = after_start(result);
+    }
+
+    /// The learner typed or sent: what the last send and the last start said both go.
+    pub fn wrote(&mut self) {
+        self.sent = None;
+        self.started = None;
+    }
+
+    /// The notices under the box on screen, in words, the send's first. `boxes`: the boxes
+    /// on screen. A send's notice shows under the box it is about; a start's under any box,
+    /// as the learner may have left the place Start was pressed, or the start opened the
+    /// exam room. `thread`: as `notice_under` takes it.
+    pub fn under(
+        &self,
+        boxes: &[Which],
+        thread: Option<(&Recipient, Option<&str>)>,
+    ) -> Vec<String> {
+        let sent = self
+            .sent
+            .iter()
+            .filter(|(_, which)| boxes.contains(which))
+            .map(|(notice, _)| notice);
+        let started = self.started.iter().filter(|_| !boxes.is_empty());
+        sent.chain(started)
+            .filter_map(|notice| notice_under(notice, thread))
+            .collect()
+    }
 }
 
 /// Why nothing was sent to a dean an `opsi` too old to give its run has just opened.
@@ -219,7 +287,10 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, hand_over, notice_under, notice_words, shown, warned};
+    use super::{
+        Notice, Notices, after_start, hand_over, notice_under, notice_words, shown, warned,
+    };
+    use crate::drafts::Which;
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -312,7 +383,7 @@ mod tests {
         assert_eq!(told(), "", "no tell without its run");
 
         // A dean found open that closed before it could be shown: opsi exits 0 with a reason.
-        let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":false,"shown":false,"reason":"opsi-dean has just closed; start it again"}"#;
+        let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":false,"shown":false,"reason":"the dean has just closed; press Start again"}"#;
         std::fs::write(dir.join("started"), started).unwrap();
         let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None);
         assert_eq!(outcome.started, None);
@@ -320,7 +391,7 @@ mod tests {
         assert!(!refused.delivered);
         assert_eq!(
             refused.reason.as_deref(),
-            Some("opsi-dean has just closed; start it again")
+            Some("the dean has just closed; press Start again")
         );
         assert_eq!(told(), "", "nothing is sent to a dean that has closed");
         std::fs::remove_dir_all(dir).unwrap();
@@ -441,6 +512,30 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_did_not_work_says_why_under_the_box_whoever_it_writes_to() {
+        let json = r#"{"id":"t9","started":false,"shown":false,"reason":"the dean has just closed; press Start again"}"#;
+        let notice = after_start(&Ok(serde_json::from_str(json).unwrap())).unwrap();
+        let words = "Could not start it: the dean has just closed; press Start again.";
+        let tutor = Recipient::Session(tutor());
+        let closed = Recipient::Closed(Role::Dean);
+        for thread in [
+            Some((&tutor, None)),
+            Some((&closed, None)),
+            Some((&Recipient::NewDean, None)),
+            None,
+        ] {
+            assert_eq!(notice_under(&notice, thread).as_deref(), Some(words));
+        }
+        let failed = after_start(&Err(anyhow::anyhow!("opsi did not answer"))).unwrap();
+        assert_eq!(
+            notice_words(&failed, false),
+            "Could not start it: opsi did not answer."
+        );
+        let json = r#"{"id":"t9","role":"dean","started":true,"shown":false}"#;
+        assert!(after_start(&Ok(serde_json::from_str(json).unwrap())).is_none());
+    }
+
+    #[test]
     fn a_start_that_warned_says_so_quietly_and_one_that_did_not_says_nothing() {
         assert!(warned(Role::Tutor, Vec::new()).is_none());
         let notice = warned(
@@ -456,6 +551,96 @@ mod tests {
             notice_words(&notice, true),
             "The tutor is open, but opsi says: could not close t4, which stays open: \
              no such tab; could not close t2: gone."
+        );
+    }
+
+    fn started(json: &str) -> anyhow::Result<crate::views::Started> {
+        Ok(serde_json::from_str(json).unwrap())
+    }
+
+    const WARNED: &str = r#"{"id":"t9","role":"dean","started":false,"shown":true,
+        "warnings":["the dean did not get your request: the dean was still working after 15 s; press Start again shortly"]}"#;
+    const WARNING: &str = "The dean is open, but opsi says: the dean did not get your request: \
+        the dean was still working after 15 s; press Start again shortly.";
+
+    #[test]
+    fn pressing_start_again_takes_away_what_the_last_start_said() {
+        let mut notices = Notices::default();
+        notices.start_ended(&started(WARNED));
+        assert_eq!(notices.under(&[Which::Thread], None), [WARNING]);
+        notices.start_pressed();
+        assert!(
+            notices.under(&[Which::Thread], None).is_empty(),
+            "a warning goes as Start is pressed again"
+        );
+        notices.start_ended(&started(
+            r#"{"id":"t9","role":"dean","started":false,"shown":true}"#,
+        ));
+        assert!(
+            notices.under(&[Which::Thread], None).is_empty(),
+            "a retry that worked says nothing"
+        );
+
+        notices.start_ended(&Err(anyhow::anyhow!("opsi did not answer")));
+        notices.start_pressed();
+        assert!(notices.under(&[Which::Thread], None).is_empty());
+    }
+
+    #[test]
+    fn a_start_and_a_send_keep_their_own_notices_the_sends_first() {
+        let unconfirmed =
+            "Could not confirm that the tutor got this. Check before you send it again.";
+        let not_started = "Could not start it: opsi did not answer.";
+        let mut notices = Notices {
+            sent: Some((Notice::Unconfirmed(Role::Tutor), Which::Thread)),
+            started: None,
+        };
+        notices.start_pressed();
+        notices.start_ended(&Err(anyhow::anyhow!("opsi did not answer")));
+        assert_eq!(
+            notices.under(&[Which::Thread], None),
+            [unconfirmed, not_started],
+            "a start that ends late leaves the send's notice"
+        );
+        notices.sent = Some((
+            Notice::Refused {
+                role: Role::Tutor,
+                reason: "the tutor is still working".into(),
+            },
+            Which::Thread,
+        ));
+        assert_eq!(
+            notices.under(&[Which::Thread], None),
+            [
+                "Not delivered to the tutor: the tutor is still working. Your message is still in the box.",
+                not_started
+            ],
+            "a send that ends late leaves the start's notice"
+        );
+        notices.wrote();
+        assert!(notices.under(&[Which::Thread], None).is_empty());
+    }
+
+    #[test]
+    fn a_starts_notice_shows_under_whichever_box_is_on_screen() {
+        let mut notices = Notices::default();
+        notices.start_ended(&started(WARNED));
+        for boxes in [
+            &[Which::Thread][..],
+            &[Which::Dean],
+            &[Which::Answer, Which::Ask],
+        ] {
+            assert_eq!(notices.under(boxes, None), [WARNING], "{boxes:?}");
+        }
+        assert!(notices.under(&[], None).is_empty(), "a page with no box");
+        notices.sent = Some((Notice::Unconfirmed(Role::Dean), Which::Dean));
+        assert_eq!(notices.under(&[Which::Thread], None), [WARNING]);
+        assert_eq!(
+            notices.under(&[Which::Dean], None),
+            [
+                "Could not confirm that the dean got this. Check before you send it again.",
+                WARNING
+            ]
         );
     }
 }

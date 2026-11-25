@@ -191,7 +191,10 @@ learner can select and copy any text, and copied code stays plain text.
 day: the time picked for today, the steps in order, "If you have more time",
 the dates coming up, and the subjects. Each step that can be started has a
 quiet Start on its row, so the learner can take any step, not only the one
-proposed. A new lesson past the day's limit says so and waits for tomorrow.
+proposed. Start runs `opsi start` with the step's `start` from `opsi today
+--json` as it is. For a placement check, `start` names a lesson of its part,
+so the dean, started or already open, hears which part to check. A new lesson
+past the day's limit says so and waits for tomorrow.
 Steps one examiner session graded are one row once done, such as "Exam and a
 review · one did not pass", and open that session's chapter at its results; a
 single done exam or review names its lesson. "Not today…" beside a subject
@@ -343,7 +346,13 @@ with Resume.
   gives a reason sends nothing, and the box says why. A start that worked
   but came with warnings in `opsi start --json`, such as a session it could
   not close, opens the session and turns the box to it as usual, and a quiet
-  line under the box gives the warnings. An `opsi` too old to take `--run` gets no
+  line under the box gives the warnings. What a press of Start leaves, "Could
+  not start it" with opsi's reason or the warnings of a start that worked, is
+  kept apart from what a send leaves, so neither replaces the other. It shows
+  under the box on screen, the thread's, the home page's or the exam room's,
+  wherever Start was pressed and wherever the learner went while it ran, below
+  a send's notice when both show. It goes when Start is pressed again, and when
+  the learner types, takes a file off or sends. An `opsi` too old to take `--run` gets no
   message: the app says it is too old, and never sends without the run; when
   it found that out after opening a dean, it says a dean was opened. Outside the exam room the box
   never answers an exam question, and an appeal is never sent as an answer.

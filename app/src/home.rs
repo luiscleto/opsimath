@@ -55,7 +55,8 @@ pub struct Dean<'a> {
     pub tray: Option<Tray>,
     pub focused: bool,
     pub sending: bool,
-    pub notice: Option<String>,
+    /// What the last send or start said, a line each.
+    pub notices: Vec<String>,
     /// The dean is not open and starts when the learner sends.
     pub starts: bool,
     pub hint: &'static str,
@@ -502,7 +503,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         tray,
         focused,
         sending,
-        notice,
+        notices,
         starts,
         hint,
         on_send,
@@ -599,14 +600,12 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                             .child(hint),
                     )
                 })
-                .when_some(notice, |el, notice| {
-                    el.child(
-                        div()
-                            .mt(px(8.))
-                            .text_size(px(12.5))
-                            .text_color(p.ink2)
-                            .child(notice),
-                    )
-                }),
+                .children(notices.into_iter().map(|notice| {
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(12.5))
+                        .text_color(p.ink2)
+                        .child(notice)
+                })),
         )
 }

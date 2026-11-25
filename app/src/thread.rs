@@ -60,9 +60,8 @@ pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type OnAppeal = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
 /// What a card with a Start button needs beside its row.
-pub struct Card<'a> {
+pub struct Card {
     pub starting: bool,
-    pub error: Option<&'a str>,
     pub on_start: OnClick,
     pub on_appeal: OnAppeal,
 }

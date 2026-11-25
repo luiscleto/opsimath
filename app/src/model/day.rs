@@ -608,15 +608,38 @@ mod tests {
             StepKind::Diagnostic,
             StepStatus::Today,
             &["go/g3.1"],
-            Some(&["dean"]),
+            Some(&["dean", "go", "g3.1"]),
         )]);
         let sessions = [dean];
         let day = day(&plan, &views(&[], &sessions, Some(&plan)), now());
         assert_eq!(
-            day.steps[0].start.as_deref(),
-            Some(&["dean".to_string()][..]),
-            "opsi hands back the dean that is open, which runs the check"
+            day.steps[0].start.as_deref().unwrap(),
+            ["dean", "go", "g3.1"],
+            "opsi hands back the dean that is open and tells it which check"
         );
+    }
+
+    #[test]
+    fn a_placement_checks_start_runs_opsi_start_with_its_lesson() {
+        let plan = today(vec![step(
+            StepKind::Diagnostic,
+            StepStatus::Today,
+            &["go/g3.1"],
+            Some(&["dean", "go", "g3.1"]),
+        )]);
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
+        let (dir, opsi) = crate::opsi::tests::scripted(
+            "start-placement",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; \
+             echo '{\"id\": \"t5\", \"role\": \"dean\", \"started\": false, \"shown\": false}'",
+        );
+        opsi.start(day.steps[0].start.as_ref().unwrap()).unwrap();
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(
+            args.ends_with("start\n--json\n--\ndean\ngo\ng3.1\n"),
+            "{args}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -29,8 +29,8 @@ pub struct Parts<'a> {
     pub answer_hint: Option<&'static str>,
     pub ask_hint: Option<&'static str>,
     pub sending: bool,
-    /// Why the last send did not arrive.
-    pub notice: Option<String>,
+    /// What the last send or start said, a line each.
+    pub notices: Vec<String>,
     pub on_stop: OnClick,
     pub on_answer: OnClick,
     pub on_ask: OnClick,
@@ -52,7 +52,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         answer_hint,
         ask_hint,
         sending,
-        notice,
+        notices,
         on_stop,
         on_answer,
         on_ask,
@@ -136,7 +136,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
             .mb(px(18.))
             .child(thread::blocked_note(&blocked, &terminals, look, frame))
     });
-    let card = card(room, answer, notice, frame, column);
+    let card = card(room, answer, notices, frame, column);
     let aside = aside(room, ask, frame);
     v_flex()
         .size_full()
@@ -173,7 +173,7 @@ struct Field<'a> {
     tray: Option<Tray>,
 }
 
-fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column: Pixels) -> Div {
+fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: Pixels) -> Div {
     let x = frame.palette.room;
     let Field {
         state: answer,
@@ -370,7 +370,7 @@ fn card(room: &Room, field: Field, notice: Option<String>, frame: &Frame, column
             x.muted,
         ));
     }
-    if let Some(notice) = notice {
+    for notice in notices {
         body = body.child(
             div()
                 .mt(px(10.))

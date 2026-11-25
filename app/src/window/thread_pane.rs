@@ -159,7 +159,7 @@ impl Workspace {
                     button("back-to-exam", "Back to the exam".into(), false).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.left_room = None;
-                            this.notice = None;
+                            this.notices.sent = None;
                             cx.notify();
                         },
                     )),
@@ -191,7 +191,7 @@ impl Workspace {
     }
 
     /// The reply box under the thread, with whom it writes to above it and what came of
-    /// the last send below it.
+    /// the last send and the last Start below it.
     pub(super) fn reply_box_view(
         &mut self,
         recipient: &Recipient,
@@ -320,7 +320,7 @@ impl Workspace {
             Some(tray) => files::takes_drops(field, tray, p),
             None => field,
         };
-        let notice = self.notice_text(&[Which::Thread], true);
+        let notices = self.notice_text(&[Which::Thread], true);
         h_flex()
             .flex_none()
             .w_full()
@@ -336,16 +336,14 @@ impl Workspace {
                     .children(chips)
                     .child(field)
                     .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
-                    .when_some(notice, |el, notice| {
-                        el.child(
-                            div()
-                                .mt(px(8.))
-                                .text_size(px(12.5))
-                                .line_height(relative(1.4))
-                                .text_color(p.ink2)
-                                .child(notice),
-                        )
-                    }),
+                    .children(notices.into_iter().map(|notice| {
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(12.5))
+                            .line_height(relative(1.4))
+                            .text_color(p.ink2)
+                            .child(notice)
+                    })),
             )
     }
 
@@ -360,7 +358,6 @@ impl Workspace {
         let entity = cx.entity();
         let now = Local::now();
         let starting = self.starting;
-        let start_error: Option<Rc<str>> = self.start_error.as_deref().map(Rc::from);
         let appeal_entity = cx.entity();
         let on_appeal: OnAppeal = Rc::new(move |draft, window, cx| {
             appeal_entity.update(cx, |this, cx| this.appeal(draft, window, cx))
@@ -401,7 +398,6 @@ impl Workspace {
                 let args = next.and_then(|n| n.step.start.clone());
                 Card {
                     starting,
-                    error: start_error.as_deref(),
                     on_start: Box::new(move |_, _, cx| {
                         if let Some(args) = args.clone() {
                             entity.update(cx, |this, cx| this.start(args, cx));

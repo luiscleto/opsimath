@@ -125,9 +125,7 @@ pub struct Workspace {
     sending: Option<Role>,
     /// The box whose message is on its way.
     sending_box: Option<Which>,
-    notice: Option<send::Notice>,
-    /// The box the notice is about; only that box shows it.
-    notice_box: Which,
+    notices: send::Notices,
 
     /// The files waiting in each box.
     drafts: HashMap<Which, Draft>,
@@ -144,9 +142,8 @@ pub struct Workspace {
     /// Holds focus in the room when no field does, so its shortcuts still work.
     room_focus: FocusHandle,
 
-    /// A step is starting, and why the last start failed.
+    /// A step is starting.
     starting: bool,
-    start_error: Option<String>,
     /// A change of the day's minutes is on its way, and the one chosen since.
     minutes_busy: bool,
     minutes_next: Option<u32>,
@@ -240,7 +237,7 @@ impl Workspace {
                     InputEvent::PressEnter { shift: false, .. } => this.send_home(window, cx),
                     InputEvent::Focus => this.dean_focused = true,
                     InputEvent::Blur => this.dean_focused = false,
-                    InputEvent::Change => this.notice = None,
+                    InputEvent::Change => this.notices.wrote(),
                     _ => {}
                 }
                 cx.notify();
@@ -250,7 +247,7 @@ impl Workspace {
                     InputEvent::PressEnter {
                         secondary: true, ..
                     } => this.answer_question(window, cx),
-                    InputEvent::Change => this.notice = None,
+                    InputEvent::Change => this.notices.wrote(),
                     InputEvent::Focus => this.answer_focused = true,
                     InputEvent::Blur => this.answer_focused = false,
                     _ => {}
@@ -260,7 +257,7 @@ impl Workspace {
             cx.subscribe_in(&ask_box, window, |this, _, event, window, cx| {
                 match event {
                     InputEvent::PressEnter { shift: false, .. } => this.ask_examiner(window, cx),
-                    InputEvent::Change => this.notice = None,
+                    InputEvent::Change => this.notices.wrote(),
                     InputEvent::Focus => this.ask_focused = true,
                     InputEvent::Blur => this.ask_focused = false,
                     _ => {}
@@ -321,8 +318,7 @@ impl Workspace {
             appealing: Vec::new(),
             sending: None,
             sending_box: None,
-            notice: None,
-            notice_box: Which::Thread,
+            notices: send::Notices::default(),
             drafts: HashMap::new(),
             images: RetainAllImageCache::new(cx),
             viewing: None,
@@ -330,7 +326,6 @@ impl Workspace {
             focused_question: None,
             room_focus: cx.focus_handle(),
             starting: false,
-            start_error: None,
             minutes_busy: false,
             minutes_next: None,
             holding: None,

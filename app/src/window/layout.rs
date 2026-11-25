@@ -295,10 +295,10 @@ impl Workspace {
                 answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
                 ask_hint: self.ask_focused.then_some(ENTER_SENDS),
                 sending: matches!(self.sending_box, Some(Which::Answer | Which::Ask)),
-                notice: self.notice_text(&[Which::Answer, Which::Ask], false),
+                notices: self.notice_text(&[Which::Answer, Which::Ask], false),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.left_room = model::room(this.views()).map(|r| r.examiner.run);
-                    this.notice = None;
+                    this.notices.sent = None;
                     cx.notify();
                 })),
                 on_answer: Box::new(

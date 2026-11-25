@@ -59,8 +59,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          to earlier days
       layout.rs          what shows where as the width allows, where focus goes, the
                          exam room's view, the day column and its resize edge
-    src/send.rs          what a send does through opsi, and the words of a send that
-                         did not arrive
+    src/send.rs          what a send does through opsi, and what the boxes show when a
+                         send did not arrive or a start did not simply work
     src/watch.rs         what the app watches in the vault, and which writes matter
     src/thread.rs        draws the thread's rows: what every row needs, the plain
                          button the whole app uses, and which module below draws each kind

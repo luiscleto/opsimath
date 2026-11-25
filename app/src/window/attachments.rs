@@ -146,7 +146,7 @@ impl Workspace {
             self.box_state(which).changed(&text, &now);
             self.rebuild(cx);
         } else {
-            self.notice = None;
+            self.notices.wrote();
         }
         cx.notify();
     }

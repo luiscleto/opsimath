@@ -1,11 +1,11 @@
 //! The thread's reply box beside the words in it: whom it holds to, the appeals in it, its
-//! files and the notice under it, and what typing, a file, an appeal and a finished send do
+//! files and the notices under it, and what typing, a file, an appeal and a finished send do
 //! to them.
 
 use std::path::PathBuf;
 
 use crate::drafts::{Attached, Draft, Which};
-use crate::send::Notice;
+use crate::send::Notices;
 use crate::views::Time;
 
 use super::recipient::{
@@ -18,7 +18,7 @@ pub struct ReplyBox<'a> {
     pub pin: &'a mut Option<Pin>,
     /// The first words of each appeal the box was given, while it holds any of them.
     pub appealing: &'a mut Vec<String>,
-    pub notice: &'a mut Option<Notice>,
+    pub notices: &'a mut Notices,
     pub draft: &'a mut Draft,
 }
 
@@ -65,11 +65,11 @@ impl ReplyBox<'_> {
         !text.trim().is_empty() || !self.draft.is_empty()
     }
 
-    /// The learner changed the draft, by typing or by taking a file off: the notice about
-    /// the last send goes, appeals whose words are all gone are no longer one, and the box
+    /// The learner changed the draft, by typing or by taking a file off: the notices about
+    /// the last send and the last start go, appeals whose words are all gone are no longer one, and the box
     /// holds as `pin_after_change` says.
     pub fn changed(&mut self, text: &str, now: &Recipient) {
-        *self.notice = None;
+        self.notices.wrote();
         if !still_appealing(text, self.appealing) {
             self.appealing.clear();
         }
@@ -94,7 +94,7 @@ impl ReplyBox<'_> {
         let Some(text) = appeal_text(typed, files, draft, already) else {
             return Appealed::Occupied;
         };
-        *self.notice = None;
+        self.notices.sent = None;
         if already {
             self.appealing.push(draft.to_string());
             return Appealed::Joined(text);
@@ -157,7 +157,7 @@ mod tests {
     use crate::drafts::{Attached, Draft, Which};
     use crate::model::fixtures::{session, tutor};
     use crate::model::recipient::{Pin, Recipient};
-    use crate::send::Notice;
+    use crate::send::{Notice, Notices};
     use crate::views::Role;
 
     /// The window's state for the thread's box, which `ReplyBox` borrows.
@@ -165,7 +165,7 @@ mod tests {
     struct Kept {
         pin: Option<Pin>,
         appealing: Vec<String>,
-        notice: Option<Notice>,
+        notices: Notices,
         draft: Draft,
     }
 
@@ -174,7 +174,7 @@ mod tests {
             ReplyBox {
                 pin: &mut self.pin,
                 appealing: &mut self.appealing,
-                notice: &mut self.notice,
+                notices: &mut self.notices,
                 draft: &mut self.draft,
             }
         }
@@ -188,10 +188,16 @@ mod tests {
         )
     }
 
-    fn closed_refusal() -> Notice {
-        Notice::Refused {
+    /// The notices under the box: a refusal to the tutor, which has closed, and a start
+    /// that did not work.
+    fn refused_and_not_started() -> Notices {
+        let refused = Notice::Refused {
             role: Role::Tutor,
             reason: "the tutor has closed".into(),
+        };
+        Notices {
+            sent: Some((refused, Which::Thread)),
+            started: Some(Notice::NotStarted("opsi did not answer".into())),
         }
     }
 
@@ -307,11 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_file_off_clears_the_notice_as_typing_does() {
+    fn taking_a_file_off_clears_the_notices_as_typing_does() {
         let tutor = tutor("t1", "2026-11-24T09:00:00Z");
         let mut kept = Kept {
             pin: Pin::from(&Recipient::Session(tutor)),
-            notice: Some(closed_refusal()),
+            notices: refused_and_not_started(),
             ..Kept::default()
         };
         kept.draft.add(picture("graph"), None);
@@ -319,7 +325,10 @@ mod tests {
         assert!(gone.is_some());
         kept.reply_box()
             .changed("", &Recipient::Closed(Role::Tutor));
-        assert!(kept.notice.is_none(), "no refusal stays under an empty box");
+        assert!(
+            kept.notices.under(&[Which::Thread], None).is_empty(),
+            "no refusal, nor what a start said, stays under an empty box"
+        );
         assert_eq!(kept.pin, None, "and the empty box follows again");
     }
 
@@ -351,13 +360,13 @@ mod tests {
         let first = "I want to appeal the result of the exam on Ownership: ";
         let second = "I want to appeal the result of the review on Borrowing: ";
         let mut kept = Kept {
-            notice: Some(closed_refusal()),
+            notices: refused_and_not_started(),
             ..Kept::default()
         };
         let Appealed::First(text) = kept.reply_box().appeal("", first) else {
             panic!("the first appeal starts the box");
         };
-        assert!(kept.notice.is_none());
+        assert!(kept.notices.sent.is_none());
         kept.pin = Pin::from(&Recipient::Session(dean.clone()));
         let typed = format!("{text}I said Copy.");
         // An examiner opens before the second appeal; it joins the first, for the dean.
