@@ -11,7 +11,7 @@ use crate::confine;
 use crate::drafts::Which;
 use crate::model::{self, Pick, Pin, Recipient, Row};
 use crate::send::{self, Notice};
-use crate::views::{Delivery, Message, Role};
+use crate::views::{Delivery, Message, Role, Time};
 
 use super::Workspace;
 use super::attachments::discard_later;
@@ -178,6 +178,7 @@ impl Workspace {
         let text = field.read(cx).value().trim().to_string();
         let files = self.drafts.entry(which).or_default().begin_send();
         let role = recipient.role();
+        let run = recipient.run();
         let mark = self.messages().last().map(|m| m.id.clone());
         self.sending = Some(role);
         self.sending_box = Some(which);
@@ -188,10 +189,10 @@ impl Workspace {
         let opsi = self.opsi.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sent = text.clone();
-            let (outcome, began, messages, sessions) = cx
+            let (handed, began, messages, sessions) = cx
                 .background_executor()
                 .spawn(async move {
-                    let outcome = send::hand_over(
+                    let handed = send::hand_over(
                         &opsi,
                         &recipient,
                         question,
@@ -202,7 +203,7 @@ impl Workspace {
                     let began = Instant::now();
                     let messages = opsi.messages();
                     let files = confine::found_files(opsi.vault(), &messages);
-                    (outcome, began, (messages, files), opsi.sessions())
+                    (handed, began, (messages, files), opsi.sessions())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -210,6 +211,13 @@ impl Workspace {
                 this.sending_box = None;
                 this.keep_messages(began, messages);
                 this.keep_sessions(began, sessions, cx);
+                let send::Handed {
+                    delivery: outcome,
+                    started,
+                } = handed;
+                if which == Which::Thread {
+                    this.pin = model::pin_after_start(this.pin.take(), started.as_ref());
+                }
                 let delivered = matches!(
                     outcome,
                     Some(Delivery {
@@ -247,10 +255,14 @@ impl Workspace {
                         }
                     }
                     Some(Delivery { reason, .. }) => {
-                        this.notice = Some(Notice::Refused {
-                            role,
-                            reason: reason.unwrap_or_else(|| "opsi gave no reason".into()),
-                        })
+                        let reason = reason.unwrap_or_else(|| "opsi gave no reason".into());
+                        // The run has closed whether or not the reload of sessions says so.
+                        if model::says_closed(&reason, role)
+                            && let Some((id, run)) = run.as_ref().or(started.as_ref())
+                        {
+                            this.forget_run(id, *run);
+                        }
+                        this.notice = send::refusal_notice(role, reason, which == Which::Thread);
                     }
                     None => this.notice = Some(Notice::Unconfirmed(role)),
                 }
@@ -260,6 +272,13 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Takes a run opsi said has closed out of the open sessions, until the next read of them.
+    fn forget_run(&mut self, id: &str, run: Time) {
+        if let Some(sessions) = &mut self.sessions.value {
+            sessions.retain(|s| !(s.id == id && s.run == run));
+        }
     }
 
     /// Holds the box to whom it names now if it has text, else lets it follow again.

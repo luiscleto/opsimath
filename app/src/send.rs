@@ -8,7 +8,7 @@ use chrono::Local;
 
 use crate::model::{self, Recipient};
 use crate::opsi::{Opsi, TOO_OLD, To};
-use crate::views::{Delivery, Kind, Role};
+use crate::views::{Delivery, Kind, Role, Time};
 
 /// What happened to the last message the learner sent, when it did not simply arrive.
 pub enum Notice {
@@ -43,6 +43,27 @@ pub fn notice_words(notice: &Notice, shown: bool) -> String {
     }
 }
 
+/// The notice a refused send leaves under its box. The thread's box names a run that has
+/// closed in the line above it, so a refusal that says so adds no second line there.
+pub fn refusal_notice(role: Role, reason: String, thread: bool) -> Option<Notice> {
+    if thread && model::says_closed(&reason, role) {
+        return None;
+    }
+    Some(Notice::Refused { role, reason })
+}
+
+/// Why nothing was sent to a dean an `opsi` too old to give its run has just opened.
+fn opened_too_old() -> String {
+    format!("a dean was opened, but {TOO_OLD}")
+}
+
+/// What `hand_over` did: how the send went, None when opsi did not say, and the run of the
+/// dean it started first, if it started one.
+pub struct Handed {
+    pub delivery: Option<Delivery>,
+    pub started: Option<(String, Time)>,
+}
+
 /// What an empty box asks for.
 pub fn placeholder(recipient: &Recipient, working: bool, question: bool) -> &'static str {
     match (recipient.role(), working, question) {
@@ -68,45 +89,51 @@ pub fn hand_over(
     text: &str,
     files: &[PathBuf],
     mark: Option<&str>,
+) -> Handed {
+    let refused = |reason: String| Handed {
+        delivery: Some(Delivery {
+            delivered: false,
+            reason: Some(reason),
+        }),
+        started: None,
+    };
+    let (session, run, started) = match recipient {
+        Recipient::Session(session) => (session.id.clone(), session.run, None),
+        Recipient::Closed(role) => return refused(format!("the {} has closed", role.name())),
+        Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
+            Ok(started) => match (started.id, started.run) {
+                (Some(id), Some(run)) => (id.clone(), run, Some((id, run))),
+                (Some(_), None) => return refused(opened_too_old()),
+                (None, _) => {
+                    return refused(
+                        started
+                            .reason
+                            .unwrap_or_else(|| "the dean could not be started".into()),
+                    );
+                }
+            },
+            Err(error) => return refused(format!("the dean could not be started: {error:#}")),
+        },
+    };
+    Handed {
+        delivery: send(opsi, &session, run, question, text, files, mark),
+        started,
+    }
+}
+
+/// Answers `question`, or tells the run `run` of `session`, and reads what opsi did not say
+/// from the log.
+fn send(
+    opsi: &Opsi,
+    session: &str,
+    run: Time,
+    question: Option<String>,
+    text: &str,
+    files: &[PathBuf],
+    mark: Option<&str>,
 ) -> Option<Delivery> {
     // The log records seconds; a second early leaves no doubt the send's line counts.
     let since = (Local::now() - chrono::Duration::seconds(1)).fixed_offset();
-    let (session, run) = match recipient {
-        Recipient::Session(session) => (session.id.clone(), session.run),
-        Recipient::Closed(role) => {
-            return Some(Delivery {
-                delivered: false,
-                reason: Some(format!("the {} has closed", role.name())),
-            });
-        }
-        Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
-            Ok(started) => match (started.id, started.run) {
-                (Some(id), Some(run)) => (id, run),
-                (Some(_), None) => {
-                    return Some(Delivery {
-                        delivered: false,
-                        reason: Some(TOO_OLD.to_string()),
-                    });
-                }
-                (None, _) => {
-                    return Some(Delivery {
-                        delivered: false,
-                        reason: Some(
-                            started
-                                .reason
-                                .unwrap_or_else(|| "the dean could not be started".into()),
-                        ),
-                    });
-                }
-            },
-            Err(error) => {
-                return Some(Delivery {
-                    delivered: false,
-                    reason: Some(format!("the dean could not be started: {error:#}")),
-                });
-            }
-        },
-    };
     let kind = if question.is_some() {
         Kind::Reply
     } else {
@@ -114,10 +141,7 @@ pub fn hand_over(
     };
     let to = match &question {
         Some(question) => To::Question(question),
-        None => To::Run {
-            session: &session,
-            run,
-        },
+        None => To::Run { session, run },
     };
     match opsi.send(to, text, files) {
         Ok(Some(delivery)) => Some(delivery),
@@ -128,8 +152,8 @@ pub fn hand_over(
                 &model::Sent {
                     after: mark,
                     since,
-                    session: &session,
-                    run: Some(run),
+                    session,
+                    run,
                     question: question.as_deref(),
                     kind,
                     text,
@@ -145,7 +169,7 @@ pub fn hand_over(
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, hand_over, notice_words};
+    use super::{Notice, hand_over, notice_words, refusal_notice};
     use crate::model::Recipient;
     use crate::opsi::tests::scripted;
     use crate::views::Role;
@@ -154,7 +178,9 @@ mod tests {
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
         let (dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
-        let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", &[], None).unwrap();
+        let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", &[], None)
+            .delivery
+            .unwrap();
         assert!(!refused.delivered);
         assert_eq!(
             refused.reason.as_deref(),
@@ -168,6 +194,7 @@ mod tests {
             &[],
             None,
         )
+        .delivery
         .unwrap();
         assert_eq!(closed.reason.as_deref(), Some("the tutor has closed"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -185,7 +212,8 @@ mod tests {
         );
         let told = || std::fs::read_to_string(dir.join("told")).unwrap_or_default();
         let outcome = hand_over(&opsi, &Recipient::Session(tutor()), None, "hi", &[], None);
-        assert!(outcome.unwrap().delivered);
+        assert!(outcome.delivery.unwrap().delivered);
+        assert_eq!(outcome.started, None);
         assert!(
             told().contains("--run=2026-11-24T15:00:00+00:00\n"),
             "{}",
@@ -195,7 +223,9 @@ mod tests {
         let started = r#"{"id":"t9","run":"2026-11-24T16:00:00Z","started":true,"shown":false}"#;
         std::fs::write(dir.join("started"), started).unwrap();
         let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None);
-        assert!(outcome.unwrap().delivered);
+        assert!(outcome.delivery.unwrap().delivered);
+        let run = chrono::DateTime::parse_from_rfc3339("2026-11-24T16:00:00Z").unwrap();
+        assert_eq!(outcome.started, Some(("t9".to_string(), run)));
         assert!(
             told().contains("--run=2026-11-24T16:00:00+00:00\n--json\n--\nt9\n"),
             "{}",
@@ -206,8 +236,16 @@ mod tests {
         let _ = std::fs::remove_file(dir.join("told"));
         let started = r#"{"id":"t9","started":true,"shown":false}"#;
         std::fs::write(dir.join("started"), started).unwrap();
-        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None).unwrap();
-        assert_eq!(outcome.reason.as_deref(), Some(crate::opsi::TOO_OLD));
+        let outcome = hand_over(&opsi, &Recipient::NewDean, None, "hi", &[], None)
+            .delivery
+            .unwrap();
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some(
+                "a dean was opened, but this opsi is too old to send a message to one \
+                 session's run only; update opsi, then send it again"
+            )
+        );
         assert_eq!(told(), "", "no tell without its run");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -236,7 +274,7 @@ mod tests {
         let now = (chrono::Utc::now() + chrono::Duration::minutes(1)).format("%Y-%m-%dT%H:%M:%SZ");
         let log = format!(
             r#"[{{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"}},
-                {{"id":"m2","ts":"{now}","session":"t1","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}}]"#
+                {{"id":"m2","ts":"{now}","session":"t1","run":"2026-11-24T15:00:00Z","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}}]"#
         );
         let (dir, opsi) = scripted(
             "unanswered",
@@ -263,6 +301,7 @@ mod tests {
             &[],
             Some("m1"),
         )
+        .delivery
         .unwrap();
         assert!(!outcome.delivered);
         assert_eq!(
@@ -270,6 +309,19 @@ mod tests {
             Some("the tutor is still working")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_that_the_run_closed_is_one_line_in_the_thread() {
+        let closed = "the tutor has closed".to_string();
+        assert!(refusal_notice(Role::Tutor, closed.clone(), true).is_none());
+        let home = refusal_notice(Role::Tutor, closed, false).unwrap();
+        assert_eq!(
+            notice_words(&home, false),
+            "Not delivered to the tutor: the tutor has closed. Your message is still in the box."
+        );
+        let working = refusal_notice(Role::Tutor, "the tutor is still working".into(), true);
+        assert!(working.is_some());
     }
 
     #[test]

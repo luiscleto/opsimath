@@ -24,7 +24,7 @@ pub use self::home::{Conversations, LeftOff, Note, conversation_session, convers
 pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
 pub use self::recipient::{
     Pick, Pin, Recipient, Sent, after_send, answers, appeal_text, lapsed, logged, pin_after_send,
-    recipient, start_outcome, still_appealing, to_line, twin_subject,
+    pin_after_start, recipient, says_closed, start_outcome, still_appealing, to_line, twin_subject,
 };
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, room};

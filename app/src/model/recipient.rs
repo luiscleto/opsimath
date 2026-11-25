@@ -70,15 +70,10 @@ pub struct Pick {
     pub after: usize,
 }
 
-/// The message belongs to this run of the session: one without a run counts from the
-/// run's start.
+/// The message belongs to this run of the session, as opsi says: a message without a run
+/// is no run's.
 pub(super) fn own(message: &Message, session: &Session) -> bool {
-    message.session == session.id
-        && !message.struck
-        && match message.run {
-            Some(run) => run == session.run,
-            None => message.ts >= session.run,
-        }
+    message.session == session.id && !message.struck && message.run == Some(session.run)
 }
 
 /// The session the box writes to. While the box has text, the one it named when the
@@ -241,7 +236,7 @@ pub fn logged(messages: &[Message], sent: &Sent) -> Option<Delivery> {
         m.kind == sent.kind
             && m.session == sent.session
             && m.ts >= sent.since
-            && (sent.run.is_none() || m.run.is_none() || m.run == sent.run)
+            && m.run == Some(sent.run)
             && m.answers.as_deref() == sent.question
             && m.text.trim() == sent.text.trim()
     })?;
@@ -259,7 +254,8 @@ pub struct Sent<'a> {
     /// When the send began, to the second, as the log records it.
     pub since: Time,
     pub session: &'a str,
-    pub run: Option<Time>,
+    /// The run it went to; a message without a run is no run's, so never this send's.
+    pub run: Time,
     /// The question it answers, for a reply.
     pub question: Option<&'a str>,
     pub kind: Kind,
@@ -294,6 +290,26 @@ pub fn appeal_text(typed: &str, files: bool, draft: &str, appealing: bool) -> Op
 /// The box still holds the appeal it was given: its first words are still in it.
 pub fn still_appealing(text: &str, draft: &str) -> bool {
     text.contains(draft.trim())
+}
+
+/// Whom the box holds to once a send that started a dean has given that dean's run: the
+/// run, where it held to whichever dean opens.
+pub fn pin_after_start(pin: Option<Pin>, started: Option<&(String, Time)>) -> Option<Pin> {
+    match (pin, started) {
+        (Some(Pin::NewDean), Some((id, run))) => Some(Pin::Run {
+            id: id.clone(),
+            run: *run,
+            role: Role::Dean,
+        }),
+        (pin, _) => pin,
+    }
+}
+
+/// Whether a refusal says the run it was for has closed, as opsi words it: "the tutor has
+/// closed", or for an answer, "the tutor that asked has closed".
+pub fn says_closed(reason: &str, role: Role) -> bool {
+    let who = format!("the {}", role.name());
+    reason == format!("{who} has closed") || reason == format!("{who} that asked has closed")
 }
 
 /// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
@@ -358,6 +374,62 @@ mod tests {
         ];
         let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
         assert_eq!(chosen, Recipient::Session(dean));
+    }
+
+    #[test]
+    fn a_message_without_a_run_is_no_runs_own() {
+        let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
+        let tutor = session("t1", Role::Tutor, "2026-11-24T17:10:00Z");
+        let mut unplaced = message("m2", &tutor, Kind::Say, "2026-11-24T17:30:00Z");
+        unplaced.run = None;
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T17:20:00Z"),
+            unplaced,
+        ];
+        let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
+        assert_eq!(chosen, Recipient::Session(dean));
+    }
+
+    #[test]
+    fn text_typed_while_a_dean_starts_is_held_to_the_dean_it_started() {
+        let run = at("2026-11-24T09:00:00Z");
+        let started = ("t9".to_string(), run);
+        let held = pin_after_start(Some(Pin::NewDean), Some(&started));
+        assert_eq!(
+            held,
+            Some(Pin::Run {
+                id: "t9".into(),
+                run,
+                role: Role::Dean,
+            })
+        );
+        let later = session("t7", Role::Dean, "2026-11-24T10:00:00Z");
+        assert_eq!(
+            recipient(&[later], &[], None, held.as_ref(), None),
+            Recipient::Closed(Role::Dean),
+            "a later dean does not take it"
+        );
+        assert_eq!(
+            pin_after_start(Some(Pin::NewDean), None),
+            Some(Pin::NewDean)
+        );
+        let tutor = Some(Pin::Run {
+            id: "t1".into(),
+            run,
+            role: Role::Tutor,
+        });
+        assert_eq!(pin_after_start(tutor.clone(), Some(&started)), tutor);
+    }
+
+    #[test]
+    fn a_refusal_that_says_the_run_closed_is_told_apart() {
+        assert!(says_closed("the tutor has closed", Role::Tutor));
+        assert!(says_closed(
+            "the examiner that asked has closed",
+            Role::Examiner
+        ));
+        assert!(!says_closed("the dean has closed", Role::Tutor));
+        assert!(!says_closed("the tutor is still working", Role::Tutor));
     }
 
     #[test]
@@ -696,7 +768,7 @@ mod tests {
             after: Some("m2"),
             since: at("2026-11-24T17:19:59Z"),
             session: "t1",
-            run: Some(tutor.run),
+            run: tutor.run,
             question: None,
             kind: Kind::Tell,
             text: "yes\n",
@@ -750,10 +822,19 @@ mod tests {
             "the same words logged before the send began are another message"
         );
         let other_run = Sent {
-            run: Some(at("2026-11-24T18:00:00Z")),
+            run: at("2026-11-24T18:00:00Z"),
             ..sent.clone()
         };
         assert_eq!(logged(&log, &other_run), None, "a later run of the session");
+        let mut unplaced = log.clone();
+        for m in &mut unplaced {
+            m.run = None;
+        }
+        assert_eq!(
+            logged(&unplaced, &unread),
+            None,
+            "a message without a run is no run's"
+        );
 
         let mut answer = message("m4", &tutor, Kind::Reply, "2026-11-24T17:21:00Z");
         answer.text = "B".into();
@@ -763,7 +844,7 @@ mod tests {
             after: None,
             since: at("2026-11-24T17:20:00Z"),
             session: "t1",
-            run: Some(tutor.run),
+            run: tutor.run,
             question,
             kind: Kind::Reply,
             text: "B",

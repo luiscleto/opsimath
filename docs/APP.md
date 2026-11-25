@@ -150,10 +150,10 @@ when it ran and that it ended, such as "Planning · the dean · 09:50 to 14:30 �
 ended", and its last row is its end line. The open chapter's head says "now".
 Folded rows and heads give each chapter's time range and message count, so
 chapters of one role on one day are told apart. A message is in the chapter
-of the run opsi gives it. One without a run joins the run of its session
-that held its time, as opsi decides it: the latest to begin at or before it,
-unless that run had closed before it. Otherwise it joins the chapter of its
-session on its day that has no run. A session that continues an earlier one
+of the run `opsi messages --json` gives it, which is the run that held it. The
+app works out no run of its own: a message opsi gives no run belongs to no
+run, and joins the chapter of its session on its day that has no run. A
+session that continues an earlier one
 says "continues the conversation from 09:50" and sits right under
 it. While an older chapter is in view, the line above the box says the
 message is new, such as "To the dean · open now; a new message, not a reply to
@@ -322,9 +322,13 @@ with Resume.
   it, and for a dean the app has just started, as `opsi start --json` gives
   it. opsi refuses it when the id or name now belongs to a later run, and
   sends an answer or a message only into the terminal the session was
-  registered with; the app shows that refusal as it shows a session that has
-  closed. An `opsi` too old to take `--run` gets no message: the app says it
-  is too old, and never sends without the run. Outside the exam room the box
+  registered with. When opsi refuses a send because its run has closed, the box
+  turns to closed at once, whether or not the sessions read after the send
+  succeeds, and the line above the box is the one line that says so. Text typed
+  while the app starts a dean is held to the run `opsi start --json` gave, not
+  to whichever dean is open later. An `opsi` too old to take `--run` gets no
+  message: the app says it is too old, and never sends without the run; when
+  it found that out after opening a dean, it says a dean was opened. Outside the exam room the box
   never answers an exam question, and an appeal is never sent as an answer.
 - Open steps do not name what an exam covers. The day lists "Exam and two
   reviews", and the exam room shows no lesson name. The names come with the

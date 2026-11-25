@@ -132,9 +132,10 @@ impl Chapter<'_> {
         chapter_key(self.session, self.start(), self.struck)
     }
 
-    /// The run `session` is, open or closed.
+    /// The run `session` is, open or closed. A chapter of messages without a run is no
+    /// run's.
     pub(super) fn is_run(&self, id: &str, run: Time) -> bool {
-        self.session == id && self.run.map_or(self.first >= run, |own| own == run)
+        self.session == id && self.run == Some(run)
     }
 }
 
@@ -144,10 +145,9 @@ pub(super) fn chapter_key(session: &str, start: Time, struck: bool) -> String {
     format!("{session}@{}{struck}", start.timestamp())
 }
 
-/// What was said, by run. A message without a run joins the run of its session that held
-/// its time, as opsi places messages: the latest to begin at or before it, unless that run
-/// had closed before it. Otherwise it joins the runless chapter of its session on its day.
-/// Struck messages are chapters of their own.
+/// What was said, by run. opsi gives each message the run that held it, so a message
+/// with a run belongs to that run, and one without belongs to none: it joins the runless
+/// chapter of its session on its day. Struck messages are chapters of their own.
 pub(super) fn chapters<'a>(views: &Views<'a>) -> Vec<Chapter<'a>> {
     let mut out: Vec<Chapter<'a>> = Vec::new();
     for message in views
@@ -155,17 +155,7 @@ pub(super) fn chapters<'a>(views: &Views<'a>) -> Vec<Chapter<'a>> {
         .iter()
         .filter(|m| m.role.speaks() && m.kind != Kind::Other)
     {
-        let run = message.run.or_else(|| {
-            let live = views.sessions.iter().map(|s| (&s.id, s.run, None));
-            let past = views.past.iter().map(|p| (&p.id, p.run, p.closed));
-            let (_, run, closed) = live
-                .chain(past)
-                .filter(|(id, run, _)| **id == message.session && *run <= message.ts)
-                .max_by_key(|(_, run, _)| *run)?;
-            // A clock stepped back can close a run before it began.
-            let held = closed.is_none_or(|closed| closed.max(run) >= message.ts);
-            held.then_some(run)
-        });
+        let run = message.run;
         let day = |at: Time| at.with_timezone(&Local).date_naive();
         let found = out.iter_mut().rev().find(|c| {
             c.session == message.session
@@ -417,28 +407,29 @@ mod tests {
     }
 
     #[test]
-    fn a_message_without_a_run_joins_only_the_run_that_held_its_time() {
+    fn a_message_without_a_run_belongs_to_no_run() {
         let lesson = tutor("t2", "2026-11-21T09:00:00Z");
         let review = tutor("t3", "2026-11-21T09:00:00Z");
         let mut ended = past("t2", Role::Tutor, "2026-11-21T09:00:00Z", vec![]);
         ended.closed = Some(at("2026-11-21T09:30:00Z"));
-        // opsi did not see this one end, so it holds every time after its start.
         let unended = past("t3", Role::Tutor, "2026-11-21T09:00:00Z", vec![]);
         let mut messages = vec![
             message("m1", &lesson, Kind::Say, "2026-11-21T09:10:00Z"),
-            message("m2", &lesson, Kind::Say, "2026-11-21T09:30:00Z"),
-            message("m3", &lesson, Kind::Say, "2026-11-21T10:00:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-21T09:20:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-21T09:25:00Z"),
             message("m4", &lesson, Kind::Say, "2026-11-22T09:10:00Z"),
-            message("m5", &lesson, Kind::Say, "2026-11-22T09:20:00Z"),
-            message("m6", &review, Kind::Say, "2026-11-22T09:30:00Z"),
+            message("m5", &review, Kind::Say, "2026-11-22T09:30:00Z"),
         ];
-        for m in &mut messages {
+        // opsi found no run that held these, though runs of their sessions began before.
+        for m in &mut messages[1..] {
             m.run = None;
         }
         let runs = [ended, unended];
-        let mut views = views(&messages, &[], None);
+        let sessions = [review.clone()];
+        let mut views = views(&messages, &sessions, None);
         views.past = &runs;
-        let grouped: Vec<(&str, Option<Time>, Vec<&str>)> = chapters(&views)
+        let all = chapters(&views);
+        let grouped: Vec<(&str, Option<Time>, Vec<&str>)> = all
             .iter()
             .map(|c| {
                 (
@@ -452,11 +443,17 @@ mod tests {
         assert_eq!(
             grouped,
             [
-                ("t2", start, vec!["m1", "m2"]),
-                ("t2", None, vec!["m3"]),
-                ("t2", None, vec!["m4", "m5"]),
-                ("t3", start, vec!["m6"]),
+                ("t2", start, vec!["m1"]),
+                ("t2", None, vec!["m2", "m3"]),
+                ("t2", None, vec!["m4"]),
+                ("t3", None, vec!["m5"]),
             ]
+        );
+        let run = at("2026-11-21T09:00:00Z");
+        assert!(all[0].is_run("t2", run));
+        assert!(
+            all[1..].iter().all(|c| !c.is_run(c.session, run)),
+            "a runless chapter is no run's, the live one's included"
         );
     }
 
