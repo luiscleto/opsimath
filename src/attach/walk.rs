@@ -99,7 +99,8 @@ pub fn gif(bytes: impl Read) -> Result<Option<Walked>> {
     loop {
         let read = match bytes.byte()? {
             Some(0x21) => match bytes.byte()? {
-                // A graphic control block holds four bytes, and the decoder stops on any other.
+                // A graphic control block holds four bytes, and the decoder reads any
+                // other for ever.
                 Some(0xf9) => bytes
                     .take(6)?
                     .is_some_and(|control| control[0] == 4 && control[5] == 0),

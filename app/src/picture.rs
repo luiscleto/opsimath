@@ -233,7 +233,8 @@ fn gif(bytes: &[u8]) -> Option<Shape> {
     loop {
         match rest.byte()? {
             0x21 => match rest.byte()? {
-                // A graphic control block holds four bytes, and the decoder stops on any other.
+                // A graphic control block holds four bytes, and the decoder reads any
+                // other for ever.
                 0xf9 => {
                     let control = rest.take(6)?;
                     if control[0] != 4 || control[5] != 0 {
