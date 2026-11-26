@@ -1177,20 +1177,26 @@ fn map(only: Option<&str>, json: bool) -> Result<i32> {
 fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool) -> Result<i32> {
     let loaded = load()?;
     let config = &loaded.vault.config;
+    let keys = plan::lessons_to_measure(&loaded.topics, &loaded.state, config, loaded.now);
+    // The plan stands without what lessons have taken, so a runs or messages file that
+    // cannot be read leaves every lesson its whole estimate.
+    let taken = pace::taken(&loaded.vault, &loaded.topics, &keys, loaded.now).unwrap_or_default();
     let mut requested = minutes;
     if let Some(more) = more {
         if !(1..=1440).contains(&more) {
             bail!("--more takes from 1 minute to 24 hours: 1 to 1440");
         }
-        let done = plan::today(&loaded.topics, &loaded.state, config, loaded.now, 0)?;
-        if done.minutes_done + more > 1440 {
+        let done = plan::today(&loaded.topics, &loaded.state, config, loaded.now, 0, &taken)?;
+        // A lesson under way has used part of what the day charges it, so the minutes from
+        // now leave it only what is left of it.
+        let used = done.minutes_done + done.minutes_under_way;
+        if used + more > 1440 {
             bail!(
-                "{} minutes are done today, so --more takes at most {}: a day is 24 hours",
-                done.minutes_done,
-                1440_u32.saturating_sub(done.minutes_done)
+                "{used} minutes are done today, so --more takes at most {}: a day is 24 hours",
+                1440_u32.saturating_sub(used)
             );
         }
-        requested = Some(done.minutes_done + more);
+        requested = Some(used + more);
     }
     if let Some(hours) = hours {
         // NaN fails both comparisons, so it is refused too.
@@ -1210,10 +1216,14 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
     }
     let day = loaded.vault.day();
     let budget = plan::day_budget(config, loaded.now, requested, day.as_ref())?;
-    let mut today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
-    // The plan stands without what lessons have taken, so a runs or messages file that
-    // cannot be read only leaves that out.
-    let _ = pace::add_spent(&loaded.vault, &loaded.topics, &mut today);
+    let today = plan::today(
+        &loaded.topics,
+        &loaded.state,
+        config,
+        loaded.now,
+        budget,
+        &taken,
+    )?;
     if json {
         print_json(&today)?;
     } else {

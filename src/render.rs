@@ -1,5 +1,7 @@
 //! Plain text and JSON output, and the `.opsimath/state.json` snapshot.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -571,17 +573,27 @@ fn appeal_note(today: &Today, step: &Step) -> String {
     }
 }
 
-/// A step's estimate, and beside it, for a lesson that has taken longer, what it has taken.
+/// The minutes the day gives a step and, for a lesson whose time is known, what it has
+/// taken: what is left of it when that is what the day gives, else what was planned and
+/// what the day keeps for it.
 fn estimate_text(step: &Step) -> String {
-    match step.spent_minutes {
-        Some(spent) if spent > step.minutes => {
-            let taken = match spent {
-                0..60 => format!("{spent} min"),
-                _ => format!("{} h {:02}", spent / 60, spent % 60),
-            };
-            format!("about {} min; {taken} so far", step.minutes)
-        }
-        _ => format!("{} min", step.minutes),
+    let Some(spent) = step.spent_minutes.filter(|spent| *spent > 0) else {
+        return format!("{} min", step.minutes);
+    };
+    let taken = match spent {
+        0..60 => format!("{spent} min"),
+        _ => format!("{} h {:02}", spent / 60, spent % 60),
+    };
+    let planned = step.estimate_minutes.unwrap_or(step.minutes);
+    if planned > spent && step.minutes == planned - spent {
+        format!("about {} min left; {taken} so far", step.minutes)
+    } else if step.minutes == planned {
+        format!("{planned} min planned; {taken} so far")
+    } else {
+        format!(
+            "{planned} min planned; {taken} so far; {} min kept for today",
+            step.minutes
+        )
     }
 }
 
@@ -924,7 +936,7 @@ pub fn state_file(
     day: Option<&Day>,
 ) -> Result<StateFile> {
     let budget = plan::day_budget(config, now, None, day)?;
-    let today = plan::today(topics, state, config, now, budget)?;
+    let today = plan::today(topics, state, config, now, budget, &BTreeMap::new())?;
     let mut views = Vec::new();
     for topic in topics {
         views.push(topic_view(topic, state, config, now));

@@ -2,13 +2,15 @@
 //! taken and how many answers missed. A tutor has no clock and loses count over a long
 //! dialogue or a takeover; opsi has every time and every grade.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use chrono::{Duration, NaiveDate};
 
 use crate::channel::{self, Message, Struck};
 use crate::clock::Time;
 use crate::evidence::{Grade, Kind, Record};
-use crate::plan::{StepKind, StepStatus, Today};
+use crate::plan::Taken;
 use crate::registry::Entry;
 use crate::runs::{self, Run};
 use crate::session;
@@ -52,10 +54,7 @@ impl Sitting<'_> {
         self.times
             .windows(2)
             .filter(|pair| today.is_none_or(|now| study_day(pair[1], now) == study_day(now, now)))
-            .map(|pair| match (pair[1] - pair[0]).num_seconds() {
-                gap if gap > BREAK_SECONDS => 0,
-                gap => gap.clamp(0, LONGEST_GAP_SECONDS),
-            })
+            .map(|pair| gap_seconds(pair[0], pair[1]))
             .collect()
     }
 
@@ -71,6 +70,14 @@ impl Sitting<'_> {
             times -= 1;
         }
         (seconds > 0 || times > 0).then_some(seconds)
+    }
+}
+
+/// What the gap from `from` to `to` counts: up to the longest, and nothing for a break.
+fn gap_seconds(from: Time, to: Time) -> i64 {
+    match (to - from).num_seconds() {
+        gap if gap > BREAK_SECONDS => 0,
+        gap => gap.clamp(0, LONGEST_GAP_SECONDS),
     }
 }
 
@@ -106,7 +113,9 @@ fn sittings<'a>(
             continue;
         }
         let of_run = |session: &str, line_run: Option<Time>, ts: Time| {
-            runs::of_line(runs, session, line_run, ts).is_some_and(|of| std::ptr::eq(of, run))
+            session == entry.id
+                && runs::of_line(runs, session, line_run, ts)
+                    .is_some_and(|of| std::ptr::eq(of, run))
         };
         let mut times: Vec<Time> = sources
             .records
@@ -291,45 +300,73 @@ fn misses_line(records: &[Record], record: &Record, now: Time) -> Option<String>
     Some(line)
 }
 
-/// Gives each lesson of `today` not yet finished that a tutor has recorded anything of what
-/// it has taken so far, in every sitting on every day, up to the last thing that happened.
-pub fn add_spent(vault: &Vault, topics: &[Topic], today: &mut Today) -> Result<()> {
+/// What each of the lessons `keys` that a tutor has recorded anything of has taken since it
+/// was last examined, in every sitting on every day, up to the last thing that happened: in
+/// all, and before the plan's day of `now` began. A lesson taught again after an exam,
+/// review or teach-back starts again from nothing.
+pub fn taken(
+    vault: &Vault,
+    topics: &[Topic],
+    keys: &[String],
+    now: Time,
+) -> Result<BTreeMap<String, Taken>> {
+    let mut taken = BTreeMap::new();
+    if keys.is_empty() {
+        return Ok(taken);
+    }
     let runs = runs::all(&vault.root)?;
     let messages = match vault.config.learner.channel {
         true => channel::read(&vault.root)?,
         false => Vec::new(),
     };
     let strikes = strike::struck_runs(topics);
-    for step in &mut today.agenda {
-        if step.kind != StepKind::Lesson || step.status == StepStatus::Done {
-            continue;
-        }
-        let Some((topic, node)) = step.nodes.first().and_then(|key| key.split_once('/')) else {
+    let day = now.date_naive();
+    for key in keys {
+        let Some((name, node)) = key.split_once('/') else {
             continue;
         };
-        let Some(topic) = topics.iter().find(|candidate| candidate.name == topic) else {
+        let Some(topic) = topics.iter().find(|topic| topic.name == name) else {
             continue;
         };
-        let taught = topic
-            .records
-            .iter()
-            .any(|record| record.node == node && record.role.as_deref() == Some(session::TUTOR));
-        if !taught {
+        let of_lesson = topic.records.iter().filter(|record| record.node == node);
+        if !of_lesson
+            .clone()
+            .any(|record| record.role.as_deref() == Some(session::TUTOR))
+        {
             continue;
         }
+        let examined = of_lesson
+            .filter(|record| record.kind.is_exam())
+            .map(|record| record.ts)
+            .max();
         let sources = Sources {
             runs: &runs,
             strikes: &strikes,
             records: &topic.records,
             messages: &messages,
         };
-        let seconds: i64 = sittings(&sources, &topic.name, node, None)
-            .iter()
-            .flat_map(|sitting| sitting.gaps(None))
-            .sum();
-        step.spent_minutes = Some(minutes(seconds));
+        let (mut before_today, mut in_all) = (0, 0);
+        for sitting in sittings(&sources, &topic.name, node, None) {
+            let times: Vec<Time> = sitting
+                .times
+                .into_iter()
+                .filter(|time| examined.is_none_or(|examined| *time > examined))
+                .collect();
+            for pair in times.windows(2) {
+                let seconds = gap_seconds(pair[0], pair[1]);
+                in_all += seconds;
+                if pair[1].with_timezone(now.offset()).date_naive() < day {
+                    before_today += seconds;
+                }
+            }
+        }
+        let measured = Taken {
+            before_today: minutes(before_today),
+            in_all: minutes(in_all),
+        };
+        taken.insert(key.clone(), measured);
     }
-    Ok(())
+    Ok(taken)
 }
 
 #[cfg(test)]

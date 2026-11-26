@@ -104,18 +104,20 @@ confirms or lowers it. Tell the learner that.
    `Examiner` or `Tutor rust/r1.3`. Tell the learner that title. Outside
    herdr-app it prints an `hc attach` line instead, and without hc a command to
    run by hand: pass that line on to the learner word for word.
-4. When you offer a lesson, the time you say is the plan's. Once a started
-   lesson is over its estimate, `opsi today` adds the time so far, as in
-   `about 30 min; 2 h 05 so far`: say that too. When a lesson ran far over,
-   say so and split it. It keeps its id and its evidence: narrow its title to
-   what was taught and correct its `minutes`. The parts not yet taught become
-   a new lesson after it, except that a lesson whose lab is not yet passed
-   keeps the lab and what the lab needs. Give the new lesson its sources in
-   `resources.md` and, when its `check` is `sim`, `code` or `build`, a builder.
-   Later lessons that required the old one for the moved parts now require the
-   new one. Then run `opsi graph lint <topic>`. When the notes in
-   `<topic>/sessions/` show a lesson is in the wrong place, change the plan
-   with the learner.
+4. When you offer a lesson, the time you say is the plan's. For a started
+   lesson whose time it knows, `opsi today` gives the time so far beside what
+   is left or what was planned, as in
+   `30 min planned; 2 h 05 so far; 15 min kept for today`: say that too. When
+   a lesson ran far over, say so and split it. It keeps its id and its
+   evidence: narrow its title to what was taught and set its `minutes` to that
+   lesson's whole honest size, since the day charges a started lesson only
+   what was left of it when the day began. The parts not yet taught become a new lesson after it, except that a lesson
+   whose lab is not yet passed keeps the lab and what the lab needs. Give the
+   new lesson its sources in `resources.md` and, when its `check` is `sim`,
+   `code` or `build`, a builder. Later lessons that required the old one for
+   the moved parts now require the new one. Then run
+   `opsi graph lint <topic>`. When the notes in `<topic>/sessions/` show a
+   lesson is in the wrong place, change the plan with the learner.
 
 ## Rule on an appeal
 

@@ -581,7 +581,12 @@ mod tests {
             (DEAN, "whose lab did not fit"),
             (DEAN, "keeps its id and its evidence"),
             (DEAN, "keeps the lab and what the lab needs"),
-            (DEAN, "about 30 min; 2 h 05 so far"),
+            (DEAN, "30 min planned; 2 h 05 so far; 15 min kept for today"),
+            (DEAN, "For a started lesson whose time it knows"),
+            (
+                DEAN,
+                "the day charges a started lesson only what was left of it when the day began",
+            ),
             (
                 DEAN,
                 "when its `check` is `sim`, `code` or `build`, a builder",
