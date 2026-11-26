@@ -2874,10 +2874,44 @@ fn one_miss_among_three_passes_earns_level_3_where_two_do_not() {
     assert!(line.contains("; three more new tasks passed"), "{line}");
     answer("good", "is [i32; 3] Copy?");
     answer("good", "what does clone cost?");
+    answer("good", "when is a move a copy?");
     assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
-    answer("again", "when is a move a copy?");
     answer("good", "why can a &str be copied?");
     assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+}
+
+#[test]
+fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let answer = |grade: &str, question: &str| practice_answer(vault, now, grade, question, false);
+    answer("good", "what moves here?");
+    answer("good", "is String Copy?");
+    let one_more = "one more new task passed without help earns level 3, if none is missed\n";
+    let line = answer("again", "is [i32; 3] Copy?");
+    assert_eq!(
+        line,
+        format!(
+            "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; {one_more}"
+        )
+    );
+    let line = answer("good", "is [i32; 3] Copy?");
+    assert_eq!(
+        line,
+        format!(
+            "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; \
+             this task was answered before, so its pass adds nothing; {one_more}"
+        )
+    );
+    let line = answer("good", "what moves here?");
+    assert!(
+        line.ends_with(&format!("its pass adds nothing; {one_more}")),
+        "{line}"
+    );
+    let line = answer("good", "what does clone cost?");
+    assert!(line.starts_with("rust/r1.1: level 2 to 3 "), "{line}");
 }
 
 #[test]

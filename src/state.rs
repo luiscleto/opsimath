@@ -1,6 +1,6 @@
 //! Levels, review cards and per-node flags, replayed from the evidence logs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Duration;
 
@@ -15,7 +15,7 @@ use crate::vault::Topic;
 /// How long a review must hold after the previous passing exam to count toward level 5.
 const LONG_HOLD_DAYS: i64 = 30;
 
-/// The places three passes and the one miss or assisted answer allowed among them take.
+/// The places three counted passes and the one slip allowed among them take.
 const LEVEL_3_WITHIN: usize = 4;
 
 /// What one node's records add up to, before the level 5 rule.
@@ -27,17 +27,19 @@ pub struct Progress {
     pub long_hold: bool,
     pub reached_3_at: Option<Time>,
     last_exam_pass: Option<Time>,
-    /// The last graded answers that level 3 can be earned within, oldest first.
+    /// The tasks `task()` names that have been answered since the count last started afresh.
+    answered: BTreeSet<String>,
+    /// The latest answers that counted or slipped, oldest first, as many as level 3 needs.
     answers: Vec<Answer>,
 }
 
-/// One graded answer's place among those level 3 is earned within.
-#[derive(Debug, Clone, PartialEq)]
+/// What a graded answer adds toward level 3.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Answer {
-    /// A pass without help, of the task `task()` names.
-    Passed(Option<String>),
-    /// A miss, or a pass with help, of the task it answered; none for a failed lab check.
-    Slip(Option<String>),
+    /// The first answer to a task, passed without help.
+    Counted,
+    /// A miss or an assisted answer.
+    Slip,
 }
 
 impl Progress {
@@ -50,22 +52,19 @@ impl Progress {
                 self.provisional = self.level > 0;
                 self.taught = false;
                 self.long_hold = false;
-                self.answers.clear();
+                self.start_afresh();
             }
             Kind::Lesson => self.level = self.level.max(1),
             Kind::Practice | Kind::Lab => {
                 if passed {
                     self.level = self.level.max(2);
                 }
-                let answer = if !passed && record.kind == Kind::Lab {
-                    // A lab check failed and then passed is one task worked on until it is right.
-                    Answer::Slip(None)
-                } else if passed && !record.assisted {
-                    Answer::Passed(task(record))
-                } else {
-                    Answer::Slip(task(record))
-                };
-                self.take_place(answer);
+                if let Some(answer) = self.weigh(record) {
+                    self.answers.push(answer);
+                    if self.answers.len() > LEVEL_3_WITHIN {
+                        self.answers.remove(0);
+                    }
+                }
                 if self.earns_3() {
                     self.level = self.level.max(3);
                     // Evidence now holds the level up, so a placement at 3 or below needs no examiner.
@@ -83,7 +82,7 @@ impl Progress {
                     // long hold. Either way the long hold earned before it no longer counts.
                     if self.level() < 5 {
                         self.level = self.level.saturating_sub(1).max(1);
-                        self.answers.clear();
+                        self.start_afresh();
                     }
                     self.long_hold = false;
                 }
@@ -101,7 +100,7 @@ impl Progress {
                     self.long_hold = false;
                 } else {
                     self.level = self.level.saturating_sub(1).max(1);
-                    self.answers.clear();
+                    self.start_afresh();
                     self.provisional = false;
                     self.long_hold = false;
                 }
@@ -121,7 +120,7 @@ impl Progress {
                 self.taught = level == 5;
                 self.long_hold = level == 5;
                 self.provisional = false;
-                self.answers.clear();
+                self.start_afresh();
             }
         }
         if record.kind.is_exam() && passed {
@@ -135,33 +134,46 @@ impl Progress {
         }
     }
 
-    fn take_place(&mut self, answer: Answer) {
-        if matches!(answer, Answer::Passed(Some(_))) {
-            // A rerun moves its task's pass to the rerun instead of adding an answer.
-            self.answers.retain(|earlier| *earlier != answer);
-        }
-        self.answers.push(answer);
-        if self.answers.len() > LEVEL_3_WITHIN {
-            self.answers.remove(0);
-        }
+    fn start_afresh(&mut self) {
+        self.answered.clear();
+        self.answers.clear();
     }
 
-    /// Three different tasks passed unassisted, with at most one miss or assisted answer among
-    /// them, and that one not on a task among the three.
+    /// What a practice or lab answer adds toward level 3, marking its task answered. A task's
+    /// first answer decides it; after that only a miss or an assisted answer adds, as a slip.
+    fn weigh(&mut self, record: &Record) -> Option<Answer> {
+        let passed = record.passed();
+        if !passed && record.kind == Kind::Lab {
+            // A lab is worked on until its check passes, so a failed check decides nothing.
+            return None;
+        }
+        let answer = if passed && !record.assisted {
+            Answer::Counted
+        } else {
+            Answer::Slip
+        };
+        let first = match task(record) {
+            Some(task) => self.answered.insert(task),
+            None => true,
+        };
+        (first || answer == Answer::Slip).then_some(answer)
+    }
+
+    /// Whether `record` is a practice or lab pass that adds nothing toward level 3, because
+    /// its task was answered before.
+    pub fn answered_before(&self, record: &Record) -> bool {
+        let pass = record.passed() && !record.assisted;
+        pass && task(record).is_some_and(|task| self.answered.contains(&task))
+    }
+
+    /// Three counted passes, one after another or with one slip between the first and last.
     fn earns_3(&self) -> bool {
-        use Answer::{Passed, Slip};
-        let in_a_row = self
-            .answers
-            .windows(3)
-            .any(|places| places.iter().all(|place| matches!(place, Passed(_))));
-        let around_one_slip = self.answers.windows(4).any(|places| match places {
-            [Passed(_), Slip(question), Passed(_), Passed(_)]
-            | [Passed(_), Passed(_), Slip(question), Passed(_)] => {
-                question.is_none() || !places.contains(&Passed(question.clone()))
-            }
-            _ => false,
-        });
-        in_a_row || around_one_slip
+        use Answer::{Counted, Slip};
+        self.answers.windows(3).any(|places| places == [Counted; 3])
+            || self.answers.windows(4).any(|places| {
+                places == [Counted, Slip, Counted, Counted]
+                    || places == [Counted, Counted, Slip, Counted]
+            })
     }
 
     /// How many more new tasks passed unassisted would earn level 3, if none is missed.
@@ -169,8 +181,7 @@ impl Progress {
         let mut ahead = self.clone();
         let mut passes = 0;
         while !ahead.earns_3() {
-            // A pass with no task named is a task of its own, so each one is a new task.
-            ahead.take_place(Answer::Passed(None));
+            ahead.answers.push(Answer::Counted);
             passes += 1;
         }
         passes
@@ -185,9 +196,9 @@ impl Progress {
     }
 }
 
-/// What tells one passing task from another toward level 3: every lab pass is the node's one
-/// lab, and practice is told apart by its question. A practice pass without question text,
-/// which older logs hold, counts as a task of its own.
+/// What tells one task from another toward level 3: every lab answer is the node's one lab,
+/// and practice is told apart by its question. Practice without question text, which older
+/// logs hold, is a task of its own each time.
 fn task(record: &Record) -> Option<String> {
     match record.kind {
         Kind::Lab => Some("lab".to_string()),
@@ -601,62 +612,104 @@ mod tests {
     }
 
     #[test]
+    fn reruns_of_earlier_passes_do_not_step_over_misses() {
+        let mut records = vec![q("q1"), q("q2"), miss("q3"), q("q3"), q("q1"), q("q2")];
+        assert_eq!(level_after(&records), 2);
+        assert_eq!(replay(&records).passes_to_3(), 1);
+
+        let lab = passing(Kind::Lab, None, false);
+        records = vec![lab.clone(), miss("q1"), miss("q2"), lab, q("q3"), q("q4")];
+        assert_eq!(level_after(&records), 2);
+        records.push(q("q5"));
+        assert_eq!(level_after(&records), 3);
+    }
+
+    #[test]
     fn one_miss_or_assisted_answer_among_three_passes_still_earns_level_3() {
         let helped = passing(Kind::Practice, Some("q2"), true);
         assert_eq!(level_after(&[q("q1"), q("q2"), miss("q3"), q("q4")]), 3);
         assert_eq!(level_after(&[q("q1"), miss("q2"), q("q3"), q("q4")]), 3);
         assert_eq!(level_after(&[q("q1"), helped, q("q3"), q("q4")]), 3);
-        assert_eq!(level_after(&[miss("q1"), q("q1"), q("q2"), q("q3")]), 3);
-
-        let lab_fail = rec(at(1, 9), "a", Kind::Lab, Some(Grade::Again));
-        let lab_pass = passing(Kind::Lab, None, false);
-        assert_eq!(
-            level_after(&[q("q1"), q("q2"), lab_fail.clone(), lab_pass.clone()]),
-            3,
-            "a lab failed and then passed is one task worked on until it is right"
-        );
-        assert_eq!(
-            level_after(&[lab_fail.clone(), lab_fail, lab_pass, q("q1"), q("q2")]),
-            3
-        );
 
         let unasked = passing(Kind::Practice, None, false);
         let unasked_miss = rec(at(1, 9), "a", Kind::Practice, Some(Grade::Again));
         assert_eq!(
             level_after(&[unasked.clone(), unasked_miss, unasked.clone(), unasked]),
             3,
-            "a miss without question text matches no pass"
+            "a miss without question text is a task of its own"
         );
     }
 
     #[test]
-    fn a_pass_of_the_question_missed_or_helped_does_not_make_up_for_it() {
-        let mut records = vec![q("q1"), q("q2"), miss("q3"), q("q3")];
-        assert_eq!(level_after(&records), 2);
-        records.push(q("q4"));
-        assert_eq!(level_after(&records), 2);
-        records.push(q("q5"));
-        assert_eq!(level_after(&records), 3, "q3 q4 q5 with nothing between");
-
-        let helped = passing(Kind::Practice, Some("q2"), true);
-        assert_eq!(level_after(&[q("q1"), helped, q("q2"), q("q3")]), 2);
-        assert_eq!(level_after(&[q("q1"), miss("q2"), q("q2"), q("q3")]), 2);
-
+    fn a_lab_is_worked_on_until_it_passes_and_its_first_pass_decides() {
+        let lab_fail = rec(at(1, 9), "a", Kind::Lab, Some(Grade::Again));
         let lab = passing(Kind::Lab, None, false);
         let helped_lab = passing(Kind::Lab, None, true);
-        let mut records = vec![q("q1"), q("q2"), helped_lab, lab.clone()];
-        assert_eq!(level_after(&records), 2, "a lab passed after help on it");
-        records.push(q("q3"));
-        assert_eq!(level_after(&records), 2);
-        records.push(q("q4"));
+        let records = [
+            q("q1"),
+            q("q2"),
+            lab_fail.clone(),
+            lab_fail.clone(),
+            lab.clone(),
+        ];
+        assert_eq!(level_after(&records), 3);
         assert_eq!(
-            level_after(&records),
-            3,
-            "the lab counts as a pass from then on"
+            level_after(&[
+                lab_fail.clone(),
+                lab_fail.clone(),
+                lab.clone(),
+                q("q1"),
+                q("q2")
+            ]),
+            3
         );
 
-        let lab_fail = rec(at(1, 9), "a", Kind::Lab, Some(Grade::Again));
-        assert_eq!(level_after(&[q("q1"), q("q2"), lab_fail, lab]), 3);
+        let mut records = vec![q("q1"), q("q2"), lab_fail, helped_lab.clone()];
+        assert_eq!(replay(&records).passes_to_3(), 1, "one slip, not two");
+        records.push(lab.clone());
+        assert_eq!(
+            level_after(&records),
+            2,
+            "the assisted pass decided the lab"
+        );
+        assert_eq!(replay(&records).passes_to_3(), 1);
+        records.push(q("q3"));
+        assert_eq!(level_after(&records), 3);
+
+        assert_eq!(
+            level_after(&[q("q1"), lab.clone(), helped_lab, miss("q2"), q("q3")]),
+            2,
+            "help on a lab already passed is still a slip"
+        );
+    }
+
+    #[test]
+    fn a_task_first_missed_or_helped_adds_nothing_when_passed_later() {
+        let mut records = vec![q("q1"), q("q2"), miss("q3")];
+        assert_eq!(replay(&records).passes_to_3(), 1);
+        records.push(q("q3"));
+        assert_eq!(level_after(&records), 2);
+        assert_eq!(replay(&records).passes_to_3(), 1, "still one more");
+        records.push(q("q4"));
+        assert_eq!(level_after(&records), 3);
+
+        let helped = passing(Kind::Practice, Some("q2"), true);
+        let mut records = vec![q("q1"), helped, q("q2"), q("q3")];
+        assert_eq!(level_after(&records), 2);
+        records.push(q("q4"));
+        assert_eq!(level_after(&records), 3);
+
+        let mut records = vec![miss("q3"), q("q3"), q("q4"), q("q5")];
+        assert_eq!(level_after(&records), 2);
+        records.push(q("q6"));
+        assert_eq!(level_after(&records), 3);
+    }
+
+    #[test]
+    fn a_later_miss_on_a_task_answered_before_is_still_a_slip() {
+        let records = [q("q1"), q("q2"), miss("q1"), miss("q2"), q("q3")];
+        assert_eq!(level_after(&records), 2);
+        assert_eq!(replay(&records).passes_to_3(), 2);
     }
 
     #[test]
@@ -664,6 +717,8 @@ mod tests {
         let mut records = vec![q("q1"), miss("q2"), miss("q2"), q("q2"), q("q3")];
         assert_eq!(level_after(&records), 2);
         records.push(q("q4"));
+        assert_eq!(level_after(&records), 2);
+        records.push(q("q5"));
         assert_eq!(level_after(&records), 3);
 
         assert_eq!(
@@ -686,7 +741,7 @@ mod tests {
             (vec![q("q1"), q("q2")], 1),
             (vec![q("q1"), q("q2"), miss("q3")], 1),
             (vec![q("q1"), miss("q2"), miss("q2")], 3),
-            (vec![q("q1"), q("q2"), miss("q3"), q("q3")], 2),
+            (vec![q("q1"), q("q2"), miss("q3"), q("q3")], 1),
             (vec![q("q1"), helped, q("q2"), q("q3")], 1),
         ];
         for (records, needed) in cases {
@@ -699,15 +754,20 @@ mod tests {
         let placed = with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 2);
         let overridden = with_level(rec(at(1, 9), "a", Kind::Override, None), 2);
         for clear in [placed, overridden] {
-            let p = replay(&[q("q1"), q("q2"), clear, q("q3"), q("q4")]);
+            let p = replay(&[q("q1"), q("q2"), clear.clone(), q("q3"), q("q4")]);
             assert_eq!(p.level, 2, "a placement or override clears the count");
+            let p = replay(&[miss("q1"), clear, q("q1"), q("q2"), q("q3")]);
+            assert_eq!(p.level, 3, "and forgets which tasks were answered");
         }
 
         let gate_fail = rec(at(1, 9), "a", Kind::Gate, Some(Grade::Again));
         let review_fail = rec(at(1, 9), "a", Kind::Review, Some(Grade::Again));
         for fail in [gate_fail.clone(), review_fail.clone()] {
-            let p = replay(&[q("q1"), q("q2"), q("q3"), fail, q("q4")]);
+            let p = replay(&[q("q1"), q("q2"), q("q3"), fail.clone(), q("q4")]);
             assert_eq!(p.level, 2, "a failed exam below 5 clears the count");
+            let p = replay(&[q("q1"), q("q2"), q("q3"), fail, q("q1"), q("q2")]);
+            assert_eq!(p.level, 2);
+            assert_eq!(p.passes_to_3(), 1, "the tasks before it count again");
         }
 
         let at_5 = with_level(rec(at(1, 9), "a", Kind::Override, None), 5);
@@ -718,10 +778,27 @@ mod tests {
             after.apply(&fail);
             assert_eq!(after.level(), 4);
             assert_eq!(
-                after.answers, before.answers,
+                (after.answers, after.answered),
+                (before.answers, before.answered),
                 "a failed exam at 5 leaves the count"
             );
         }
+    }
+
+    #[test]
+    fn a_pass_knows_whether_its_task_was_answered_before() {
+        let lab_fail = rec(at(1, 9), "a", Kind::Lab, Some(Grade::Again));
+        let lab = passing(Kind::Lab, None, false);
+        let p = replay(&[q("q1"), miss("q2"), lab_fail]);
+        assert!(p.answered_before(&q("q1")));
+        assert!(p.answered_before(&q("q2")));
+        assert!(!p.answered_before(&q("q3")));
+        assert!(!p.answered_before(&lab), "a failed check answers nothing");
+        assert!(
+            !p.answered_before(&miss("q1")),
+            "a miss is a slip, not nothing"
+        );
+        assert!(replay(std::slice::from_ref(&lab)).answered_before(&lab));
     }
 
     fn asked(hour: u32, question: &str, grade: Grade) -> Record {
@@ -779,10 +856,72 @@ mod tests {
         assert_eq!(state.level("t/a"), 3);
     }
 
+    /// Practice and lab answers from four questions and the lab, each passed, missed or
+    /// assisted.
+    fn every_answer() -> Vec<Record> {
+        let mut answers = Vec::new();
+        for question in [Some("q1"), Some("q2"), Some("q3"), Some("q4"), None] {
+            let kind = if question.is_some() {
+                Kind::Practice
+            } else {
+                Kind::Lab
+            };
+            let mut missed = passing(kind, question, false);
+            missed.grade = Some(Grade::Again);
+            answers.push(passing(kind, question, false));
+            answers.push(missed);
+            answers.push(passing(kind, question, true));
+        }
+        answers
+    }
+
     #[test]
-    fn practice_and_lab_answers_alone_never_earn_level_3_later_than_three_in_a_row_did() {
-        // Only practice and lab answers: an exam the old rule left void can count now and lower
-        // the level. Level 3 as three different tasks passed unassisted with nothing between them.
+    fn what_a_pass_still_needs_is_exact_and_never_rises_after_an_unassisted_pass() {
+        // Both checks look only at a state and the answer after it, so the states reachable
+        // in up to eight answers, each tried with every answer, cover every such sequence.
+        let answers = every_answer();
+        let mut layer = vec![Progress::default()];
+        let mut seen = layer.clone();
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for progress in &layer {
+                for answer in &answers {
+                    let mut after = progress.clone();
+                    after.apply(answer);
+                    let unassisted_pass = answer.passed() && !answer.assisted;
+                    if unassisted_pass && progress.level < 3 && after.level < 3 {
+                        assert!(
+                            after.passes_to_3() <= progress.passes_to_3(),
+                            "{progress:?} then {answer:?}"
+                        );
+                    }
+                    if !next.contains(&after) {
+                        next.push(after);
+                    }
+                }
+            }
+            for progress in &next {
+                if !seen.contains(progress) {
+                    seen.push(progress.clone());
+                }
+            }
+            layer = next;
+        }
+        assert!(seen.len() > 100, "{} states", seen.len());
+        for progress in seen.iter().filter(|progress| progress.level < 3) {
+            let needed = progress.passes_to_3();
+            let mut ahead = progress.clone();
+            for new in 1..=needed {
+                ahead.apply(&q(&format!("new {new}")));
+                let earned = ahead.level >= 3;
+                assert_eq!(earned, new == needed, "{progress:?} after {new} new tasks");
+            }
+        }
+    }
+
+    #[test]
+    fn where_no_task_is_answered_twice_level_3_comes_no_later_than_three_in_a_row() {
+        // Level 3 as three different tasks passed unassisted with nothing between them.
         #[derive(Clone, Default)]
         struct InARow {
             level: u8,
@@ -800,31 +939,23 @@ mod tests {
                 old.level = old.level.max(if old.tasks.len() >= 3 { 3 } else { 2 });
             }
         }
-        fn walk(new: &Progress, old: &InARow, answers: &[Record], seen: &mut Vec<usize>) -> usize {
-            assert!(new.level >= old.level, "answers {seen:?}");
-            if seen.len() == 8 {
-                return 1;
-            }
+        fn walk(new: &Progress, old: &InARow, answers: &[Record], used: &mut Vec<usize>) -> usize {
+            assert!(new.level >= old.level, "answers {used:?}");
             let mut sequences = 1;
             for (index, answer) in answers.iter().enumerate() {
+                if used.iter().any(|earlier| earlier / 3 == index / 3) {
+                    continue;
+                }
                 let (mut new, mut old) = (new.clone(), old.clone());
                 new.apply(answer);
                 in_a_row(&mut old, answer);
-                seen.push(index);
-                sequences += walk(&new, &old, answers, seen);
-                seen.pop();
+                used.push(index);
+                sequences += walk(&new, &old, answers, used);
+                used.pop();
             }
             sequences
         }
-        let answers = [
-            q("q1"),
-            q("q2"),
-            passing(Kind::Lab, None, false),
-            q("q4"),
-            miss("q1"),
-            passing(Kind::Practice, Some("q2"), true),
-            passing(Kind::Lab, None, true),
-        ];
+        let answers = every_answer();
         let sequences = walk(
             &Progress::default(),
             &InARow::default(),
@@ -833,8 +964,7 @@ mod tests {
         );
         assert_eq!(
             sequences,
-            (7usize.pow(9) - 1) / 6,
-            "every sequence of up to eight"
+            1 + 15 + 15 * 12 + 15 * 12 * 9 + 15 * 12 * 9 * 6 + 15 * 12 * 9 * 6 * 3
         );
     }
 

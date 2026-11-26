@@ -86,7 +86,7 @@ so a struck appeal stays struck.
 | 0 | unaware | no evidence |
 | 1 | heard of it | a `lesson` |
 | 2 | can follow along | a passing `practice` or `lab`, with or without help |
-| 3 | can do with help | three different tasks passed unassisted, by `practice` or `lab`, one after another, or with one miss or assisted answer between them on a task that is not one of the three |
+| 3 | can do with help | three tasks by `practice` or `lab`, each passed unassisted the first time it was answered, one after another or with one miss or assisted answer between them |
 | 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
@@ -96,19 +96,17 @@ level 5 that costs the 30-day review, so the node shows 4 and needs a new
 voids a 30-day review earned before it, so a later passing gate gives 4.
 
 Assisted work never counts toward level 3, because work done with an AI present
-overstates what a learner can do alone. Only the one miss or assisted answer
-may sit between the three passes, and its task must not be one of them: a task
-passed after it was missed or helped shows the learner remembers the answer, so
-it does not make up for the miss, though it counts as a pass like any other from
-then on. A lab check that fails and then passes is the same task worked on
-until it is right, so a failed lab check matches no pass, and neither does a
-miss without question text. Nor does repeating a task count: the node's lab
-counts once however often its check passes, and practice counts once per
-question text. opsi judges this on the last four answers it keeps, where a
-rerun of a task already passed moves that pass to the rerun instead of adding
-an answer. Reruns are still logged and still give feedback. Practice in older
-logs without question text counts as a task of its own. A placement, an
-override, or a failed gate or review below level 5 starts the count afresh.
+overstates what a learner can do alone. A task's first answer decides it: an
+unassisted pass counts, and a miss or an assisted answer is a slip. A later pass
+of a task already answered adds nothing, since it shows the learner remembers
+the answer; a later miss or assisted answer on it is still a slip. Three counted
+passes earn level 3 with at most one slip between the first and the last. The
+node's lab is one task, worked on until its check passes: a failed check decides
+nothing, and the first pass decides the lab. Practice is told apart by its
+question text, and practice in older logs without question text is a task of its
+own each time. Answers that add nothing are still logged and still give
+feedback. A placement, an override, or a failed gate or review below level 5
+starts the count afresh and forgets which tasks were answered.
 
 While a tutor session teaches a lesson, only that tutor records unassisted
 practice and labs for it, since only the tutor knows whether it helped. A
@@ -216,9 +214,11 @@ yet confirmed, then the lesson's next review:
 
 After a `practice` or `lab` record that leaves the lesson below level 3, the
 line ends with how many more new tasks passed unassisted would earn
-level 3 if none is missed, one, two or three:
+level 3 if none is missed, one, two or three. A pass that adds nothing because
+its task was answered before says so first:
 
     rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; one more new task passed without help earns level 3, if none is missed
+    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; this task was answered before, so its pass adds nothing; one more new task passed without help earns level 3, if none is missed
 
 The words are those of the learner's panel: 0 not started, 1 heard of it,
 2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.

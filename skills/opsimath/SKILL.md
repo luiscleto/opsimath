@@ -83,11 +83,12 @@ opsi sessions       # live agent sessions in this vault
 opsi log [topic]    # recent evidence
 ```
 
-Levels run from 0 to 5. A lesson gives 1, a passed practice item 2, three
-different tasks passed unassisted 3, and a gate passed on a later day
-4. Level 5 needs level 4, a passed teach check, and a review held 30 or more
-days later. Practice is told apart by its `--question` text and a node's lab
-counts once, so a rerun gives feedback but adds nothing.
+Levels run from 0 to 5. A lesson gives 1 and a passed practice item 2. Three
+tasks each passed unassisted the first time they were answered give 3, one
+after another or with one miss or assisted answer between them. A gate passed
+on a later day gives 4. Level 5 needs level 4, a passed teach check, and a
+review held 30 or more days later. Practice is told apart by its `--question`
+text and a node's lab counts once, so a rerun gives feedback but adds nothing.
 
 ## Rules for every agent
 

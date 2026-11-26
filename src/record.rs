@@ -292,7 +292,7 @@ pub fn validate(
             if level < 3 {
                 bail!(
                     "{key} is at level {level}; an exam needs level 3. Keep practising until three \
-                     different tasks are passed unassisted"
+                     new tasks are passed unassisted, each at its first answer"
                 );
             }
             if let Some(reached) = node.and_then(|n| n.progress.reached_3_at) {
@@ -604,6 +604,9 @@ pub struct Outcome {
     /// After a practice or lab record that leaves the node below level 3, how many more new
     /// tasks passed unassisted would earn it, if none is missed.
     pub passes_to_3: Option<u8>,
+    /// The record is such a practice or lab pass, and its task was answered before, so it
+    /// adds nothing toward level 3.
+    pub answered_before: bool,
     pub notes: Vec<String>,
     /// Problems after the append, which leave the record counted.
     pub warnings: Vec<String>,
@@ -645,6 +648,9 @@ impl Outcome {
             Some(3) => Some("three more new tasks passed without help earn"),
             _ => None,
         };
+        if more.is_some() && self.answered_before {
+            line.push_str("; this task was answered before, so its pass adds nothing");
+        }
         if let Some(more) = more {
             line.push_str(&format!("; {more} level 3, if none is missed"));
         }
@@ -709,6 +715,9 @@ pub fn append(
     let passes_to_3 = node
         .filter(|node| graded && node.level < 3)
         .map(|node| node.progress.passes_to_3());
+    let answered_before = before
+        .node(&key)
+        .is_some_and(|node| graded && node.progress.answered_before(&record));
     Ok(Outcome {
         level_before: before.level(&key),
         level_after: after.level(&key),
@@ -717,6 +726,7 @@ pub fn append(
             .and_then(|n| n.card.as_ref())
             .map(|card| card.opens(*now.offset())),
         passes_to_3,
+        answered_before,
         key,
         notes,
         warnings,
@@ -964,6 +974,7 @@ module = "m"
             provisional: false,
             next_review: None,
             passes_to_3,
+            answered_before: false,
             notes: Vec::new(),
             warnings: Vec::new(),
             topics: Vec::new(),
@@ -982,6 +993,16 @@ module = "m"
         assert!(outcome(2, Some(3)).line().ends_with(
             "; three more new tasks passed without help earn level 3, if none is missed"
         ));
+        let repeat = Outcome {
+            answered_before: true,
+            ..outcome(2, Some(1))
+        };
+        assert_eq!(
+            repeat.line(),
+            "t/a: stays at level 2 (can follow along), no review scheduled yet; \
+             this task was answered before, so its pass adds nothing; \
+             one more new task passed without help earns level 3, if none is missed"
+        );
         assert_eq!(
             outcome(3, None).line(),
             "t/a: level 2 to 3 (can follow along to can do with help), no review scheduled yet"
@@ -993,7 +1014,10 @@ module = "m"
         let early = rec(at(1, 9), Kind::Gate, Some(Grade::Good), "exam-1");
         let refused = refusal(vec![practice(1, 8)], &early);
         assert!(refused.contains("needs level 3"));
-        assert!(refused.contains("until three different tasks are passed unassisted"));
+        assert!(
+            refused
+                .contains("until three new tasks are passed unassisted, each at its first answer")
+        );
         let same_day = rec(at(1, 20), Kind::Gate, Some(Grade::Good), "exam-1");
         assert!(refusal(level_3_on_day_1(), &same_day).contains("its exam opens 20 hours later"));
         let next_day = rec(at(2, 7), Kind::Gate, Some(Grade::Good), "exam-1");
