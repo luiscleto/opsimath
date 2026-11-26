@@ -104,7 +104,9 @@ the window, with no day column beside it, since it holds the day itself:
   latest to end first, eight at a time: each says what it was, who with,
   and when it ran and ended, such as "the tutor · Wed 25 Nov, 09:10 to 09:52
   · ended", with its message count. "Older conversations" under them adds
-  eight more. Home works out only the ones it lists, so a vault with
+  eight more, and the app reads as many past runs as it takes to name and
+  date each, so an older exam still says what it examined. Home works out
+  only the ones it lists, and nothing while they are folded, so a vault with
   hundreds of past runs opens Home no slower;
 - at the foot, a box to the dean with a draft of its own. Once the message
   arrives, the thread opens on the dean's chapter.

@@ -22,11 +22,11 @@ mod words;
 mod fixtures;
 
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
-pub use self::chapters::{Head, Row, head_key};
+pub use self::chapters::{Head, Row};
 pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
 pub use self::home::{
     Conversation, Conversations, ENDED_AT_ONCE, LeftOff, Note, conversation_session, conversations,
-    left_off,
+    left_off, past_covers,
 };
 pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;
@@ -40,7 +40,8 @@ pub use self::reply::{Appealed, Back, ReplyBox};
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, room, stepped_out};
 pub use self::rows::{
-    Landing, Show, at_thread_end, heading, landing, last_said, new_message, same_place, thread,
+    Landing, Show, at_thread_end, days_to, heading, landing, last_said, new_message, same_place,
+    thread,
 };
 pub use self::subjects::{Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts};
 pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};

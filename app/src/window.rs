@@ -74,6 +74,9 @@ pub struct Workspace {
     messages: Loaded<Vec<Message>>,
     map: Loaded<Vec<MapTopic>>,
     past: PastRuns,
+    /// How many past runs the ended conversations Home lists need read, when that is more
+    /// than the thread needs.
+    past_wanted: usize,
     /// A read of every view is on its way, and a change since asks for one more.
     loading: bool,
     load_again: bool,
@@ -106,6 +109,8 @@ pub struct Workspace {
     notes_open: HashSet<String>,
     /// How many ended conversations the home page lists; none while they are folded.
     earlier_shown: usize,
+    /// The thread's rows or place changed since the list last laid them out.
+    relayout: bool,
 
     /// The thread's reply box.
     reply_box: Entity<TextareaState>,
@@ -298,6 +303,7 @@ impl Workspace {
             messages: Loaded::default(),
             map: Loaded::default(),
             past: PastRuns::default(),
+            past_wanted: 0,
             loading: false,
             load_again: false,
             polling: false,
@@ -316,6 +322,7 @@ impl Workspace {
             most_days_back: 0,
             notes_open: HashSet::new(),
             earlier_shown: 0,
+            relayout: false,
             reply_box,
             dean_box,
             answer_box,
@@ -462,7 +469,7 @@ impl Workspace {
             in_thread,
             &self.rows,
             scroller.logical_scroll_top().item_ix,
-            scroller.is_scrolled_up(),
+            scrolled_up(scroller),
         );
         let away = self.away.take();
         let results_of = self.step(Event::Look { at_end, away }, cx);
@@ -480,6 +487,7 @@ impl Workspace {
         );
         self.most_days_back = thread.earlier;
         splice(&self.scroller, &mut self.rows, thread.rows, cx);
+        self.relayout = true;
         if let Some(key) = results_of {
             self.open_at_results(&key, cx);
         }
@@ -585,6 +593,13 @@ fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
         .detach();
 }
 
+/// The list is scrolled up from its end: it stopped following its newest row and has not
+/// come back to it. The list's own answer needs every row's height, and rows it has not
+/// laid out yet have none, as after a splice or a landing until the next frame.
+pub(super) fn scrolled_up(state: &MessageScrollerState) -> bool {
+    !state.is_following_tail()
+}
+
 /// Puts `rows` in place of `old`, changing only the rows that differ. A list scrolled up
 /// keeps its place: the row at its top stays there, wherever the rows put it now.
 fn splice(
@@ -598,7 +613,7 @@ fn splice(
     let after = rows.len();
     let state = scroller.read(cx);
     let top = state.logical_scroll_top();
-    let kept = if state.is_scrolled_up() && top.item_ix >= same {
+    let kept = if scrolled_up(state) && top.item_ix >= same {
         model::same_place(old, &rows, top.item_ix)
     } else {
         None

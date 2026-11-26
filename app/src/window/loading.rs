@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chrono::Local;
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
@@ -208,7 +209,7 @@ impl Workspace {
         }
         self.loading = true;
         let opsi = self.opsi.clone();
-        let runs = past_runs_asked(self.days_back);
+        let runs = past_runs_asked(self.days_back).max(self.past_wanted);
         let began = Instant::now();
         cx.spawn(async move |this, cx| {
             let (today, sessions, messages, map, past) = cx
@@ -249,6 +250,8 @@ impl Workspace {
                 }
                 if std::mem::take(&mut this.load_again) {
                     this.refresh(cx);
+                } else {
+                    this.cover_past(cx);
                 }
             });
         })
@@ -258,6 +261,26 @@ impl Workspace {
     /// The last read of past runs came back full, so reaching further back may need more.
     pub(super) fn more_past_runs(&self) -> bool {
         self.past.may_hold_more()
+    }
+
+    /// Reads twice as many past runs while the ended conversations Home lists reach back
+    /// further than the last read did, so each is named and dated. A read asked for and
+    /// not yet kept is not asked for again.
+    pub(super) fn cover_past(&mut self, cx: &mut Context<Self>) {
+        if self.home != Some(true) || self.earlier_shown == 0 {
+            return;
+        }
+        let asked = self.past.asked.max(PAST_RUNS);
+        if self.past_wanted > asked {
+            return;
+        }
+        let listed = model::conversations(self.views(), Local::now(), self.earlier_shown);
+        let held = self.past.runs.value.as_deref().unwrap_or_default();
+        if model::past_covers(listed.reaches, held, self.more_past_runs()) {
+            return;
+        }
+        self.past_wanted = asked * 2;
+        self.refresh(cx);
     }
 
     /// Keeps a read of the sessions, and notifies of what started to wait for the learner

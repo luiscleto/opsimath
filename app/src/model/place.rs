@@ -314,8 +314,11 @@ mod tests {
             draft,
             now: now(),
         };
+        // Home, Settings and Subjects take the learner off the thread, and a closed
+        // chapter lands them in it, above the end.
         let at_end = match event {
             Event::Look { at_end, .. } => at_end,
+            Event::Home | Event::Settings | Event::Subjects | Event::Chapter => false,
             _ => true,
         };
         let landed = step(place, event, &world);
@@ -640,6 +643,32 @@ mod tests {
             after(&mut place, Event::Home, &sessions, &said(), false);
             (place, sessions)
         };
+        let picked = |draft: Option<Pin>| {
+            let held = draft.is_some();
+            let (mut place, sessions) = thread(draft);
+            after(&mut place, Event::GoTo(dean()), &sessions, &said(), held);
+            assert!(place.pick.is_some(), "{place:?}");
+            (place, sessions)
+        };
+        let starting = |draft: Option<Pin>| {
+            let held = draft.is_some();
+            let (mut place, sessions) = thread(draft);
+            after(&mut place, Event::Start, &sessions, &said(), held);
+            assert!(place.starting, "{place:?}");
+            (place, sessions)
+        };
+        let nobody_open = |draft: Option<Pin>| {
+            let mut place = Place {
+                pin: draft,
+                ..Place::default()
+            };
+            let look = Event::Look {
+                at_end: true,
+                away: None,
+            };
+            after(&mut place, look, &[], &said(), false);
+            (place, vec![])
+        };
         type State = fn(Option<Pin>) -> (Place, Vec<Session>);
         type Make<'a> = &'a dyn Fn(Option<Pin>) -> (Place, Vec<Session>);
         type Case = (
@@ -648,8 +677,11 @@ mod tests {
             Option<Vec<Session>>,
             Option<Vec<Message>>,
         );
-        let states: [(&str, Make); 5] = [
+        let states: [(&str, Make); 8] = [
             ("thread", &thread),
+            ("the dean picked", &picked),
+            ("a start on its way", &starting),
+            ("nobody open", &nobody_open),
             ("on a stay", &(on_a_stay as State)),
             ("in the room", &(in_the_room as State)),
             ("stepped out", &stepped_out),
@@ -697,8 +729,7 @@ mod tests {
             ("home", Event::Home, None, None),
             ("settings", Event::Settings, None, None),
             ("subjects", Event::Subjects, None, None),
-            ("a done exam's chapter", Event::Chapter, None, None),
-            ("an earlier conversation", Event::Chapter, None, None),
+            ("a closed chapter", Event::Chapter, None, None),
             ("a send arrived", Event::Sent, None, None),
             (
                 "a send arrived as the exam ended",
@@ -750,11 +781,12 @@ mod tests {
                 None,
             ),
         ];
-        let drafts: [(&str, Option<Pin>, bool); 4] = [
+        let drafts: [(&str, Option<Pin>, bool); 5] = [
             ("no draft", None, false),
             ("a draft for the open dean", pin(&dean()), true),
             ("a draft for the closed tutor", pin(&lesson()), true),
             ("a draft held to nobody", None, true),
+            ("a draft for a new dean", Some(Pin::NewDean), true),
         ];
         let goes = |name: &str| {
             !matches!(
@@ -765,16 +797,8 @@ mod tests {
                 && !name.starts_with("another")
                 && !name.starts_with("it closes")
         };
-        let reads = |name: &str| {
-            matches!(
-                name,
-                "home"
-                    | "settings"
-                    | "subjects"
-                    | "a done exam's chapter"
-                    | "an earlier conversation"
-            )
-        };
+        let reads =
+            |name: &str| matches!(name, "home" | "settings" | "subjects" | "a closed chapter");
         for (state, make) in states {
             for (name, event, sessions, messages) in &events {
                 for (kind, held, draft) in &drafts {
@@ -789,7 +813,7 @@ mod tests {
                     let sessions = sessions.clone().unwrap_or(before);
                     let messages = messages.clone().unwrap_or_else(said);
                     let was_in = place.in_room.clone();
-                    let aimed = (place.pick.clone(), place.pin.clone());
+                    let aimed = (place.pick.clone(), place.pin.clone(), place.starting);
                     let landed = after(&mut place, event, &sessions, &messages, *draft);
                     let seen = views(&messages, &sessions, None);
                     let case = format!("{state}, {name}, {kind}: {place:?}");
@@ -839,9 +863,9 @@ mod tests {
                     }
                     if reads(name) {
                         assert_eq!(
-                            (place.pick.clone(), place.pin.clone()),
+                            (place.pick.clone(), place.pin.clone(), place.starting),
                             aimed,
-                            "going to read re-aims nothing: {case}"
+                            "going to read re-aims nothing and leaves a start on its way: {case}"
                         );
                     }
                     if landed.is_some() {

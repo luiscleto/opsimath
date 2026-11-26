@@ -59,10 +59,12 @@ impl Workspace {
                         0 => model::ENDED_AT_ONCE,
                         _ => 0,
                     };
+                    this.cover_past(cx);
                     cx.notify();
                 })),
                 on_older: Box::new(cx.listener(|this, _, _, cx| {
                     this.earlier_shown += model::ENDED_AT_ONCE;
+                    this.cover_past(cx);
                     cx.notify();
                 })),
                 on_ended: Rc::new(move |key, window, cx| {

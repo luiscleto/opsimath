@@ -28,6 +28,11 @@ const LEAST_THREAD: f32 = 560.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The box's line and "Jump to latest" read where the list is before it lays out
+        // this frame; once it has, they read again.
+        if std::mem::take(&mut self.relayout) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let viewer = self.viewing.as_ref().map(|viewing| {
             let entity = cx.entity();
             files::viewer(

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Resume, Role, Session, Time, Today};
+use crate::views::{PastRun, Resume, Role, Session, Time, Today};
 
 use super::Views;
 use super::alerts::Blocked;
@@ -136,6 +136,9 @@ pub struct Conversations {
     pub ended: Vec<Conversation>,
     /// More ended before the last of `ended`.
     pub older: bool,
+    /// When the oldest run in `ended` began: the past runs read must reach it to name and
+    /// date every one.
+    pub reaches: Option<Time>,
 }
 
 /// The sessions open now, the one that waits for the learner first, then the latest to
@@ -203,15 +206,26 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             .iter()
             .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
     };
+    let open = open.into_iter().map(|(_, _, c)| c).collect();
+    if ended == 0 {
+        return Conversations {
+            open,
+            earlier: all.iter().any(|c| !live(c)),
+            ended: vec![],
+            older: false,
+            reaches: None,
+        };
+    }
     let mut closed: Vec<(Time, &Chapter)> = all
         .iter()
         .filter(|c| !live(c))
         .map(|c| (place.closed_at(c), c))
         .collect();
     closed.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let listed = closed
-        .iter()
-        .take(ended)
+    let listed: Vec<(Time, &Chapter)> = closed.iter().take(ended).copied().collect();
+    let reaches = listed.iter().map(|(_, chapter)| chapter.start()).min();
+    let listed = listed
+        .into_iter()
         .map(|(until, chapter)| {
             let results = place.results(chapter, false, false);
             let started = chapter.start().with_timezone(&Local).date_naive();
@@ -225,7 +239,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
                 open: false,
                 current: false,
                 live: false,
-                until: Some(*until),
+                until: Some(until),
                 follows: None,
             };
             Conversation {
@@ -245,11 +259,21 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
         })
         .collect();
     Conversations {
-        open: open.into_iter().map(|(_, _, c)| c).collect(),
+        open,
         earlier: !closed.is_empty(),
         ended: listed,
         older: closed.len() > ended,
+        reaches,
     }
+}
+
+/// Whether a read of past runs names and dates every ended conversation listed: it reaches
+/// back to `reaches`, or it came back short of `full`, so it holds every run there is.
+pub fn past_covers(reaches: Option<Time>, past: &[PastRun], full: bool) -> bool {
+    let Some(reaches) = reaches else {
+        return true;
+    };
+    !full || past.iter().any(|run| run.run <= reaches)
 }
 
 /// The open session whose chapter `key` names, for pointing the box at it.
@@ -263,8 +287,8 @@ pub fn conversation_session<'a>(sessions: &'a [Session], key: &str) -> Option<&'
 mod tests {
     use super::*;
     use crate::model::fixtures::{
-        LESSON, at, exam_run, graded, lesson_step, message, now, resume, session, step, today,
-        tutor, views,
+        LESSON, at, exam_run, graded, lesson_step, message, now, past, resume, session, step,
+        today, tutor, views,
     };
     use crate::views::{Graded, Kind, StepKind, StepStatus, Takes};
 
@@ -422,7 +446,7 @@ mod tests {
             "the newest first, a dean's run among them; older ones behind a row"
         );
         assert_eq!(ended(10), (all.to_vec(), false), "struck words are not one");
-        assert_eq!(ended(0), (vec![], true), "folded, nothing is worked out");
+        assert_eq!(ended(0), (vec![], false), "folded, nothing is worked out");
         assert_eq!(
             conversations(seen, now(), 10).ended[1].key,
             chapter_key("t1", at("2026-11-23T10:00:00Z"), false),
@@ -434,6 +458,36 @@ mod tests {
                 .is_empty(),
             "the open dean is not an earlier conversation"
         );
+    }
+
+    #[test]
+    fn listing_ended_conversations_asks_for_the_past_runs_that_name_them() {
+        let old_dean = session("t4", Role::Dean, "2026-11-20T09:00:00Z");
+        let exam = session("t2", Role::Examiner, "2026-11-24T08:00:00Z");
+        let messages = vec![
+            message("m1", &old_dean, Kind::Say, "2026-11-20T09:05:00Z"),
+            message("m2", &exam, Kind::Say, "2026-11-24T08:30:00Z"),
+        ];
+        let seen = views(&messages, &[], None);
+        assert_eq!(conversations(seen, now(), 1).reaches, Some(exam.run));
+        let reaches = conversations(seen, now(), 10).reaches;
+        assert_eq!(reaches, Some(old_dean.run), "the oldest run listed");
+        assert_eq!(conversations(seen, now(), 0).reaches, None);
+        let newest = [past("t2", Role::Examiner, "2026-11-24T08:00:00Z", vec![])];
+        assert!(
+            !past_covers(reaches, &newest, true),
+            "a read that came back full and stops short of it"
+        );
+        assert!(
+            past_covers(reaches, &newest, false),
+            "a read that holds every run there is"
+        );
+        let both = [
+            newest[0].clone(),
+            past("t4", Role::Dean, "2026-11-20T09:00:00Z", vec![]),
+        ];
+        assert!(past_covers(reaches, &both, true));
+        assert!(past_covers(None, &[], true), "nothing listed");
     }
 
     #[test]

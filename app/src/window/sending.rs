@@ -13,8 +13,8 @@ use crate::model::{self, Appealed, Back, Event, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
-use super::Workspace;
 use super::attachments::discard_later;
+use super::{Workspace, scrolled_up};
 
 impl Workspace {
     /// What the reply box's keys and changes do.
@@ -286,7 +286,7 @@ impl Workspace {
         model::new_message(
             &self.rows,
             state.logical_scroll_top().item_ix,
-            state.is_scrolled_up(),
+            scrolled_up(state),
         )
     }
 

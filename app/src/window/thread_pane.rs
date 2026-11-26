@@ -19,7 +19,7 @@ use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
 
 use super::layout::NARROW;
-use super::{ENTER_SENDS, Workspace};
+use super::{ENTER_SENDS, Workspace, scrolled_up};
 
 /// The keys a text field takes, shown under it while it has focus.
 fn enter_hint(text: &'static str, p: Palette) -> Div {
@@ -395,7 +395,7 @@ impl Workspace {
             self.reply_box
                 .update(cx, |state, cx| state.set_placeholder(wanted, window, cx));
         }
-        let scrolled_up = self.scroller.read(cx).is_scrolled_up();
+        let scrolled_up = scrolled_up(self.scroller.read(cx));
         let fresh = self.reading_back(cx);
         let subject = model::twin_subject(recipient, self.sessions(), self.today.value.as_ref());
         let (who, state) = model::to_line(recipient, question, fresh, subject.as_deref());
@@ -624,27 +624,8 @@ impl Workspace {
     pub(super) fn reach_back(&mut self, cx: &mut Context<Self>) {
         let state = self.scroller.read(cx);
         let top = state.logical_scroll_top().item_ix;
-        if top == 0 && state.is_scrolled_up() && matches!(self.rows.first(), Some(Row::Earlier(_)))
-        {
+        if top == 0 && scrolled_up(state) && matches!(self.rows.first(), Some(Row::Earlier(_))) {
             self.show_earlier(cx);
-        }
-    }
-
-    /// Reaches the thread back a day at a time until `found` holds of its rows or no
-    /// earlier day is left, and reads more past runs if the last read may not hold the
-    /// days it added.
-    pub(super) fn reach_back_until(
-        &mut self,
-        found: impl Fn(&[Row]) -> bool,
-        cx: &mut Context<Self>,
-    ) {
-        let days = self.days_back;
-        while self.days_back < self.most_days_back && !found(&self.rows) {
-            self.days_back += 1;
-            self.rebuild(cx);
-        }
-        if self.days_back > days && self.more_past_runs() {
-            self.refresh(cx);
         }
     }
 
@@ -656,6 +637,7 @@ impl Workspace {
     }
 
     pub(super) fn land_at(&mut self, landing: Landing, cx: &mut Context<Self>) {
+        self.relayout = true;
         self.scroller.update(cx, |state, cx| match landing {
             Landing::End => state.scroll_to_end(cx),
             Landing::Row(index) => {
@@ -676,10 +658,14 @@ impl Workspace {
     pub(super) fn show_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
         self.leave_home();
         self.go(Event::Chapter, cx);
-        self.reach_back_until(
-            |rows| rows.iter().any(|row| model::head_key(row) == Some(key)),
-            cx,
-        );
+        let days = model::days_to(self.views(), key, Local::now()).unwrap_or(0);
+        if days > self.days_back {
+            self.days_back = days;
+            self.rebuild(cx);
+            if self.more_past_runs() {
+                self.refresh(cx);
+            }
+        }
         let shut = self
             .rows
             .iter()

@@ -48,20 +48,8 @@ pub struct Thread {
 pub fn thread(views: Views, show: Show) -> Thread {
     let today = show.now.date_naive();
     let all = chapters(&views);
-    let live = |c: &Chapter| {
-        !c.struck
-            && views
-                .sessions
-                .iter()
-                .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
-    };
-    let day_of = |c: &Chapter| {
-        if live(c) {
-            today
-        } else {
-            c.last().with_timezone(&Local).date_naive().min(today)
-        }
-    };
+    let live = |c: &Chapter| is_live(&views, c);
+    let day_of = |c: &Chapter| day_of(&views, c, today);
     let current = show.recipient.session().and_then(|session| {
         all.iter()
             .position(|c| !c.struck && c.is_run(&session.id, session.run))
@@ -87,9 +75,7 @@ pub fn thread(views: Views, show: Show) -> Thread {
         .iter()
         .any(|s| matches!(s.role, Role::Tutor | Role::Examiner));
 
-    let mut earlier: Vec<NaiveDate> = all.iter().map(day_of).filter(|day| *day < today).collect();
-    earlier.sort_unstable_by(|a, b| b.cmp(a));
-    earlier.dedup();
+    let earlier = earlier_days(&views, &all, today);
 
     let mut rows = Vec::new();
     if let Some(day) = earlier.get(show.days) {
@@ -163,6 +149,54 @@ pub fn thread(views: Views, show: Show) -> Thread {
         rows,
         earlier: earlier.len(),
     }
+}
+
+/// How many earlier days the thread must reach back for the chapter `key` names to be in
+/// it: none for today's; no number when no chapter has that key.
+pub fn days_to(views: Views, key: &str, now: DateTime<Local>) -> Option<usize> {
+    let today = now.date_naive();
+    let all = chapters(&views);
+    let chapter = all.iter().find(|c| c.key() == key)?;
+    let day = day_of(&views, chapter, today);
+    if day == today {
+        return Some(0);
+    }
+    let earlier = earlier_days(&views, &all, today);
+    earlier
+        .iter()
+        .position(|other| *other == day)
+        .map(|index| index + 1)
+}
+
+/// A chapter whose session's run is open now.
+fn is_live(views: &Views, chapter: &Chapter) -> bool {
+    !chapter.struck
+        && views
+            .sessions
+            .iter()
+            .any(|s| s.role.speaks() && chapter.is_run(&s.id, s.run))
+}
+
+/// The day a chapter shows on: today while its session is open, else the day of its last
+/// words.
+fn day_of(views: &Views, chapter: &Chapter, today: NaiveDate) -> NaiveDate {
+    if is_live(views, chapter) {
+        today
+    } else {
+        chapter.last().with_timezone(&Local).date_naive().min(today)
+    }
+}
+
+/// The days before today that hold a chapter, the latest first.
+fn earlier_days(views: &Views, all: &[Chapter], today: NaiveDate) -> Vec<NaiveDate> {
+    let mut earlier: Vec<NaiveDate> = all
+        .iter()
+        .map(|c| day_of(views, c, today))
+        .filter(|day| *day < today)
+        .collect();
+    earlier.sort_unstable_by(|a, b| b.cmp(a));
+    earlier.dedup();
+    earlier
 }
 
 /// The head of the chapter the box writes to before its session has said anything.
@@ -477,15 +511,48 @@ pub fn new_message(rows: &[Row], top: usize, scrolled_up: bool) -> bool {
     scrolled_up && heading(rows, read).is_some_and(|head| !head.current)
 }
 
-/// Where the row the learner was at, `old[top]`, is in `new`: the same message, the head
-/// of the same chapter, or an equal row.
+/// Where the row the learner was at, `old[top]`, is in `new`: the same message or the head
+/// of the same chapter; for any other row of a chapter that changed or went, the same kind
+/// of row in that chapter, else the chapter's head; a date line by its date.
 pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<usize> {
     let was = old.get(top)?;
-    new.iter().position(|row| match (was, row) {
-        (Row::Message(a), Row::Message(b)) => a.id == b.id,
-        (Row::Chapter(a) | Row::Struck(a), Row::Chapter(b) | Row::Struck(b)) => a.key == b.key,
-        (a, b) => a == b,
-    })
+    match was {
+        Row::Chapter(head) | Row::Struck(head) => return head_at(new, &head.key),
+        Row::Date(_) | Row::Earlier(_) => return new.iter().position(|row| row == was),
+        Row::Message(said) => {
+            let kept = new
+                .iter()
+                .position(|row| matches!(row, Row::Message(m) if m.id == said.id));
+            if kept.is_some() {
+                return kept;
+            }
+        }
+        _ => {}
+    }
+    let key = old[..top].iter().rev().find_map(|row| match row {
+        Row::Chapter(head) | Row::Struck(head) => Some(Some(&head.key)),
+        Row::Date(_) | Row::Earlier(_) => Some(None),
+        _ => None,
+    })??;
+    let head = head_at(new, key)?;
+    let kind = std::mem::discriminant(was);
+    let same = new[head + 1..]
+        .iter()
+        .take_while(|row| !starts_part(row))
+        .position(|row| !matches!(row, Row::Message(_)) && std::mem::discriminant(row) == kind);
+    Some(same.map_or(head, |after| head + 1 + after))
+}
+
+fn head_at(rows: &[Row], key: &str) -> Option<usize> {
+    rows.iter().position(|row| head_key(row) == Some(key))
+}
+
+/// A row that begins a part of the thread: a chapter's head, a day's date, the next earlier day.
+fn starts_part(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+    )
 }
 
 /// Where the thread lands when it opens.
@@ -1267,6 +1334,123 @@ mod tests {
             toggled,
             0,
         )
+    }
+
+    fn head_row(key: &str, open: bool) -> Row {
+        Row::Chapter(Head {
+            key: key.into(),
+            what: String::new(),
+            role: Role::Tutor,
+            at: None,
+            day: None,
+            count: 1,
+            open,
+            current: false,
+            live: false,
+            until: None,
+            follows: None,
+        })
+    }
+
+    #[test]
+    fn a_row_that_changed_or_went_is_kept_in_its_own_chapter() {
+        let lesson = tutor("t1", "2026-11-24T08:30:00Z");
+        let said = |id: &str| Row::Message(message(id, &lesson, Kind::Say, "2026-11-24T09:00:00Z"));
+        let ended = |at: &str| Row::Ended(format!("The lesson ended at {at}."));
+        let old = vec![
+            head_row("a", true),
+            said("a1"),
+            ended("10:00"),
+            head_row("b", true),
+            said("b1"),
+            ended("10:00"),
+            head_row("c", true),
+        ];
+        let later = vec![
+            head_row("a", true),
+            said("a1"),
+            ended("10:00"),
+            head_row("b", true),
+            said("b1"),
+            ended("10:02"),
+            head_row("c", true),
+        ];
+        assert_eq!(
+            same_place(&old, &later, 5),
+            Some(5),
+            "an end line is its chapter's, whatever another one says"
+        );
+        let folded = vec![
+            head_row("a", true),
+            said("a1"),
+            ended("10:00"),
+            head_row("b", false),
+            head_row("c", true),
+        ];
+        assert_eq!(
+            same_place(&old, &folded, 4),
+            Some(3),
+            "a message gone with its folded chapter: that chapter's head"
+        );
+        let gone = vec![head_row("a", true), said("a1"), ended("10:00")];
+        assert_eq!(same_place(&old, &gone, 4), None, "its chapter is gone too");
+    }
+
+    #[test]
+    fn a_results_card_that_changed_at_the_top_stays_at_the_top() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut plan = today(vec![lesson_step()]);
+        plan.results = vec![graded(
+            "go/g1.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        )];
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let mut all = vec![message("d1", &dean, Kind::Say, "2026-11-24T08:05:00Z")];
+        all.extend(exam_run(&examiner));
+        let old = rows_of(
+            views(&all, &[], Some(&plan)),
+            &Recipient::NewDean,
+            &HashSet::from([chapter_key("t5", dean.run, false)]),
+            0,
+        );
+        let card = old
+            .iter()
+            .position(|row| matches!(row, Row::Results(_)))
+            .unwrap();
+        let mut new = old.clone();
+        if let Row::Results(results) = &mut new[card] {
+            results.latest = !results.latest;
+        }
+        assert_eq!(same_place(&old, &new, card), Some(card));
+    }
+
+    #[test]
+    fn a_chapter_days_back_is_reached_in_one_step() {
+        let old = session("t4", Role::Dean, "2026-11-20T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-22T10:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let messages = vec![
+            message("m1", &old, Kind::Say, "2026-11-20T09:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-22T10:05:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+        ];
+        let sessions = [dean.clone()];
+        let seen = views(&messages, &sessions, None);
+        let days = |key: &str| days_to(seen, key, now());
+        assert_eq!(days(&chapter_key("t5", dean.run, false)), Some(0), "today");
+        assert_eq!(days(&chapter_key("t1", lesson.run, false)), Some(1));
+        let oldest = chapter_key("t4", old.run, false);
+        assert_eq!(days(&oldest), Some(2), "two days with words back");
+        assert_eq!(days("t9@0"), None, "gone: no day to load");
+        let rows = rows_of(seen, &Recipient::Session(dean), &HashSet::new(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| head_key(row) == Some(oldest.as_str())),
+            "the thread that far back shows it"
+        );
     }
 
     #[test]
