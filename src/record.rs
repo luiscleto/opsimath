@@ -604,6 +604,10 @@ pub struct Outcome {
     pub notes: Vec<String>,
     /// Problems after the append, which leave the record counted.
     pub warnings: Vec<String>,
+    /// Every topic as the record left it, read once for what follows the record.
+    pub topics: Vec<Topic>,
+    /// The message log, when the record was checked against it.
+    pub messages: Option<Vec<crate::channel::Message>>,
 }
 
 impl Outcome {
@@ -656,12 +660,14 @@ pub fn append(
     let run_start = run.map(|run| run.started);
     let notes =
         validate(&topics, &before, &vault.config, topic, &record, run_start).map_err(refused)?;
+    let mut messages = None;
     if let Some(run) = run {
         check_own_lesson(run, topic, &record).map_err(refused)?;
         if vault.config.learner.channel {
-            let messages = crate::channel::read(&vault.root)?;
+            let read = crate::channel::read(&vault.root)?;
             record.message =
-                guard::check_record(&messages, &topics, topic, &record, run).map_err(refused)?;
+                guard::check_record(&read, &topics, topic, &record, run).map_err(refused)?;
+            messages = Some(read);
         }
     }
     // Under the lock, so a tutor that opens after this record cannot have helped with it.
@@ -676,6 +682,7 @@ pub fn append(
 
     if let Some(appended) = topics.iter_mut().find(|t| t.name == topic) {
         appended.records.push(record.clone());
+        appended.log.push(record.clone());
     }
     let after = state::derive(&topics, &vault.config, now);
     if let Err(err) = crate::render::write_state(vault, &topics, &after, now) {
@@ -696,6 +703,8 @@ pub fn append(
         key,
         notes,
         warnings,
+        topics,
+        messages,
     })
 }
 

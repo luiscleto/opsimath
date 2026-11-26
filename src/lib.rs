@@ -16,6 +16,7 @@ pub mod instructions;
 pub mod jsonl;
 pub mod lab;
 pub mod note;
+pub mod pace;
 pub mod plan;
 pub mod record;
 pub mod registry;

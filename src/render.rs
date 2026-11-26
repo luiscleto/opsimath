@@ -429,9 +429,9 @@ pub fn today_text(today: &Today) -> String {
                 step_label(today, step)
             )),
             None => out.push_str(&format!(
-                "  {}  {} min{}\n",
+                "  {}  {}{}\n",
                 step_label(today, step),
-                step.minutes,
+                estimate_text(step),
                 if step.started { ", started" } else { "" }
             )),
         }
@@ -455,10 +455,10 @@ pub fn today_text(today: &Today) -> String {
         out.push_str(&format!("\n{heading}\n"));
         for step in steps {
             out.push_str(&format!(
-                "  {}  {}  {} min{}\n",
+                "  {}  {}  {}{}\n",
                 step_word(step.kind),
                 step_label(today, step),
-                step.minutes,
+                estimate_text(step),
                 appeal_note(today, step)
             ));
         }
@@ -568,6 +568,20 @@ fn appeal_note(today: &Today, step: &Step) -> String {
                 .collect();
             format!("; {}", parts.join("; "))
         }
+    }
+}
+
+/// A step's estimate, and beside it, for a lesson that has taken longer, what it has taken.
+fn estimate_text(step: &Step) -> String {
+    match step.spent_minutes {
+        Some(spent) if spent > step.minutes => {
+            let taken = match spent {
+                0..60 => format!("{spent} min"),
+                _ => format!("{} h {:02}", spent / 60, spent % 60),
+            };
+            format!("about {} min; {taken} so far", step.minutes)
+        }
+        _ => format!("{} min", step.minutes),
     }
 }
 

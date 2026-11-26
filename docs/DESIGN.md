@@ -322,6 +322,13 @@ step for today, and the first beyond today's time, count what the session takes
 with it in `takes`: the reviews, gates and teach checks of that status, which a
 surface can show without naming the nodes.
 
+A lesson not finished that a tutor has recorded anything of carries what its
+tutors have spent on it so far, over all its sittings on every day, as
+`spent_minutes`, counted as a tutor's lesson time is (below) but up to the last
+thing that happened, never to now. Once that is more than the estimate, the
+text shows both, as "about 30 min; 2 h 05 so far". The day's minutes still use
+the estimate.
+
 The minutes the learner gives with `--minutes`, `--hours` or `--more` hold for
 the rest of that day, for every session and surface; they are kept in
 `.opsimath/day.json`, which is not evidence. `max_active_modules` holds per
@@ -667,6 +674,54 @@ is not registered, or for another role prints the same text and records
 nothing. Recording waits at most 0.2 seconds for the file's lock, and a
 `role show` that cannot record still succeeds; the session then gets the line
 on its next command. Each write drops the hashes of runs no longer registered.
+
+A tutor has no clock, does not see when the learner's messages came, and loses
+count over a long lesson or a takeover. opsi keeps every time and every grade,
+so it tells a tutor two facts about the lesson it teaches, each as one line on
+stderr after the command's own output, the time first. Neither changes stdout
+or the exit code, and the dean, examiners, builders and scouts never get them.
+Both count the study day, which turns over at 04:00 in the offset of now, so a
+lesson begun at 23:30 and carried on at 00:15 is one day's work. The plan's
+day, for `opsi today` and the day's minutes, turns over at midnight.
+
+    Lesson time today: about 77 min over 2 sittings; estimate 30 min. Local time 00:54.
+
+A sitting is one tutor run of the lesson that recorded something there or, with
+the channel on, sent or received a message. Its times are those records and
+messages, the run's start and its close, and now for the run that runs the
+command. A message not delivered, or still pending, is no time; one that names
+no run belongs to the run its time falls in. A struck run is no sitting. A
+tutor opened for a whole subject is a sitting of each lesson it records, with
+only those records as its times, since its messages and its span may belong to
+another lesson. The lesson time adds up the gaps between consecutive times of
+each sitting, each counted up to 15 minutes, so an hour alone on a lab counts
+15. A gap longer than an hour is a break and counts nothing, so a night or an
+afternoon away with the tutor left open adds no time, and the time between two
+sittings counts not at all. A gap counts for the study
+day it ends in, so a sitting carried on past 04:00 counts today only from its
+last time before 04:00. A sitting is one of the study day's through a gap there
+that counts time, or a time there other than its close, so a run that worked
+the day before and was only closed today is none of today's. With the channel
+off there are fewer times, so the count is lower. An earlier sitting of the day
+with nothing to measure there, such as one whose times are all one moment, is
+said so: "about 12 min over 2 sittings, 1 of them with no time to measure". The estimate is the node's `minutes`, else `lesson_minutes`.
+
+The line comes only to a registered tutor run, after its `lesson`, `practice`
+or `lab` record or recorded `opsi check` of the lesson, once the time today
+reaches the estimate or 45 minutes, whichever is lower, every time after. It
+also follows the `lesson` record of a run that is not the day's first sitting,
+whatever the time, so a tutor that takes over learns what the lesson has
+already taken.
+
+    Misses in this lesson today: 4 of 9 graded answers; 3 of the last 4; the last 2 in a row.
+
+The misses count the tutors' practice and lab grades of the lesson in the study
+day, from every sitting, struck ones left out; a miss is a fail. "Of the last
+4" comes once four answers are graded today. "In a row" counts the fails at the
+end, and any pass, assisted or not, ends them; with one, the line leaves it
+out. The line follows any record of a fail with the tutor's role, from the
+day's second fail on, in a registered run or with `OPSI_ROLE=tutor` outside
+one, including an `opsi check` that exits with the checker's failure.
 
 With `[learner] channel` on, the dean, tutor and examiner talk to the learner
 only through `opsi say` and `opsi ask`, and a surface answers a question with

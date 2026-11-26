@@ -22,6 +22,7 @@ use crate::host::{self, Host, Live, NewSession, Opened, Registered, Showed, herd
 use crate::instructions;
 use crate::lab;
 use crate::note;
+use crate::pace;
 use crate::plan;
 use crate::record::{self, Outcome, Request, Source};
 use crate::registry::{self, Entry, Held, Sessions};
@@ -1209,7 +1210,10 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
     }
     let day = loaded.vault.day();
     let budget = plan::day_budget(config, loaded.now, requested, day.as_ref())?;
-    let today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
+    let mut today = plan::today(&loaded.topics, &loaded.state, config, loaded.now, budget)?;
+    // The plan stands without what lessons have taken, so a runs or messages file that
+    // cannot be read only leaves that out.
+    let _ = pace::add_spent(&loaded.vault, &loaded.topics, &mut today);
     if json {
         print_json(&today)?;
     } else {
@@ -1321,7 +1325,30 @@ fn append(request: Request) -> Result<i32> {
     let record = record::build(request, &source, now);
     let outcome = record::append(&vault, &topic, &record, now, source.run.as_ref())?;
     print_outcome(&outcome);
+    let told = tutor_lines(&vault, &topic, &record, &outcome, source.run.as_ref(), now);
+    tell_tutor(&told);
     Ok(0)
+}
+
+/// What a tutor is told after it recorded `record`: what its lesson has taken and missed.
+/// The record is in whatever this finds, so a failure here changes nothing the command did.
+fn tutor_lines(
+    vault: &Vault,
+    topic: &str,
+    record: &Record,
+    outcome: &Outcome,
+    run: Option<&Entry>,
+    now: Time,
+) -> Vec<String> {
+    let messages = outcome.messages.as_deref().unwrap_or_default();
+    pace::lines(vault, &outcome.topics, messages, topic, record, run, now).unwrap_or_default()
+}
+
+/// Writes the lines on stderr, after the command's own output.
+fn tell_tutor(lines: &[String]) {
+    for line in lines {
+        eprintln!("{line}");
+    }
 }
 
 fn appeal_command(topic: &str, node: &str, objection: Option<String>) -> Result<i32> {
@@ -1550,6 +1577,7 @@ fn run_check(
 
     let now = clock::now()?;
     let mut outcome = None;
+    let mut told = Vec::new();
     let mut held = None;
     let mut failure = None;
     if no_record {
@@ -1559,6 +1587,14 @@ fn run_check(
         match record::append(&vault, topic_name, &record, now, source.run.as_ref()) {
             Ok(appended) => {
                 view.recorded = true;
+                told = tutor_lines(
+                    &vault,
+                    topic_name,
+                    &record,
+                    &appended,
+                    source.run.as_ref(),
+                    now,
+                );
                 outcome = Some(appended);
             }
             Err(err) => match err.downcast::<record::TutorOpen>() {
@@ -1616,6 +1652,7 @@ fn run_check(
     {
         println!("not recorded: {open}");
     }
+    tell_tutor(&told);
     Ok(code)
 }
 

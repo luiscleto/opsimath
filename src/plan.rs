@@ -213,6 +213,11 @@ pub struct Step {
     /// examiner session takes together, this step's among them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes: Option<Takes>,
+    /// For a lesson not finished that a tutor has recorded anything of: the minutes its
+    /// tutors have spent on it so far, over every day, up to the last thing that happened.
+    /// The day's minutes still count `minutes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spent_minutes: Option<u32>,
 }
 
 /// The examined work one examiner session takes together, counted without naming it.
@@ -911,6 +916,7 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         started: false,
         daily_limit: false,
         takes: None,
+        spent_minutes: None,
     }
 }
 
