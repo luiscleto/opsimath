@@ -330,6 +330,22 @@ pub fn module_started(topic: &Topic, module: &str, state: &State) -> bool {
     false
 }
 
+/// Whether a part adds work to the days: one of its lessons was taught or worked on, or has
+/// the review card its reviews and exams come due by. A placement that schedules nothing
+/// adds none, though it starts the part for `focus`.
+fn module_adds_work(topic: &Topic, module: &str, state: &State) -> bool {
+    topic.graph.module_nodes(module).into_iter().any(|node| {
+        let worked = topic
+            .records
+            .iter()
+            .any(|record| record.node == node.id && taught(record.kind));
+        let card = state
+            .node(&node_key(&topic.name, &node.id))
+            .is_some_and(|node_state| node_state.card.is_some());
+        worked || card
+    })
+}
+
 fn module_finished(topic: &Topic, module: &str, state: &State, config: &Config) -> bool {
     for node in topic.graph.module_nodes(module) {
         if state.level(&node_key(&topic.name, &node.id)) < config.target_level {
@@ -637,7 +653,7 @@ pub fn today(
     for topic in topics {
         let mut active = Vec::new();
         for module in &topic.graph.modules {
-            if module_started(topic, &module.id, state)
+            if module_adds_work(topic, &module.id, state)
                 && !module_finished(topic, &module.id, state, config)
             {
                 active.push(node_key(&topic.name, &module.id));
@@ -2169,6 +2185,37 @@ requires = ["a"]
                 "modules": ["rust/m1", "rust/m2", "rust/m3"],
                 "limit": 2
             }])
+        );
+    }
+
+    #[test]
+    fn a_placement_that_schedules_nothing_puts_no_part_in_progress() {
+        let text = graph(&[("m1", &["a"]), ("m2", &["b"]), ("m3", &["c"])]);
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let warnings = |placed_at: u8| {
+            let mut records: Vec<Record> = ["a", "b"]
+                .iter()
+                .map(|node| rec("2026-11-10T09:00:00+00:00", node, Kind::Lesson, None))
+                .collect();
+            let mut placed = rec("2026-11-10T09:00:00+00:00", "c", Kind::Diagnostic, None);
+            placed.level = Some(placed_at);
+            records.push(placed);
+            let topics = vec![named_topic("rust", &text, records)];
+            let state = derive(&topics, &config, now);
+            today(&topics, &state, &config, now, 45, &BTreeMap::new())
+                .unwrap()
+                .warnings
+        };
+        assert!(warnings(1).is_empty(), "{:?}", warnings(1));
+        assert_eq!(
+            warnings(3),
+            vec![
+                "3 parts are in progress in rust (rust/m1, rust/m2, rust/m3); the limit is 2 \
+                 per subject. Finish one before starting another"
+                    .to_string()
+            ],
+            "placed at 3, c has a review and an exam to come"
         );
     }
 

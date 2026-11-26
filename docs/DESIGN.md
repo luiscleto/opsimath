@@ -368,7 +368,9 @@ the rest of that day, for every session and surface; they are kept in
 becomes the minutes done, plus what the lessons under way have already used of
 their charge, plus N, so of the N a lesson under way takes only what is left of
 it now. `max_active_modules` holds per
-topic, so parallel subjects do not trip it.
+topic, so parallel subjects do not trip it. A part counts toward it until it is
+finished, once one of its lessons is taught or worked on or has a review card;
+a placement that schedules nothing does not count.
 
 `opsi topic hold <topic>` keeps a topic out of the learner's days: for today,
 until a day (`--until`, the day it comes back), or until `opsi topic resume`.
