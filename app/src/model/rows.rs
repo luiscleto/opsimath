@@ -409,7 +409,7 @@ impl Place<'_, '_> {
     }
 
     /// When a closed chapter ended: when its run closed, else its last message.
-    fn closed_at(&self, chapter: &Chapter) -> Time {
+    pub(super) fn closed_at(&self, chapter: &Chapter) -> Time {
         self.views
             .past
             .iter()
@@ -464,9 +464,28 @@ pub fn at_thread_end(in_thread: bool, rows: &[Row], top: usize, scrolled_up: boo
 }
 
 /// Whether what the learner types now is a new message rather than a reply to what they
-/// read: the list is scrolled up and the chapter at its top is not the box's.
+/// read: the list is scrolled up and the chapter they read is not the box's. A folded
+/// chapter at the top is one line with nothing to read, so they read what is under it.
 pub fn new_message(rows: &[Row], top: usize, scrolled_up: bool) -> bool {
-    scrolled_up && heading(rows, top).is_some_and(|head| !head.current)
+    let folded = |row: &Row| matches!(row, Row::Chapter(head) | Row::Struck(head) if !head.open);
+    let read = rows
+        .iter()
+        .enumerate()
+        .skip(top)
+        .find(|(_, row)| !folded(row))
+        .map_or(top, |(index, _)| index);
+    scrolled_up && heading(rows, read).is_some_and(|head| !head.current)
+}
+
+/// Where the row the learner was at, `old[top]`, is in `new`: the same message, the head
+/// of the same chapter, or an equal row.
+pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<usize> {
+    let was = old.get(top)?;
+    new.iter().position(|row| match (was, row) {
+        (Row::Message(a), Row::Message(b)) => a.id == b.id,
+        (Row::Chapter(a) | Row::Struck(a), Row::Chapter(b) | Row::Struck(b)) => a.key == b.key,
+        (a, b) => a == b,
+    })
 }
 
 /// Where the thread lands when it opens.
@@ -501,10 +520,26 @@ pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
     Landing::Row(card)
 }
 
-/// The thread shows a chapter that has closed, folded or open, above the box's.
-pub fn shows_past(rows: &[Row]) -> bool {
-    rows.iter()
-        .any(|row| matches!(row, Row::Chapter(head) if !head.current))
+/// Where the thread lands to show the chapter `key` names: at its last message, at its
+/// head while it is folded, and at the end when it is not in the thread.
+pub fn last_said(rows: &[Row], key: &str) -> Landing {
+    let Some(head) = rows.iter().position(|row| head_key(row) == Some(key)) else {
+        return Landing::End;
+    };
+    let last = rows
+        .iter()
+        .enumerate()
+        .skip(head + 1)
+        .take_while(|(_, row)| {
+            !matches!(
+                row,
+                Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+            )
+        })
+        .filter(|(_, row)| matches!(row, Row::Message(_)))
+        .last()
+        .map_or(head, |(index, _)| index);
+    Landing::Row(last)
 }
 
 #[cfg(test)]
@@ -988,10 +1023,46 @@ mod tests {
         assert_eq!(
             landing(&rows, None),
             Landing::End,
-            "a conversation, Earlier conversations, a start, a send and Back land at the end"
+            "a conversation, a start, a send and Back land at the end"
         );
         assert_eq!(landing(&rows, Some("t9@0")), Landing::End);
-        assert!(shows_past(&rows), "the folded dean and examiner chapters");
+    }
+
+    #[test]
+    fn an_earlier_conversation_opens_at_its_last_message() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let messages = vec![
+            message("d1", &dean, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("d2", &dean, Kind::Say, "2026-11-24T08:10:00Z"),
+            message("l1", &lesson, Kind::Say, "2026-11-24T10:05:00Z"),
+        ];
+        let planning = chapter_key("t5", dean.run, false);
+        let rows_with = |toggled: HashSet<String>| {
+            rows_of(
+                views(&messages, &[], None),
+                &Recipient::NewDean,
+                &toggled,
+                0,
+            )
+        };
+        let open = rows_with(HashSet::from([planning.clone()]));
+        let last = open
+            .iter()
+            .position(|r| matches!(r, Row::Message(m) if m.id == "d2"))
+            .unwrap();
+        assert_eq!(last_said(&open, &planning), Landing::Row(last));
+        let folded = rows_with(HashSet::new());
+        let head = folded
+            .iter()
+            .position(|r| head_key(r) == Some(&planning))
+            .unwrap();
+        assert_eq!(
+            last_said(&folded, &planning),
+            Landing::Row(head),
+            "folded, at its head"
+        );
+        assert_eq!(last_said(&open, "t9@0"), Landing::End);
     }
 
     #[test]
@@ -1176,5 +1247,91 @@ mod tests {
             !at_thread_end(false, &rows, 4, false),
             "on Home or Subjects"
         );
+        let folded = shown_rows(&messages, &HashSet::new());
+        assert_eq!(
+            labels(&folded),
+            ["> Planning", &format!("== {LESSON}"), "m2", "m3"]
+        );
+        assert!(
+            at_thread_end(true, &folded, 0, true),
+            "a folded chapter's one line at the top, the box's chapter under it"
+        );
+    }
+
+    fn shown_rows(messages: &[Message], toggled: &HashSet<String>) -> Vec<Row> {
+        let tutor = tutor("t1", "2026-11-24T08:30:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        rows_of(
+            views(messages, &[dean, tutor.clone()], None),
+            &Recipient::Session(tutor),
+            toggled,
+            0,
+        )
+    }
+
+    #[test]
+    fn the_row_the_learner_was_at_is_found_where_the_rows_put_it_now() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T08:30:00Z");
+        let mut messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T09:00:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-24T09:10:00Z"),
+        ];
+        let before = rows_of(
+            views(&messages, &[dean.clone(), lesson.clone()], None),
+            &Recipient::Session(lesson.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&before),
+            ["> Planning", &format!("== {LESSON}"), "m2", "m3"]
+        );
+        messages.push(message("m4", &lesson, Kind::Say, "2026-11-24T09:20:00Z"));
+        let stay = Stay {
+            id: "t1".into(),
+            run: lesson.run,
+            role: Role::Tutor,
+            topic: lesson.topic.clone(),
+            began: now(),
+        };
+        let toggled = HashSet::new();
+        let after = thread(
+            views(&messages, std::slice::from_ref(&dean), None),
+            Show {
+                recipient: &Recipient::Closed(Role::Tutor),
+                sending: false,
+                toggled: &toggled,
+                days: 0,
+                now: now(),
+                stay: Some(&stay),
+            },
+        )
+        .rows;
+        assert_eq!(
+            labels(&after),
+            [
+                "> Planning",
+                &format!("v {LESSON}"),
+                "m2",
+                "m3",
+                "m4",
+                "ended"
+            ],
+            "the lesson ends: its head changes, so every row under it is new to the list"
+        );
+        assert_eq!(same_place(&before, &after, 2), Some(2), "the same message");
+        assert_eq!(
+            same_place(&before, &after, 1),
+            Some(1),
+            "the head of the same chapter, now ended"
+        );
+        assert_eq!(
+            same_place(&before, &after[1..], 3),
+            Some(2),
+            "found by what it is, wherever it moved"
+        );
+        assert_eq!(same_place(&before, &after, 9), None);
     }
 }

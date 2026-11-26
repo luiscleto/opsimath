@@ -65,7 +65,7 @@ pub enum Event {
     Home,
     Settings,
     Subjects,
-    /// A done exam's chapter, from the plan.
+    /// A closed chapter: a done exam's, from the plan, or an ended conversation, from Home.
     Chapter,
     /// The home page's box reached the dean.
     SentHome,
@@ -698,6 +698,7 @@ mod tests {
             ("settings", Event::Settings, None, None),
             ("subjects", Event::Subjects, None, None),
             ("a done exam's chapter", Event::Chapter, None, None),
+            ("an earlier conversation", Event::Chapter, None, None),
             ("a send arrived", Event::Sent, None, None),
             (
                 "a send arrived as the exam ended",
@@ -764,6 +765,16 @@ mod tests {
                 && !name.starts_with("another")
                 && !name.starts_with("it closes")
         };
+        let reads = |name: &str| {
+            matches!(
+                name,
+                "home"
+                    | "settings"
+                    | "subjects"
+                    | "a done exam's chapter"
+                    | "an earlier conversation"
+            )
+        };
         for (state, make) in states {
             for (name, event, sessions, messages) in &events {
                 for (kind, held, draft) in &drafts {
@@ -778,6 +789,7 @@ mod tests {
                     let sessions = sessions.clone().unwrap_or(before);
                     let messages = messages.clone().unwrap_or_else(said);
                     let was_in = place.in_room.clone();
+                    let aimed = (place.pick.clone(), place.pin.clone());
                     let landed = after(&mut place, event, &sessions, &messages, *draft);
                     let seen = views(&messages, &sessions, None);
                     let case = format!("{state}, {name}, {kind}: {place:?}");
@@ -823,6 +835,13 @@ mod tests {
                         assert!(
                             place.stay.is_some() || closed_pin,
                             "the box says why it sends nowhere: {case}"
+                        );
+                    }
+                    if reads(name) {
+                        assert_eq!(
+                            (place.pick.clone(), place.pin.clone()),
+                            aimed,
+                            "going to read re-aims nothing: {case}"
                         );
                     }
                     if landed.is_some() {
@@ -922,6 +941,11 @@ mod tests {
             ),
             (false, None, Role::Dean, false),
             "stepped out: the end moves nobody"
+        );
+        assert_eq!(
+            row(&(on_a_stay as State), Event::Chapter, None, None),
+            (false, None, Role::Dean, false),
+            "an earlier conversation ends the stay; the box writes to whom it would anyway"
         );
         assert_eq!(
             row(&stepped_out, Event::EnterRoom, None, None),

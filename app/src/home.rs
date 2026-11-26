@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::day::{self, Actions};
 use crate::files::{self, Tray};
-use crate::model::{Conversations, Day, LeftOff, Note};
+use crate::model::{Conversation, Conversations, Day, LeftOff, Note};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, OnClick, Voice};
@@ -33,8 +33,12 @@ pub struct Home<'a> {
     pub on_note: OnKey,
     pub conversations: Conversations,
     pub on_conversation: OnKey,
-    /// Opens the thread at its closed chapters.
+    /// Unfolds or folds the ended conversations.
     pub on_earlier: OnClick,
+    /// Lists more ended conversations.
+    pub on_older: OnClick,
+    /// Opens an ended conversation by its chapter's key.
+    pub on_ended: OnKey,
     pub on_subjects: OnClick,
     pub on_settings: OnClick,
     /// Why the views could not be read, or that the learner channel is off.
@@ -76,6 +80,8 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         conversations,
         on_conversation,
         on_earlier,
+        on_older,
+        on_ended,
         on_subjects,
         on_settings,
         banner,
@@ -147,8 +153,12 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
     }
     rest = rest.child(conversation_list(
         &conversations,
-        &on_conversation,
-        on_earlier,
+        Opens {
+            open: &on_conversation,
+            earlier: on_earlier,
+            older: on_older,
+            ended: &on_ended,
+        },
         &actions.terminals,
         p,
     ));
@@ -373,64 +383,25 @@ pub fn note_lines(note: &Note, frame: &thread::Frame) -> Div {
     v_flex().gap(px(2.)).children(lines)
 }
 
-/// The sessions open now, the one waiting for an answer first and marked as now, then one
-/// row into the thread's closed chapters.
+/// What the rows of the conversation list do.
+struct Opens<'a> {
+    open: &'a OnKey,
+    earlier: OnClick,
+    older: OnClick,
+    ended: &'a OnKey,
+}
+
+/// The sessions open now, the one waiting for an answer first and marked as now, then a
+/// row that unfolds the ended ones in place, newest first, with a row for older ones.
 fn conversation_list(
     list: &Conversations,
-    on_open: &OnKey,
-    on_earlier: OnClick,
+    opens: Opens,
     terminals: &thread::Terminals,
     p: Palette,
 ) -> Div {
     let rows = list.open.iter().map(|c| {
-        let key = c.key.clone();
-        let on_open = on_open.clone();
-        let count = match c.count {
-            0 => "nothing said yet".to_string(),
-            1 => "1 message".to_string(),
-            n => format!("{n} messages"),
-        };
-        let row = row(SharedString::from(format!("conversation-{}", c.key)), p)
-            .on_click(move |_, window, cx| on_open(&key, window, cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(c.what.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(6.))
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .when(c.waiting, |el| {
-                                el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_color(p.accent)
-                                            .child("now · waits for your answer ·"),
-                                    )
-                            })
-                            .child(div().min_w_0().truncate().child(c.who.clone())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.5))
-                    .text_color(p.muted)
-                    .child(count),
-            )
-            .child(chevron(p));
         v_flex()
-            .child(row)
+            .child(conversation_row(c, opens.open, p))
             .when_some(c.blocked.as_ref(), |el, blocked| {
                 el.child(
                     div()
@@ -441,6 +412,11 @@ fn conversation_list(
                 )
             })
     });
+    let unfolded = !list.ended.is_empty();
+    let ended = list
+        .ended
+        .iter()
+        .map(|c| conversation_row(c, opens.ended, p));
     v_flex()
         .child(heading("Conversations", p).mb(px(6.)))
         .when(list.open.is_empty(), |el| {
@@ -460,17 +436,91 @@ fn conversation_list(
         .when(list.earlier, |el| {
             el.child(
                 row("earlier-conversations".into(), p)
-                    .on_click(on_earlier)
+                    .on_click(opens.earlier)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(if unfolded { "▾" } else { "▸" }),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .text_size(px(13.5))
                             .text_color(p.ink2)
                             .child("Earlier conversations"),
-                    )
-                    .child(chevron(p)),
+                    ),
             )
         })
+        .when(unfolded, |el| {
+            el.child(v_flex().pl(px(22.)).children(ended).when(list.older, |el| {
+                el.child(
+                    row("older-conversations".into(), p)
+                        .on_click(opens.older)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(13.5))
+                                .text_color(p.ink2)
+                                .child("Older conversations"),
+                        )
+                        .child(chevron(p)),
+                )
+            }))
+        })
+}
+
+/// One conversation: what it was, who and when, how much was said, and whether it waits
+/// for the learner's answer.
+fn conversation_row(c: &Conversation, on_open: &OnKey, p: Palette) -> Stateful<Div> {
+    let key = c.key.clone();
+    let on_open = on_open.clone();
+    let count = match c.count {
+        0 => "nothing said yet".to_string(),
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    };
+    row(SharedString::from(format!("conversation-{}", c.key)), p)
+        .on_click(move |_, window, cx| on_open(&key, window, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(c.what.clone()),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(p.muted)
+                        .when(c.waiting, |el| {
+                            el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(p.accent)
+                                        .child("now · waits for your answer ·"),
+                                )
+                        })
+                        .child(div().min_w_0().truncate().child(c.who.clone())),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .child(count),
+        )
+        .child(chevron(p))
 }
 
 /// A row that opens something: the whole of it is the click, with the hover fill.

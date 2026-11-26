@@ -104,6 +104,8 @@ pub struct Workspace {
     most_days_back: usize,
     /// The subjects whose folded resume notes the home page shows.
     notes_open: HashSet<String>,
+    /// How many ended conversations the home page lists; none while they are folded.
+    earlier_shown: usize,
 
     /// The thread's reply box.
     reply_box: Entity<TextareaState>,
@@ -313,6 +315,7 @@ impl Workspace {
             days_back: 0,
             most_days_back: 0,
             notes_open: HashSet::new(),
+            earlier_shown: 0,
             reply_box,
             dean_box,
             answer_box,
@@ -582,8 +585,8 @@ fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
         .detach();
 }
 
-/// Puts `rows` in place of `old`, changing only the rows that differ so the list keeps
-/// its place.
+/// Puts `rows` in place of `old`, changing only the rows that differ. A list scrolled up
+/// keeps its place: the row at its top stays there, wherever the rows put it now.
 fn splice(
     scroller: &Entity<MessageScrollerState>,
     old: &mut Rc<Vec<Row>>,
@@ -593,10 +596,26 @@ fn splice(
     let before = old.len();
     let same = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
     let after = rows.len();
+    let state = scroller.read(cx);
+    let top = state.logical_scroll_top();
+    let kept = if state.is_scrolled_up() && top.item_ix >= same {
+        model::same_place(old, &rows, top.item_ix)
+    } else {
+        None
+    };
     *old = Rc::new(rows);
     if same < before || same < after {
         scroller.update(cx, |state, cx| {
-            _ = state.splice(same..before, after - same, cx)
+            _ = state.splice(same..before, after - same, cx);
+            if let Some(index) = kept {
+                _ = state.scroll_to_offset(
+                    ListOffset {
+                        item_ix: index,
+                        offset_in_item: top.offset_in_item,
+                    },
+                    cx,
+                );
+            }
         });
     }
 }

@@ -99,9 +99,13 @@ the window, with no day column beside it, since it holds the day itself:
   the subject off without opening it;
 - the conversations open now, each with what it is, who with and when. The
   one waiting for the learner's answer comes first, marked as now. With none
-  open, one quiet line says so. Under them, "Earlier conversations" opens
-  the thread at its end, with the latest closed chapters folded above the
-  open one;
+  open, one quiet line says so. Under them, "Earlier conversations" unfolds
+  in place the conversations that have ended, a dean's among them, the
+  latest to end first, eight at a time: each says what it was, who with,
+  and when it ran and ended, such as "the tutor · Wed 25 Nov, 09:10 to 09:52
+  · ended", with its message count. "Older conversations" under them adds
+  eight more. Home works out only the ones it lists, so a vault with
+  hundreds of past runs opens Home no slower;
 - at the foot, a box to the dean with a draft of its own. Once the message
   arrives, the thread opens on the dean's chapter.
 
@@ -113,6 +117,8 @@ runs in one column. Starting a step, opening a conversation, sending from the
 box or going back to the thread lands at the thread's end: the newest message
 sits just above the reply box, which has focus. A done exam or review in the
 plan is the one exception: it opens its run's chapter at the results card.
+An earlier conversation opens its chapter unfolded, reaching back to its day,
+with its last message in view; the box writes to whoever it would anyway.
 When an exam ends with the learner in its room, the room closes onto the
 thread at that exam's chapter, open at its results card, whatever session
 opened meanwhile and whatever the box holds. That is the one time the app
@@ -143,7 +149,8 @@ at a time as the learner gets to them, each under its date with its chapters
 folded. The top bar names the chapter at the top of the pane; the line above
 the box names who it writes to. A short thread starts at the top of the
 window. A full one keeps its newest turn above the reply box and holds its
-place when the learner scrolls up. In the chapter the box writes to, the
+place when the learner scrolls up: as chapters end, fold or move, the row at
+the top of the pane stays at the top. In the chapter the box writes to, the
 last thing above the box is that session's latest message. The only card that
 may follow it is an examiner's results card, right after its feedback. The chapter that has just ended proposes the next step: one
 compact row under its end line, with the Start button and the step, or the
@@ -152,7 +159,8 @@ the dean, starting the dean if none is open.
 
 **When the session the learner is reading ends.** The learner reads a
 session when the thread is on screen and they are at its end, or scrolled up
-within that session's chapter. When that session closes having said
+within that session's chapter. A folded chapter's one line at the top of the
+pane has nothing to read, so the chapter under it is the one they read. When that session closes having said
 something, the window stays. Nothing scrolls, opens, folds or changes place by
 itself, whatever other sessions then write, ask or close, and the chapter gets
 its end line. The reply box does not turn to someone else. In its place the

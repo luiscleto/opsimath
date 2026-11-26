@@ -140,7 +140,7 @@ mod tests {
         let messages = vec![message("m1", &lesson, Kind::Say, "2026-11-24T17:05:00Z")];
         let plan = today(vec![lesson_step()]);
         let sessions = [dean, lesson.clone()];
-        let list = conversations(views(&messages, &sessions, Some(&plan)), now());
+        let list = conversations(views(&messages, &sessions, Some(&plan)), now(), 0);
         assert_eq!(
             list.open[0].blocked.as_ref().map(|b| b.id.as_str()),
             Some("t1"),

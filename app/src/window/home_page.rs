@@ -23,13 +23,14 @@ impl Workspace {
             .value
             .as_ref()
             .and_then(|today| model::left_off(today, &views, now));
-        let conversations = model::conversations(views, now);
+        let conversations = model::conversations(views, now, self.earlier_shown);
         let open = self.recipient().session().map(|s| s.role);
         let stepped_out =
             model::stepped_out(model::room(self.views()).as_ref(), self.place.exam.as_ref());
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
         let frame = page_frame(now, None, cx);
         let conversation = cx.entity();
+        let ended = cx.entity();
         let theme_entity = cx.entity();
         let note_entity = cx.entity();
         let actions = self.day_actions(cx);
@@ -53,9 +54,20 @@ impl Workspace {
                 on_conversation: Rc::new(move |key, window, cx| {
                     conversation.update(cx, |this, cx| this.open_conversation(key, window, cx))
                 }),
-                on_earlier: Box::new(
-                    cx.listener(|this, _, window, cx| this.open_earlier(window, cx)),
-                ),
+                on_earlier: Box::new(cx.listener(|this, _, _, cx| {
+                    this.earlier_shown = match this.earlier_shown {
+                        0 => model::ENDED_AT_ONCE,
+                        _ => 0,
+                    };
+                    cx.notify();
+                })),
+                on_older: Box::new(cx.listener(|this, _, _, cx| {
+                    this.earlier_shown += model::ENDED_AT_ONCE;
+                    cx.notify();
+                })),
+                on_ended: Rc::new(move |key, window, cx| {
+                    ended.update(cx, |this, cx| this.open_ended(key, window, cx))
+                }),
                 on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
                 banner: self.banner(),
                 on_settings: Box::new(
@@ -135,14 +147,12 @@ impl Workspace {
         self.focus_reply_box(window, cx);
     }
 
-    /// Opens the thread at its end with the latest closed chapters folded above the box's,
-    /// reaching back to the day of the last of them, so the learner scrolls up into the
-    /// past.
-    fn open_earlier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_home();
-        self.rebuild(cx);
-        self.reach_back_until(model::shows_past, cx);
-        self.land(None, cx);
+    /// Opens an ended conversation unfolded at its last message, reaching back to its day.
+    /// The box writes to whom it would anyway.
+    fn open_ended(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chapter(key, cx);
+        let landing = model::last_said(&self.rows, key);
+        self.land_at(landing, cx);
         self.focus_reply_box(window, cx);
     }
 }

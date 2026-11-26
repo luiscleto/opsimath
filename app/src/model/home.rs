@@ -123,16 +123,25 @@ pub struct Conversation {
     pub blocked: Option<Blocked>,
 }
 
-/// The conversations the home page lists, and whether closed ones lie behind them.
+/// How many more ended conversations the home page lists at a time.
+pub const ENDED_AT_ONCE: usize = 8;
+
+/// The conversations the home page lists, and the ended ones behind a row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conversations {
     pub open: Vec<Conversation>,
+    /// Some conversation has ended.
     pub earlier: bool,
+    /// The newest of the ended ones, as many as were asked for.
+    pub ended: Vec<Conversation>,
+    /// More ended before the last of `ended`.
+    pub older: bool,
 }
 
 /// The sessions open now, the one that waits for the learner first, then the latest to
-/// start or speak. Closed chapters stay in the thread, behind one row.
-pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
+/// start or speak; and the `ended` newest of the runs that have ended, a dean's too, the
+/// latest to end first. Only those listed are worked out.
+pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conversations {
     let today = now.date_naive();
     let all: Vec<Chapter> = chapters(&views).into_iter().filter(|c| !c.struck).collect();
     let place = Place {
@@ -194,9 +203,52 @@ pub fn conversations(views: Views, now: DateTime<Local>) -> Conversations {
             .iter()
             .any(|s| s.role.speaks() && c.is_run(&s.id, s.run))
     };
+    let mut closed: Vec<(Time, &Chapter)> = all
+        .iter()
+        .filter(|c| !live(c))
+        .map(|c| (place.closed_at(c), c))
+        .collect();
+    closed.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let listed = closed
+        .iter()
+        .take(ended)
+        .map(|(until, chapter)| {
+            let results = place.results(chapter, false, false);
+            let started = chapter.start().with_timezone(&Local).date_naive();
+            let head = Head {
+                key: chapter.key(),
+                what: String::new(),
+                role: chapter.role,
+                at: Some(chapter.start()),
+                day: (started < today).then_some(started),
+                count: chapter.messages.len(),
+                open: false,
+                current: false,
+                live: false,
+                until: Some(*until),
+                follows: None,
+            };
+            Conversation {
+                what: what_it_was(
+                    &views,
+                    chapter.role,
+                    chapter.topic,
+                    chapter.node,
+                    results.as_ref(),
+                ),
+                who: head.who(),
+                count: head.count,
+                key: head.key,
+                waiting: false,
+                blocked: None,
+            }
+        })
+        .collect();
     Conversations {
         open: open.into_iter().map(|(_, _, c)| c).collect(),
-        earlier: all.iter().any(|c| !live(c)),
+        earlier: !closed.is_empty(),
+        ended: listed,
+        older: closed.len() > ended,
     }
 }
 
@@ -299,7 +351,7 @@ mod tests {
             message("m3", &dean, Kind::Say, "2026-11-24T10:30:00Z"),
         ];
         let sessions = [dean, lesson, fresh];
-        let list = conversations(views(&messages, &sessions, None), now());
+        let list = conversations(views(&messages, &sessions, None), now(), 0);
         let shown: Vec<(&str, &str, bool, usize)> = list
             .open
             .iter()
@@ -320,11 +372,68 @@ mod tests {
         );
         assert!(list.earlier, "closed chapters are behind one row");
 
-        let none = conversations(views(&messages[..1], &[], None), now());
+        let none = conversations(views(&messages[..1], &[], None), now(), 0);
         assert!(none.open.is_empty());
         assert!(none.earlier);
-        let empty = conversations(views(&[], &[], None), now());
+        let empty = conversations(views(&[], &[], None), now(), 0);
         assert!(!empty.earlier, "nothing was said yet");
+    }
+
+    #[test]
+    fn the_earlier_conversations_are_the_ended_ones_newest_first_as_many_as_asked() {
+        let old_dean = session("t4", Role::Dean, "2026-11-20T09:00:00Z");
+        let lesson = tutor("t1", "2026-11-23T10:00:00Z");
+        let exam = session("t2", Role::Examiner, "2026-11-24T08:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let mut struck = message("m6", &old_dean, Kind::Say, "2026-11-21T09:00:00Z");
+        struck.struck = true;
+        let messages = vec![
+            message("m1", &old_dean, Kind::Say, "2026-11-20T09:05:00Z"),
+            struck,
+            message("m2", &lesson, Kind::Say, "2026-11-23T10:05:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-23T11:20:00Z"),
+            message("m4", &exam, Kind::Say, "2026-11-24T08:30:00Z"),
+            message("m5", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+        ];
+        let sessions = [dean];
+        let seen = views(&messages, &sessions, None);
+        let ended = |asked: usize| {
+            let list = conversations(seen, now(), asked);
+            let shown: Vec<(String, String, usize)> = list
+                .ended
+                .iter()
+                .map(|c| (c.what.clone(), c.who.clone(), c.count))
+                .collect();
+            (shown, list.older)
+        };
+        let all = [
+            ("Exam", "the examiner · 08:00 to 08:30 · ended", 1),
+            (LESSON, "the tutor · Mon 23 Nov, 10:00 to 11:20 · ended", 2),
+            (
+                "Planning",
+                "the dean · Fri 20 Nov, 09:00 to 09:05 · ended",
+                1,
+            ),
+        ]
+        .map(|(what, who, count)| (what.to_string(), who.to_string(), count));
+        assert_eq!(
+            ended(2),
+            (all[..2].to_vec(), true),
+            "the newest first, a dean's run among them; older ones behind a row"
+        );
+        assert_eq!(ended(10), (all.to_vec(), false), "struck words are not one");
+        assert_eq!(ended(0), (vec![], true), "folded, nothing is worked out");
+        assert_eq!(
+            conversations(seen, now(), 10).ended[1].key,
+            chapter_key("t1", at("2026-11-23T10:00:00Z"), false),
+            "each opens its own chapter"
+        );
+        assert!(
+            conversations(views(&messages[5..], &sessions, None), now(), 10)
+                .ended
+                .is_empty(),
+            "the open dean is not an earlier conversation"
+        );
     }
 
     #[test]
@@ -342,7 +451,7 @@ mod tests {
             "t2",
         )];
         let sessions = [examiner];
-        let list = conversations(views(&messages, &sessions, Some(&plan)), now());
+        let list = conversations(views(&messages, &sessions, Some(&plan)), now(), 0);
         assert_eq!(list.open.len(), 1);
         assert!(
             list.open[0].what.starts_with("Exam"),

@@ -652,6 +652,10 @@ impl Workspace {
     /// at a done examined step's results card when `results_of` names its chapter.
     pub(super) fn land(&mut self, results_of: Option<&str>, cx: &mut Context<Self>) {
         let landing = model::landing(&self.rows, results_of);
+        self.land_at(landing, cx);
+    }
+
+    pub(super) fn land_at(&mut self, landing: Landing, cx: &mut Context<Self>) {
         self.scroller.update(cx, |state, cx| match landing {
             Landing::End => state.scroll_to_end(cx),
             Landing::Row(index) => {
@@ -663,6 +667,13 @@ impl Workspace {
 
     /// Opens a done examined step's chapter at its results card, reaching back to its day.
     pub(super) fn open_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.show_chapter(key, cx);
+        self.land(Some(key), cx);
+    }
+
+    /// Shows the thread with the closed chapter `key` names unfolded, reaching back to
+    /// its day.
+    pub(super) fn show_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
         self.leave_home();
         self.go(Event::Chapter, cx);
         self.reach_back_until(
@@ -676,8 +687,6 @@ impl Workspace {
         if shut {
             self.toggle(key, cx);
         }
-        self.land(Some(key), cx);
-        cx.notify();
     }
 
     /// Opens a chapter whose exam has just ended at its results card, unfolding it if the
