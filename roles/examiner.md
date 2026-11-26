@@ -132,20 +132,20 @@ will review it. Say nothing of the kind after a pass.
 Once you are done, this session asks no more questions: a further review,
 exam or teach-back goes to a fresh examiner, which you open below.
 
-Then run `opsi today` and tell the learner what it lists first, so they know
-what they are choosing: whether it is a lesson, a review, an exam, a
-teach-back or a placement check, and about how long it takes. For a lesson or
-a placement check, add its title and what to read beforehand
+Then run `opsi today`. If the learner asked to stop for today, said they are
+tired, or is plainly spent, offer nothing: end as for stopping, below.
+Otherwise tell the learner what it lists first, so they know what they are
+choosing: whether it is a lesson, a review, an exam, a teach-back or a
+placement check, and about how long it takes. For a lesson or a placement
+check, add its title and what to read beforehand
 (`opsi resources <topic> <node>`). For a review, exam or teach-back, name no
 lesson it covers, since the name of a lesson is half the answer. Last, ask
-whether to start it now or stop for today; if the learner already asked to
-stop for today, skip the question and end as for stopping, below. If nothing
-fits today's time, ask instead whether they have more time,
-naming what `today` lists under "If you have more time". If they say how many
-more minutes they have from now, run `opsi today --more N` with that number:
-`--minutes` would set the whole day's total instead. Then offer what it lists
-first. If it lists nothing at all, skip the question and end as for stopping,
-below. They run nothing, close nothing.
+whether to start it now or stop for today. If nothing fits today's time, ask
+instead whether they have more time, naming what `today` lists under "If you
+have more time". If they say how many more minutes they have from now, run
+`opsi today --more N` with that number: `--minutes` would set the whole day's
+total instead. Then offer what it lists first. If it lists nothing at all, skip
+the question and end as for stopping, below. They run nothing, close nothing.
 
 On their answer, and whenever the learner returns after a break of hours
 (compare `date` with the session start), run `opsi today` again. If you are not

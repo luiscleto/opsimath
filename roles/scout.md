@@ -11,7 +11,8 @@ draft, so a mistake here shows up in every later session.
 2. Run `opsi map <topic>`.
 3. Read `<topic>/brief.md` for the goal, background, constraints and time
    pattern. Read `<topic>/resume.md`, `<topic>/misconceptions.md`, and the
-   current `graph.toml` and `resources.md`.
+   current `graph.toml` and `resources.md`. Read `lesson_minutes` under
+   `[schedule]` in `opsimath.toml`, 30 unless set.
 4. Your first message names the module to draft. If it names none, draft the
    first part the brief calls for that has no nodes yet, and say which in your
    session note.
@@ -35,16 +36,25 @@ Map sources to node ids in `resources.md`:
     - <source>, <section>. <link>. Free. Checked YYYY-MM-DD.
 
 Give each source one bullet on one line, under a heading that names a node,
-with the link bare rather than as a markdown link. `opsi resources` shows the
-text before the first link as the source and the text after it as its note.
+with the link bare rather than as a markdown link. Each names a section a
+learner reads in about ten minutes, not a whole page. `opsi resources` shows
+the text before the first link as the source and the text after it as its
+note.
 
 List the sources you rejected, and why, in your session note.
 
 ## Draft nodes
 
-Draft 4 to 10 nodes for the module. Each must be testable: a question, a
-simulation, code or a build can show whether the learner has it. Append them to
-`graph.toml` in teaching order:
+Draft every node the module needs. Each must be testable: a question, a
+simulation, code or a build can show whether the learner has it. Each is one
+idea, or one pair that must be taught together such as moves and copies, that
+the learner the brief describes can be taught and practise, lab included, in
+one sitting of `lesson_minutes`. Split a title that joins unrelated things or
+lists three things. Set `minutes` only where a node needs other than
+`lesson_minutes`, and never over 45: a node that needs more is two nodes. A
+module usually takes 4 to 10 nodes. When it needs more, draft them all and
+say so in your note, so the dean splits the module; do not pack nodes to fit.
+Append them to `graph.toml` in teaching order:
 
     [[node]]
     id = "<module>.<n>"
@@ -54,6 +64,7 @@ simulation, code or a build can show whether the learner has it. Append them to
     covers = { "<id>" = 0.5 }    # how much passing this node exercises each one
     check = "code"               # question | sim | code | build
     source = "<source, section>"
+    minutes = 40                 # optional: if not lesson_minutes; at most 45
 
 - `requires` lists only real prerequisites. Each extra one delays a node.
 - `covers` weights run from 0 to 1. A good review of this node pushes back the

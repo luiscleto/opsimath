@@ -12,6 +12,7 @@ learner could find.
 2. Run `opsi map <topic>`.
 3. Read `<topic>/brief.md`, `<topic>/resume.md`, `<topic>/misconceptions.md`,
    the node in `<topic>/graph.toml` and its sources in `<topic>/resources.md`.
+   Read `lesson_minutes` under `[schedule]` in `opsimath.toml`, 30 unless set.
 4. Look in `<topic>/labs/<node>/`. If the learner's work is there, leave it as
    it is, say so in your session note, and finish without building.
 
@@ -20,14 +21,20 @@ learner could find.
 In `<topic>/labs/<node>/`:
 
 - `README.md`: what to build, what counts as done, how to run the checker, and
-  the source section to read first.
+  the source sections to read first, about ten minutes of reading. Order the
+  tasks from easiest to hardest, grouped by stage when there are stages.
 - A starter scaffold: files, stubs and build setup. Enough to start, nothing
-  that solves the task.
+  that solves the task. It builds as it stands, so earlier tasks can be
+  checked before later ones are written.
 - A checker: tests or a script that exits 0 on a correct solution and non-zero
   otherwise. Its messages say what failed, not how to fix it.
 - `example.md`, when a worked example helps: a similar solved problem with
   each step labelled. `opsi lab` shows it beside `README.md`, so it must not
   solve the task itself.
+
+The lab stays within the node's sources and its prerequisites, and takes the
+learner `brief.md` describes about half the lesson's time (`minutes`, or
+`lesson_minutes`). Teaching takes the rest.
 
 Some kinds need more:
 
@@ -40,9 +47,12 @@ Some kinds need more:
 - Where a known misconception fits the node, design the task so that holding
   it makes the check fail.
 
-Set the node's `check_cmd` in `graph.toml`, and change nothing else there.
-`opsi check` runs it with `sh -c` inside `labs/<node>/`. Then run
-`opsi graph lint <topic>` and fix any error.
+Set the node's `check_cmd` in `graph.toml`. Set its `minutes`, teaching and
+lab together for this learner, only when it differs from `lesson_minutes`.
+Change nothing else there. Past 45 minutes, do not raise `minutes`: trim the
+lab to the part that fits, and name the rest in your note so the dean splits
+the lesson. `opsi check` runs `check_cmd` with `sh -c` inside `labs/<node>/`.
+Then run `opsi graph lint <topic>` and fix any error.
 
 ## Prove the checker works
 
@@ -75,10 +85,10 @@ it once you finish.
 Keep the session short: finish after about 45 minutes or once the lab is proven.
 Write your note on stdin with `opsi note session <topic> --name <node>`: what
 the lab asks, what the checker tests, that it failed the scaffold and passed a
-solution, whether the lab is ready, and any open questions for the dean. Never
-put the solution in it. The resume note belongs to the sessions that talk to
-the learner, so leave it to them, and never edit `resume.md`,
-`misconceptions.md` or session notes directly.
+solution, your estimate of the lesson's time, whether the lab is ready, and
+any open questions for the dean. Never put the solution in it. The resume
+note belongs to the sessions that talk to the learner, so leave it to them,
+and never edit `resume.md`, `misconceptions.md` or session notes directly.
 
 Last, run `opsi end`. It closes this session, which tells the dean you have
 finished; it refuses until your session note is written. Outside hc, where it

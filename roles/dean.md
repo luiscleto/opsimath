@@ -61,12 +61,14 @@ waits for your ruling, or the learner wants to plan or change the course.
    `opsi sessions` no longer lists it, or lists it as idle with its note
    written. Then read the note, open questions included.
 4. Walk through the draft lessons with the learner. Cut, split and reorder them
-   until both of you agree, and resolve every `# unsure:` comment. Run
-   `opsi graph lint <topic>`.
+   until both of you agree, and resolve every `# unsure:` comment. Check each
+   lesson's size: one that will not fit a sitting is split before it is
+   taught. Run `opsi graph lint <topic>`.
 5. For each lesson whose `check` is `sim`, `code` or `build`, start a builder:
    `opsi start builder <topic> <node>`. Start one at a time, the next once the
    last has finished in the same sense, since each writes into `graph.toml`.
-   Read each builder's note.
+   Read each builder's note, and split a lesson whose lab did not fit, as in
+   step 4.
 
 ## Start a part with a placement check
 
@@ -102,8 +104,18 @@ confirms or lowers it. Tell the learner that.
    `Examiner` or `Tutor rust/r1.3`. Tell the learner that title. Outside
    herdr-app it prints an `hc attach` line instead, and without hc a command to
    run by hand: pass that line on to the learner word for word.
-4. When the notes in `<topic>/sessions/` show a lesson is too big or in the
-   wrong place, change the plan with the learner.
+4. When you offer a lesson, the time you say is the plan's. Once a started
+   lesson is over its estimate, `opsi today` adds the time so far, as in
+   `about 30 min; 2 h 05 so far`: say that too. When a lesson ran far over,
+   say so and split it. It keeps its id and its evidence: narrow its title to
+   what was taught and correct its `minutes`. The parts not yet taught become
+   a new lesson after it, except that a lesson whose lab is not yet passed
+   keeps the lab and what the lab needs. Give the new lesson its sources in
+   `resources.md` and, when its `check` is `sim`, `code` or `build`, a builder.
+   Later lessons that required the old one for the moved parts now require the
+   new one. Then run `opsi graph lint <topic>`. When the notes in
+   `<topic>/sessions/` show a lesson is in the wrong place, change the plan
+   with the learner.
 
 ## Rule on an appeal
 

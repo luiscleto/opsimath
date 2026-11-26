@@ -563,6 +563,88 @@ mod tests {
         }
     }
 
+    /// A role's text with its line breaks and indents folded into single spaces.
+    fn words(role: &str) -> String {
+        let text = role_text(role).unwrap();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn every_role_that_shapes_a_lesson_sizes_it_to_a_sitting() {
+        let said = [
+            ("scout", "one sitting of `lesson_minutes`"),
+            ("scout", "so the dean splits the module"),
+            ("scout", "a section a learner reads in about ten minutes"),
+            ("builder", "about half the lesson's time"),
+            ("builder", "only when it differs from `lesson_minutes`"),
+            ("builder", "earlier tasks can be checked"),
+            (DEAN, "whose lab did not fit"),
+            (DEAN, "keeps its id and its evidence"),
+            (DEAN, "keeps the lab and what the lab needs"),
+            (DEAN, "about 30 min; 2 h 05 so far"),
+            (
+                DEAN,
+                "when its `check` is `sim`, `code` or `build`, a builder",
+            ),
+            (DEAN, "now require the new one"),
+            (EXAMINER, "said they are tired, or is plainly spent"),
+            ("scout", "Draft every node the module needs"),
+            ("scout", "never over 45"),
+        ];
+        for (role, phrase) in said {
+            assert!(words(role).contains(phrase), "{role}: {phrase}");
+        }
+        for role in ["scout", "builder"] {
+            assert!(words(role).contains("`opsimath.toml`"), "{role}");
+        }
+    }
+
+    #[test]
+    fn a_tutor_grades_only_what_was_taught_and_reads_the_learner() {
+        let tutor = words(TUTOR);
+        for phrase in [
+            "Record the grade of each practice answer",
+            "shown as known by the opening answer",
+            "Every lesson needs both",
+            "the check right after an explanation",
+            "need not reach level 3 in the sitting that teaches it",
+            "Lesson time today:",
+            "Misses in this lesson today:",
+            "3 of the last 4",
+            "is a check-in, not a close",
+            "About 45 minutes of the lesson today is the time to close",
+            "not from the earlier total",
+            "Stuck on one idea",
+            "Overloaded or spent",
+            "A graded question they gave up is recorded as a fail",
+            "the same difficulty in a fresh example",
+            "If the lab has parts",
+            "--no-record",
+            "the check passes only once every part is done",
+            "which parts of the lesson are taught",
+            "its 45 minutes count from this sitting's start",
+            "With no time line, there was no earlier sitting today",
+            "Tell the learner once",
+            "the narrower question after a miss",
+            "\"just tell me\"",
+            "At the start of a sitting",
+            "Tired in the middle of one is overloaded or spent",
+            "a length or a number of questions",
+            "never refuse a learner who chose to start",
+            "Run `opsi today`. If the learner asked to stop",
+        ] {
+            assert!(tutor.contains(phrase), "{phrase}");
+        }
+        for gone in [
+            "sessions --past",
+            "Let the learner attempt before you explain",
+            "ended within the last hour",
+            "count the item as assisted",
+        ] {
+            assert!(!tutor.contains(gone), "{gone}");
+        }
+    }
+
     #[test]
     fn the_dean_has_no_topic() {
         let message = first_message(DEAN, None, None, None);
