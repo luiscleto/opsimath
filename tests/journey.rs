@@ -12527,12 +12527,16 @@ fn a_tutor_that_takes_over_hears_what_the_lesson_has_taken() {
     let at = |time: &str| format!("2026-11-15T{time}:00+00:00");
     assert_eq!(
         tutor_told(vault, &at("00:12"), &["record", "rust", "r1.1", "lesson"]),
-        ["Lesson time today: about 17 min over 2 sittings; estimate 30 min. Local time 00:12."]
+        [
+            "Lesson time today: about 17 min over 2 sittings, 2 min in this one; estimate 30 min. Local time 00:12."
+        ]
     );
     assert!(tutor_told(vault, &at("00:20"), &practice("r1.1", "pass", "q1")).is_empty());
     assert_eq!(
         tutor_told(vault, &at("00:25"), &practice("r1.1", "pass", "q2")),
-        ["Lesson time today: about 30 min over 2 sittings; estimate 30 min. Local time 00:25."]
+        [
+            "Lesson time today: about 30 min over 2 sittings, 15 min in this one; estimate 30 min. Local time 00:25."
+        ]
     );
 }
 
@@ -12567,6 +12571,82 @@ fn a_run_closed_this_morning_after_working_yesterday_is_no_sitting_today() {
 }
 
 #[test]
+fn a_run_that_worked_before_four_and_closed_after_is_none_of_the_new_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-15T03:20:00+00:00", "2026-11-15T04:05:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-15T10:00:00+00:00",
+        &[("t7", run, closed)],
+    );
+    earlier_record(vault, "t7", run, "2026-11-15T03:30:00+00:00", "lesson");
+    earlier_record(vault, "t7", run, "2026-11-15T03:50:00+00:00", "practice");
+    assert!(
+        tutor_told(
+            vault,
+            "2026-11-15T10:00:00+00:00",
+            &["record", "rust", "r1.1", "lesson"]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_tutor_left_idle_and_closed_later_adds_nothing_for_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-14T10:00:00+00:00", "2026-11-14T10:55:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-14T10:58:00+00:00",
+        &[("t7", run, closed)],
+    );
+    earlier_record(vault, "t7", run, run, "lesson");
+    earlier_record(vault, "t7", run, "2026-11-14T10:15:00+00:00", "practice");
+    let (item, _) = today_lesson(vault, "2026-11-14T10:57:00+00:00");
+    assert_eq!(item["spent_minutes"], 15, "{item}");
+    assert_eq!(
+        tutor_told(
+            vault,
+            "2026-11-14T11:00:00+00:00",
+            &["record", "rust", "r1.1", "lesson"]
+        ),
+        [
+            "Lesson time today: about 17 min over 2 sittings, 2 min in this one; estimate 30 min. \
+             Local time 11:00."
+        ]
+    );
+}
+
+#[test]
+fn a_sitting_of_under_a_minute_is_one_with_no_time_to_measure() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-14T10:00:00+00:00", "2026-11-14T11:05:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-14T11:10:00+00:00",
+        &[("t7", run, closed)],
+    );
+    earlier_record(vault, "t7", run, "2026-11-14T10:00:10+00:00", "lesson");
+    assert_eq!(
+        tutor_told(
+            vault,
+            "2026-11-14T11:12:00+00:00",
+            &["record", "rust", "r1.1", "lesson"]
+        ),
+        [
+            "Lesson time today: about 2 min over 2 sittings, 1 of them with no time to measure, \
+             2 min in this one; estimate 30 min. Local time 11:12."
+        ]
+    );
+}
+
+#[test]
 fn a_sitting_with_nothing_to_measure_is_said_to_have_none() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
@@ -12585,8 +12665,8 @@ fn a_sitting_with_nothing_to_measure_is_said_to_have_none() {
             &["record", "rust", "r1.1", "lesson"]
         ),
         [
-            "Lesson time today: about 2 min over 2 sittings, 1 of them with no time to measure; \
-             estimate 30 min. Local time 00:12."
+            "Lesson time today: about 2 min over 2 sittings, 1 of them with no time to measure, \
+             2 min in this one; estimate 30 min. Local time 00:12."
         ]
     );
 }
@@ -12615,13 +12695,17 @@ fn a_lesson_of_two_sittings_past_midnight_shows_its_time_in_today() {
     let at = |time: &str| format!("2026-11-15T{time}:00+00:00");
     assert_eq!(
         tutor_told(vault, &at("00:12"), &["record", "rust", "r1.1", "lesson"]),
-        ["Lesson time today: about 35 min over 2 sittings; estimate 30 min. Local time 00:12."]
+        [
+            "Lesson time today: about 35 min over 2 sittings, 0 min in this one; estimate 30 min. Local time 00:12."
+        ]
     );
     tutor_told(vault, &at("00:27"), &helped("r1.1", "q1"));
     tutor_told(vault, &at("00:42"), &helped("r1.1", "q2"));
     assert_eq!(
         tutor_told(vault, &at("00:54"), &practice("r1.1", "fail", "q3")),
-        ["Lesson time today: about 77 min over 2 sittings; estimate 30 min. Local time 00:54."]
+        [
+            "Lesson time today: about 77 min over 2 sittings, 42 min in this one; estimate 30 min. Local time 00:54."
+        ]
     );
 
     let (item, line) = today_lesson(vault, &at("00:56"));
@@ -13186,11 +13270,16 @@ fn takeover_after_talk(channel: bool) -> Vec<String> {
 fn with_the_channel_on_messages_count_toward_the_lessons_time() {
     assert_eq!(
         takeover_after_talk(true),
-        ["Lesson time today: about 32 min over 2 sittings; estimate 30 min. Local time 00:12."]
+        [
+            "Lesson time today: about 32 min over 2 sittings, 2 min in this one; estimate 30 min. Local time 00:12."
+        ]
     );
     assert_eq!(
         takeover_after_talk(false),
-        ["Lesson time today: about 17 min over 2 sittings; estimate 30 min. Local time 00:12."]
+        [
+            "Lesson time today: about 2 min over 2 sittings, 1 of them with no time to measure, \
+             2 min in this one; estimate 30 min. Local time 00:12."
+        ]
     );
 }
 
@@ -13236,7 +13325,9 @@ fn a_struck_run_is_no_sitting() {
                 "2026-11-14T21:00:00+00:00",
                 &["record", "rust", "r1.1", "lesson"]
             ),
-            ["Lesson time today: about 7 min over 2 sittings; estimate 30 min. Local time 21:00."],
+            [
+                "Lesson time today: about 7 min over 2 sittings, 2 min in this one; estimate 30 min. Local time 21:00."
+            ],
             "channel {channel}"
         );
     }
@@ -13258,7 +13349,9 @@ fn another_open_tutor_of_the_lesson_counts_only_what_it_did() {
             "2026-11-14T20:30:00+00:00",
             &["record", "rust", "r1.1", "lesson"]
         ),
-        ["Lesson time today: about 12 min over 2 sittings; estimate 30 min. Local time 20:30."]
+        [
+            "Lesson time today: about 12 min over 2 sittings, 2 min in this one; estimate 30 min. Local time 20:30."
+        ]
     );
 }
 

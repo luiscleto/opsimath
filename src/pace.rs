@@ -43,38 +43,54 @@ pub fn study_day(ts: Time, now: Time) -> NaiveDate {
     (ts.with_timezone(now.offset()) - Duration::hours(DAY_BEGINS_AT_HOUR)).date_naive()
 }
 
-/// One tutor run of a lesson, and the times of what it did there, in order.
+/// One tutor run of a lesson: the times of what it did there, in order, and its close.
 struct Sitting<'a> {
     run: &'a Run,
     times: Vec<Time>,
-    /// The run's close, when it is one of `times`.
+    /// The run's close, for a run opened for the lesson.
     close: Option<Time>,
 }
 
 impl Sitting<'_> {
-    /// The seconds of each gap between consecutive times, each counted up to the longest and
-    /// a break as none: every gap, or with `today` only those that end in the study day of
-    /// that moment.
-    fn gaps(&self, today: Option<Time>) -> Vec<i64> {
-        self.times
+    /// Each gap the sitting counts among its times after `after`, as the moment it ends and
+    /// its seconds: between consecutive times up to the longest, a break as none, and from
+    /// the last time to the close only when that is no longer than the longest, since a
+    /// tutor left idle and closed later did nothing in the wait.
+    fn gaps(&self, after: Option<Time>) -> Vec<(Time, i64)> {
+        let times: Vec<Time> = self
+            .times
+            .iter()
+            .copied()
+            .filter(|time| after.is_none_or(|after| *time > after))
+            .collect();
+        let mut gaps: Vec<(Time, i64)> = times
             .windows(2)
-            .filter(|pair| today.is_none_or(|now| study_day(pair[1], now) == study_day(now, now)))
-            .map(|pair| gap_seconds(pair[0], pair[1]))
-            .collect()
+            .map(|pair| (pair[1], gap_seconds(pair[0], pair[1])))
+            .collect();
+        if let (Some(last), Some(close)) = (times.last(), self.close) {
+            let wait = (close - *last).num_seconds();
+            if wait > 0 && wait <= LONGEST_GAP_SECONDS {
+                gaps.push((close, wait));
+            }
+        }
+        gaps
     }
 
-    /// The seconds the sitting counts in the study day of `now`, if it is a sitting of that
-    /// day: through a gap there that counts time, or a time there other than its close. A
-    /// run that worked the day before and was only closed today is none of today's.
+    /// The seconds the sitting counts in the study day of `now`, through the gaps that end
+    /// there, if it did anything there. A run that worked the day before and was only closed
+    /// today is none of today's.
     fn today(&self, now: Time) -> Option<i64> {
-        let seconds: i64 = self.gaps(Some(now)).iter().sum();
         let today = study_day(now, now);
-        let in_today = |time: &Time| study_day(*time, now) == today;
-        let mut times = self.times.iter().filter(|time| in_today(time)).count();
-        if self.close.as_ref().is_some_and(in_today) {
-            times -= 1;
+        if !self.times.iter().any(|time| study_day(*time, now) == today) {
+            return None;
         }
-        (seconds > 0 || times > 0).then_some(seconds)
+        let seconds = self
+            .gaps(None)
+            .iter()
+            .filter(|(end, _)| study_day(*end, now) == today)
+            .map(|(_, seconds)| seconds)
+            .sum();
+        Some(seconds)
     }
 }
 
@@ -149,7 +165,6 @@ fn sittings<'a>(
         if for_the_lesson {
             times.push(entry.started);
             close = run.closed.map(|closed| closed.max(entry.started));
-            times.extend(close);
         }
         if let Some((caller, now)) = caller
             && caller.same_run(entry)
@@ -216,8 +231,10 @@ pub fn lines(
 
 /// The lesson's time in the study day of `now`, once it reaches the estimate or
 /// `TELL_BY_MINUTES`, or after the lesson record of a run that is not the day's first
-/// sitting, which takes over from another. A gap counts for the day it ends in. An earlier
-/// sitting that has nothing to measure is said to have no time, rather than counted as none.
+/// sitting, which takes over from another. A gap counts for the day it ends in. Another
+/// sitting that counts under a minute is said to have no time to measure, rather than
+/// counted as none. From the day's second sitting on, the line also gives the time of the
+/// sitting of `run`, so a tutor that agreed a bound when it took over has a clock for it.
 fn time_line(
     sittings: &[Sitting],
     estimate: u32,
@@ -228,11 +245,14 @@ fn time_line(
     let mut seconds = 0;
     let mut today = Vec::new();
     let mut unmeasured = 0;
+    let mut own = None;
     for sitting in sittings {
         let Some(taken) = sitting.today(now) else {
             continue;
         };
-        if taken == 0 && !sitting.run.entry.same_run(run) {
+        if sitting.run.entry.same_run(run) {
+            own = Some(taken);
+        } else if taken < LEAST_MEASURED_SECONDS {
             unmeasured += 1;
         }
         seconds += taken;
@@ -252,6 +272,11 @@ fn time_line(
     };
     if unmeasured > 0 {
         taken.push_str(&format!(", {unmeasured} of them with no time to measure"));
+    }
+    if let Some(own) = own
+        && today.len() > 1
+    {
+        taken.push_str(&format!(", {} min in this one", minutes(own)));
     }
     Some(format!(
         "Lesson time today: {taken}; estimate {estimate} min. Local time {}.",
@@ -356,18 +381,11 @@ pub fn taken(
         };
         let (mut before_today, mut in_all, mut unmeasured) = (0, 0, 0);
         for sitting in sittings(&sources, &topic.name, node, None) {
-            let times: Vec<Time> = sitting
-                .times
-                .into_iter()
-                .filter(|time| examined.is_none_or(|examined| *time > examined))
-                .collect();
-            if times.is_empty() {
+            let since_examined = |time: &Time| examined.is_none_or(|examined| *time > examined);
+            if !sitting.times.iter().any(since_examined) {
                 continue;
             }
-            let gaps: Vec<(Time, i64)> = times
-                .windows(2)
-                .map(|pair| (pair[1], gap_seconds(pair[0], pair[1])))
-                .collect();
+            let gaps = sitting.gaps(examined);
             let seconds: i64 = gaps.iter().map(|(_, seconds)| seconds).sum();
             // A run still open is still being measured.
             if seconds < LEAST_MEASURED_SECONDS && sitting.run.closed.is_some() {

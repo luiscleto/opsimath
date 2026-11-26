@@ -356,8 +356,8 @@ A lesson not finished that a tutor has recorded anything of carries what its
 tutors have spent on it so far, over all its sittings on every day, as
 `spent_minutes`, counted as a tutor's lesson time is (below) but up to the last
 thing that happened, never to now, and from its latest exam, review or
-teach-back. A closed sitting with no time to measure adds nothing to it and
-counts in `unmeasured_sittings`; with no sitting measured, `spent_minutes` is
+teach-back. A closed sitting with no time to measure, under a minute, adds
+nothing to it and counts in `unmeasured_sittings`; with no sitting measured, `spent_minutes` is
 left out. When every sitting was measured, the text gives what the lesson has
 taken beside what is left, when the charge is the estimate less that time, as
 "about 15 min left; 30 min so far"; else beside what was planned, as "45 min
@@ -539,12 +539,12 @@ and its comments.
 
 *Parts marked later are planned and do not exist yet.*
 
-Surfaces show what `opsi` computes and hold no rules. There are two today:
-the terminal, where `opsi` prints plain text, and a herdr-app panel in
+Surfaces show what `opsi` computes and hold no rules. There are three: the
+terminal, where `opsi` prints plain text; a herdr-app panel in
 `surfaces/herdr-app/`, which draws the `--json` views and, with the channel
-on, the conversation with a reply box. A standalone app, later, is a third:
-a desktop window over the same views and channel, for a learner who never
-opens a terminal. It starts no agents. Its sessions run under the host, as
+on, the conversation with a reply box; and the desktop app in `app/`, a
+window over the same views and channel, for a learner who never opens a
+terminal. It starts no agents. Its sessions run under the host, as
 the panel's do, and it shows a terminal inside its window only during first
 setup or when a session is blocked on its own prompt.
 [The opsimath app](APP.md) gives its design.
@@ -729,7 +729,7 @@ Both count the study day, which turns over at 04:00 in the offset of now, so a
 lesson begun at 23:30 and carried on at 00:15 is one day's work. The plan's
 day, for `opsi today` and the day's minutes, turns over at midnight.
 
-    Lesson time today: about 77 min over 2 sittings; estimate 30 min. Local time 00:54.
+    Lesson time today: about 77 min over 2 sittings, 12 min in this one; estimate 30 min. Local time 00:54.
 
 A sitting is one tutor run of the lesson that recorded something there or, with
 the channel on, sent or received a message. Its times are those records and
@@ -742,14 +742,19 @@ another lesson. The lesson time adds up the gaps between consecutive times of
 each sitting, each counted up to 15 minutes, so an hour alone on a lab counts
 15. A gap longer than an hour is a break and counts nothing, so a night or an
 afternoon away with the tutor left open adds no time, and the time between two
-sittings counts not at all. A gap counts for the study
-day it ends in, so a sitting carried on past 04:00 counts today only from its
-last time before 04:00. A sitting is one of the study day's through a gap there
-that counts time, or a time there other than its close, so a run that worked
-the day before and was only closed today is none of today's. With the channel
-off there are fewer times, so the count is lower. An earlier sitting of the day
-with nothing to measure there, such as one whose times are all one moment, is
-said so: "about 12 min over 2 sittings, 1 of them with no time to measure". The estimate is the node's `minutes`, else `lesson_minutes`.
+sittings counts not at all. The gap from a sitting's last record or message to
+its close counts only when it is 15 minutes or less, so a tutor left idle and
+closed later adds nothing. A gap counts for the study day it ends in, so a
+sitting carried on past 04:00 counts today only from its last time before
+04:00. A sitting is one of the study day's when it did something there other
+than close, so a run that worked before 04:00 and was closed after it is none
+of the new day's. With the channel off there are fewer times, so the count is
+lower. Another sitting of the day that counts under a minute, such as one whose
+times are all one moment, has no time to measure and is said so: "about 12 min
+over 2 sittings, 1 of them with no time to measure". From the day's second
+sitting on, the line also gives the time of the sitting that hears it, as "12
+min in this one", so a tutor that agreed a bound when it took over can keep to
+it. The estimate is the node's `minutes`, else `lesson_minutes`.
 
 The line comes only to a registered tutor run, after its `lesson`, `practice`
 or `lab` record or recorded `opsi check` of the lesson, once the time today
