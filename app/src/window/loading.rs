@@ -13,7 +13,7 @@ use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
 use crate::model;
-use crate::views::{Loaded, Message, PastRun, Session};
+use crate::views::{Loaded, Message, PastRun, Session, Time};
 use crate::{alert, confine, watch};
 
 use super::Workspace;
@@ -251,7 +251,7 @@ impl Workspace {
                 if std::mem::take(&mut this.load_again) {
                     this.refresh(cx);
                 } else {
-                    this.cover_past(cx);
+                    this.cover_past(false, cx);
                 }
             });
         })
@@ -263,24 +263,21 @@ impl Workspace {
         self.past.may_hold_more()
     }
 
-    /// Reads twice as many past runs while the ended conversations Home lists reach back
-    /// further than the last read did, so each is named and dated. A read asked for and
-    /// not yet kept is not asked for again.
-    pub(super) fn cover_past(&mut self, cx: &mut Context<Self>) {
+    /// Reads more past runs while the ended conversations Home lists reach back further
+    /// than the last read did, so each is named and dated, as `PastRuns::to_cover` says.
+    /// `pressed`: the learner asked for the list just now.
+    pub(super) fn cover_past(&mut self, pressed: bool, cx: &mut Context<Self>) {
         if self.home != Some(true) || self.earlier_shown == 0 {
             return;
         }
-        let asked = self.past.asked.max(PAST_RUNS);
-        if self.past_wanted > asked {
-            return;
-        }
         let listed = model::conversations(self.views(), Local::now(), self.earlier_shown);
-        let held = self.past.runs.value.as_deref().unwrap_or_default();
-        if model::past_covers(listed.reaches, held, self.more_past_runs()) {
-            return;
+        if let Some(runs) = self
+            .past
+            .to_cover(self.past_wanted, listed.reaches, pressed)
+        {
+            self.past_wanted = runs;
+            self.refresh(cx);
         }
-        self.past_wanted = asked * 2;
-        self.refresh(cx);
     }
 
     /// Keeps a read of the sessions, and notifies of what started to wait for the learner
@@ -396,11 +393,31 @@ impl PastRuns {
         }
     }
 
+    /// The runs held may leave older ones out: the last read that gave any came back full,
+    /// or none has given any.
     fn may_hold_more(&self) -> bool {
         self.runs
             .value
             .as_ref()
-            .is_some_and(|runs| may_hold_more(runs.len(), self.asked))
+            .is_none_or(|runs| may_hold_more(runs.len(), self.asked))
+    }
+
+    /// How many runs to read so they reach back to `reaches`, when that takes a read:
+    /// twice what the last read that gave runs asked for, or `wanted` if that is more. A
+    /// read of `wanted` still on its way is not asked for again. After a read that failed,
+    /// only the learner's press, `pressed`, asks again, so a failing opsi is not asked
+    /// over and over.
+    fn to_cover(&self, wanted: usize, reaches: Option<Time>, pressed: bool) -> Option<usize> {
+        let asked = self.asked.max(PAST_RUNS);
+        let failed = self.runs.error.is_some();
+        if (failed && !pressed) || (!failed && wanted > asked) {
+            return None;
+        }
+        let held = self.runs.value.as_deref().unwrap_or_default();
+        if model::past_covers(reaches, held, self.may_hold_more()) {
+            return None;
+        }
+        Some(wanted.max(asked * 2))
     }
 }
 
@@ -424,7 +441,7 @@ fn may_hold_more(held: usize, asked: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PastRuns, may_hold_more, past_runs_asked};
+    use super::{PAST_RUNS, PastRuns, may_hold_more, past_runs_asked};
     use crate::views::{PastRun, Role};
     use chrono::DateTime;
     use std::time::{Duration, Instant};
@@ -464,6 +481,45 @@ mod tests {
             Ok(runs(past_runs_asked(0) + 3)),
         );
         assert!(!past.may_hold_more(), "a short read holds every run");
+    }
+
+    #[test]
+    fn a_failed_read_of_past_runs_is_asked_for_again_at_the_next_press() {
+        let reaches = DateTime::parse_from_rfc3339("2026-11-20T09:00:00+00:00").unwrap();
+        let first = Instant::now();
+        let later = |seconds| first + Duration::from_secs(seconds);
+        let failed = || Err(anyhow::anyhow!("opsi timed out"));
+        let mut past = PastRuns::default();
+        past.keep(first, past_runs_asked(0), failed());
+        assert_eq!(
+            past.to_cover(0, Some(reaches), false),
+            None,
+            "a read that comes back failed does not ask again by itself"
+        );
+        assert_eq!(
+            past.to_cover(0, Some(reaches), true),
+            Some(2 * PAST_RUNS),
+            "the first read failed: a press asks"
+        );
+        past.keep(later(1), PAST_RUNS, Ok(runs(PAST_RUNS)));
+        assert_eq!(
+            past.to_cover(0, Some(reaches), false),
+            Some(2 * PAST_RUNS),
+            "a full read that stops short of the list"
+        );
+        assert_eq!(
+            past.to_cover(2 * PAST_RUNS, Some(reaches), true),
+            None,
+            "a read on its way is not asked for again"
+        );
+        past.keep(later(2), 2 * PAST_RUNS, failed());
+        assert_eq!(past.to_cover(2 * PAST_RUNS, Some(reaches), false), None);
+        assert_eq!(
+            past.to_cover(2 * PAST_RUNS, Some(reaches), true),
+            Some(2 * PAST_RUNS),
+            "it failed: the next press asks again"
+        );
+        assert_eq!(past.to_cover(0, None, true), None, "nothing listed");
     }
 
     #[test]
