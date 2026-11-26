@@ -8,6 +8,8 @@
 #   today and a note the dean wrote for Go since. The app lands on the home page.
 # earlier: as home, with a dean's session two days ago too, for reaching back.
 # hold: as home, with Go put off until next week.
+# days: as lesson, with a conversation with the dean on each of the four days before, for
+#   reaching back a day at a time.
 # lesson: the dean planned the day and is still open; the tutor took over and its
 #   question waits for the learner. A handoff.
 # writing: the tutor works on the learner's last message.
@@ -285,6 +287,18 @@ if [ "$scene" = earlier ]; then
   as "" 2885 tell t5 "Sounds good. Is an hour a day enough?"
   as t5 2884 say "An hour is plenty. Some days will be shorter, and nothing is lost by a gap."
   keep "$old" 2860
+fi
+if [ "$scene" = days ]; then
+  for n in 4 3 2 1; do
+    echo "{\"address\":\"t$((5 + n))\",\"name\":\"opsi-dean\",\"labels\":{}}" >"$fake/get-t$((5 + n))"
+    old=$(entry "t$((5 + n))" opsi-dean dean "" $((n * 1440 + 60)))
+    register "$old"
+    live "$(term "t$((5 + n))" opsi-dean idle)"
+    as "t$((5 + n))" $((n * 1440 + 55)) say "Day $n back: the plan was one lesson of Rust and a review."
+    as "" $((n * 1440 + 50)) tell "t$((5 + n))" "Fine. I have about an hour on day $n back."
+    as "t$((5 + n))" $((n * 1440 + 45)) say "An hour fits both. The tutor takes it from here."
+    keep "$old" $((n * 1440 + 30))
+  done
 fi
 register "$dean,$tutor"
 live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust idle)"
