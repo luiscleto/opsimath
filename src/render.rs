@@ -575,25 +575,38 @@ fn appeal_note(today: &Today, step: &Step) -> String {
 
 /// The minutes the day gives a step and, for a lesson whose time is known, what it has
 /// taken: what is left of it when that is what the day gives, else what was planned and
-/// what the day keeps for it.
+/// what the day keeps for it. Beside a sitting that had no time to measure, what the others
+/// took is only what was measured, and what is left is not known.
 fn estimate_text(step: &Step) -> String {
-    let Some(spent) = step.spent_minutes.filter(|spent| *spent > 0) else {
-        return format!("{} min", step.minutes);
-    };
-    let taken = match spent {
+    let planned = step.estimate_minutes.unwrap_or(step.minutes);
+    let spent = step.spent_minutes.filter(|spent| *spent > 0);
+    let taken = |spent: u32| match spent {
         0..60 => format!("{spent} min"),
         _ => format!("{} h {:02}", spent / 60, spent % 60),
     };
-    let planned = step.estimate_minutes.unwrap_or(step.minutes);
-    if planned > spent && step.minutes == planned - spent {
-        format!("about {} min left; {taken} so far", step.minutes)
-    } else if step.minutes == planned {
-        format!("{planned} min planned; {taken} so far")
+    let not_measured = match step.unmeasured_sittings.unwrap_or(0) {
+        0 => None,
+        1 => Some("1 sitting not measured".to_string()),
+        count => Some(format!("{count} sittings not measured")),
+    };
+    let text = match (spent, not_measured) {
+        (None, None) => return format!("{} min", step.minutes),
+        (Some(spent), None) if planned > spent && step.minutes == planned - spent => {
+            return format!("about {} min left; {} so far", step.minutes, taken(spent));
+        }
+        (Some(spent), None) => format!("{planned} min planned; {} so far", taken(spent)),
+        (Some(spent), Some(not_measured)) => {
+            format!(
+                "{planned} min planned; {} measured, {not_measured}",
+                taken(spent)
+            )
+        }
+        (None, Some(not_measured)) => format!("{planned} min planned; {not_measured}"),
+    };
+    if step.minutes == planned {
+        text
     } else {
-        format!(
-            "{planned} min planned; {taken} so far; {} min kept for today",
-            step.minutes
-        )
+        format!("{text}; {} min kept for today", step.minutes)
     }
 }
 

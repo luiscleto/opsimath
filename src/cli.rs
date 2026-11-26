@@ -1191,8 +1191,18 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
         // now leave it only what is left of it.
         let used = done.minutes_done + done.minutes_under_way;
         if used + more > 1440 {
+            let used_text = match (done.minutes_done, done.minutes_under_way) {
+                (finished, 0) => format!("{finished} minutes are done today"),
+                (0, under_way) => {
+                    format!("lessons under way have used {under_way} minutes of today")
+                }
+                (finished, under_way) => format!(
+                    "{finished} minutes are done today and lessons under way have used \
+                     {under_way} more"
+                ),
+            };
             bail!(
-                "{used} minutes are done today, so --more takes at most {}: a day is 24 hours",
+                "{used_text}, so --more takes at most {}: a day is 24 hours",
                 1440_u32.saturating_sub(used)
             );
         }

@@ -135,7 +135,8 @@ opsimath up when you ask.
     opsi map [topic]                      levels per lesson
     opsi today [--minutes N | --hours H | --more N]
                                           the day in order, sized to its minutes (--more:
-                                          on top of those done), and the next 14 days
+                                          N from now, on top of those done and those
+                                          lessons under way have used), and the next 14 days
     opsi week                             this week's slots (fixed profile)
     opsi due                              lessons due for review
     opsi resources <topic> [node]         sources listed for each lesson

@@ -12337,7 +12337,7 @@ fn a_tutor_hears_the_lessons_time_each_time_it_reaches_the_estimate() {
     let lesson = ["record", "rust", "r1.1", "lesson"];
     assert!(tutor_told(vault, &at("20:00"), &lesson).is_empty());
     let (item, line) = today_lesson(vault, &at("20:05"));
-    assert_eq!(item["spent_minutes"], 0, "{item}");
+    assert_eq!(item.get("spent_minutes"), None, "{item}");
     assert_eq!(item["minutes"], 30);
     assert_eq!(item.get("estimate_minutes"), None, "{item}");
     assert!(line.ends_with("  30 min, started"), "{line}");
@@ -12673,7 +12673,7 @@ fn a_lesson_taught_outside_any_session_host_reserves_its_estimate() {
     );
     role_ok(vault, &at(25), "tutor-1", "tutor", &helped("r1.1", "q1"));
     let (item, line) = today_lesson(vault, &at(30));
-    assert_eq!(item["spent_minutes"], 0, "{item}");
+    assert_eq!(item.get("spent_minutes"), None, "{item}");
     assert_eq!(item["minutes"], 30);
     assert_eq!(item.get("estimate_minutes"), None, "{item}");
     assert!(line.ends_with("  30 min, started"), "{line}");
@@ -12763,10 +12763,9 @@ fn a_lesson_begun_today_keeps_its_whole_estimate_and_finishing_it_moves_nothing(
     finish(vault, "r1.2", [&at("20:38"), &at("20:41"), &at("20:44")]);
     let today = today_json(vault, &at("20:45"), &[]);
     assert_eq!(today["minutes_done"], 45, "{today}");
-    assert_eq!(
-        agenda_item(&today, "lesson", "rust/r1.2", true)["minutes"],
-        45
-    );
+    let done = agenda_item(&today, "lesson", "rust/r1.2", true);
+    assert_eq!(done["minutes"], 45, "{done}");
+    assert_eq!(done.get("estimate_minutes"), None, "{done}");
     assert_eq!(
         agenda_item(&today, "gate", "rust/r1.1", false)["status"],
         "beyond"
@@ -12805,10 +12804,9 @@ fn a_lesson_begun_on_an_earlier_day_is_charged_what_was_left_when_the_day_began(
     );
     let today = today_json(vault, &morning("09:09"), &[]);
     assert_eq!(today["minutes_done"], 15, "{today}");
-    assert_eq!(
-        agenda_item(&today, "lesson", "rust/r1.2", true)["minutes"],
-        15
-    );
+    let done = agenda_item(&today, "lesson", "rust/r1.2", true);
+    assert_eq!(done["minutes"], 15, "{done}");
+    assert_eq!(done["estimate_minutes"], 45, "{done}");
     assert_eq!(
         agenda_item(&today, "gate", "rust/r1.1", false)["status"],
         "today"
@@ -12890,7 +12888,7 @@ fn a_lesson_taught_again_after_a_failed_exam_counts_its_time_afresh() {
     let (item, line) = today_lesson(vault, "2026-11-17T09:00:00+00:00");
     assert_eq!(item["minutes"], 30, "{item}");
     assert_eq!(item.get("estimate_minutes"), None, "{item}");
-    assert_eq!(item["spent_minutes"], 0, "{item}");
+    assert_eq!(item.get("spent_minutes"), None, "{item}");
     assert!(line.ends_with("  30 min"), "{line}");
 }
 
@@ -12973,6 +12971,176 @@ fn more_minutes_plan_from_now_with_what_is_left_of_the_lesson_under_way() {
     assert_eq!(
         agenda_item(&today, "gate", "rust/r1.1", false)["status"],
         "beyond"
+    );
+    let long = refused(vault, &at("20:38"), "plan", &["today", "--more", "1440"]);
+    assert!(
+        long.contains(
+            "lessons under way have used 30 minutes of today, so --more takes at most 1410"
+        ),
+        "{long}"
+    );
+}
+
+#[test]
+fn more_minutes_count_no_lesson_without_a_record_today() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-14T20:00:00+00:00", "2026-11-15T00:25:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-15T09:00:00+00:00",
+        &[("t7", run, closed)],
+    );
+    let graph = GRAPH.replacen(
+        "title = \"Moves and copies\"\n",
+        "title = \"Moves and copies\"\nminutes = 45\n",
+        1,
+    );
+    std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+    open_channel(vault);
+    earlier_record(vault, "t7", run, run, "lesson");
+    earlier_record(vault, "t7", run, "2026-11-14T20:10:00+00:00", "practice");
+    for (id, time) in [("m1", "00:00"), ("m2", "00:10"), ("m3", "00:20")] {
+        let ts = format!("2026-11-15T{time}:00+00:00");
+        add_message(vault, &tutor_message(id, &ts, "t7", Some(run)));
+    }
+    let now = "2026-11-15T09:00:00+00:00";
+    ok(vault, now, "setup", &["topic", "new", "go"]);
+    std::fs::write(vault.join("go").join("graph.toml"), GRAPH).unwrap();
+
+    let today = today_json(vault, now, &["--more", "10"]);
+    assert_eq!(today["budget_minutes"], 10, "{today}");
+    let lesson = agenda_item(&today, "lesson", "rust/r1.1", false);
+    assert_eq!(lesson["minutes"], 35, "{lesson}");
+    assert_eq!(lesson["spent_minutes"], 35, "{lesson}");
+    assert_eq!(lesson["status"], "beyond", "{lesson}");
+    let planned: u64 = today["agenda"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["status"] == "today")
+        .map(|step| step["minutes"].as_u64().unwrap())
+        .sum();
+    assert!(planned <= 10, "{today}");
+    let whole = today_json(vault, now, &["--more", "1440"]);
+    assert_eq!(whole["budget_minutes"], 1440, "{whole}");
+}
+
+/// A vault where t7 recorded the lesson rust/r1.1 ten seconds after it opened at 20:00 on
+/// the 14th and closed at 21:05 with nothing more, and, when `measured`, t8 then taught it
+/// from 21:10 to 21:15.
+fn unmeasured_world(vault: &Path, measured: bool) {
+    let (t7, t7_closed) = ("2026-11-14T20:00:00+00:00", "2026-11-14T21:05:00+00:00");
+    let (t8, t8_closed) = ("2026-11-14T21:10:00+00:00", "2026-11-14T21:15:00+00:00");
+    let mut earlier = vec![("t7", t7, t7_closed)];
+    if measured {
+        earlier.push(("t8", t8, t8_closed));
+    }
+    lesson_world(vault, "r1.1", "2026-11-15T09:00:00+00:00", &earlier);
+    earlier_record(vault, "t7", t7, "2026-11-14T20:00:10+00:00", "lesson");
+    if measured {
+        earlier_record(vault, "t8", t8, t8, "lesson");
+        earlier_record(vault, "t8", t8, t8_closed, "practice");
+    }
+}
+
+#[test]
+fn today_gives_what_was_measured_beside_a_sitting_that_was_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    unmeasured_world(vault, true);
+    let (item, line) = today_lesson(vault, "2026-11-14T21:20:00+00:00");
+    assert_eq!(item["spent_minutes"], 5, "{item}");
+    assert_eq!(item["unmeasured_sittings"], 1, "{item}");
+    assert_eq!(item["minutes"], 30, "{item}");
+    assert!(
+        line.ends_with("  30 min planned; 5 min measured, 1 sitting not measured, started"),
+        "{line}"
+    );
+
+    let (item, line) = today_lesson(vault, "2026-11-15T09:00:00+00:00");
+    assert_eq!(item["minutes"], 25, "{item}");
+    assert_eq!(item["estimate_minutes"], 30, "{item}");
+    assert!(
+        line.ends_with(
+            "  30 min planned; 5 min measured, 1 sitting not measured; 25 min kept for today"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn today_gives_no_time_spent_when_nothing_was_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    unmeasured_world(vault, false);
+    let (item, line) = today_lesson(vault, "2026-11-15T09:00:00+00:00");
+    assert_eq!(item.get("spent_minutes"), None, "{item}");
+    assert_eq!(item["unmeasured_sittings"], 1, "{item}");
+    assert_eq!(item["minutes"], 30, "{item}");
+    assert!(
+        line.ends_with("  30 min planned; 1 sitting not measured"),
+        "{line}"
+    );
+}
+
+#[test]
+fn an_exam_set_aside_on_appeal_leaves_the_lessons_time_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (first, first_closed) = ("2026-11-14T20:00:00+00:00", "2026-11-14T20:40:00+00:00");
+    let (again, again_closed) = ("2026-11-16T11:00:00+00:00", "2026-11-16T11:25:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-18T09:00:00+00:00",
+        &[("t7", first, first_closed), ("t8", again, again_closed)],
+    );
+    let log = vault.join("rust").join("log.jsonl");
+    earlier_record(vault, "t7", first, first, "lesson");
+    for (time, question) in [("20:15", "a1"), ("20:30", "a2"), ("20:40", "a3")] {
+        let record = serde_json::json!({
+            "ts": format!("2026-11-14T{time}:00+00:00"), "node": "r1.1", "kind": "practice",
+            "grade": "good", "grader": "tutor", "session": "t7", "role": "tutor", "run": first,
+            "question": question,
+        });
+        append_line(&log, &record);
+    }
+    let gate = serde_json::json!({
+        "ts": "2026-11-16T10:00:00+00:00", "node": "r1.1", "kind": "gate", "grade": "again",
+        "grader": "examiner", "session": "exam-1", "role": "examiner", "question": "a | b",
+    });
+    append_line(&log, &gate);
+    earlier_record(vault, "t8", again, again, "lesson");
+    earlier_record(vault, "t8", again, "2026-11-16T11:10:00+00:00", "practice");
+    earlier_record(vault, "t8", again, again_closed, "practice");
+    let review = "2026-11-17T10:00:00+00:00";
+    for line in [
+        serde_json::json!({
+            "ts": review, "node": "r1.1", "kind": "review", "grade": "again",
+            "grader": "examiner", "session": "exam-2", "role": "examiner", "question": "c",
+        }),
+        serde_json::json!({
+            "ts": "2026-11-17T10:05:00+00:00", "node": "r1.1", "kind": "appeal",
+            "grader": "learner", "session": "manual", "note": "unfair", "of": review,
+        }),
+        serde_json::json!({
+            "ts": "2026-11-17T10:10:00+00:00", "node": "r1.1", "kind": "ruling",
+            "grader": "dean", "session": "d1", "role": "dean", "note": "unfit", "of": review,
+            "ruling": "set-aside",
+        }),
+    ] {
+        append_line(&log, &line);
+    }
+
+    let (item, line) = today_lesson(vault, "2026-11-18T09:00:00+00:00");
+    assert_eq!(item["spent_minutes"], 25, "{item}");
+    assert_eq!(item["minutes"], 15, "{item}");
+    assert_eq!(item["estimate_minutes"], 30, "{item}");
+    assert!(
+        line.ends_with("  30 min planned; 25 min so far; 15 min kept for today"),
+        "{line}"
     );
 }
 

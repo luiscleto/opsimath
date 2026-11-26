@@ -217,13 +217,17 @@ pub struct Step {
     /// examiner session takes together, this step's among them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes: Option<Takes>,
-    /// For a lesson not finished that a tutor has recorded anything of: the minutes its
-    /// tutors have spent on it since it was last examined, over every day, up to the last
-    /// thing that happened.
+    /// For a lesson not finished whose sittings since it was last examined measured any
+    /// time: the minutes its tutors have spent on it, over every day, up to the last thing
+    /// that happened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spent_minutes: Option<u32>,
-    /// The lesson's whole estimate, when the day reserves less than it in `minutes`: what is
-    /// left of a lesson already under way.
+    /// For a lesson not finished: how many of those sittings had no time to measure, which
+    /// `spent_minutes` leaves out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmeasured_sittings: Option<u32>,
+    /// The lesson's whole estimate, when the day charges less than it in `minutes`: what was
+    /// left of a lesson begun on an earlier day.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_minutes: Option<u32>,
 }
@@ -518,6 +522,8 @@ pub struct Taken {
     pub before_today: u32,
     /// Up to the last thing that happened.
     pub in_all: u32,
+    /// The sittings with no time to measure, whose time is in neither figure.
+    pub unmeasured: u32,
 }
 
 /// The lessons whose time the day's plan at `now` needs: the next lesson of each subject not
@@ -729,14 +735,18 @@ pub fn today(
                 let estimate = lesson_minutes(topics, config, node);
                 let measured = taken.get(node);
                 let charge = charge(estimate, measured);
-                if let Some(measured) = measured {
-                    let left_now = left_of(estimate, measured.in_all);
-                    minutes_under_way += charge.saturating_sub(left_now);
-                }
                 let mut lesson = step(StepKind::Lesson, charge, vec![node.clone()]);
-                lesson.spent_minutes = measured.map(|measured| measured.in_all);
-                lesson.estimate_minutes = (charge != estimate).then_some(estimate);
                 lesson.started = started.contains(node);
+                if let Some(measured) = measured {
+                    if lesson.started {
+                        let left_now = left_of(estimate, measured.in_all);
+                        minutes_under_way += charge.saturating_sub(left_now);
+                    }
+                    lesson.spent_minutes = (measured.in_all > 0).then_some(measured.in_all);
+                    lesson.unmeasured_sittings =
+                        (measured.unmeasured > 0).then_some(measured.unmeasured);
+                }
+                lesson.estimate_minutes = (charge != estimate).then_some(estimate);
                 let new = state.node(node).is_some_and(|n| n.first_lesson.is_none());
                 lesson.daily_limit =
                     new && !lesson.started && new_today >= config.schedule.new_per_day;
@@ -986,6 +996,7 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         daily_limit: false,
         takes: None,
         spent_minutes: None,
+        unmeasured_sittings: None,
         estimate_minutes: None,
     }
 }
@@ -1078,6 +1089,10 @@ fn done_today(
         taken.status = StepStatus::Done;
         if kind == StepKind::Diagnostic {
             taken.module = module;
+        }
+        if kind == StepKind::Lesson {
+            let estimate = lesson_minutes(topics, config, &taken.nodes[0]);
+            taken.estimate_minutes = (minutes != estimate).then_some(estimate);
         }
         done.push(taken);
     }

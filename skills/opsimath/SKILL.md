@@ -189,6 +189,7 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
                                           the day in order, sized to the minutes given
                                           for it, and what opens in the next 14 days;
                                           --more adds N minutes from now to those done
+                                          and those lessons under way have used
     opsi week                             this week's slots (fixed profile)
     opsi due                              nodes due for review
     opsi resources <topic> [node]         sources listed for each node

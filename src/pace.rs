@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use chrono::{Duration, NaiveDate};
 
+use crate::appeal;
 use crate::channel::{self, Message, Struck};
 use crate::clock::Time;
 use crate::evidence::{Grade, Kind, Record};
@@ -23,6 +24,10 @@ const LONGEST_GAP_SECONDS: i64 = 15 * 60;
 
 /// A gap longer than this is a break, as overnight, and counts nothing.
 const BREAK_SECONDS: i64 = 60 * 60;
+
+/// A sitting that counts less than this has no time to measure: its times are all about
+/// one moment, as a lone record soon after the run opened.
+const LEAST_MEASURED_SECONDS: i64 = 60;
 
 /// The hour a study day begins, so that work carried on past midnight is the same day's.
 const DAY_BEGINS_AT_HOUR: i64 = 4;
@@ -302,8 +307,9 @@ fn misses_line(records: &[Record], record: &Record, now: Time) -> Option<String>
 
 /// What each of the lessons `keys` that a tutor has recorded anything of has taken since it
 /// was last examined, in every sitting on every day, up to the last thing that happened: in
-/// all, and before the plan's day of `now` began. A lesson taught again after an exam,
-/// review or teach-back starts again from nothing.
+/// all, and before the plan's day of `now` began, with the closed sittings that had no time
+/// to measure counted apart. A lesson taught again after an exam, review or teach-back
+/// starts again from nothing, unless that exam was set aside on appeal.
 pub fn taken(
     vault: &Vault,
     topics: &[Topic],
@@ -335,8 +341,11 @@ pub fn taken(
         {
             continue;
         }
+        let rulings = appeal::rulings(&topic.records);
         let examined = of_lesson
-            .filter(|record| record.kind.is_exam())
+            .filter(|record| {
+                record.kind.is_exam() && appeal::as_counted(record, &rulings).is_some()
+            })
             .map(|record| record.ts)
             .max();
         let sources = Sources {
@@ -345,17 +354,29 @@ pub fn taken(
             records: &topic.records,
             messages: &messages,
         };
-        let (mut before_today, mut in_all) = (0, 0);
+        let (mut before_today, mut in_all, mut unmeasured) = (0, 0, 0);
         for sitting in sittings(&sources, &topic.name, node, None) {
             let times: Vec<Time> = sitting
                 .times
                 .into_iter()
                 .filter(|time| examined.is_none_or(|examined| *time > examined))
                 .collect();
-            for pair in times.windows(2) {
-                let seconds = gap_seconds(pair[0], pair[1]);
+            if times.is_empty() {
+                continue;
+            }
+            let gaps: Vec<(Time, i64)> = times
+                .windows(2)
+                .map(|pair| (pair[1], gap_seconds(pair[0], pair[1])))
+                .collect();
+            let seconds: i64 = gaps.iter().map(|(_, seconds)| seconds).sum();
+            // A run still open is still being measured.
+            if seconds < LEAST_MEASURED_SECONDS && sitting.run.closed.is_some() {
+                unmeasured += 1;
+                continue;
+            }
+            for (end, seconds) in gaps {
                 in_all += seconds;
-                if pair[1].with_timezone(now.offset()).date_naive() < day {
+                if end.with_timezone(now.offset()).date_naive() < day {
                     before_today += seconds;
                 }
             }
@@ -363,6 +384,7 @@ pub fn taken(
         let measured = Taken {
             before_today: minutes(before_today),
             in_all: minutes(in_all),
+            unmeasured,
         };
         taken.insert(key.clone(), measured);
     }

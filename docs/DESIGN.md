@@ -334,9 +334,10 @@ or with no time known, is charged its whole estimate. The plan reserves that
 figure while the lesson is under way, and "Done today" and `minutes_done` count
 the same figure once it is finished today, so finishing a lesson moves nothing
 else in the plan. The time counts from the lesson's latest exam, review or
-teach-back, so a lesson taught again after one starts from nothing. The
-figure is a step's `minutes` in the JSON; a lesson charged less than its
-estimate also gives `estimate_minutes`. The estimate stays the lesson's whole
+teach-back, so a lesson taught again after one starts from nothing; one set
+aside on appeal counts for nothing here too. The figure is a step's `minutes`
+in the JSON; a lesson charged less than its estimate, open or done, also gives
+`estimate_minutes`. The estimate stays the lesson's whole
 size, which the tutor's lesson time compares against. `opsi today` measures
 time only for the lessons it lists and those taught today. A new lesson
 past `new_per_day` waits for tomorrow: it uses no minutes, comes last and cannot
@@ -355,19 +356,25 @@ A lesson not finished that a tutor has recorded anything of carries what its
 tutors have spent on it so far, over all its sittings on every day, as
 `spent_minutes`, counted as a tutor's lesson time is (below) but up to the last
 thing that happened, never to now, and from its latest exam, review or
-teach-back. Once that is more than nothing, the text gives what it has taken
-beside what is left, when the charge is the estimate less that time, as
+teach-back. A closed sitting with no time to measure adds nothing to it and
+counts in `unmeasured_sittings`; with no sitting measured, `spent_minutes` is
+left out. When every sitting was measured, the text gives what the lesson has
+taken beside what is left, when the charge is the estimate less that time, as
 "about 15 min left; 30 min so far"; else beside what was planned, as "45 min
 planned; 30 min so far", and what the day keeps for it when that is less, as
-"30 min planned; 2 h 05 so far; 15 min kept for today". With no time known it
-gives the estimate alone, as "30 min".
+"30 min planned; 2 h 05 so far; 15 min kept for today". Beside a sitting not
+measured, what is left is not known, so it gives what was planned and what was
+measured, as "30 min planned; 5 min measured, 1 sitting not measured; 25 min
+kept for today", or "30 min planned; 1 sitting not measured" when nothing was.
+With no time known it gives the estimate alone, as "30 min".
 
 The minutes the learner gives with `--minutes`, `--hours` or `--more` hold for
 the rest of that day, for every session and surface; they are kept in
 `.opsimath/day.json`, which is not evidence. `--more N` plans from now: the day
 becomes the minutes done, plus what the lessons under way have already used of
 their charge, plus N, so of the N a lesson under way takes only what is left of
-it now. `max_active_modules` holds per
+it now. A lesson is under way once it has a record today; time spent today on
+one without a record today adds nothing to the day. `max_active_modules` holds per
 topic, so parallel subjects do not trip it. A part counts toward it until it is
 finished, once one of its lessons is taught or worked on or has a review card;
 a placement that schedules nothing does not count.
