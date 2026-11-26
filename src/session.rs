@@ -605,6 +605,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dean_splits_only_a_lesson_far_over_and_counts_parts_as_opsi_does() {
+        let dean = words(DEAN);
+        for phrase in [
+            "When a lesson ran well past its estimate with parts still untaught",
+            "one nearly done is finished, not split",
+            "When that is all that is left, keep the lesson whole: set its `minutes` honestly \
+             and let it take another sitting",
+            "Do not open a lesson again the day its tutor closed with the learner tired or \
+             overloaded, unless the learner asks for it",
+            "A part counts once one of its lessons is taught or worked on or has a review \
+             scheduled, until the part is finished; a placement alone does not",
+        ] {
+            assert!(dean.contains(phrase), "{phrase}");
+        }
+        assert!(!dean.contains("started and unfinished"));
+        for line in role_text(DEAN).unwrap().lines().skip(1) {
+            assert!(line.chars().count() <= 100, "{line}");
+        }
+    }
+
+    #[test]
     fn a_tutor_grades_only_what_was_taught_and_reads_the_learner() {
         let tutor = words(TUTOR);
         for phrase in [
@@ -613,14 +634,19 @@ mod tests {
             "Every lesson needs both",
             "the check right after an explanation",
             "need not reach level 3 in the sitting that teaches it",
-            "One miss or assisted answer among three passes loses none, unless its question is one of them: ask a different one next",
+            "A question counts toward level 3 once, by its first answer, so after a miss or help the next graded question is a new one",
+            "One miss or assisted answer among three passes loses none.",
             "level 3 what opsi said it still needs when it last recorded an answer,",
+            "if it said nothing this sitting, the rule in a few words",
             "Lesson time today:",
+            "12 min in this one;",
             "Misses in this lesson today:",
             "3 of the last 4",
             "is a check-in, not a close",
             "About 45 minutes of the lesson today is the time to close",
-            "not from the earlier total",
+            "When the learner agreed at a takeover to go on, what they agreed governs, at most 45 minutes of this sitting, read from \"in this one\"",
+            "an earlier sitting today ended with the learner tired or overloaded",
+            "A tired close on an earlier day is no reason to ask",
             "Stuck on one idea",
             "Overloaded or spent",
             "A graded question they gave up is recorded as a fail",
@@ -629,7 +655,8 @@ mod tests {
             "--no-record",
             "the check passes only once every part is done",
             "which parts of the lesson are taught",
-            "its 45 minutes count from this sitting's start",
+            "a miss to handle as \"When an answer misses\" says, not something to record",
+            "Record the lab once, when every part passes",
             "With no time line, there was no earlier sitting today",
             "Tell the learner once",
             "the narrower question after a miss",
@@ -647,6 +674,10 @@ mod tests {
             "Let the learner attempt before you explain",
             "ended within the last hour",
             "count the item as assisted",
+            "not from the earlier total",
+            "its 45 minutes count from this sitting's start",
+            "unless its question is one of them",
+            "or the earlier session ended",
         ] {
             assert!(!tutor.contains(gone), "{gone}");
         }

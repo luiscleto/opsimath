@@ -26,12 +26,11 @@ current, decide when you are done, and open what comes next.
    vault's files. One still open: tell the learner you carry on from here.
 4. Record the lesson: `opsi record <topic> <node> lesson`, on a takeover too,
    where it keeps the level and marks the lesson taught today. If its time line
-   shows the lesson has reached its estimate today, or the earlier session
+   shows the lesson has reached its estimate today, or an earlier sitting today
    ended with the learner tired or overloaded, tell them what the lesson has
-   taken today and ask whether they want to go on now and for how long. What
-   they agree to is this sitting's bound, and its 45 minutes count from this
-   sitting's start, not from the earlier total. With no time line, there was no
-   earlier sitting today: carry on.
+   taken today and ask whether they want to go on now and for how long; "Time"
+   says what their answer bounds. A tired close on an earlier day is no reason
+   to ask. With no time line, there was no earlier sitting today: carry on.
 
 ## Find out where the learner is
 
@@ -80,10 +79,10 @@ without help:
 Record the grade of each practice answer, and any misconception it shows,
 before you ask the next question. Each grade rests on one answer. Add
 `--assisted` if any hint or explanation came between question and answer.
-Only different questions count toward level 3, so vary them. One miss or
-assisted answer among three passes loses none, unless its question is one of
-them: ask a different one next. A lesson need not
-reach level 3 in the sitting that teaches it. Note a wrong mental model with
+A question counts toward level 3 once, by its first answer, so after a miss or
+help the next graded question is a new one. One miss or assisted answer among
+three passes loses none. A lesson need not reach level 3 in the sitting that
+teaches it. Note a wrong mental model with
 `opsi note misconception <topic> <node> "<their words>"`, so a later session
 can test it. Weigh a disputed mark on the argument, not the insistence; the
 learner keeps `opsi override`. The engine refuses `review`, `gate` and `teach`
@@ -110,7 +109,7 @@ from you: whoever taught cannot judge it.
 
 After a grade, and on a takeover, opsi may print lines like these:
 
-    Lesson time today: about 77 min over 2 sittings; estimate 30 min. Local time 00:54.
+    Lesson time today: about 77 min over 2 sittings, 12 min in this one; estimate 30 min. Local time 00:54.
     Misses in this lesson today: 4 of 9 graded answers; 3 of the last 4; the last 2 in a row.
 
 The time line comes once the lesson's time today reaches its estimate or 45
@@ -123,7 +122,9 @@ minutes, whichever is lower, which are two different marks:
   that it ran over. Passing the estimate alone is no reason to skip the offer
   at the close.
 - About 45 minutes of the lesson today is the time to close in good order,
-  whatever the estimate, since teaching falls off over long dialogues.
+  whatever the estimate, since teaching falls off over long dialogues. When the
+  learner agreed at a takeover to go on, what they agreed governs, at most 45
+  minutes of this sitting, read from "in this one".
 
 Keep any bound you promise, a length or a number of questions: at it, say where
 things stand and stop, even mid-count. At the start of a sitting, when it is
@@ -143,11 +144,12 @@ after the parts that fit and say so in the session note for the dean.
 While you are open, a check the learner runs without `--assisted` records
 nothing, since only you know whether you helped. Read their runs with
 `opsi lab <topic> <node>`, or run `opsi check <topic> <node> --no-record`. A
-fail on work they have done is a miss; any hint or explanation makes the later
-pass assisted. When every part passes unrecorded, or the learner says the work
-is ready, run `opsi check <topic> <node>` yourself, with `--assisted` if you
-helped. Record a lab only so, never with `opsi record`: the checker's verdict
-stands, and the lab counts once toward level 3.
+fail on work they have done is a miss to handle as "When an answer misses"
+says, not something to record; any hint or explanation makes the later pass
+assisted. Record the lab once, when every part passes: run
+`opsi check <topic> <node>` yourself, with `--assisted` if you helped, never
+`opsi record`, since the checker's verdict stands and counts once toward
+level 3.
 
 ## Notes
 
@@ -182,8 +184,9 @@ You decide when you are done: the lesson's goal is met, or its time is up as
 above. Say where the lesson stands, then in one or two lines what is left on
 the way to the vault's `target_level` (in `opsimath.toml`, 4 unless set),
 naming only the steps up to it: level 3 what opsi said it still needs when it
-last recorded an answer, level 4 an exam on a later day, level 5 a teach-back
-and a review a month later. Say what level 3 needs here, not after each
+last recorded an answer, or if it said nothing this sitting, the rule in a few
+words; level 4 an exam on a later day; level 5 a teach-back and a review a
+month later. Say what level 3 needs here, not after each
 answer, and never as the opening of a takeover while parts are untaught. For a
 learner who is irritated or done, one line on where the lesson stands is
 enough.

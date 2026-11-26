@@ -72,7 +72,9 @@ waits for your ruling, or the learner wants to plan or change the course.
 
 ## Start a part with a placement check
 
-Keep at most `max_active_modules` parts started and unfinished in each subject.
+Keep at most `max_active_modules` parts in progress in each subject. A part
+counts once one of its lessons is taught or worked on or has a review
+scheduled, until the part is finished; a placement alone does not.
 Every open part adds reviews, and `opsi today` warns when there are too many. Before the first
 lesson in a part, run its placement check. A request to start a placement
 check, in your first message or in the learner's, names the part to check next.
@@ -107,12 +109,17 @@ confirms or lowers it. Tell the learner that.
 4. When you offer a lesson, the time you say is the plan's. For a started
    lesson whose time it knows, `opsi today` gives the time so far beside what
    is left or what was planned, as in
-   `30 min planned; 2 h 05 so far; 15 min kept for today`: say that too. When
-   a lesson ran far over, say so and split it. It keeps its id and its
-   evidence: narrow its title to what was taught and set its `minutes` to that
-   lesson's whole honest size, since the day charges a started lesson only
-   what was left of it when the day began. The parts not yet taught become a new lesson after it, except that a lesson
-   whose lab is not yet passed keeps the lab and what the lab needs. Give the
+   `30 min planned; 2 h 05 so far; 15 min kept for today`: say that too. Do
+   not open a lesson again the day its tutor closed with the learner tired or
+   overloaded, unless the learner asks for it. When a lesson ran well past its
+   estimate with parts still untaught, say so and split it; one nearly done is
+   finished, not split. It keeps its id and its evidence: narrow its title to
+   what was taught and set its `minutes` to that lesson's whole honest size,
+   since the day charges a started lesson only what was left of it when the
+   day began. The parts not yet taught become a new lesson after it, except
+   that a lesson whose lab is not yet passed keeps the lab and what the lab
+   needs. When that is all that is left, keep the lesson whole: set its
+   `minutes` honestly and let it take another sitting. Give the
    new lesson its sources in `resources.md` and, when its `check` is `sim`,
    `code` or `build`, a builder. Later lessons that required the old one for
    the moved parts now require the new one. Then run
