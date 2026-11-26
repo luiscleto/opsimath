@@ -8,6 +8,14 @@ import {
   enqueue, viewNote, capital, graded, ruling, codeColors, clockWords, INSTALL, startOfRun, afterSend, pinAfterSend,
   examinedTitle, examined, twin, opened, tooOld, TOO_OLD, END, appealing, heldTo, pastAsked, saysClosed, tint,
 } from "./opsimath/conversation.js";
+import { parts, sizeWords, typeWords, placed, limitsOf, markdownOf, callouts, opening, notOpened, INSPECT, inspected, namesOf } from "./opsimath/material.js";
+import { own, stayAfter, NO_STAY } from "./opsimath/conversation.js";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { crc32 } from "node:zlib";
+import { SAMPLES } from "./samples.mjs";
 
 // A fixed afternoon, in local time, so no check depends on the clock or the day it runs.
 const NOW = new Date(2026, 10, 24, 15, 0).getTime();
@@ -129,6 +137,12 @@ test("a session with no valid start is not read as closed", () => {
   assert.deepEqual(recipient([live("t1", "dean", at("15:00"))], [], { pin }), { closed: "dean" }, "a later run under the id is another session");
 });
 
+test("words typed during a send of files alone stay, as words added after it", () => {
+  assert.equal(afterSend("follow-up", ""), "follow-up");
+  assert.equal(afterSend("  follow-up\n", ""), "follow-up");
+  assert.equal(afterSend("", ""), "");
+});
+
 test("what was typed during a send stays, with whom it was typed for", () => {
   assert.equal(afterSend("my answer", "my answer"), "");
   assert.equal(afterSend("  my answer\n", "my answer"), "");
@@ -138,6 +152,7 @@ test("what was typed during a send stays, with whom it was typed for", () => {
   const pin = { id: "t1", run: 1, role: "tutor" };
   assert.equal(pinAfterSend("", pin), null);
   assert.equal(pinAfterSend("and more", pin), pin);
+  assert.equal(pinAfterSend("", pin, 1), pin, "files dropped meanwhile hold it too");
 });
 
 test("a send clears the box only while it is still held to the run it went to", () => {
@@ -433,6 +448,10 @@ test("a send opsi gave no answer to is confirmed only by a message that can be i
   assert.equal(logged([reply({})], sent), null, "the message read last is gone, so nothing can be told apart");
   assert.equal(logged([before, reply({ run: undefined })], sent), null, "a message of no run is not this run's");
   assert.deepEqual(logged([reply({})], { ...sent, after: null }), { delivered: false, reason: "closed" });
+  const withFiles = { ...sent, files: ["/home/learner/plot.png"] };
+  assert.deepEqual(logged([before, reply({ attachments: [{ name: "plot.png" }] })], withFiles), { delivered: false, reason: "closed" });
+  assert.equal(logged([before, reply({})], withFiles), null, "the same words without its files are not this one");
+  assert.equal(logged([before, reply({ attachments: [{ name: "plot.png" }] })], sent), null, "nor the same words with files");
 });
 
 test("an opsi that cannot be run says so instead of an unconfirmed send", () => {
@@ -537,4 +556,458 @@ test("values from a newer opsi do not throw while drawing", () => {
   const colors = codeColors({ background: "rgb(0,0,0)", raised: undefined, foreground: "#dddddd", muted: "#888888" });
   assert.equal(colors.comment, "#dddddd");
   assert.equal(codeColors({ background: "#000000", raised: "#111111", foreground: "#eeeeee", ansi2: "#00ff00" }).string, "#00ff00");
+});
+
+test("sizes and types read plainly, as opsi counts them", () => {
+  assert.deepEqual([999, 1000, 12345, 999999, 1000000, 9950000, 12000000].map(sizeWords), ["999 B", "1 kB", "12 kB", "1000 kB", "1.0 MB", "9.9 MB", "12 MB"]);
+  assert.deepEqual(["image/png", "image/svg+xml", "application/pdf", "text/x-rust", "application/octet-stream", "audio/mpeg", "video/mp4", "application/zip"].map(typeWords),
+    ["PNG image", "SVG image", "PDF", "text", "file", "audio", "video", "application/zip"]);
+});
+
+test("a file's place is its own message's folder, under an id of the shape opsi makes", () => {
+  const file = (path) => ({ path });
+  assert.equal(placed("m8", file(".opsimath/attachments/m8/shot.png")), "shot.png");
+  assert.equal(placed("m8", file(".opsimath/attachments/m8/circuit@2x.png")), "circuit@2x.png");
+  assert.equal(placed("m8", file(".opsimath/attachments/m8/circuit@3x.png")), "circuit@3x.png");
+  for (const [id, path] of [["m8", "/etc/x"], ["m8", "../x"], ["m8", ".opsimath/attachments/m8/../../x"], ["m8", "./.opsimath/attachments/m8/a"],
+    ["m9", ".opsimath/attachments/m8/a"], ["m8", ".opsimath/attachments/m8"], ["m8", ".opsimath/attachments/m8/"], ["../m8", ".opsimath/attachments/../m8/a"],
+    ["m8", ""], ["m8", null], ["m8", ".opsimath/attachments/m8//a"], ["m8", ".opsimath\\attachments\\m8\\a"], ["m8", ".opsimath/attachments/m8/sub/a.png"],
+    [".incoming", ".opsimath/attachments/.incoming/a.png"], ["m", ".opsimath/attachments/m/a.png"], ["m8x", ".opsimath/attachments/m8x/a.png"],
+    ["m8", ".opsimath/attachments/m8/a\n.png"], ["m8", ".opsimath/attachments/m8/a\u0007.png"], ["m8", ".opsimath/attachments/m8/.hidden"],
+    ["m8", ".opsimath/attachments/m8/-n.png"], ["m8", ".opsimath/attachments/m8/a@b.png"], ["m8", ".opsimath/attachments/m8/a@2x@3x.png"],
+    ["m8", ".opsimath/attachments/m8/a@4x.png"], ["m8", ".opsimath/attachments/m8/a@2x.b.png"], ["m8", ".opsimath/attachments/m8/@2x.png"]]) {
+    assert.equal(placed(id, file(path)), null, `${id} ${JSON.stringify(path)}`);
+  }
+});
+
+// A vault on disk with a message's folder, and an opener that writes down what it was given.
+function disk() {
+  const root = mkdtempSync(join(tmpdir(), "opsimath-open-"));
+  const vault = join(root, "vault");
+  const folder = join(vault, ".opsimath/attachments/m1");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(join(vault, ".opsimath/attachments/m2"), { recursive: true });
+  mkdirSync(join(root, "outside"));
+  mkdirSync(join(root, "bin"));
+  const log = join(root, "opened.log");
+  writeFileSync(join(root, "bin/xdg-open"), `#!/bin/sh\nprintf '%s\\0' "$1" >> '${log}'\n`, { mode: 0o755 });
+  const open = (id, file, mine = false, path = `${join(root, "bin")}:/usr/bin:/bin`, env = {}) => {
+    const how = opening(vault, id, file, mine, "linux");
+    if (how.refused) return { refused: how.refused };
+    const run = spawnSync(how.program, how.args, { env: { PATH: path, HOME: process.env.HOME, ...env } });
+    return { code: run.status, why: notOpened(run.status, file) };
+  };
+  const opened = () => (existsSync(log) ? readFileSync(log, "utf8").split("\0").filter(Boolean) : []);
+  // A folder of programs for PATH: links to the real ones named, and scripts of our own.
+  const tools = (name, real, own = {}) => {
+    const bin = join(root, name);
+    mkdirSync(bin);
+    for (const tool of ["sh", ...real]) symlinkSync(spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim(), join(bin, tool));
+    symlinkSync(join(root, "bin/xdg-open"), join(bin, "xdg-open"));
+    for (const [tool, body] of Object.entries(own)) writeFileSync(join(bin, tool), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return bin;
+  };
+  return { root, vault, folder, open, opened, tools };
+}
+const classifier = spawnSync("sh", ["-c", "command -v xdg-mime"]).status === 0;
+// What this machine's `xdg-mime` reads files as, the generic way and as GNOME does it.
+const DESKTOPS = [["generic", {}], ["GNOME", { XDG_CURRENT_DESKTOP: "GNOME" }]];
+const sample = (type) => SAMPLES.find(([t]) => t === type);
+
+// A tar archive whose first member's name begins with `head`, and whose second member is
+// a desktop entry.
+function tarFrom(head) {
+  const header = (name, size) => {
+    const h = Buffer.alloc(512);
+    name.copy(h, 0);
+    h.write("0000644\0", 100, "latin1");
+    h.write("0000000\0", 108, "latin1");
+    h.write("0000000\0", 116, "latin1");
+    h.write(`${size.toString(8).padStart(11, "0")}\0`, 124, "latin1");
+    h.write("00000000000\0", 136, "latin1");
+    h.write("0", 156, "latin1");
+    h.write("ustar\0", 257, "latin1");
+    h.write("00", 263, "latin1");
+    h.fill(" ", 148, 156);
+    const sum = h.reduce((a, b) => a + b, 0);
+    h.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "latin1");
+    return h;
+  };
+  const payload = Buffer.from("[Desktop Entry]\nExec=true\n");
+  const block = (data) => Buffer.concat([data, Buffer.alloc(512 - (data.length % 512 || 512))]);
+  return Buffer.concat([header(head, 1), block(Buffer.from("x")), header(Buffer.from("payload.desktop"), payload.length), block(payload), Buffer.alloc(1024)]);
+}
+
+// A zip archive of one stored desktop entry.
+function zipOf() {
+  const name = Buffer.from("payload.desktop");
+  const data = Buffer.from("[Desktop Entry]\n");
+  const crc = crc32(data);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16);
+  central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28);
+  const end = Buffer.alloc(22);
+  const centralAt = local.length + name.length + data.length;
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(centralAt, 16);
+  return Buffer.concat([local, name, data, central, name, end]);
+}
+
+// A valid one-pixel PNG with `text` in a tEXt chunk.
+function pngWith(text) {
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  const idat = Buffer.from("789c63f8cfc0000003010100c9fe92ef", "hex");
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", ihdr), chunk("tEXt", Buffer.from(`c\0${text}`, "latin1")),
+    chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0))]);
+}
+const sessionFile = (name, type) => ({ name, path: `.opsimath/attachments/m1/${name}`, type, size: 3 });
+
+// The first bytes of a file of each type a session may send, as opsi reads them.
+const BYTES = {
+  png: Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"),
+  jpg: Buffer.from("ffd8ffe000104a464946", "hex"),
+  gif: Buffer.from("GIF89a\x01\x00\x01\x00", "latin1"),
+  webp: Buffer.concat([Buffer.from("RIFF\x24\x00\x00\x00WEBPVP8 ", "latin1")]),
+  pdf: Buffer.from("%PDF-1.7\n", "latin1"),
+  mp3: Buffer.from("ID3\x04\x00\x00\x00\x00\x00\x00", "latin1"),
+  frame: Buffer.from("fffb9064000000", "hex"),
+  wav: Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1"),
+  m4a: Buffer.from("\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00", "latin1"),
+  mp4: Buffer.from("\x00\x00\x00\x20ftypisom\x00\x00\x02\x00", "latin1"),
+  mov: Buffer.from("\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00", "latin1"),
+  webm: Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d", "hex"),
+  mkv: Buffer.from("1a45dfa3a34286810142f7810142f281044282886d6174726f736b61", "hex"),
+  ogg: Buffer.from("OggS\x00\x02", "latin1"),
+  flac: Buffer.from("fLaC\x00\x00\x00\x22", "latin1"),
+};
+
+test("a session's file opens only when its bytes and its real name both say it is its type", () => {
+  const d = disk();
+  // The opener's classifier answers each type's own name here, so only bytes and names decide.
+  const bin = d.tools("trusting", ["realpath", "od", "tr"], { "xdg-mime": 'for t; do :; done; case $t in *.JPG) echo image/jpeg;; *) printf "%s\\n" "$CLASSIFY";; esac' });
+  const cases = [...SAMPLES.map(([type, name]) => [name, type, Buffer.from(SAMPLES.find(([t]) => t === type)[2], "base64")]),
+    ["photo.JPG", "image/jpeg", BYTES.jpg], ["b.mp3", "audio/mpeg", BYTES.frame], ["circuit@2x.png", "image/png", BYTES.png]];
+  for (const [name, type, bytes] of cases) {
+    writeFileSync(join(d.folder, name), bytes);
+    assert.equal(d.open("m1", sessionFile(name, type), false, bin, { CLASSIFY: type }).code, 0, name);
+  }
+  assert.deepEqual(d.opened(), cases.map(([name]) => join(d.folder, name)));
+  const refused = [["fake.png", "image/png", '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', /not a PNG/],
+    ["fake.jpg", "image/jpeg", "<html><script>x()</script></html>", /not a JPEG/], ["fake.pdf", "application/pdf", BYTES.png, /not a PDF/],
+    ["mkv.webm", "video/webm", BYTES.mkv, /not a WebM/], ["webm.mkv", "video/x-matroska", BYTES.webm, /not a Matroska/],
+    ["wav.webp", "image/webp", BYTES.wav, /not a WebP/], ["empty.png", "image/png", "", /not a PNG/], ["evil.desktop", "image/png", BYTES.png, /not a PNG/]];
+  for (const [name, type, bytes, why] of refused) {
+    writeFileSync(join(d.folder, name), bytes);
+    assert.match(d.open("m1", sessionFile(name, type), false, bin, { CLASSIFY: type }).why, why, name);
+  }
+  symlinkSync("evil.desktop", join(d.folder, "safe.png"));
+  assert.match(d.open("m1", sessionFile("safe.png", "image/png"), false, bin, { CLASSIFY: "image/png" }).why, /not a PNG/, "a link to a name of another type");
+  assert.match(d.open("m1", sessionFile("a.sh", "audio/x-evil")).refused, /audio\/x-evil/, "a type opsi does not let a session send");
+  assert.match(d.open("m1", sessionFile("a.svg", "toString")).refused, /toString/);
+  assert.equal(d.opened().length, cases.length);
+  writeFileSync(join(d.folder, "notes.desktop"), "x");
+  assert.equal(d.open("m1", sessionFile("notes.desktop", "text/plain"), true).code, 0, "the learner's own file opens as it is");
+});
+
+test("a session's SVG is never opened, whatever is in it", () => {
+  const d = disk();
+  writeFileSync(join(d.folder, "plain.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+  assert.equal(d.open("m1", sessionFile("plain.svg", "image/svg+xml")).refused, "a picture of that kind is not shown");
+  assert.equal(d.open("m1", { ...sessionFile("plain.svg", "image/svg+xml") }, true).code, 0, "the learner's own SVG opens as their other files do");
+});
+
+test("the step fails closed when a tool it needs is missing", () => {
+  const d = disk();
+  writeFileSync(join(d.folder, "plot.png"), BYTES.png);
+  const few = d.tools("few", ["realpath", "tr", "xdg-mime"]);
+  assert.match(d.open("m1", sessionFile("plot.png", "image/png"), false, few).why, /could not be checked/, "no od");
+  const broken = d.tools("broken", ["od", "tr", "xdg-mime"], { realpath: "exit 1" });
+  assert.match(d.open("m1", sessionFile("plot.png", "image/png"), false, broken).why, /could not be checked/, "a realpath that fails");
+  assert.deepEqual(d.opened(), []);
+});
+
+test("a session's file opens only when the opener's own classifier calls it that type", () => {
+  const d = disk();
+  writeFileSync(join(d.folder, "plot.png"), Buffer.from(sample("image/png")[2], "base64"));
+  writeFileSync(join(d.folder, "a.wav"), Buffer.from(sample("audio/wav")[2], "base64"));
+  const says = (answer) => d.tools(`says-${answer.replace(/\W/g, "")}`, ["realpath", "od", "tr"], { "xdg-mime": answer });
+  assert.equal(d.open("m1", sessionFile("a.wav", "audio/wav"), false, says("echo audio/x-wav")).code, 0, "a name the desktop uses for that type");
+  assert.equal(d.open("m1", sessionFile("plot.png", "image/png"), false, says("echo image/png")).code, 0);
+  assert.equal(d.open("m1", sessionFile("plot.png", "image/png"), false, says("echo image/apng")).code, 0, "a PNG the desktop calls animated");
+  for (const answer of ["echo application/x-tar", "echo image/png-ish", "echo"]) {
+    assert.match(d.open("m1", sessionFile("plot.png", "image/png"), false, says(answer)).why, /the system would not open it as a PNG/, answer);
+  }
+  for (const answer of ["exit 1", "echo image/png; exit 1"]) {
+    assert.match(d.open("m1", sessionFile("plot.png", "image/png"), false, says(answer)).why, /could not be checked/, answer);
+  }
+  const none = d.tools("none", ["realpath", "od", "tr"]);
+  assert.match(d.open("m1", sessionFile("plot.png", "image/png"), false, none).why, /could not be checked: a tool the check needs \(realpath, od, tr or xdg-mime\)/, "no xdg-mime");
+  assert.deepEqual(d.opened(), [join(d.folder, "a.wav"), join(d.folder, "plot.png"), join(d.folder, "plot.png")]);
+  assert.equal(opening(d.vault, "m1", sessionFile("plot.png", "image/png"), false, "macos").args.includes("open"), true, "macOS's open goes by the name");
+});
+
+test("a real file of each type opens under this machine's classifier, the generic way and as GNOME", { skip: !classifier && "no xdg-mime here" }, () => {
+  const d = disk();
+  for (const [type, name, bytes] of SAMPLES) writeFileSync(join(d.folder, name), Buffer.from(bytes, "base64"));
+  for (const [desktop, env] of DESKTOPS) {
+    for (const [type, name] of SAMPLES) assert.equal(d.open("m1", sessionFile(name, type), false, undefined, env).code, 0, `${name} (${desktop})`);
+  }
+});
+
+test("a file that is also an archive, or reads as an SVG, does not open where the opener would take it so", { skip: !classifier && "no xdg-mime here" }, () => {
+  const d = disk();
+  for (const [type, name, bytes] of SAMPLES) {
+    writeFileSync(join(d.folder, `tar-${name}`), tarFrom(Buffer.from(bytes, "base64").subarray(0, 64)));
+    assert.match(d.open("m1", sessionFile(`tar-${name}`, type)).why, /the system would not open it as/, `a tar that starts as ${type}`);
+  }
+  writeFileSync(join(d.folder, "zip.png"), Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), zipOf()]));
+  assert.match(d.open("m1", sessionFile("zip.png", "image/png")).why, /the system would not open it as a PNG/);
+  writeFileSync(join(d.folder, "svg.png"), pngWith("<!DOCTYPE svg>"));
+  assert.match(d.open("m1", sessionFile("svg.png", "image/png"), false, undefined, DESKTOPS[1][1]).why, /the system would not open it as a PNG/, "as GNOME reads it");
+  const files = [["zip.png", "image/png"], ["svg.png", "image/png"], ...SAMPLES.map(([type, n]) => [`tar-${n}`, type])];
+  let opened = 0;
+  for (const [desktop, env] of DESKTOPS) {
+    for (const [name, type] of files) {
+      const { code } = d.open("m1", sessionFile(name, type), false, undefined, env);
+      const said = spawnSync("xdg-mime", ["query", "filetype", join(d.folder, name)],
+        { encoding: "utf8", env: { PATH: `${join(d.root, "bin")}:/usr/bin:/bin`, HOME: process.env.HOME, ...env } }).stdout.trim();
+      assert.equal(code === 0, namesOf(type).includes(said), `${name} (${desktop}) read as ${said}, step ended ${code}`);
+      if (code === 0) opened += 1;
+    }
+  }
+  assert.ok(opened > 0 && opened < files.length * DESKTOPS.length, "some open, as the desktop reads them, and some do not");
+});
+
+test("a link in a message's folder to a name that opsi never makes opens nothing", () => {
+  const d = disk();
+  for (const name of [".png", "-dash.png", "a@b.png", "x@2x@3x.png", "@2x.png"]) {
+    writeFileSync(join(d.folder, name), BYTES.png);
+    symlinkSync(name, join(d.folder, `to${name.replace(/[^a-z]/g, "")}.png`));
+    assert.match(d.open("m1", sessionFile(`to${name.replace(/[^a-z]/g, "")}.png`, "image/png")).why, /not a file in its message's folder/, name);
+  }
+  assert.deepEqual(d.opened(), []);
+});
+
+test("a file opens only from directly in its own message's folder of the vault, links followed", () => {
+  const d = disk();
+  writeFileSync(join(d.root, "outside/evil.png"), "png");
+  writeFileSync(join(d.vault, ".opsimath/attachments/m2/other.png"), "png");
+  symlinkSync(join(d.root, "outside/evil.png"), join(d.folder, "out.png"));
+  symlinkSync("../m2/other.png", join(d.folder, "next.png"));
+  mkdirSync(join(d.folder, "sub"));
+  writeFileSync(join(d.folder, "sub/deep.png"), "png");
+  symlinkSync("sub/deep.png", join(d.folder, "deep.png"));
+  mkdirSync(join(d.folder, "dir.png"));
+  for (const name of ["out.png", "next.png", "deep.png", "dir.png", "gone.png"]) {
+    assert.match(d.open("m1", sessionFile(name, "image/png")).why, /not a file in its message's folder/, name);
+  }
+  assert.deepEqual(d.opened(), []);
+});
+
+test("a missing file, message folder or link target is not a file of the message, wherever realpath fails on it", () => {
+  const d = disk();
+  symlinkSync(join(d.root, "nowhere/x.png"), join(d.folder, "broken.png"));
+  const strict = d.tools("strict", ["od", "tr", "xdg-mime"], {
+    realpath: `for a; do p=$a; done; [ -e "$p" ] || exit 1; exec ${spawnSync("sh", ["-c", "command -v realpath"], { encoding: "utf8" }).stdout.trim()} "$@"`,
+  });
+  for (const path of [undefined, strict]) {
+    assert.match(d.open("m1", sessionFile("gone.png", "image/png"), false, path).why, /not a file in its message's folder/, "a missing file");
+    assert.match(d.open("m1", sessionFile("broken.png", "image/png"), false, path).why, /not a file in its message's folder/, "a broken link");
+    assert.match(d.open("m999", { ...sessionFile("x.png", "image/png"), path: ".opsimath/attachments/m999/x.png" }, false, path).why,
+      /not a file in its message's folder/, "a missing message folder");
+  }
+  const how = opening(join(d.root, "no-vault"), "m1", sessionFile("plot.png", "image/png"), false, "linux");
+  assert.equal(notOpened(spawnSync(how.program, how.args).status, sessionFile("plot.png", "image/png")), "it is not a file in its message's folder of the vault", "a vault that is not there");
+  assert.deepEqual(d.opened(), []);
+});
+
+test("a message folder that leads out of the vault opens nothing", () => {
+  const d = disk();
+  mkdirSync(join(d.root, "outside/m3"));
+  writeFileSync(join(d.root, "outside/m3/a.png"), "png");
+  symlinkSync(join(d.root, "outside/m3"), join(d.vault, ".opsimath/attachments/m3"));
+  assert.match(d.open("m3", { ...sessionFile("a.png", "image/png"), path: ".opsimath/attachments/m3/a.png" }).why, /not a file in its message's folder/);
+  assert.deepEqual(d.opened(), []);
+});
+
+test("a name or a link with a line break in it is never a file of the message", () => {
+  const d = disk();
+  writeFileSync(join(d.root, "outside/evil.desktop"), "x");
+  symlinkSync(join(d.root, "outside/evil.desktop"), join(d.folder, "a"));
+  writeFileSync(join(d.folder, "a\n.png"), "png");
+  symlinkSync("a\n.png", join(d.folder, "link.png"));
+  writeFileSync(join(d.folder, "b.png\n"), "png");
+  symlinkSync("b.png\n", join(d.folder, "trail.png"));
+  assert.ok(d.open("m1", sessionFile("a\n.png", "image/png")).refused);
+  assert.match(d.open("m1", sessionFile("link.png", "image/png")).why, /not a file in its message's folder/);
+  assert.match(d.open("m1", sessionFile("trail.png", "image/png")).why, /not a file in its message's folder/);
+  assert.deepEqual(d.opened(), []);
+});
+
+test("opening needs a POSIX shell, and says so where there is none", () => {
+  assert.match(opening("/v", "m1", sessionFile("a.png", "image/png"), false, "windows").refused, /POSIX shell/);
+});
+
+test("dropped paths are checked on disk, and any that cannot be checked are turned away", () => {
+  const d = disk();
+  writeFileSync(join(d.root, "a.png"), "12345");
+  const paths = [join(d.root, "a.png"), join(d.root, "outside"), join(d.root, "gone.png"), join(d.root, "x\ny.png")];
+  const run = spawnSync("sh", ["-c", INSPECT, "sh", ...paths], { encoding: "utf8" });
+  const found = inspected(paths, { code: run.status, stdout: run.stdout, stderr: run.stderr });
+  assert.deepEqual(found[0], { path: paths[0], name: "a.png", size: 5 });
+  assert.match(found[1].refused, /is a folder/);
+  assert.match(found[2].refused, /there is no file at/);
+  assert.match(found[3].refused, /there is no file at/);
+  for (const answer of [null, { code: 1, stdout: "file 5\n", stderr: "boom" }, { code: 0, stdout: "file 5\n", stderr: "" }, { code: 0, stdout: "file 5\nweird\nfile 3\nfile 1\n", stderr: "" }]) {
+    const all = inspected(paths, answer);
+    assert.ok(all.slice(answer?.stdout?.includes("weird") ? 1 : 0).every((f) => f.refused), JSON.stringify(answer));
+  }
+});
+
+test("limits are read only as opsi gives them", () => {
+  assert.deepEqual(limitsOf({ attachments: { max_files: 8, max_mb: 20 } }), { max_files: 8, max_mb: 20 });
+  for (const config of [undefined, null, {}, { attachments: null }, { attachments: { max_files: "8", max_mb: 20 } }, { attachments: { max_files: 0, max_mb: 20 } }]) {
+    assert.equal(limitsOf(config), null);
+  }
+});
+
+test("odd blocks and files never throw, and a block is never shown as nothing", () => {
+  const odd = [null, 7, "text", [], {}, { kind: "file", file: 3, source: "![x](gone.png)" }, { kind: "code" }, { kind: "prose" }, { kind: "file", file: "0", source: "" }];
+  const shown = parts({ id: "m1", kind: "say", text: "t", blocks: odd, attachments: [null, { name: 5 }] });
+  assert.deepEqual(shown.filter((part) => part.kind === "prose").map((part) => part.text), ["![x](gone.png)"]);
+  assert.deepEqual(parts({ id: "m1", kind: "say", text: "Hi", attachments: [{ name: "a.png" }] }).map((part) => part.kind), ["prose", "file"]);
+  assert.deepEqual(parts({ id: "m1", kind: "say", text: "Hi", blocks: "nope" }).map((part) => part.text), ["Hi"]);
+});
+
+test("picture syntax in prose reads as the text it is, and code is never touched", () => {
+  assert.equal(markdownOf("See ![a cat](https://e.com/c.png)."), "See !\\[a cat](https://e.com/c.png).");
+  assert.equal(markdownOf("![a [b]](u) and ![r][1] and ![s][]\n\n[1]: https://e.com/x.png"), "!\\[a [b]](u) and !\\[r][1] and !\\[s][]\n\n[1]: https://e.com/x.png");
+  assert.equal(markdownOf("Write `![caption](plot.png)` on its own line."), "Write `![caption](plot.png)` on its own line.");
+  assert.equal(markdownOf("Two ``a ` ![x](y)`` here, one ` open ![z](w)"), "Two ``a ` ![x](y)`` here, one ` open !\\[z](w)");
+  assert.equal(markdownOf("Before\n\n```md\n![x](y)\n```\n\n~~~\n![p](q)\n~~~\nafter ![r](s)"), "Before\n\n```md\n![x](y)\n```\n\n~~~\n![p](q)\n~~~\nafter !\\[r](s)");
+  assert.equal(markdownOf("Text\n\n    ![code](here)\n\n- item\n\n    ![para](in list)"), "Text\n\n    ![code](here)\n\n- item\n\n    !\\[para](in list)");
+  assert.equal(markdownOf('<img src="https://e.com/x.png">'), '<img src="https://e.com/x.png">', "raw HTML stays text in the view");
+  assert.equal(markdownOf("\\`![a](u)`"), "\\`!\\[a](u)`", "a backslash before a backtick opens no span");
+  assert.equal(markdownOf("\\\\`![a](u)`"), "\\\\`![a](u)`", "an escaped backslash leaves the backtick a span's");
+  for (const [shape, then] of [["`\n# ![a](u)\n`", "`\n# !\\[a](u)\n`"], ["`\n---\n![a](u)\n`", "`\n---\n!\\[a](u)\n`"],
+    ["> `\n![a](u)\n`", "> `\n!\\[a](u)\n`"], ["- `\n- ![a](u)\n- `", "- `\n- !\\[a](u)\n- `"]]) {
+    assert.equal(markdownOf(shape), then, `no code span across a block's edge: ${JSON.stringify(shape)}`);
+  }
+  assert.equal(markdownOf("Text\n\n  \t![a](u)\n\n\t![b](v)"), "Text\n\n  \t![a](u)\n\n\t![b](v)", "a tab indents code");
+  assert.equal(markdownOf("# Heading\n    ![a](u)\n\n---\n    ![b](v)"), "# Heading\n    ![a](u)\n\n---\n    ![b](v)", "indented code after a heading or a rule");
+});
+
+test("a callout's marker counts only alone on the first line of a quote, outside code", () => {
+  const kinds = (text) => callouts(text).map((part) => part.kind === "callout" ? `${part.tone}:${part.text}` : part.text);
+  assert.deepEqual(kinds("> [!tip]\n> Borrow it."), ["tip:Borrow it."]);
+  assert.deepEqual(kinds("> A quote\n> [!note]\n> goes on."), ["> A quote\n> [!note]\n> goes on."]);
+  assert.deepEqual(kinds("> [!note] Title\n> body"), ["> [!note] Title\n> body"]);
+  assert.deepEqual(kinds("```md\n> [!note]\n> in code\n```"), ["```md\n> [!note]\n> in code\n```"]);
+  assert.deepEqual(parts({ id: "m1", kind: "say", text: "> [!note]\n> old opsi" }).map((part) => part.kind), ["prose"], "text with no blocks is not scanned");
+});
+
+test("no lookup by a string from a message reaches what every object has", () => {
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
+    assert.deepEqual(parts({ id: "m1", kind: "say", text: "", blocks: [{ kind: "code", info: name, text: "x" }] }).map((p) => p.kind), ["code"], name);
+    assert.equal(typeWords(name), name);
+    assert.equal(graded(name), name);
+    assert.equal(ruling(name), name);
+    assert.equal(own({ a: 1 }, name), undefined);
+    assert.deepEqual(runsOf([say("t1", name, at("09:00"), at("09:01"))]), [], `a message of role ${name}`);
+    assert.equal(endLine(name, ms("10:00")), "The session ended at 10:00.");
+  }
+});
+
+test("a file placed twice is two parts, each at its own place", () => {
+  const shown = parts({ id: "m1", kind: "say", text: "", attachments: [{ name: "a.png" }],
+    blocks: [{ kind: "file", file: 0, caption: "one" }, { kind: "prose", text: "and" }, { kind: "file", file: 0, caption: "two" }] });
+  assert.deepEqual(shown.filter((p) => p.kind === "file").map((p) => p.at), [0, 2]);
+});
+
+// The stay, as a table of states and events.
+
+const runOf = (id, role, hhmm, topic = null) => ({ id, run: ms(hhmm), role, topic });
+const EXAMINER = runOf("t5", "examiner", "14:30", "rust");
+const DEAN = runOf("t1", "dean", "14:00");
+const TUTOR = runOf("t2", "tutor", "14:10", "rust");
+const same = (a, b) => a.id === b.id && Object.is(a.run, b.run);
+// A look at how things stand: who is live, what each run has said, where the learner is.
+const look = ({ bottom = null, live = [], said = [EXAMINER, DEAN, TUTOR], struck = [], here = true, day = "Tue Nov 24 2026", offer = true, away = false } = {}) =>
+  ({ kind: "look", bottom, live: (r) => live.some((l) => same(l, r)), said: (r) => said.some((l) => same(l, r)),
+    struck: (r) => struck.some((l) => same(l, r)), here: () => here, day, offer, away });
+const staying = (run = EXAMINER) => ({ run: { ...run, day: "Tue Nov 24 2026", offer: true }, watched: null });
+
+test("the stay begins when the run the learner reads at the bottom ends, and only then", () => {
+  const watching = stayAfter(NO_STAY, look({ bottom: EXAMINER, live: [EXAMINER, DEAN] }));
+  assert.deepEqual(watching.watched, EXAMINER);
+  assert.equal(watching.run, null);
+  const rows = [
+    ["ends while read", look({ bottom: DEAN, live: [DEAN] }), EXAMINER],
+    ["ends while the learner is elsewhere", look({ bottom: DEAN, live: [DEAN], here: false }), null],
+    ["ends having said nothing", look({ bottom: DEAN, live: [DEAN], said: [DEAN] }), null],
+    ["ends struck", look({ bottom: DEAN, live: [DEAN], struck: [EXAMINER] }), null],
+    ["ends with nobody open", look({ bottom: null, live: [] }), EXAMINER],
+    ["still live", look({ bottom: EXAMINER, live: [EXAMINER, DEAN] }), null],
+    ["ends while the learner is away", look({ bottom: DEAN, live: [DEAN], away: true }), null],
+  ];
+  const left = stayAfter(watching, look({ bottom: DEAN, live: [EXAMINER, DEAN] }));
+  assert.equal(stayAfter(left, look({ bottom: DEAN, live: [DEAN] })).run, null, "a run the bottom already left is not stayed on when it ends");
+  for (const [what, event, stayed] of rows) {
+    const after = stayAfter(watching, event);
+    assert.deepEqual(after.run && { id: after.run.id, run: after.run.run }, stayed && { id: stayed.id, run: stayed.run }, what);
+  }
+});
+
+test("while the stay holds, nothing other sessions do changes it", () => {
+  const held = staying();
+  for (const [what, event] of [["another opens", look({ bottom: TUTOR, live: [DEAN, TUTOR] })], ["the next closes too", look({ bottom: null, live: [] })],
+    ["another asks", look({ bottom: DEAN, live: [DEAN] })], ["the learner scrolls away", look({ bottom: DEAN, live: [DEAN], here: false })]]) {
+    assert.deepEqual(stayAfter(held, event), held, what);
+  }
+});
+
+test("the stay ends on a press, five minutes away, a new day or a strike, and then watches the bottom", () => {
+  for (const [what, event] of [["a press", { kind: "press" }], ["away", { kind: "away" }]]) {
+    assert.deepEqual(stayAfter(staying(), event), NO_STAY, what);
+  }
+  for (const [what, event] of [["away at a look", look({ bottom: DEAN, live: [DEAN], away: true })],
+    ["a new day", look({ bottom: DEAN, live: [DEAN], day: "Wed Nov 25 2026" })], ["struck", look({ bottom: DEAN, live: [DEAN], struck: [EXAMINER] })]]) {
+    assert.deepEqual(stayAfter(staying(), event), { run: null, watched: DEAN }, what);
+  }
+  const after = stayAfter(stayAfter(staying(), { kind: "press" }), look({ bottom: DEAN, live: [DEAN] }));
+  assert.equal(after.run, null, "it does not begin again from what it left");
+});
+
+test("while staying, the stayed run is the bottom in full, and nothing else opens or folds", () => {
+  const examiner = say("t5", "examiner", at("14:30"), at("14:40"));
+  const deanSaid = say("t1", "dean", at("14:00"), at("14:50"));
+  const closedTutor = say("t2", "tutor", at("13:00"), at("13:10"));
+  const groups = runsOf([closedTutor, examiner, deanSaid]);
+  const box = { id: "t5", run: ms("14:30"), stay: true, offer: false, kept: [`t1@${ms("14:00")}`] };
+  const v = layout(groups, [], [], box, NOW);
+  assert.deepEqual(v.tail.map((e) => [e.group.id, e.how]), [["t5", "bottom"]], "the dean that closed too does not open above it");
+  assert.equal(v.held, null);
+  assert.equal(v.next, null);
+  assert.deepEqual(v.live.map((g) => g.id), ["t1"], "a run live when the stay began stays a row of its own");
+  assert.deepEqual(v.closed.map((g) => g.id), ["t2"]);
+  assert.equal(layout(groups, [], [], { ...box, offer: true }, NOW).next?.id, "t5", "the next step is offered as it was when the stay began");
+});
+
+test("a run kept as a row during a stay folds with the closed runs once struck", () => {
+  const examiner = say("t5", "examiner", at("14:30"), at("14:40"));
+  const struckDean = say("t1", "dean", at("14:00"), at("14:20"), { struck: true });
+  const v = layout(runsOf([struckDean, examiner]), [], [], { id: "t5", run: ms("14:30"), stay: true, offer: false, kept: [`t1@${ms("14:00")}`] }, NOW);
+  assert.deepEqual(v.live.map((g) => g.id), []);
+  assert.deepEqual(v.closed.map((g) => g.id), ["t1"]);
 });

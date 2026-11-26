@@ -7,6 +7,10 @@ export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
+// `table`'s own entry for `key`, so that a name from opsi such as "constructor" finds
+// nothing rather than what every object has.
+export const own = (table, key) => (typeof key === "string" && Object.hasOwn(table, key) ? table[key] : undefined);
+
 // How close to its end, in pixels, the chat counts as at its end.
 export const END = 40;
 
@@ -42,7 +46,7 @@ export const records = (value) =>
 
 export const startOf = (session) => ms(session?.run ?? session?.started);
 const KINDS = new Set(["say", "ask", "reply", "tell", "poke"]);
-export const speaks = (session) => Boolean(ROLES[session?.role]);
+export const speaks = (session) => Boolean(own(ROLES, session?.role));
 export const byLearner = (m) => m.kind === "reply" || m.kind === "tell";
 
 // What was said, by run, as opsi names each message's run. A message opsi gives no run
@@ -53,7 +57,7 @@ export function runsOf(messages) {
   const groups = [];
   for (const m of records(messages)) {
     const ts = ms(m.ts);
-    if (!ROLES[m.role] || !KINDS.has(m.kind) || Number.isNaN(ts)) continue;
+    if (!own(ROLES, m.role) || !KINDS.has(m.kind) || Number.isNaN(ts)) continue;
     const named = ms(m.run);
     const run = Number.isNaN(named) ? null : named;
     const struck = Boolean(m.struck);
@@ -121,16 +125,21 @@ export function follows(group, groups, sessions, past) {
 // and no session has started since; a learner's message that was struck or never arrived
 // is not something said. It proposes the next step, `next`, only while no tutor or
 // examiner is open.
+//
+// While the panel stays on a run that ended, `box` is that run with `stay`: it is the
+// bottom, alone; the runs in `kept`, live when the stay began, stay rows of their own; and
+// the next step is offered under it as `offer` says, as it was when the stay began.
 export function layout(groups, sessions, past, box, now) {
   const speakers = records(sessions).filter(speaks);
-  const live = (g) => isLive(g, speakers);
+  const kept = new Set(box?.stay ? box.kept ?? [] : []);
+  const live = (g) => isLive(g, speakers) || (!g.struck && g.run !== null && kept.has(`${g.id}@${g.run}`));
   const current = box ? groups.find((g) => !g.struck && isRun(g, box.id, box.run)) ?? null : null;
   const latest = Math.max(-Infinity, ...groups.filter((g) => !g.struck).map(spoke));
   const ended = groups.find((g) => !g.struck && !live(g) && (sameDay(g.last, now) || g.last > now)
     && latest > -Infinity && spoke(g) === latest && !speakers.some((s) => startOf(s) > g.last)) ?? null;
   const closedLast = groups.filter((g) => !g.struck && !live(g)).sort((a, b) => a.last - b.last).at(-1) ?? null;
   const bottom = box ? current : ended ?? closedLast;
-  const held = box && ended !== current ? ended : null;
+  const held = box && !box.stay && ended !== current ? ended : null;
   const studying = speakers.some((s) => s.role === "tutor" || s.role === "examiner");
   const tail = [];
   if (held) tail.push({ group: held, how: "held" });
@@ -159,8 +168,39 @@ export function layout(groups, sessions, past, box, now) {
     tail,
     bottom,
     held,
-    next: !studying && ended && (ended === held || (!box && ended === bottom)) ? ended : null,
+    next: box?.stay ? (box.offer ? current : null)
+      : !studying && ended && (ended === held || (!box && ended === bottom)) ? ended : null,
   };
+}
+
+// The stay: the panel staying on a run that ended while the learner read it, as one value
+// with one set of rules. `run` is the run stayed on, with the day it began, whether the
+// next step was offered then and the runs live then, or null. `watched` is the live run at
+// the bottom of the Conversation tab.
+//
+// It begins at a look that finds the watched run no longer live, with the learner at it on
+// the Conversation tab, and that run has words of its own: not struck, and it said
+// something, and the learner has not been away. A run the bottom had already left is not
+// stayed on. While it holds, nothing
+// other sessions do changes it. It ends on a press that reaches or starts a session, five
+// minutes or more away, a new day, or a strike of the run, and then watches what is the
+// bottom now.
+export const NO_STAY = Object.freeze({ run: null, watched: null });
+
+// `event`: { kind: "press" } or { kind: "away" }, after which the next look watches the
+// bottom; or a look, { kind: "look", bottom, live, said, struck, here, day, offer, kept,
+// away }, where `bottom` is the live run at the bottom now, `live`, `said` and `struck` ask
+// about a run, `here` whether the learner is at a run's conversation, `day` today's date,
+// `offer` whether the next step would be offered, `kept` the keys of the runs live now, and
+// `away` whether the learner has been away five minutes or more.
+export function stayAfter(state, event) {
+  if (event.kind !== "look") return NO_STAY;
+  const { bottom, live, said, struck, here, day, offer, kept = [], away = false } = event;
+  const watching = { run: null, watched: bottom ?? null };
+  if (state.run) return away || struck(state.run) || state.run.day !== day ? watching : state;
+  const read = state.watched;
+  if (read && !away && !live(read) && here(read) && said(read) && !struck(read)) return { run: { ...read, day, offer, kept }, watched: null };
+  return watching;
 }
 
 // "Lesson: Lifetimes", "An exam and two reviews", "Planning". `kinds`: what an examiner's
@@ -221,7 +261,7 @@ export function continues(from, start) {
 
 // "The lesson ended at 13:42."
 export function endLine(role, closed) {
-  const what = { tutor: "The lesson", examiner: "The exam", dean: "The session with the dean" }[role] ?? "The session";
+  const what = own({ tutor: "The lesson", examiner: "The exam", dean: "The session with the dean" }, role) ?? "The session";
   return `${what} ended at ${clock(closed)}.`;
 }
 
@@ -331,14 +371,16 @@ export function delivery(pin, session, text) {
 // What the box holds once `sent` has arrived: empty, or what the learner added after it
 // while it was on its way. Null when they changed the text itself, which then stays.
 export function afterSend(current, sent) {
+  if (!sent.trim()) return current.trim();
   const text = current.trimStart();
   if (!text.startsWith(sent.trim())) return null;
   const rest = text.slice(sent.trim().length);
   return rest && !/^\s/.test(rest) ? null : rest.trim();
 }
 
-// The pin once a send has arrived: none for an empty box, else the one the rest was typed for.
-export const pinAfterSend = (rest, pin) => (rest.trim() ? pin : null);
+// The pin once a send has arrived: none for an empty box, else the one the rest was typed,
+// or the `files` left were dropped, for.
+export const pinAfterSend = (rest, pin, files = 0) => (rest.trim() || files > 0 ? pin : null);
 
 // The subject to name beside an open session when another open session has its role.
 export function twin(session, sessions) {
@@ -378,6 +420,12 @@ export function notReply({ away, viewport, below }) {
   return away >= END && away + viewport - below >= END;
 }
 
+// The log names each file by its name as the learner had it: the last part of its path.
+function sameFiles(attachments, paths) {
+  const names = records(attachments).map((file) => file.name);
+  return names.length === paths.length && paths.every((path, i) => path.split(/[\\/]/).at(-1) === names[i]);
+}
+
 // The outcome the log holds of the reply or tell `sent`, for a send opsi gave no answer to.
 // Only what came after `after`, the newest message read before sending, counts.
 export function logged(messages, sent) {
@@ -389,7 +437,8 @@ export function logged(messages, sent) {
     && ms(m.ts) >= sent.since
     && ms(m.run) === sent.run
     && (m.answers ?? null) === sent.question
-    && String(m.text ?? "").trim() === sent.text.trim());
+    && String(m.text ?? "").trim() === sent.text.trim()
+    && sameFiles(m.attachments, sent.files ?? []));
   return typeof found?.delivered === "boolean" ? { delivered: found.delivered, reason: found.reason ?? null } : null;
 }
 
@@ -494,8 +543,8 @@ const GRADED = { review: "review", gate: "exam", teach: "teach-back" };
 const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: passed", "set-aside": "set aside" };
 const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
 export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");
-export const graded = (kind) => GRADED[kind] ?? named(kind, "result");
-export const ruling = (appeal) => RULINGS[appeal] ?? named(appeal, "appealed");
+export const graded = (kind) => own(GRADED, kind) ?? named(kind, "result");
+export const ruling = (appeal) => own(RULINGS, appeal) ?? named(appeal, "appealed");
 
 // Hex colours as [r, g, b], and back.
 const isHex = (color) => /^#[\da-f]{6}$/i.test(color ?? "");

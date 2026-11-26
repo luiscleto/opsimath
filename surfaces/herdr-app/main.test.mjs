@@ -7,6 +7,7 @@ import { test as run, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
+import { OPEN, INSPECT } from "./opsimath/material.js";
 
 // Each test runs with a text box whose set_value and focus fire nothing, and with one whose
 // set_value fires "change" and focus fires "focus": the runtime does not say which. Each also
@@ -86,6 +87,7 @@ const ELEMENT = declared("NativeElement");
 const TEXTAREA = declared("TextareaState");
 const CALENDAR = declared("CalendarStateHandle");
 const SCROLL = declared("ScrollHandle");
+const TEXT_VIEW = new Map([...ELEMENT, ...declared("TextViewElement")]);
 
 const NODE = Symbol("node");
 const nodeOf = (el) => (el !== null && (typeof el === "object" || typeof el === "function") ? el[NODE] ?? null : null);
@@ -132,16 +134,16 @@ function check(where, methods, name, args) {
 
 // An element records what it was given, so a test can read its text and press what has an
 // id. Used as a child, it is consumed, and using it again throws, as in the runtime.
-function element(kind, arg) {
-  const node = { kind, arg, id: null, children: [], on: {}, button: null, used: false };
+function element(kind, arg, methods = ELEMENT) {
+  const node = { kind, arg, id: null, children: [], on: {}, button: null, used: false, calls: [] };
   const proxy = new Proxy(node, {
     get(_target, name) {
       if (name === NODE) return node;
       if (typeof name !== "string" || name === "then") return undefined;
-      if (!ELEMENT.has(name)) throw new TypeError(`an element has no method ${name}`);
+      if (!methods.has(name)) throw new TypeError(`an element has no method ${name}`);
       return (...args) => {
         if (node.used) throw new TypeError(`an element used as a child was used again, by ${name}`);
-        const params = check("an element", ELEMENT, name, args);
+        const params = check("an element", methods, name, args);
         // A style the element takes on hover, press or focus is built now, as the runtime does.
         params.forEach((param, i) => {
           if (!/^\(el: NativeElement\) =>/.test(param.type)) return;
@@ -155,6 +157,7 @@ function element(kind, arg) {
           taken.used = true;
           return child;
         };
+        node.calls.push([name, args]);
         if (name === "when") return args[0] ? args[1](proxy) : proxy;
         if (name === "map") return args[0](proxy);
         if (name === "child") node.children.push(take(args[0]));
@@ -344,6 +347,25 @@ globalThis.stand = {
     },
     Textarea: { new: (state) => element("textarea", state) },
     CalendarState: { new: () => calendar() },
+    Button: {
+      new: (id) => {
+        assert.ok(typeof id === "string" || Number.isFinite(id));
+        const button = element("button");
+        nodeOf(button).id = id;
+        return button;
+      },
+    },
+    // Its text is its one child, so a test reads it as it reads any other.
+    TextView: {
+      markdown: (id, text) => {
+        assert.equal(typeof id, "string");
+        assert.equal(typeof text, "string");
+        const view = element("markdown", text, TEXT_VIEW);
+        nodeOf(view).id = id;
+        nodeOf(view).children.push(text);
+        return view;
+      },
+    },
   },
   herdr: {
     props: () => ({ vault: herdr.vault ?? "/vault" }),
@@ -373,14 +395,19 @@ globalThis.stand = {
       return "note";
     },
     home: () => "/home/learner",
-    window: () => ({ platform: "linux", titlebar: "system", buttons: false, maximized: false, fullscreen: false, ...herdr.window }),
+    pickFiles: (options) => {
+      assert.ok(options === undefined || Object.keys(options).every((k) => ["prompt", "multiple"].includes(k)), "pickFiles options");
+      herdr.picks += 1;
+      return herdr.pick();
+    },
+    window: () => ({ platform: herdr.platform, titlebar: "system", buttons: false, maximized: false, fullscreen: false, ...herdr.window }),
   },
 };
 const named = (from, names) => `data:text/javascript,${names.map((n) => `export const ${n} = globalThis.stand.${from}.${n};`).join("")}`;
 const STANDS = {
   "gpui-kit": named("kit", ["View", "div", "svg"]),
-  "gpui-base": named("base", ["v_flex", "h_flex", "ScrollHandle", "TextareaState", "Textarea", "CalendarState"]),
-  herdr: named("herdr", ["props", "exec", "watchFolder", "terminals", "theme", "settings", "notify", "home", "window"]),
+  "gpui-base": named("base", ["v_flex", "h_flex", "ScrollHandle", "TextareaState", "Textarea", "CalendarState", "TextView", "Button"]),
+  herdr: named("herdr", ["props", "exec", "watchFolder", "terminals", "theme", "settings", "notify", "home", "window", "pickFiles"]),
 };
 registerHooks({
   resolve: (specifier, context, next) => (STANDS[specifier] ? { url: STANDS[specifier], shortCircuit: true } : next(specifier, context)),
@@ -415,22 +442,55 @@ const rustMap = [{ name: "rust", title: "Rust", percent: 20, modules: [{ id: "m1
 // of the window, its content placed `away` pixels above the end.
 const box2 = (x, y, width, height) => ({ x, y, width, height });
 
+// What `opsi config show` gives by default: the limits on attached files.
+const LIMITS = { attachments: { max_files: 8, max_mb: 20 } };
+
+// The machine's own programs, run by the panel through exec: the shell finds what dropped
+// paths are, and opens a message's file. `disk` says what is at a dropped path, a file's
+// size or "folder", "missing" or "other", a file of 1000 bytes by default; `inspecting`, a
+// promise the look at dropped paths waits for. `opening` gives the status the step that
+// opens a file ends with, by the file's path, 0 by default, when the opener opens it.
+async function machine(program, args) {
+  const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
+  if (program !== "sh") return ok("");
+  assert.equal(args[0], "-c");
+  if (args[1] === OPEN) {
+    const [vault, id, name, opener] = args.slice(3);
+    const path = `${vault}/.opsimath/attachments/${id}/${name}`;
+    const code = herdr.opening[path] ?? 0;
+    if (code === 0) herdr.runs.push([opener, path]);
+    return { code, stdout: "", stderr: "" };
+  }
+  assert.equal(args[1], INSPECT);
+  const paths = args.slice(3);
+  const answer = await herdr.inspecting;
+  if (answer) return answer;
+  return ok(paths.map((path) => {
+    const found = herdr.disk[path] ?? 1000;
+    return typeof found === "number" ? `file ${found}` : found;
+  }).join("\n") + "\n");
+}
+
 // A panel on a fake vault. `opsi` holds what each view answers, and `answer` what start,
 // tell and reply do, by command. `folders` are the folders that exist.
 async function open({ sessions = [], messages = [], past = [], plan = today(), map = rustMap, answer = {},
-  folders = ["/vault", "/vault/.opsimath"], active = true, theme = null, vault = null } = {}) {
+  folders = ["/vault", "/vault/.opsimath"], active = true, theme = null, vault = null, config = LIMITS, disk = {}, opening = {},
+  platform = "linux" } = {}) {
   stored.clear();
   now = START;
   herdr = {
     theme,
     vault,
-    calls: [], options: [], watches: {}, folders: new Set(folders), terminals: [], window: { active }, notes: [], scrolled: 0,
-    timers: [], notified: 0, errors: [],
-    opsi: { today: plan, map, sessions, messages, past },
-    answer,
+    calls: [], options: [], watches: {}, folders: new Set(folders), terminals: [], window: { active }, notes: [], scrolled: 0, platform,
+    timers: [], notified: 0, errors: [], picks: 0, pick: async () => null, inspecting: null,
+    opsi: { today: plan, map, sessions, messages, past, config },
+    answer, disk, opening, runs: [],
   };
   herdr.exec = async (program, args, options) => {
-    assert.equal(program, "opsi");
+    if (program !== "opsi") {
+      herdr.runs.push([program, ...args]);
+      return machine(program, args);
+    }
     const rest = args.slice(2);
     herdr.calls.push(rest);
     herdr.options.push(options);
@@ -487,6 +547,16 @@ async function open({ sessions = [], messages = [], past = [], plan = today(), m
       view.box._fire("submit", { shift: false });
       await flush();
     },
+    // Files dropped from outside the app on whatever takes them.
+    async drop(paths) {
+      const target = nodes().find((node) => node.on.on_drop);
+      assert.ok(target, "something takes dropped files");
+      fire(target.on.on_drop, { paths });
+      await flush();
+    },
+    takesDrops: () => nodes().some((node) => node.on.on_drop),
+    // The programs other than opsi the panel ran, and the opener's.
+    opened: () => herdr.runs.filter(([program]) => ["xdg-open", "open", "explorer"].includes(program)).map(([, path]) => path),
     // What opsi lists now, and the file changes that tell the panel.
     async change(views, files = ["/vault/.opsimath/sessions.json"]) {
       Object.assign(herdr.opsi, views);
@@ -538,6 +608,11 @@ async function open({ sessions = [], messages = [], past = [], plan = today(), m
       await flush();
     },
     ticking: () => herdr.timers.filter((t) => t.live && t.ms <= 1000).length,
+    // The machine asleep for `ms`: the clock moves on and every timer waits as long.
+    sleep(ms) {
+      now += ms;
+      for (const t of herdr.timers) t.due += ms;
+    },
     told: () => herdr.calls.filter(([command]) => command === "tell" || command === "reply"),
     // Presses `id` if it is drawn; whether it was.
     async press(id) {
@@ -686,6 +761,13 @@ test("no name is both a method of the panel and a property it sets", () => {
   assert.ok(["away", "viewport", "below"].every((name) => set.has(name)), "including those set through Object.assign");
   assert.ok(!set.has("?"), "every property set can be named");
   assert.deepEqual([...set].filter((name) => methods.has(name)), []);
+});
+
+test("no method of the panel is defined twice, so none hides another", () => {
+  const source = readFileSync(new URL("./opsimath/main.js", import.meta.url), "utf8");
+  const names = [...source.matchAll(/^ {2}(?:async )?(\w+)\([^)]*\)\s*\{/gm)].map((m) => m[1]);
+  assert.ok(names.length > 50, "the scan finds the panel's methods");
+  assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
 });
 
 test("the element stand-in builds hover and the like, so what they do is checked", () => {
@@ -1537,6 +1619,77 @@ test("a run dropped on a closed refusal is not brought back by a read that began
   assert.match(p.text(), /To the tutor · closed/, "the older read does not reopen it");
 });
 
+test("a placement check keeps its Start while the dean is open, and Start takes the learner to the dean", async () => {
+  const check = (node) => ({ kind: "diagnostic", nodes: [node], topic: "rust", module: "rust/m1", status: "today", minutes: 15, start: ["dean"] });
+  const plan = today({ agenda: [check("rust/r1"), check("rust/r2")] });
+  const p = await open({ sessions: [dean], plan, answer: { start: () => json({ id: "t1", role: "dean", started: false, run: at("14:00"), reason: null, warnings: [] }) } });
+  await p.show("plan");
+  assert.doesNotMatch(p.text(), /with you in the Conversation tab|Go to/);
+  assert.ok(p.drawn("start-step:dean rust/r1"), "the open card has its Start");
+  await p.click("start-step:dean rust/r2");
+  assert.deepEqual(p.herdr.calls.find(([command]) => command === "start"), ["start", "--json", "--", "dean"]);
+  assert.equal(p.view.tab(), "conversation", "the learner is with the dean");
+  await p.show("plan");
+  assert.ok(p.drawn("start-step:dean rust/r2"), "and the check is still to start");
+});
+
+test("a placement check started from its subject's row names its lesson to opsi", async () => {
+  const plan = today({
+    agenda: [{ kind: "reviews", nodes: ["rust/r1"], status: "today", minutes: 10, start: ["examiner"] },
+      { kind: "diagnostic", nodes: ["rust/r2"], topic: "rust", module: "rust/m1", status: "today", minutes: 15, start: ["dean", "rust", "r2"] }],
+    focus: [{ kind: "diagnostic", node: "rust/r2", module: "rust/m1" }],
+  });
+  const p = await open({ sessions: [dean], plan, answer: { start: () => json({ id: "t1", role: "dean", started: false, run: at("14:00"), reason: null, warnings: [] }) } });
+  await p.show("plan");
+  if (!p.drawn("start-dean:rust/r2")) await p.click("subject:rust");
+  await p.click("start-dean:rust/r2");
+  assert.deepEqual(p.herdr.calls.find(([command]) => command === "start"), ["start", "--json", "--", "dean", "rust", "r2"]);
+});
+
+test("a placement check's two buttons show one start", async () => {
+  const plan = today({
+    agenda: [{ kind: "reviews", nodes: ["rust/r1"], status: "today", minutes: 10, start: ["examiner"] },
+      { kind: "diagnostic", nodes: ["rust/r2"], topic: "rust", module: "rust/m1", status: "today", minutes: 15, start: ["dean", "rust", "r2"] }],
+    focus: [{ kind: "diagnostic", node: "rust/r2", module: "rust/m1" }],
+  });
+  const starting = deferred();
+  const p = await open({ sessions: [dean], plan, answer: { start: () => starting.promise } });
+  await p.show("plan");
+  if (!p.drawn("start-dean:rust/r2")) await p.click("subject:rust");
+  assert.ok(p.drawn("start-step:dean rust/r2"), "the step of the day has its Start too");
+  await p.click("start-dean:rust/r2");
+  assert.equal(p.drawn("start-step:dean rust/r2"), null, "the step of the day is starting as well");
+  starting.give(refused("error: opsi is busy with another session; press Start again shortly"));
+  await flush();
+  assert.equal(p.text().match(/Could not start: opsi is busy/g)?.length, 2, "and both say why it did not");
+});
+
+test("a placement check the dean did not get the request for says so where Start was pressed", async () => {
+  const check = (node) => ({ kind: "diagnostic", nodes: [node], topic: "rust", module: "rust/m1", status: "today", minutes: 15, start: ["dean", "rust", node.split("/")[1]] });
+  const warning = "the dean did not get your request to start the placement check for Basics in Rust: the dean was still working after 15 s; press Start again shortly";
+  const p = await open({ sessions: [dean], plan: today({ agenda: [check("rust/r1")] }),
+    answer: { start: () => json({ id: "t1", role: "dean", started: false, run: at("14:00"), reason: null, warnings: [warning] }) } });
+  await p.show("plan");
+  await p.click("start-step:dean rust/r1");
+  assert.equal(p.view.tab(), "plan", "the learner stays by the button");
+  assert.match(p.text(), /the dean was still working after 15 s; press Start again shortly/);
+});
+
+test("why a placement check did not start stays under its button while the dean is open", async () => {
+  const check = (node) => ({ kind: "diagnostic", nodes: [node], topic: "rust", module: "rust/m1", status: "today", minutes: 15, start: ["dean", "rust", node.split("/")[1]] });
+  const plan = today({ agenda: [check("rust/r1"), check("rust/r2")] });
+  const p = await open({ sessions: [dean], plan, answer: { start: () => refused("error: opsi is busy with another session; press Start again shortly") } });
+  await p.show("plan");
+  await p.click("start-step:dean rust/r2");
+  await p.view.refresh(p.cx);
+  await flush();
+  await p.show("plan");
+  assert.match(p.text(), /Could not start: opsi is busy with another session/);
+  await p.click("go-ask-dean");
+  await p.show("plan");
+  assert.match(p.text(), /Could not start: opsi is busy with another session/, "going to the dean does not start the check");
+});
+
 test("a start's failure under its button goes once that session is open", async () => {
   const p = await open({ answer: { start: () => refused("error: no agent is installed") } });
   await p.click("start-ask-dean");
@@ -1718,4 +1871,1150 @@ test("an examiner's start failure goes once an examiner is open, whatever its su
   assert.ok(p.view.failed["step:examiner"]);
   await p.change({ sessions: [session("t3", "examiner", at("15:00"))] });
   assert.equal(p.view.failed["step:examiner"], undefined);
+});
+
+// A message's blocks, its files, and files dropped on the box.
+
+const png = (name, message, extra = {}) =>
+  ({ name, path: `.opsimath/attachments/${message}/${name}`, size: 12000, type: "image/png", sha256: "0", ...extra });
+const said = (node) => node.children.map(textOf).filter(Boolean).join(" ");
+const markdowns = (p) => [...walk(p.render())].filter((node) => node.kind === "markdown");
+// The rows of files whose text names `name`.
+const rows = (p, name) => [...walk(p.render())].filter((node) => /^file-/.test(node.id ?? "") && said(node).includes(name));
+const row = (p, name) => {
+  const [found] = rows(p, name);
+  assert.ok(found, `a row for ${name}`);
+  return found;
+};
+const clickRow = async (p, name) => {
+  fire(row(p, name).on.on_click, { click_count: 1, modifiers: MODIFIERS });
+  await flush();
+};
+// What is drawn just after the row for `name`, in its column.
+const underRow = (p, name) => {
+  const parent = [...walk(p.render())].find((node) => node.children.some((child) => nodeOf(child) && said(nodeOf(child)).includes(name) && /^file-/.test(nodeOf(child).id ?? "")));
+  return parent ? said(parent) : "";
+};
+const conversation = async (messages, extra = {}) => {
+  const p = await open({ sessions: [tutor], messages, ...extra });
+  await p.show("conversation");
+  return p;
+};
+const hint = (text) => ({ kind: "code", info: "hint", text, source: `\`\`\`hint\n${text}\n\`\`\`\n` });
+const mine = (id, extra = {}) => ({ id, ts: at("14:21"), session: "t2", role: "tutor", kind: "tell", delivered: true, run: tutor.run, text: "", ...extra });
+
+test("a session's message is drawn from its blocks, a file at its place with its caption", async () => {
+  const m = say("m1", tutor, at("14:20"), {
+    text: "Look:\n\n```rust\nfn main() {}\n```\n![The plot](plot.png)\n",
+    attachments: [png("plot.png", "m1")],
+    blocks: [
+      { kind: "prose", text: "Look:", source: "Look:\n\n" },
+      { kind: "code", info: "rust", text: "fn main() {}", source: "```rust\nfn main() {}\n```\n" },
+      { kind: "file", file: 0, caption: "The plot", source: "![The plot](plot.png)\n" },
+      { kind: "diagram", source: "graph TD; a-->b" },
+    ],
+  });
+  const p = await conversation([m]);
+  assert.deepEqual(markdowns(p).map((node) => node.arg), ["Look:", "graph TD; a-->b"], "prose, and a block of an unknown kind as its source");
+  assert.match(said(p.find(/^code-m1-1/)), /fn\s+main\s*\(\)\s*\{\}/);
+  assert.match(said(row(p, "plot.png")), /PNG image · 12 kB/);
+  const text = p.text();
+  assert.ok(text.indexOf("fn main") < text.indexOf("plot.png") && text.indexOf("plot.png") < text.indexOf("The plot"), "the caption under the file, after the code");
+});
+
+test("from an opsi that gives no blocks, a message's text is one prose block and its files follow", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "Try:\n\n```rust\nlet x = 1;\n```\n\n> [!note]\n> kept as a quote", attachments: [png("a.png", "m1")] });
+  const p = await conversation([m]);
+  assert.deepEqual(markdowns(p).map((node) => node.arg), ["Try:\n\n```rust\nlet x = 1;\n```\n\n> [!note]\n> kept as a quote"]);
+  assert.equal(p.drawn(/^code-/), null, "the panel splits no text of its own");
+  assert.equal(p.drawn(/^callout-/), null, "nor reads it for callouts");
+  assert.ok(p.text().indexOf("let x") < p.text().indexOf("a.png"));
+});
+
+test("prose shows HTML as text, opens only web addresses, and no picture syntax draws a picture", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "See ![a cat](https://example.com/cat.png) and [this](file:///etc/passwd) and `![x](y)` <img src=\"https://e.com/a.png\">." });
+  const p = await conversation([m]);
+  const [prose] = markdowns(p);
+  assert.equal(prose.arg, "See !\\[a cat](https://example.com/cat.png) and [this](file:///etc/passwd) and `![x](y)` <img src=\"https://e.com/a.png\">.");
+  assert.ok(prose.calls.some(([name, args]) => name === "raw_html" && args[0] === false), "raw HTML is off");
+  fire(prose.on.on_link_click, "file:///etc/passwd");
+  fire(prose.on.on_link_click, "https://example.com/cat.png");
+  await flush();
+  assert.deepEqual(p.opened(), ["https://example.com/cat.png"]);
+});
+
+test("every text view of a session's words shows HTML as text", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "…", blocks: [
+    { kind: "prose", text: "a\n\n> [!note]\n> b", source: "…" }, hint("c"),
+  ] });
+  const p = await conversation([m]);
+  await p.click(/^hint-m1-1/);
+  const views = markdowns(p);
+  assert.equal(views.length, 3);
+  for (const view of views) assert.ok(view.calls.some(([name, args]) => name === "raw_html" && args[0] === false), view.arg);
+});
+
+test("a hint shows closed, opens in place in a box of its own, and stays open while the panel is open", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "…", blocks: [{ kind: "prose", text: "Try it.", source: "Try it.\n" }, hint("Borrow it."), hint("Use `&x`.\n\n> [!tip]\n> Look at the type.")] });
+  const one = say("m2", tutor, at("14:21"), { text: "…", blocks: [hint("Only one.")] });
+  const p = await conversation([m, one]);
+  assert.match(p.text(), /Show hint 1/);
+  assert.match(p.text(), /Show hint 2/);
+  assert.match(said(p.find(/^hint-m2-0/)), /^Show hint$/);
+  assert.doesNotMatch(p.text(), /Borrow it|Only one/);
+  await p.click(/^hint-m1-1/);
+  assert.match(said(p.find("hint-m1-1-open")), /^Hint 1 Borrow it\.$/, "framed, with its title over its words");
+  assert.doesNotMatch(p.text(), /Show hint 1/);
+  await p.click(/^hint-m1-2/);
+  assert.match(said(p.find("hint-m1-2-open")), /Tip Look at the type\./, "a callout in a hint is a callout");
+  await p.show("plan");
+  await p.show("conversation");
+  assert.ok(p.drawn("hint-m1-1-open"), "it stays open");
+  assert.ok(![...stored.values()].some((value) => value.includes("hint")), "nothing is stored past the panel's life");
+});
+
+test("a callout shows as a box naming its kind, without the marker", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "…", blocks: [
+    { kind: "prose", text: "Before.\n\n> [!tip]\n> Use a borrow.\n\n> [!CAUTION]\n> Mains\n> can kill.\n\n> [!important]\n> Read this.\n\n> plain quote\n> [!note]\n> not a callout", source: "…" },
+  ] });
+  const p = await conversation([m]);
+  const texts = markdowns(p).map((node) => node.arg);
+  assert.deepEqual(texts, ["Before.", "Use a borrow.", "Mains\ncan kill.", "Read this.", "> plain quote\n> [!note]\n> not a callout"]);
+  assert.match(said(p.find("callout-m1-0-1")), /^Tip Use a borrow\.$/);
+  assert.match(said(p.find("callout-m1-0-2")), /^Warning Mains/);
+  assert.match(said(p.find("callout-m1-0-3")), /^Note Read this\.$/);
+});
+
+test("a formula shows its source as a code figure labelled Formula, and $…$ in prose stays as written", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "…", blocks: [
+    { kind: "prose", text: "Where $V = IR$:", source: "…" },
+    { kind: "code", info: "math", text: "\\frac{a}{b}", source: "…" },
+  ] });
+  const p = await conversation([m]);
+  assert.equal(markdowns(p)[0].arg, "Where $V = IR$:");
+  assert.match(said(p.find("formula-m1-1")), /^Formula \\frac\{a\}\{b\}$/);
+});
+
+test("names from a message or a plan that every object has draw as any other name", async () => {
+  const odd = ["constructor", "toString", "__proto__"];
+  const messages = [
+    say("m1", tutor, at("14:20"), { text: "…", attachments: [png("a.png", "m1", { type: "toString" })],
+      blocks: odd.map((info) => ({ kind: "code", info, text: `x ${info}` })) }),
+    { ...say("m2", tutor, at("14:21")), role: "constructor" },
+  ];
+  const map = [{ name: "constructor", title: "Odd", percent: 0, modules: [{ id: "m", title: "M", nodes: [{ id: "toString", title: "T", level: 1, unlocked: true, annotation: "toString" }] }] }];
+  const plan = today({ agenda: [{ kind: "lesson", status: "today", nodes: ["constructor/toString"], minutes: 20, topic: "constructor" }] });
+  const p = await open({ sessions: [tutor], messages, map, plan });
+  for (const tab of ["conversation", "plan"]) {
+    await p.show(tab);
+    assert.doesNotMatch(p.text(), /could not be shown|Pausing/, tab);
+  }
+  await p.show("conversation");
+  for (const info of odd) assert.ok(p.text().includes(`x ${info}`), info);
+  assert.match(said(row(p, "a.png")), /toString/);
+});
+
+test("a file placed twice is two rows, each with an id of its own", async () => {
+  const m = say("m1", tutor, at("14:20"), { text: "…", attachments: [png("a.png", "m1")],
+    blocks: [{ kind: "file", file: 0, caption: "one" }, { kind: "prose", text: "and" }, { kind: "file", file: 0, caption: "two" }] });
+  const p = await conversation([m]);
+  const ids = rows(p, "a.png").map((node) => node.id);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("the learner's files show under their words and open with the system's opener", async () => {
+  const p = await conversation([say("m1", tutor, at("14:20")),
+    mine("m2", { attachments: [{ name: "notes.txt", path: ".opsimath/attachments/m2/notes.txt", size: 1500000, type: "text/plain", sha256: "0" }] })]);
+  assert.match(said(row(p, "notes.txt")), /notes\.txt text · 1\.5 MB/);
+  await clickRow(p, "notes.txt");
+  assert.deepEqual(p.opened(), ["/vault/.opsimath/attachments/m2/notes.txt"]);
+});
+
+test("a file not in its own message's folder opens nothing and says why", async () => {
+  const file = (name, path) => ({ name, path, size: 10, type: "application/pdf", sha256: "0" });
+  const m = say("m1", tutor, at("14:20"), { text: "…", attachments: [
+    file("a.pdf", ".opsimath/attachments/m9/a.pdf"),
+    file("b.pdf", ".opsimath/attachments/m1/../m9/b.pdf"),
+    file("c.pdf", "/etc/c.pdf"),
+    file("d.pdf", ".opsimath/attachments/m1/d.pdf"),
+    { name: "e.pdf", size: 10, type: "application/pdf", sha256: "0" },
+  ] });
+  const p = await conversation([m], { opening: { "/vault/.opsimath/attachments/m1/d.pdf": 64 } });
+  for (const name of ["a.pdf", "b.pdf", "c.pdf", "e.pdf"]) {
+    assert.equal(row(p, name).on.on_click, undefined, `${name} opens nothing`);
+    assert.match(underRow(p, name), /Opens nothing: it is not in its message's folder in the vault\./, name);
+  }
+  await clickRow(p, "d.pdf");
+  assert.deepEqual(p.opened(), [], "a link that leads out opens nothing");
+  assert.match(underRow(p, "d.pdf"), /Not opened: it is not a file in its message's folder of the vault\./);
+});
+
+test("a session's file opens only as one of opsi's types, and the row says why not", async () => {
+  const file = (name, type) => ({ name, path: `.opsimath/attachments/m1/${name}`, size: 10, type, sha256: "0" });
+  const m = say("m1", tutor, at("14:20"), { text: "…", attachments: [
+    file("a.mp3", "audio/mpeg"), file("b.mp4", "video/mp4"), file("c.pdf", "application/pdf"), file("d.svg", "image/svg+xml"),
+    file("e.zip", "application/zip"), file("f.sh", "audio/x-evil"), file("g.png", "image/png"), file("h.png", "image/png"), file("i.png", "image/png"),
+  ] });
+  const p = await conversation([m], { opening: { "/vault/.opsimath/attachments/m1/g.png": 65, "/vault/.opsimath/attachments/m1/h.png": 67,
+    "/vault/.opsimath/attachments/m1/i.png": 68 } });
+  for (const name of ["a.mp3", "b.mp4", "c.pdf", "g.png", "h.png", "i.png"]) await clickRow(p, name);
+  assert.deepEqual(p.opened(), ["a.mp3", "b.mp4", "c.pdf"].map((name) => `/vault/.opsimath/attachments/m1/${name}`));
+  assert.match(underRow(p, "d.svg"), /Opens nothing: a picture of that kind is not shown\./);
+  assert.equal(row(p, "d.svg").on.on_click, undefined, "a session's SVG never goes to the opener");
+  assert.match(underRow(p, "e.zip"), /Opens nothing: application\/zip is not a type a session may send\./);
+  assert.equal(row(p, "f.sh").on.on_click, undefined);
+  assert.match(underRow(p, "g.png"), /Not opened: its bytes or its name say it is not a PNG\./);
+  assert.match(underRow(p, "h.png"), /Not opened: it could not be checked/);
+  assert.match(underRow(p, "i.png"), /Not opened: the system would not open it as a PNG\./);
+  const args = p.herdr.runs.find(([program, flag, script, , , , name]) => program === "sh" && script === OPEN && name === "c.pdf");
+  assert.deepEqual(args.slice(7), ["xdg-open", "application/pdf", "application/pdf application/x-pdf application/acrobat application/nappdf image/pdf", "pdf"],
+    "the step is told the type and its names, to read its bytes and ask the opener's classifier");
+});
+
+test("without a POSIX shell no file opens and the box takes none", async () => {
+  const p = await conversation([mine("m2", { attachments: [{ name: "n.txt", path: ".opsimath/attachments/m2/n.txt", size: 1, type: "text/plain", sha256: "0" }] })],
+    { platform: "windows" });
+  assert.equal(row(p, "n.txt").on.on_click, undefined);
+  assert.match(underRow(p, "n.txt"), /POSIX shell/);
+  assert.ok(!p.takesDrops());
+  assert.equal(p.drawn("attach-files"), null);
+});
+
+test("dropped files wait above the box and go with --attach=, once per file", async () => {
+  const p = await conversation([], { answer: { tell: () => json({ delivered: true }) } });
+  await p.drop(["/home/learner/plot.png", "/home/learner/-n.txt"]);
+  assert.match(said(p.find("attached-0")), /plot\.png 1 kB/);
+  assert.match(said(p.find("attached-1")), /-n\.txt/);
+  await p.type("see these");
+  await p.enter();
+  const [args] = p.told();
+  assert.deepEqual(args.slice(args.indexOf("--json") + 1), ["--attach=/home/learner/plot.png", "--attach=/home/learner/-n.txt", "--", "t2", "see these"]);
+  assert.equal(p.drawn("attached-0"), null, "a delivered message takes its files");
+});
+
+test("a message may be files alone", async () => {
+  const p = await conversation([], { answer: { tell: () => json({ delivered: true }) } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("send");
+  assert.deepEqual(p.told()[0].slice(-4), ["--attach=/home/learner/plot.png", "--", "t2", ""]);
+});
+
+test("a file over opsi's limits is refused at once in opsi's words", async () => {
+  const p = await conversation([], { config: { attachments: { max_files: 2, max_mb: 1 } },
+    disk: { "/home/learner/big.mp4": 1040000, "/home/learner/dir": "folder" } });
+  await p.drop(["/home/learner/big.mp4"]);
+  assert.match(p.text(), /big\.mp4 is 1\.04 MB, over the limit of 1 MB a file; send a smaller file, or raise max_attachment_mb under \[learner\] in opsimath\.toml/);
+  assert.equal(p.drawn("attached-0"), null);
+  await p.drop(["/home/learner/dir"]);
+  assert.match(p.text(), /\/home\/learner\/dir is a folder; attach the files in it one by one, or as one archive/);
+  await p.drop(["/home/learner/a.png", "/home/learner/b.png", "/home/learner/c.png"]);
+  assert.match(p.text(), /a message takes at most 2 attached files and this one has 3; send the rest in another message, or raise max_attachments under \[learner\] in opsimath\.toml/);
+  assert.ok(p.drawn("attached-1") && !p.drawn("attached-2"), "the files that fit go in");
+  await p.drop(["/home/learner/a.png"]);
+  assert.equal(p.drawn("attached-2"), null, "a file already there is not added again");
+});
+
+test("files that could not be checked are not attached", async () => {
+  const p = await conversation([]);
+  p.herdr.inspecting = Promise.resolve({ code: 1, stdout: "", stderr: "sh: wc: not found" });
+  await p.drop(["/home/learner/plot.png"]);
+  assert.equal(p.drawn("attached-0"), null);
+  assert.match(p.text(), /Not attached: \/home\/learner\/plot\.png could not be checked \(sh: wc: not found\); attach it again\./);
+  assert.equal(p.view.pin, null);
+});
+
+test("why files were not attached goes once the learner goes on", async () => {
+  const p = await conversation([], { sessions: [dean, tutor], disk: { "/home/learner/dir": "folder" }, answer: { tell: () => json({ delivered: true }) } });
+  for (const goOn of [() => p.type("x"), () => p.click("to-t1"), () => p.show("plan"), async () => { await p.type("y"); await p.enter(); }]) {
+    await p.show("conversation");
+    await p.drop(["/home/learner/dir"]);
+    assert.match(p.text(), /Not attached/);
+    await goOn();
+    await p.show("conversation");
+    assert.doesNotMatch(p.text(), /Not attached/);
+    await p.type("");
+  }
+});
+
+test("what opsi refuses on sending shows as its other refusals do, and the files stay with the text", async () => {
+  const p = await conversation([], { answer: { tell: () => ({ code: 1, stdout: JSON.stringify({ delivered: false, reason: "plot.png changed while it was being attached; attach it again" }), stderr: "" }) } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.type("look");
+  await p.enter();
+  assert.match(p.text(), /Not delivered to the tutor: plot\.png changed while it was being attached; attach it again\. Your message is still in the box\./);
+  assert.ok(p.drawn("attached-0"));
+  assert.equal(p.view.box.value(), "look");
+});
+
+test("taking a file off an otherwise empty box lets the box follow again, and clears what was said about it", async () => {
+  const p = await conversation([], { sessions: [dean, tutor] });
+  await p.drop(["/home/learner/plot.png"]);
+  assert.equal(p.view.pin?.id, "t2", "a file in an empty box holds it as text does");
+  await p.click("go-ask-dean");
+  assert.match(p.text(), /still in the box/);
+  await p.click("attached-off-0");
+  assert.equal(p.drawn("attached-0"), null);
+  assert.equal(p.view.pin, null);
+  assert.doesNotMatch(p.text(), /still in the box/);
+});
+
+test("files go with the box's draft when the recipient or the tab changes", async () => {
+  const p = await conversation([], { sessions: [dean, tutor], answer: { tell: () => json({ delivered: true }) } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("to-t1");
+  await p.show("plan");
+  await p.show("conversation");
+  assert.ok(p.drawn("attached-0"));
+  await p.click("send");
+  assert.deepEqual(p.told()[0].slice(-4), ["--attach=/home/learner/plot.png", "--", "t1", ""]);
+});
+
+test("a drop belongs to whom the box wrote to when the files were dropped", async () => {
+  const p = await conversation([], { sessions: [dean, tutor] });
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await p.change({ messages: [say("m1", dean, at("14:30"))] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.equal(p.view.to().session.id, "t1", "the dean spoke meanwhile");
+  gate.give(null);
+  await flush();
+  assert.ok(p.drawn("attached-0"));
+  assert.equal(p.view.pin?.id, "t2", "the files stay the tutor's");
+});
+
+test("a drop whose session closed while its files were checked attaches nothing, and says so", async () => {
+  const p = await conversation([], { sessions: [dean, tutor] });
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await p.change({ sessions: [dean] });
+  gate.give(null);
+  await flush();
+  assert.equal(p.view.attached.length, 0);
+  assert.match(p.text(), /Not attached: the tutor has closed\./);
+  await p.change({ sessions: [dean, session("t3", "tutor", at("14:40"))] });
+  assert.equal(p.drawn("attached-0"), null, "nothing turns up for a later session");
+});
+
+test("a send confirmed from the log takes its files and lets an empty box follow again", async () => {
+  const p = await conversation([], { sessions: [dean, tutor], answer: { tell: () => ({ code: 0, stdout: "", stderr: "" }) } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("send");
+  assert.match(p.text(), /Could not confirm that the tutor got this/);
+  const sent = { id: "m1", ts: new Date(now).toISOString(), session: "t2", role: "tutor", kind: "tell", run: tutor.run, text: "", delivered: true,
+    attachments: [{ name: "plot.png", path: ".opsimath/attachments/m1/plot.png", size: 1000, type: "image/png", sha256: "0" }] };
+  await p.change({ messages: [sent] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+  assert.equal(p.drawn("attached-0"), null, "the files it carried are gone");
+  assert.equal(p.view.pin, null);
+});
+
+test("could-not-confirm for files alone goes once the learner takes them off", async () => {
+  const p = await conversation([], { answer: { tell: () => ({ code: 0, stdout: "", stderr: "" }) } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("send");
+  assert.match(p.text(), /Could not confirm/);
+  await p.click("attached-off-0");
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+});
+
+test("an appeal does not take a box that holds only files for another session", async () => {
+  const p = await open({ sessions: [tutor], plan: lessonDay() });
+  await p.show("conversation");
+  await p.drop(["/home/learner/plot.png"]);
+  await p.show("plan");
+  await p.click(/^appeal-done-/);
+  assert.match(p.text(), /Your message to the tutor is still in the box/);
+  assert.equal(p.view.box.value(), "");
+  assert.equal(p.view.pin?.id, "t2");
+});
+
+test("a button beside the box attaches files the system's picker gives", async () => {
+  const p = await conversation([], { answer: { tell: () => json({ delivered: true }) } });
+  const button = p.find("attach-files");
+  assert.equal(button.kind, "button");
+  assert.ok(button.calls.some(([name, args]) => name === "accessibility_label" && args[0] === "Attach files"));
+  assert.ok(button.calls.some(([name]) => name === "tab_index"), "Tab reaches it");
+  p.herdr.pick = async () => null;
+  await p.click("attach-files");
+  assert.equal(p.drawn("attached-0"), null, "a cancelled picker attaches nothing");
+  p.herdr.pick = async () => ["/home/learner/a.png", "/home/learner/b.pdf"];
+  await p.click("attach-files");
+  assert.ok(p.drawn("attached-1"));
+  assert.equal(p.view.pin?.id, "t2");
+  assert.doesNotMatch(p.text(), /Files can be dropped here/, "the button says it");
+});
+
+test("with an opsi that gives no limits the box offers no files", async () => {
+  for (const config of [{}, { attachments: null }]) {
+    const old = await conversation([], { config });
+    assert.ok(!old.takesDrops(), "no box takes dropped files");
+    assert.equal(old.drawn("attach-files"), null);
+  }
+});
+
+// Files given while a dean starts, or while the box's session goes.
+
+const appealWaiting = async (extra = {}) => {
+  const start = deferred();
+  const p = await open({ sessions: [], plan: lessonDay(), answer: { start: () => start.promise, tell: () => json({ delivered: true }) }, ...extra });
+  await p.show("plan");
+  await p.click(/^appeal-done-/);
+  assert.match(p.text(), /To the dean · starting/);
+  return { p, start };
+};
+
+test("files given while a dean starts belong to that dean, and attach when it opens", async () => {
+  for (const early of [false, true]) {
+    const { p, start } = await appealWaiting();
+    const gate = deferred();
+    p.herdr.inspecting = gate.promise;
+    await p.drop(["/home/learner/plot.png"]);
+    if (early) {
+      gate.give(null);
+      await flush();
+      assert.ok(p.drawn("attached-0"), "they wait with the box for the dean");
+    }
+    p.herdr.opsi.sessions = [session("t1", "dean", at("15:00"))];
+    start.give(opened("t1", "dean", "15:00"));
+    await flush();
+    gate.give(null);
+    await flush();
+    assert.ok(p.drawn("attached-0"), `attached (${early ? "before" : "after"} the dean opened)`);
+    assert.doesNotMatch(p.text(), /Not attached/);
+    await p.enter();
+    assert.deepEqual(p.told()[0].slice(-3).slice(0, 2), ["--", "t1"]);
+    assert.ok(p.told()[0].includes("--attach=/home/learner/plot.png"));
+  }
+});
+
+test("files given while a dean starts are not attached if the start fails, and the box says why", async () => {
+  const { p, start } = await appealWaiting();
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  start.give(refused("error: no agent is set up"));
+  await flush();
+  gate.give(null);
+  await flush();
+  assert.equal(p.drawn("attached-0"), null);
+  assert.match(p.text(), /Not attached: the dean did not open\./);
+});
+
+test("files given while a dean starts never bring back a wait the learner ended", async () => {
+  const { p, start } = await appealWaiting();
+  const gate = deferred();
+  p.herdr.pick = () => gate.promise;
+  await p.click("attach-files");
+  await p.type("");
+  assert.equal(p.view.pin, null);
+  gate.give(["/home/learner/plot.png"]);
+  await flush();
+  assert.equal(p.view.pin, null, "the wait stays ended");
+  assert.equal(p.view.attached.length, 0);
+  assert.match(p.text(), /Not attached: the box no longer waits for the dean\./);
+  start.give(refused("error: cancelled"));
+  await flush();
+});
+
+test("why files were not attached shows when the last session closes, until the learner does something, and not again", async () => {
+  const p = await conversation([]);
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await p.change({ sessions: [] });
+  gate.give(null);
+  await flush();
+  assert.match(p.text(), /Nobody is open/, "a session that said nothing is not stayed on");
+  assert.match(p.text(), /Not attached: the tutor has closed\./);
+  const examiner = session("t3", "examiner", at("14:40"));
+  await p.change({ sessions: [examiner] });
+  assert.match(p.text(), /Not attached: the tutor has closed\./, "a session opening does not take it away");
+  await p.type("x");
+  await p.type("");
+  assert.doesNotMatch(p.text(), /Not attached/);
+  await p.change({ sessions: [] });
+  assert.doesNotMatch(p.text(), /Not attached/, "it does not come back");
+  assert.equal(p.drawn("attached-0"), null);
+});
+
+test("why files were not attached while a dean starts stays when the dean opens", async () => {
+  const { p, start } = await appealWaiting({ disk: { "/home/learner/dir": "folder" } });
+  await p.show("conversation");
+  await p.drop(["/home/learner/dir"]);
+  assert.match(p.text(), /Not attached: \/home\/learner\/dir is a folder/);
+  p.herdr.opsi.sessions = [session("t1", "dean", at("15:00"))];
+  start.give(opened("t1", "dean", "15:00"));
+  await flush();
+  assert.match(p.text(), /To the dean/);
+  assert.match(p.text(), /Not attached: \/home\/learner\/dir is a folder/);
+});
+
+test("a file picked while a dean starts does not attach if that dean has closed when the pick ends", async () => {
+  const { p, start } = await appealWaiting();
+  const gate = deferred();
+  p.herdr.pick = () => gate.promise;
+  await p.click("attach-files");
+  p.herdr.opsi.sessions = [session("t1", "dean", at("15:00"))];
+  start.give(opened("t1", "dean", "15:00"));
+  await flush();
+  await p.change({ sessions: [] });
+  gate.give(["/home/learner/plot.png"]);
+  await flush();
+  assert.equal(p.view.attached.length, 0);
+  assert.match(p.text(), /Not attached: the dean has closed\./);
+});
+
+test("files picked for a session whose start is not a time attach to it", async () => {
+  const odd = session("t2", "tutor", "not a time", { started: "not a time" });
+  const p = await open({ sessions: [odd] });
+  await p.show("conversation");
+  const gate = deferred();
+  p.herdr.pick = () => gate.promise;
+  await p.click("attach-files");
+  await p.type("look");
+  gate.give(["/home/learner/plot.png"]);
+  await flush();
+  assert.ok(p.drawn("attached-0"));
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("could-not-confirm for files alone stays while words typed during the send are added to them", async () => {
+  const answer = deferred();
+  const p = await conversation([], { sessions: [dean, tutor], answer: { tell: () => answer.promise } });
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("send");
+  await p.type("and more");
+  answer.give({ code: 0, stdout: "", stderr: "" });
+  await flush();
+  assert.match(p.text(), /Could not confirm/);
+  await p.click("to-t1");
+  assert.match(p.text(), /Could not confirm/);
+});
+
+// A session that ends while the learner reads it.
+
+const examiner = session("t5", "examiner", at("14:30"), { topic: "rust" });
+const lastWords = say("m1", examiner, at("14:40"), { text: "Your objection is filed. The dean rules on it next." });
+const deanWrites = say("m2", dean, at("14:50"), { text: "I have the appeal." });
+const examinerGone = (results = []) => ({ id: "t5", role: "examiner", run: examiner.run, closed: at("14:45"), results });
+const BOTH = ["/vault/.opsimath/messages.jsonl", "/vault/.opsimath/sessions.json"];
+
+test("a session that ends while the learner reads it stays in view, and the box offers to go to who is next", async () => {
+  const p = await open({ sessions: [dean, examiner], messages: [lastWords] });
+  await p.show("conversation");
+  assert.equal(p.view.to().session.id, "t5", "the box writes to the examiner");
+  const scrolled = p.herdr.scrolled;
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  const text = p.text();
+  assert.equal(p.herdr.scrolled, scrolled, "nothing scrolls by itself");
+  assert.ok(text.lastIndexOf("Your objection is filed") > text.indexOf("Planning"), "the examiner's words stay at the bottom, the dean's run folded above");
+  assert.doesNotMatch(text, /I have the appeal/, "the dean's words are not opened for the learner");
+  assert.equal(p.drawn("answer"), null, "the box does not quietly write to the dean");
+  assert.match(text, /The examiner has closed\. The dean is open and has written\./);
+  assert.match(said(p.find("go-next")), /^Go to the dean$/);
+  await p.click("go-next");
+  assert.ok(p.drawn("answer"));
+  assert.match(p.text(), /To the dean/);
+  assert.ok(p.herdr.scrolled > scrolled, "going there brings its newest words into view");
+  assert.ok(p.text().lastIndexOf("I have the appeal") > p.text().lastIndexOf("Your objection is filed"));
+});
+
+test("a session that ends with nobody next says so, and offers what the panel offers with nobody open", async () => {
+  const p = await open({ sessions: [examiner], messages: [lastWords] });
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\. Nobody else is open\. Ask the dean, or start a lesson from the plan\./);
+  assert.equal(p.drawn("go-next"), null);
+  await p.change({ sessions: [tutor] });
+  assert.match(p.text(), /The examiner has closed\. The tutor is open\./);
+  assert.equal(p.drawn("answer"), null, "a session that opens later does not take the box either");
+  assert.match(said(p.find("go-next")), /^Go to the tutor$/);
+});
+
+test("words waiting for a session that ends keep their rule, and clearing them offers who is next", async () => {
+  const p = await open({ sessions: [dean, examiner], messages: [lastWords] });
+  await p.show("conversation");
+  await p.type("one more thing");
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /To the examiner · closed\. Your message stays here: clear the box, or ask the dean\./);
+  assert.ok(p.text().lastIndexOf("Your objection is filed") > p.text().indexOf("Planning"));
+  await p.type("");
+  assert.equal(p.drawn("answer"), null);
+  assert.match(p.text(), /The examiner has closed\. The dean is open and has written\./);
+});
+
+test("a learner on the Plan tab is not moved when the session ends", async () => {
+  const p = await open({ sessions: [dean, examiner], messages: [lastWords] });
+  await p.show("plan");
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.equal(p.view.tab(), "plan");
+  await p.show("conversation");
+  assert.match(p.text(), /To the dean/);
+  assert.doesNotMatch(p.text(), /has closed\./);
+});
+
+test("a learner reading another conversation is not moved when the box's session ends", async () => {
+  const p = await open({ sessions: [dean, examiner], messages: [say("m0", dean, at("14:05")), lastWords] });
+  await p.show("conversation");
+  p.sized("chat", 400);
+  p.sized("box-chapter", 200);
+  await p.scroll({ viewport: 400, content: 1600, away: 900 });
+  const scrolled = p.herdr.scrolled;
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [say("m0", dean, at("14:05")), lastWords, deanWrites] }, BOTH);
+  assert.equal(p.herdr.scrolled, scrolled);
+});
+
+test("an examiner's ended run says for each lesson whether it passed and how its level moved", async () => {
+  const opens = new Date(2026, 10, 27, 9, 0).toISOString();
+  const results = [
+    { kind: "gate", node: "rust/r1", passed: true, at: at("14:35"), session: "t5", appeal: null, appealable: false, level_before: 3, level_after: 4,
+      next: { after: "date", kind: "review", opens } },
+    { kind: "review", node: "rust/r2", passed: false, at: at("14:38"), session: "t5", appeal: null, appealable: true, level_before: 3, level_after: 2,
+      next: { after: "level", kind: "review", level: 3 } },
+    { kind: "teach", node: "rust/r3", passed: true, at: at("14:39"), session: "t5", appeal: null, appealable: false, level_before: 5, level_after: 5, next: null },
+  ];
+  const plan = today({ results: results.slice(1, 2), titles: { "rust/r1": "Ownership", "rust/r2": "Borrowing", "rust/r3": "Lifetimes" } });
+  const p = await open({ sessions: [examiner], messages: [lastWords], plan });
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
+  const text = p.text();
+  assert.match(text, /Exam on Ownership: passed\. Level went up from 3 to 4\. Next: a review on Fri 27 Nov\./);
+  assert.match(text, /Review on Borrowing: not passed\. Level went down from 3 to 2\. Next: a review once the lesson is back at level 3\./);
+  assert.match(text, /Teach-back on Lifetimes: passed\. Level stayed at 5\./);
+  assert.match(said(p.find(/^appeal-end-rust\/r2-/)), /Appeal this result/, "a result that did not pass can still be appealed");
+});
+
+// A reason files were not attached goes when the learner presses something that reaches a
+// session, and only then.
+
+const refusedFor = async (p, change) => {
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await change();
+  gate.give(null);
+  await flush();
+  assert.match(p.text(), /Not attached: the tutor has closed\./);
+};
+
+test("Ask the dean with a dean open takes the reason away along with the stranded words", async () => {
+  const p = await open({ sessions: [dean, tutor] });
+  await p.show("conversation");
+  await p.type("for the tutor");
+  await refusedFor(p, () => p.change({ sessions: [dean] }));
+  await p.click("go-ask-dean");
+  assert.match(p.text(), /To the dean/);
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("Ask the dean starting a dean for stranded words takes the reason away", async () => {
+  const p = await open({ sessions: [tutor], answer: { start: () => new Promise(() => {}) } });
+  await p.show("conversation");
+  await p.type("for the tutor");
+  await refusedFor(p, () => p.change({ sessions: [] }));
+  await p.click("start-ask-dean");
+  assert.match(p.text(), /To the dean · starting/);
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("Ask the dean after a dean did not open takes the reason away", async () => {
+  const { p, start } = await appealWaiting();
+  await p.show("conversation");
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  start.give(refused("error: no agent is set up"));
+  await flush();
+  gate.give(null);
+  await flush();
+  assert.match(p.text(), /Not attached: the dean did not open\./);
+  await p.click("start-ask-dean");
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("Ask the dean from an empty box takes the reason away", async () => {
+  const p = await open({ sessions: [tutor], answer: { start: () => new Promise(() => {}) } });
+  await p.show("conversation");
+  await refusedFor(p, () => p.change({ sessions: [] }));
+  await p.click("start-ask-dean");
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("Start in the Next card after a session ended takes the reason away", async () => {
+  const plan = today({ agenda: [{ kind: "lesson", nodes: ["rust/r2"], topic: "rust", status: "today", minutes: 30, start: ["tutor", "rust", "r2"] }] });
+  const p = await open({ sessions: [tutor], messages: [say("m1", tutor, at("14:20"))], plan, answer: { start: () => new Promise(() => {}) },
+    disk: { "/home/learner/dir": "folder" } });
+  await p.show("conversation");
+  await p.drop(["/home/learner/dir"]);
+  await p.change({ sessions: [], past: [{ id: "t2", role: "tutor", run: tutor.run, closed: at("14:50") }] }, BOTH);
+  assert.match(p.text(), /The tutor has closed\./);
+  assert.match(p.text(), /Not attached: \/home\/learner\/dir is a folder/);
+  await p.click(/^start-(?!ask-dean)/);
+  assert.doesNotMatch(p.text(), /Not attached/);
+});
+
+test("a drop refused while a send is on its way stays when the send arrives, whatever the box fires", async () => {
+  const answer = deferred();
+  const p = await conversation([], { disk: { "/home/learner/dir": "folder" }, answer: { tell: () => answer.promise } });
+  await p.type("hello");
+  await p.enter();
+  await p.drop(["/home/learner/dir"]);
+  assert.match(p.text(), /Not attached: \/home\/learner\/dir is a folder/);
+  answer.give(json({ delivered: true }));
+  await flush();
+  assert.equal(p.view.box.value(), "");
+  assert.match(p.text(), /Not attached: \/home\/learner\/dir is a folder/);
+});
+
+// The stay's six faults of the fifth review, and its smaller items.
+
+const stayOnExaminer = async (others, extra = {}) => {
+  const p = await open({ sessions: [examiner, ...others], messages: [lastWords], ...extra });
+  await p.show("conversation");
+  assert.equal(p.view.to().session.id, "t5");
+  return p;
+};
+const awayFor = async (p, minutes) => {
+  p.herdr.window.active = false;
+  await p.pass(minutes * 60000);
+  p.herdr.window.active = true;
+  await p.point();
+};
+
+test("five minutes away ends the stay, whatever hand-off or tab it was left in", async () => {
+  const tutorNext = session("t2", "tutor", at("14:45"), { topic: "rust", node: "r1" });
+  const asking = { ...dean, question: "q1" };
+  const cases = [
+    ["an examiner hands off to a tutor", [], { sessions: [tutorNext] }, /To the tutor/],
+    ["the dean has a question open", [dean], { sessions: [asking] }, /To the dean/],
+    ["only the dean was open", [], { sessions: [] }, /Nobody is open/],
+  ];
+  for (const [what, others, after, box] of cases) {
+    const p = await stayOnExaminer(others);
+    await p.change({ ...after, past: [examinerGone()] }, BOTH);
+    assert.match(p.text(), /The examiner has closed\./, what);
+    await awayFor(p, 6);
+    await p.show("conversation");
+    assert.doesNotMatch(p.text(), /has closed\./, what);
+    assert.match(p.text(), box, what);
+  }
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  await p.show("plan");
+  await p.show("conversation");
+  assert.match(p.text(), /The examiner has closed\./, "a look at the plan does not end it");
+  await p.show("plan");
+  await awayFor(p, 6);
+  await p.show("conversation");
+  assert.doesNotMatch(p.text(), /has closed\./, "away from the plan tab ends it too");
+});
+
+test("a new day ends the stay", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\./);
+  now += 24 * 3600000;
+  p.view.refresh(p.cx);
+  await flush();
+  assert.doesNotMatch(p.text(), /has closed\./);
+  assert.match(p.text(), /To the dean/);
+});
+
+test("scrolled up into another conversation, the box's session ending does not stay; scrolled back down, it does", async () => {
+  const older = say("m0", dean, at("14:05"));
+  for (const back of [null, "scroll", "button"]) {
+    const p = await open({ sessions: [dean, examiner], messages: [older, lastWords] });
+    await p.show("conversation");
+    p.sized("chat", 400);
+    p.sized("box-chapter", 200);
+    await p.scroll({ viewport: 400, content: 1600, away: 900 });
+    if (back) {
+      await p.change({ messages: [older, lastWords, say("m3", examiner, at("14:42"))] }, ["/vault/.opsimath/messages.jsonl"]);
+      if (back === "scroll") await p.scroll({ viewport: 400, content: 1600, away: 0 });
+      else await p.click("new-messages");
+    }
+    await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+    if (back) {
+      assert.match(p.text(), /The examiner has closed\./, `back by ${back}`);
+    } else {
+      assert.equal(p.view.stay.run, null);
+      assert.ok(p.drawn("answer"), "the box writes to whom it would");
+      assert.match(p.text(), /To the dean/);
+    }
+  }
+});
+
+test("while staying, a next session that closes too, or two that close at once, stay folded above", async () => {
+  for (const together of [false, true]) {
+    const p = await stayOnExaminer([dean]);
+    if (!together) await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+    await p.change({ sessions: [], past: [examinerGone(), { id: "t1", role: "dean", run: dean.run, closed: at("14:55") }],
+      messages: [lastWords, deanWrites] }, BOTH);
+    const text = p.text();
+    assert.match(text, /The examiner has closed\. Nobody else is open/, `together: ${together}`);
+    assert.doesNotMatch(text, /I have the appeal/, "the dean's words stay folded");
+    assert.doesNotMatch(text, /The session with the dean ended/);
+    assert.ok(text.lastIndexOf("Your objection is filed") > text.indexOf("Planning"));
+  }
+});
+
+test("a run struck, or one that said nothing, is not stayed on", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [{ ...lastWords, struck: true }, deanWrites] }, BOTH);
+  assert.equal(p.view.stay.run, null);
+  assert.ok(p.drawn("answer"));
+  const quiet = await open({ sessions: [dean, examiner], messages: [] });
+  await quiet.show("conversation");
+  await quiet.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+  assert.equal(quiet.view.stay.run, null);
+  assert.match(quiet.text(), /To the dean/);
+});
+
+test("a stay ends when its run is struck", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\./);
+  await p.change({ messages: [{ ...lastWords, struck: true }, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.equal(p.view.stay.run, null);
+  assert.match(p.text(), /To the dean/);
+});
+
+test("files given for another session that arrive while staying wait as a draft for the run stayed on, with no Send that does nothing", async () => {
+  const p = await open({ sessions: [dean, examiner], messages: [lastWords] });
+  await p.show("conversation");
+  await p.click("to-t1");
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await p.click("to-t5");
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  gate.give(null);
+  await flush();
+  assert.ok(p.drawn("attached-0"));
+  assert.match(p.text(), /To the examiner · closed\. Your message stays here/);
+  assert.equal(p.drawn("send"), null, "no Send is offered");
+  assert.ok(p.text().lastIndexOf("Your objection is filed") > p.text().indexOf("Planning"));
+});
+
+test("a next step whose time has come reads as open now, and a regrade reads plainly", async () => {
+  const past = new Date(2026, 10, 23, 15, 0).toISOString();
+  const results = [
+    { kind: "teach", node: "rust/r1", passed: false, at: at("14:35"), session: "t5", appeal: null, appealable: false, level_before: 4, level_after: 4,
+      next: { after: "date", kind: "teach", opens: past } },
+    { kind: "gate", node: "rust/r2", passed: false, at: at("14:36"), session: "t5", appeal: "regraded", appealable: false, level_before: 3, level_after: 4,
+      next: null },
+  ];
+  const plan = today({ titles: { "rust/r1": "Ownership", "rust/r2": "Borrowing" } });
+  const p = await open({ sessions: [examiner], messages: [lastWords], plan });
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
+  assert.match(p.text(), /Teach-back on Ownership: not passed\. Level stayed at 4\. Next: a teach-back, open now\./);
+  assert.match(p.text(), /Exam on Borrowing: regraded as passed\. Level went up from 3 to 4\./);
+  assert.doesNotMatch(p.text(), /on Yesterday|: regraded:/);
+});
+
+test("two sessions of one role are told apart in the line by their subject", async () => {
+  const goTutor = session("t7", "tutor", at("14:20"), { topic: "go" });
+  const rustTutor = session("t2", "tutor", at("14:10"), { topic: "rust", node: "r1" });
+  const p = await open({ sessions: [rustTutor, goTutor], messages: [say("m1", rustTutor, at("14:30"))],
+    plan: today({ topic_titles: { rust: "Rust", go: "Go" } }) });
+  await p.show("conversation");
+  await p.change({ sessions: [goTutor], past: [{ id: "t2", role: "tutor", run: rustTutor.run, closed: at("14:45") }] }, BOTH);
+  assert.match(p.text(), /The tutor for Rust has closed\. The tutor for Go is open\./);
+  assert.match(said(p.find("go-next")), /^Go to the tutor for Go$/);
+});
+
+test("no stay on a run the bottom already left, whatever the learner is doing", async () => {
+  const cases = [
+    ["typing to the session that spoke", async (p) => { await p.type("my answer"); }, /To the dean/],
+    ["talking with it", async (p) => {
+      await p.change({ messages: [lastWords, deanWrites, { id: "m3", ts: at("14:51"), session: "t1", role: "dean", kind: "tell", delivered: true, run: dean.run, text: "ok" },
+        say("m4", dean, at("14:52"))] }, ["/vault/.opsimath/messages.jsonl"]);
+    }, /To the dean/],
+    ["on the Plan tab", async (p) => { await p.show("plan"); }, /To the dean/],
+    ["scrolled up", async (p) => {
+      p.sized("chat", 400);
+      p.sized("box-chapter", 200);
+      await p.scroll({ viewport: 400, content: 1600, away: 900 });
+    }, /To the dean/],
+  ];
+  for (const [what, doing, box] of cases) {
+    const p = await stayOnExaminer([dean]);
+    await p.change({ messages: [lastWords, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+    assert.equal(p.view.to().session.id, "t1", "the dean took the bottom by speaking");
+    await doing(p);
+    await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+    await p.show("conversation");
+    assert.equal(p.view.stay.run, null, what);
+    assert.doesNotMatch(p.text(), /has closed\./, what);
+    assert.match(p.text(), box, what);
+  }
+});
+
+test("a dean being started is named as opening, while staying and after Ask the dean", async () => {
+  const plan = today({ agenda: [{ kind: "placement", nodes: ["rust/r2"], topic: "rust", status: "today", minutes: 10, start: ["dean", "rust", "r2"] }] });
+  const p = await stayOnExaminer([], { plan, answer: { start: () => new Promise(() => {}) } });
+  await p.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\. Nobody else is open/);
+  await p.click(/^start-step:dean/);
+  assert.match(p.text(), /The dean is opening\./, "a placement check starting names the dean");
+  assert.doesNotMatch(p.text(), /Nobody is open/);
+  const ask = await stayOnExaminer([], { answer: { start: () => new Promise(() => {}) } });
+  await ask.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  await ask.click("start-ask-dean");
+  assert.match(ask.text(), /The dean is opening\./);
+  assert.doesNotMatch(ask.text(), /Nobody is open/);
+});
+
+test("while staying, the Next card does not say to write below", async () => {
+  const p = await stayOnExaminer([dean], { map: [] });
+  await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\. The dean is open\./);
+  assert.match(p.text(), /Next/, "the card offers the next step");
+  assert.doesNotMatch(p.text(), /Write to the dean below/);
+});
+
+// Away by the clock, and the stay's smaller items.
+
+test("away is measured by the clock: five and a half minutes, a sleep, a night", async () => {
+  const away = [
+    ["five and a half minutes with nobody open", [], { sessions: [] }, async (p) => awayFor(p, 5.5)],
+    ["five and a half minutes after a look at the plan", [], { sessions: [] }, async (p) => { await p.show("plan"); await p.show("conversation"); await awayFor(p, 5.5); }],
+    ["a sleep of twenty minutes with the window in front", [dean], { sessions: [dean] }, async (p) => { now += 20 * 60000; await p.point(); }],
+    ["a sleep overnight", [dean], { sessions: [dean] }, async (p) => { now += 14 * 3600000; await p.point(); }],
+  ];
+  for (const [what, others, after, gone] of away) {
+    const p = await stayOnExaminer(others);
+    await p.change({ ...after, past: [examinerGone()] }, BOTH);
+    assert.match(p.text(), /The examiner has closed\./, what);
+    await gone(p);
+    await p.show("conversation");
+    assert.equal(p.view.stay.run, null, what);
+    assert.doesNotMatch(p.text(), /has closed\./, what);
+  }
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+  now += 4 * 60000;
+  await p.point();
+  assert.match(p.text(), /The examiner has closed\./, "four minutes is not away");
+});
+
+test("a stay that ends by itself leaves the panel watching the new bottom, and at its newest words", async () => {
+  const p = await stayOnExaminer([dean, tutor]);
+  await p.click("to-t1");
+  await p.click("to-t5");
+  await p.change({ sessions: [dean, tutor], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\./);
+  const scrolled = p.herdr.scrolled;
+  await p.change({ messages: [{ ...lastWords, struck: true }, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.equal(p.view.stay.run, null);
+  assert.ok(p.herdr.scrolled > scrolled, "it lands at the newest words of the bottom");
+  const bottom = p.view.to().session.id;
+  await p.change({ sessions: [bottom === "t1" ? tutor : dean], past: [examinerGone(), { id: bottom, role: bottom === "t1" ? "dean" : "tutor", run: bottom === "t1" ? dean.run : tutor.run, closed: at("14:58") }] }, BOTH);
+  assert.equal(p.view.stay.run?.id, bottom, "the next close is seen");
+});
+
+test("while staying, a box holding a draft for the closed run takes no new files", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.type("for the examiner");
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /To the examiner · closed/);
+  assert.equal(p.drawn("attach-files"), null, "no button to attach");
+  assert.ok(!p.takesDrops(), "and nothing takes a drop");
+});
+
+test("a second appeal during a stay joins the one waiting, and the stay holds", async () => {
+  const twoFails = today({ agenda: [{ kind: "gate", nodes: ["rust/r1", "rust/r2"], topic: "rust", status: "done", minutes: 20 }],
+    results: ["rust/r1", "rust/r2"].map((node) => ({ kind: "gate", node, at: at("14:35"), passed: false, appealable: true, session: "t5" })),
+    titles: { "rust/r1": "Ownership", "rust/r2": "Borrowing" } });
+  const p = await open({ sessions: [examiner], messages: [lastWords], plan: twoFails });
+  await p.show("conversation");
+  await p.show("plan");
+  await p.click(/^appeal-done-rust\/r1-/);
+  await p.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  await p.show("conversation");
+  assert.equal(p.view.stay.run?.id, "t5");
+  await p.show("plan");
+  await p.click(/^appeal-done-rust\/r2-/);
+  assert.equal(p.view.stay.run?.id, "t5", "the stay holds");
+  assert.match(p.view.box.value(), /Ownership[\s\S]*Borrowing/);
+  assert.match(p.text(), /To the examiner · closed/);
+});
+
+test("the closed role is named with its subject only when another of its role is open", async () => {
+  const goTutor = session("t7", "tutor", at("14:20"), { topic: "go" });
+  const rustTutor = session("t2", "tutor", at("14:10"), { topic: "rust", node: "r1" });
+  const p = await stayOnExaminer([goTutor, rustTutor], { plan: today({ topic_titles: { rust: "Rust", go: "Go" } }) });
+  await p.change({ sessions: [goTutor, rustTutor], past: [examinerGone()] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\. The tutor for (Go|Rust) is open\./);
+});
+
+test("a start that finishes during a stay does not move the stayed conversation", async () => {
+  const start = deferred();
+  const plan = today({ agenda: [{ kind: "lesson", nodes: ["rust/r2"], topic: "rust", status: "today", minutes: 30, start: ["tutor", "rust", "r2"] }] });
+  const p = await stayOnExaminer([], { plan, answer: { start: () => start.promise } });
+  await p.show("plan");
+  await p.click(/^start-step/);
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\./);
+  const scrolled = p.herdr.scrolled;
+  p.herdr.opsi.sessions = [session("t9", "tutor", at("15:00"), { topic: "rust", node: "r2" })];
+  start.give(opened("t9", "tutor", "15:00"));
+  await flush();
+  assert.equal(p.herdr.scrolled, scrolled);
+  assert.equal(p.view.stay.run?.id, "t5");
+  assert.match(p.text(), /The examiner has closed\. The tutor is open\./);
+});
+
+test("\"has written\" only when the next session itself has said something", async () => {
+  const p = await stayOnExaminer([dean]);
+  const told = { id: "m3", ts: at("14:45"), session: "t1", role: "dean", kind: "tell", delivered: true, run: dean.run, text: "hello dean" };
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, told] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\. The dean is open\./);
+  assert.doesNotMatch(p.text(), /has written/);
+});
+
+// Follow-ups: a look after the box changes hands, away while a stay would begin, and a
+// learner known to be there by everything they do.
+
+test("whatever changes whom the box writes to is followed by a look at once", async () => {
+  const draftThenDeanSpeaks = async () => {
+    const p = await stayOnExaminer([dean]);
+    await p.type("for the examiner");
+    await p.change({ messages: [lastWords, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+    assert.equal(p.view.to().session.id, "t5", "the draft holds the box to the examiner");
+    return p;
+  };
+  // Cleared, then typing to the dean that spoke: the examiner closing does not stay.
+  let p = await draftThenDeanSpeaks();
+  await p.type("");
+  await p.type("to the dean");
+  await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+  assert.equal(p.view.stay.run, null, "typing to the dean");
+  assert.match(p.text(), /To the dean/);
+  // Cleared and reading the dean: the examiner closing does not stay.
+  p = await draftThenDeanSpeaks();
+  await p.type("");
+  await p.change({ sessions: [dean], past: [examinerGone()] }, BOTH);
+  assert.equal(p.view.stay.run, null, "reading the dean");
+  // Cleared and reading the dean: the dean closing stays on the dean.
+  p = await draftThenDeanSpeaks();
+  await p.type("");
+  await p.change({ sessions: [examiner], past: [{ id: "t1", role: "dean", run: dean.run, closed: at("14:55") }] }, BOTH);
+  assert.equal(p.view.stay.run?.id, "t1", "the dean now read");
+  // A stranded draft cleared: the session it reveals closing stays.
+  p = await stayOnExaminer([dean]);
+  await p.type("for the examiner");
+  await p.show("plan");
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  await p.show("conversation");
+  await p.type("");
+  await p.change({ sessions: [], past: [examinerGone(), { id: "t1", role: "dean", run: dean.run, closed: at("14:55") }] }, BOTH);
+  assert.equal(p.view.stay.run?.id, "t1", "after a stranded draft");
+  // The last file taken off: the dean now read stays when it closes.
+  p = await stayOnExaminer([dean]);
+  await p.drop(["/home/learner/plot.png"]);
+  await p.change({ messages: [lastWords, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+  await p.click("attached-off-0");
+  await p.change({ sessions: [examiner], past: [{ id: "t1", role: "dean", run: dean.run, closed: at("14:55") }] }, BOTH);
+  assert.equal(p.view.stay.run?.id, "t1", "after taking the file off");
+  // A drop for the examiner landing after the dean spoke: the dean closing does not stay.
+  p = await stayOnExaminer([dean]);
+  const gate = deferred();
+  p.herdr.inspecting = gate.promise;
+  await p.drop(["/home/learner/plot.png"]);
+  await p.change({ messages: [lastWords, deanWrites] }, ["/vault/.opsimath/messages.jsonl"]);
+  gate.give(null);
+  await flush();
+  assert.equal(p.view.to().session.id, "t5");
+  await p.change({ sessions: [examiner], past: [{ id: "t1", role: "dean", run: dean.run, closed: at("14:55") }] }, BOTH);
+  assert.equal(p.view.stay.run, null, "a drop landing");
+  assert.match(p.text(), /To the examiner/);
+});
+
+test("a session that closes while the learner is away is simply closed when they come back", async () => {
+  let p = await stayOnExaminer([dean]);
+  p.herdr.window.active = false;
+  await p.pass(10 * 60000);
+  await p.change({ sessions: [dean], past: [examinerGone()] });
+  assert.equal(p.view.stay.run, null, "behind the window");
+  p.herdr.window.active = true;
+  await p.point();
+  assert.doesNotMatch(p.text(), /has closed\./);
+  p = await stayOnExaminer([dean]);
+  now += 20 * 60000;
+  await p.change({ sessions: [dean], past: [examinerGone()] });
+  assert.equal(p.view.stay.run, null, "during a sleep");
+});
+
+test("a stay holding when a laptop sleeps ends at the first look after waking, without the pointer", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  assert.match(p.text(), /The examiner has closed\./);
+  p.herdr.terminals = [{ address: "t1", status: "idle" }];
+  await p.pass(1500);
+  const refreshes = p.herdr.calls.length;
+  p.sleep(20 * 60000);
+  await p.pass(1500);
+  assert.equal(p.herdr.calls.length, refreshes, "nothing was read again: the tick alone saw the gap");
+  assert.equal(p.view.stay.run, null);
+  assert.doesNotMatch(p.text(), /has closed\./);
+});
+
+test("five minutes away is five minutes: what the learner does and the tick keep the time", async () => {
+  for (const [what, before, gone] of [["a quiet read, then 4 min 15 s away", 50000, 255000], ["a pause, then 4 min 59 s away", 2000, 299000]]) {
+    const p = await stayOnExaminer([dean]);
+    await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+    await p.point();
+    await p.pass(before);
+    p.herdr.window.active = false;
+    await p.pass(gone);
+    p.herdr.window.active = true;
+    await p.point();
+    assert.match(p.text(), /The examiner has closed\./, what);
+  }
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  await p.point();
+  p.view.seenAt -= 4 * 60000;
+  await p.scroll({ viewport: 400, content: 1600, away: 0 });
+  now += 2 * 60000;
+  await p.point();
+  assert.match(p.text(), /The examiner has closed\./, "scrolling counts as being there");
+});
+
+test("a clock that jumps back five minutes or more counts as away; a small step does not", async () => {
+  const p = await stayOnExaminer([dean]);
+  await p.change({ sessions: [dean], past: [examinerGone()], messages: [lastWords, deanWrites] }, BOTH);
+  now -= 2000;
+  await p.point();
+  assert.match(p.text(), /The examiner has closed\./);
+  now -= 10 * 60000;
+  await p.point();
+  assert.equal(p.view.stay.run, null);
+});
+
+test("nothing ticks for a held conversation alone", async () => {
+  const quiet = session("t5", "examiner", at("14:30"));
+  const p = await open({ sessions: [quiet] });
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone()] }, BOTH);
+  assert.equal(p.view.stay.run, null);
+  assert.ok(p.view.chosen?.held, "the conversation is held");
+  await p.pass(3000);
+  assert.equal(p.ticking(), 0);
+});
+
+test("the closed role gets its subject only when the one open next shares its role", async () => {
+  const goTutor = session("t7", "tutor", at("14:20"), { topic: "go" });
+  const rustTutor = session("t2", "tutor", at("14:10"), { topic: "rust", node: "r1" });
+  const p = await open({ sessions: [rustTutor, goTutor, dean], messages: [say("m1", rustTutor, at("14:30"))],
+    plan: today({ topic_titles: { rust: "Rust", go: "Go" } }) });
+  await p.show("conversation");
+  await p.change({ sessions: [goTutor, dean], past: [{ id: "t2", role: "tutor", run: rustTutor.run, closed: at("14:45") }],
+    messages: [say("m1", rustTutor, at("14:30")), say("m2", dean, at("14:50"))] }, BOTH);
+  assert.match(p.text(), /The tutor has closed\. The dean is open and has written\./);
 });
