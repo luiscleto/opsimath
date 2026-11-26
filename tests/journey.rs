@@ -2835,6 +2835,69 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
     assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
 }
 
+/// Records one practice answer on rust/r1.1 as the tutor and gives the line opsi prints.
+fn practice_answer(vault: &Path, now: &str, grade: &str, question: &str, assisted: bool) -> String {
+    let mut args = vec![
+        "record",
+        "rust",
+        "r1.1",
+        "practice",
+        grade,
+        "--question",
+        question,
+    ];
+    if assisted {
+        args.push("--assisted");
+    }
+    let output = as_role(vault, now, "tutor-1", Some("tutor"), &args);
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn one_miss_among_three_passes_earns_level_3_where_two_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let answer = |grade: &str, question: &str| practice_answer(vault, now, grade, question, false);
+    answer("good", "what moves here?");
+    answer("good", "is String Copy?");
+    let line = answer("again", "is [i32; 3] Copy?");
+    assert!(
+        line.ends_with(
+            "; one more new task passed without help earns level 3, if none is missed\n"
+        ),
+        "{line}"
+    );
+    let line = answer("again", "is [i32; 3] Copy?");
+    assert!(line.contains("; three more new tasks passed"), "{line}");
+    answer("good", "is [i32; 3] Copy?");
+    answer("good", "what does clone cost?");
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+    answer("again", "when is a move a copy?");
+    answer("good", "why can a &str be copied?");
+    assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+}
+
+#[test]
+fn a_question_passed_after_help_on_it_does_not_make_up_for_the_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    practice_answer(vault, now, "good", "what moves here?", false);
+    practice_answer(vault, now, "good", "is String Copy?", true);
+    practice_answer(vault, now, "good", "is String Copy?", false);
+    let line = practice_answer(vault, now, "good", "what does clone cost?", false);
+    assert_eq!(
+        line,
+        "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; \
+         one more new task passed without help earns level 3, if none is missed\n"
+    );
+    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+}
+
 #[test]
 fn the_lab_view_shows_the_task_the_example_and_the_last_check() {
     let dir = tempfile::tempdir().unwrap();

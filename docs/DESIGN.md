@@ -86,7 +86,7 @@ so a struck appeal stays struck.
 | 0 | unaware | no evidence |
 | 1 | heard of it | a `lesson` |
 | 2 | can follow along | a passing `practice` or `lab`, with or without help |
-| 3 | can do with help | three different tasks passed unassisted in a row, by `practice` or `lab` |
+| 3 | can do with help | three different tasks passed unassisted, by `practice` or `lab`, one after another, or with one miss or assisted answer between them on a task that is not one of the three |
 | 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
@@ -96,10 +96,19 @@ level 5 that costs the 30-day review, so the node shows 4 and needs a new
 voids a 30-day review earned before it, so a later passing gate gives 4.
 
 Assisted work never counts toward level 3, because work done with an AI present
-overstates what a learner can do alone. Nor does repeating a task: within a
-streak, the node's lab counts once however often its check passes, and practice
-counts once per question text. Reruns are still logged and still give feedback.
-Practice in older logs without question text counts as a task of its own.
+overstates what a learner can do alone. Only the one miss or assisted answer
+may sit between the three passes, and its task must not be one of them: a task
+passed after it was missed or helped shows the learner remembers the answer, so
+it does not make up for the miss, though it counts as a pass like any other from
+then on. A lab check that fails and then passes is the same task worked on
+until it is right, so a failed lab check matches no pass, and neither does a
+miss without question text. Nor does repeating a task count: the node's lab
+counts once however often its check passes, and practice counts once per
+question text. opsi judges this on the last four answers it keeps, where a
+rerun of a task already passed moves that pass to the rerun instead of adding
+an answer. Reruns are still logged and still give feedback. Practice in older
+logs without question text counts as a task of its own. A placement, an
+override, or a failed gate or review below level 5 starts the count afresh.
 
 While a tutor session teaches a lesson, only that tutor records unassisted
 practice and labs for it, since only the tutor knows whether it helped. A
@@ -127,8 +136,8 @@ closes the tutor and then runs the check, records as if no tutor had helped.
 
 A `diagnostic` places a node at 0 to 4. A placement above 0 shows as
 provisional until a review, a passing gate or an override settles it. A node
-placed at 3 or below also settles when three different tasks in a row earn it
-level 3. Provisional is a label: it changes no level or schedule. The
+placed at 3 or below also settles when practice and labs earn it level 3 as
+above. Provisional is a label: it changes no level or schedule. The
 learner's `opsi override` sets any level, with a note, and is logged. An
 override or placement resets the teach-back and long-held review behind level
 5: an override to 5 sets both, anything else clears them. Level 4
@@ -204,6 +213,12 @@ yet confirmed, then the lesson's next review:
     rust/r9.1: stays at level 4 (can do alone), next review 2026-12-04
     beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next review 2026-11-05
     rust/r1.1: level 0 to 1 (not started to heard of it), no review scheduled yet
+
+After a `practice` or `lab` record that leaves the lesson below level 3, the
+line ends with how many more new tasks passed unassisted would earn
+level 3 if none is missed, one, two or three:
+
+    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; one more new task passed without help earns level 3, if none is missed
 
 The words are those of the learner's panel: 0 not started, 1 heard of it,
 2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.
@@ -1042,7 +1057,8 @@ tutor, since no other role holds an exam.
 
 - Explain first to novices, less to experts: Kirschner et al. 2006, Kalyuga et al. 2003.
 - Count unassisted, later performance: Bastani et al. 2025.
-- Three correct in a row: Kelly et al. 2015.
+- Three correct in a row: Kelly et al. 2015. opsi allows one miss or assisted
+  answer among the three passes; no study is claimed for that.
 - Lenient grading of partly correct answers: arXiv 2601.08843, 2026.
 - Tutoring failure over long dialogues: SafeTutors, arXiv 2603.17373, 2026.
 - Credit down a prerequisite graph: Skycak, Fractional Implicit Repetition.

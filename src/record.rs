@@ -292,7 +292,7 @@ pub fn validate(
             if level < 3 {
                 bail!(
                     "{key} is at level {level}; an exam needs level 3. Keep practising until three \
-                     unassisted passes in a row reach it"
+                     different tasks are passed unassisted"
                 );
             }
             if let Some(reached) = node.and_then(|n| n.progress.reached_3_at) {
@@ -601,6 +601,9 @@ pub struct Outcome {
     pub level_after: u8,
     pub provisional: bool,
     pub next_review: Option<Time>,
+    /// After a practice or lab record that leaves the node below level 3, how many more new
+    /// tasks passed unassisted would earn it, if none is missed.
+    pub passes_to_3: Option<u8>,
     pub notes: Vec<String>,
     /// Problems after the append, which leave the record counted.
     pub warnings: Vec<String>,
@@ -635,6 +638,15 @@ impl Outcome {
         match self.next_review {
             Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
             None => line.push_str(", no review scheduled yet"),
+        }
+        let more = match self.passes_to_3 {
+            Some(1) => Some("one more new task passed without help earns"),
+            Some(2) => Some("two more new tasks passed without help earn"),
+            Some(3) => Some("three more new tasks passed without help earn"),
+            _ => None,
+        };
+        if let Some(more) = more {
+            line.push_str(&format!("; {more} level 3, if none is missed"));
         }
         line
     }
@@ -693,6 +705,10 @@ pub fn append(
     }
     let key = node_key(topic, &record.node);
     let node = after.node(&key);
+    let graded = matches!(record.kind, Kind::Practice | Kind::Lab);
+    let passes_to_3 = node
+        .filter(|node| graded && node.level < 3)
+        .map(|node| node.progress.passes_to_3());
     Ok(Outcome {
         level_before: before.level(&key),
         level_after: after.level(&key),
@@ -700,6 +716,7 @@ pub fn append(
         next_review: node
             .and_then(|n| n.card.as_ref())
             .map(|card| card.opens(*now.offset())),
+        passes_to_3,
         key,
         notes,
         warnings,
@@ -939,9 +956,44 @@ module = "m"
     }
 
     #[test]
+    fn the_line_says_what_level_3_still_needs() {
+        let outcome = |after: u8, passes_to_3: Option<u8>| Outcome {
+            key: "t/a".to_string(),
+            level_before: 2,
+            level_after: after,
+            provisional: false,
+            next_review: None,
+            passes_to_3,
+            notes: Vec::new(),
+            warnings: Vec::new(),
+            topics: Vec::new(),
+            messages: None,
+        };
+        assert_eq!(
+            outcome(2, Some(1)).line(),
+            "t/a: stays at level 2 (can follow along), no review scheduled yet; \
+             one more new task passed without help earns level 3, if none is missed"
+        );
+        assert!(
+            outcome(2, Some(2)).line().ends_with(
+                "; two more new tasks passed without help earn level 3, if none is missed"
+            )
+        );
+        assert!(outcome(2, Some(3)).line().ends_with(
+            "; three more new tasks passed without help earn level 3, if none is missed"
+        ));
+        assert_eq!(
+            outcome(3, None).line(),
+            "t/a: level 2 to 3 (can follow along to can do with help), no review scheduled yet"
+        );
+    }
+
+    #[test]
     fn rule_5_gate_needs_level_3_and_the_gap() {
         let early = rec(at(1, 9), Kind::Gate, Some(Grade::Good), "exam-1");
-        assert!(refusal(vec![practice(1, 8)], &early).contains("needs level 3"));
+        let refused = refusal(vec![practice(1, 8)], &early);
+        assert!(refused.contains("needs level 3"));
+        assert!(refused.contains("until three different tasks are passed unassisted"));
         let same_day = rec(at(1, 20), Kind::Gate, Some(Grade::Good), "exam-1");
         assert!(refusal(level_3_on_day_1(), &same_day).contains("its exam opens 20 hours later"));
         let next_day = rec(at(2, 7), Kind::Gate, Some(Grade::Good), "exam-1");

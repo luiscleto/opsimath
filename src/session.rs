@@ -613,6 +613,8 @@ mod tests {
             "Every lesson needs both",
             "the check right after an explanation",
             "need not reach level 3 in the sitting that teaches it",
+            "One miss or assisted answer among three passes loses none, unless its question is one of them: ask a different one next",
+            "level 3 what opsi said it still needs when it last recorded an answer,",
             "Lesson time today:",
             "Misses in this lesson today:",
             "3 of the last 4",
