@@ -622,11 +622,17 @@ fn splice(
     if same < before || same < after {
         scroller.update(cx, |state, cx| {
             _ = state.splice(same..before, after - same, cx);
-            if let Some(index) = kept {
+            // How far into a row the learner had scrolled means nothing in another row.
+            if let Some(kept) = kept {
+                let offset_in_item = if kept.same_row {
+                    top.offset_in_item
+                } else {
+                    px(0.)
+                };
                 _ = state.scroll_to_offset(
                     ListOffset {
-                        item_ix: index,
-                        offset_in_item: top.offset_in_item,
+                        item_ix: kept.index,
+                        offset_in_item,
                     },
                     cx,
                 );

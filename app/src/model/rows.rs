@@ -9,7 +9,9 @@ use crate::views::{GradedResult, Role, Session, Time};
 
 use super::Views;
 use super::alerts::Blocked;
-use super::chapters::{Chapter, Head, Row, chapter_key, chapters, head_key, what_it_was};
+use super::chapters::{
+    Chapter, Head, Row, chapter_key, chapters, head_key, struck_key, what_it_was,
+};
 use super::day::next_step;
 use super::recipient::{Recipient, Stay};
 use super::results::{Results, results};
@@ -513,18 +515,37 @@ pub fn new_message(rows: &[Row], top: usize, scrolled_up: bool) -> bool {
 
 /// Where the row the learner was at, `old[top]`, is in `new`: the same message or the head
 /// of the same chapter; for any other row of a chapter that changed or went, the same kind
-/// of row in that chapter, else the chapter's head; a date line by its date.
-pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<usize> {
+/// of row in that chapter, else the chapter's head; a date line by its date. The row that
+/// reached back a day gives way to that day's date, and a chapter struck since to its
+/// struck head.
+pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<Kept> {
     let was = old.get(top)?;
+    let same = |index| Kept {
+        index,
+        same_row: true,
+    };
+    let instead = |index| Kept {
+        index,
+        same_row: false,
+    };
+    let found = |row: &Row| new.iter().position(|r| r == row);
     match was {
-        Row::Chapter(head) | Row::Struck(head) => return head_at(new, &head.key),
-        Row::Date(_) | Row::Earlier(_) => return new.iter().position(|row| row == was),
+        Row::Chapter(head) | Row::Struck(head) => {
+            return chapter_at(new, &head.key)
+                .map(|(index, kept)| if kept { same(index) } else { instead(index) });
+        }
+        Row::Date(_) => return found(was).map(same),
+        Row::Earlier(day) => {
+            return found(was)
+                .map(same)
+                .or_else(|| found(&Row::Date(*day)).map(instead));
+        }
         Row::Message(said) => {
             let kept = new
                 .iter()
                 .position(|row| matches!(row, Row::Message(m) if m.id == said.id));
-            if kept.is_some() {
-                return kept;
+            if let Some(index) = kept {
+                return Some(same(index));
             }
         }
         _ => {}
@@ -534,13 +555,32 @@ pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<usize> {
         Row::Date(_) | Row::Earlier(_) => Some(None),
         _ => None,
     })??;
-    let head = head_at(new, key)?;
+    let (head, kept) = chapter_at(new, key)?;
+    if !kept {
+        return Some(instead(head));
+    }
     let kind = std::mem::discriminant(was);
-    let same = new[head + 1..]
+    let like = new[head + 1..]
         .iter()
         .take_while(|row| !starts_part(row))
         .position(|row| !matches!(row, Row::Message(_)) && std::mem::discriminant(row) == kind);
-    Some(same.map_or(head, |after| head + 1 + after))
+    Some(like.map_or(instead(head), |after| same(head + 1 + after)))
+}
+
+/// Where the row the learner was at is now, and whether it is that row itself rather than
+/// the one in its place, so how far into it they had scrolled still holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub index: usize,
+    pub same_row: bool,
+}
+
+/// The head of the chapter `key` names, and whether it still has that key: a chapter
+/// struck since has a key of its own.
+fn chapter_at(rows: &[Row], key: &str) -> Option<(usize, bool)> {
+    head_at(rows, key)
+        .map(|index| (index, true))
+        .or_else(|| head_at(rows, &struck_key(key)).map(|index| (index, false)))
 }
 
 fn head_at(rows: &[Row], key: &str) -> Option<usize> {
@@ -1377,7 +1417,10 @@ mod tests {
         ];
         assert_eq!(
             same_place(&old, &later, 5),
-            Some(5),
+            Some(Kept {
+                index: 5,
+                same_row: true
+            }),
             "an end line is its chapter's, whatever another one says"
         );
         let folded = vec![
@@ -1389,8 +1432,11 @@ mod tests {
         ];
         assert_eq!(
             same_place(&old, &folded, 4),
-            Some(3),
-            "a message gone with its folded chapter: that chapter's head"
+            Some(Kept {
+                index: 3,
+                same_row: false
+            }),
+            "a message gone with its folded chapter: that chapter's head, from its top"
         );
         let gone = vec![head_row("a", true), said("a1"), ended("10:00")];
         assert_eq!(same_place(&old, &gone, 4), None, "its chapter is gone too");
@@ -1424,7 +1470,13 @@ mod tests {
         if let Row::Results(results) = &mut new[card] {
             results.latest = !results.latest;
         }
-        assert_eq!(same_place(&old, &new, card), Some(card));
+        assert_eq!(
+            same_place(&old, &new, card),
+            Some(Kept {
+                index: card,
+                same_row: true
+            })
+        );
     }
 
     #[test]
@@ -1451,6 +1503,103 @@ mod tests {
                 .any(|row| head_key(row) == Some(oldest.as_str())),
             "the thread that far back shows it"
         );
+    }
+
+    #[test]
+    fn reaching_back_a_day_puts_its_date_where_the_row_that_reached_was() {
+        let oldest = session("t7", Role::Dean, "2026-11-21T08:00:00Z");
+        let old = session("t6", Role::Dean, "2026-11-22T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-23T10:00:00Z");
+        let messages = vec![
+            message("m1", &oldest, Kind::Say, "2026-11-21T08:05:00Z"),
+            message("m2", &old, Kind::Say, "2026-11-22T08:05:00Z"),
+            message("m3", &lesson, Kind::Say, "2026-11-23T10:05:00Z"),
+        ];
+        let none = HashSet::new();
+        let at = |days| {
+            rows_of(
+                views(&messages, &[], None),
+                &Recipient::NewDean,
+                &none,
+                days,
+            )
+        };
+        let day = |day| NaiveDate::from_ymd_opt(2026, 11, day).unwrap();
+        let (one, two, three) = (at(1), at(2), at(3));
+        assert_eq!(one[0], Row::Earlier(day(22)));
+        assert_eq!(
+            same_place(&one, &two, 0),
+            Some(Kept {
+                index: 1,
+                same_row: false
+            }),
+            "the day it reached, from its date"
+        );
+        assert_eq!(two[1], Row::Date(day(22)));
+        assert_eq!(
+            two[0],
+            Row::Earlier(day(21)),
+            "the next day back waits above, out of view, until the learner scrolls to it"
+        );
+        assert_eq!(
+            same_place(&two, &three, 0),
+            Some(Kept {
+                index: 0,
+                same_row: false
+            }),
+            "the last day back has nothing above its date"
+        );
+        assert_eq!(
+            same_place(&one, &one, 0),
+            Some(Kept {
+                index: 0,
+                same_row: true
+            }),
+            "nothing reached back: the same row"
+        );
+    }
+
+    #[test]
+    fn a_chapter_struck_while_read_keeps_the_reader_at_its_struck_head() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T08:30:00Z");
+        let mut messages = vec![
+            message("m1", &lesson, Kind::Say, "2026-11-24T09:00:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T09:10:00Z"),
+            message("m3", &dean, Kind::Say, "2026-11-24T09:20:00Z"),
+        ];
+        let open = HashSet::from([chapter_key("t1", lesson.run, false)]);
+        let rows = |messages: &[Message]| {
+            rows_of(
+                views(messages, std::slice::from_ref(&dean), None),
+                &Recipient::Session(dean.clone()),
+                &open,
+                0,
+            )
+        };
+        let before = rows(&messages);
+        assert_eq!(
+            labels(&before),
+            [
+                &format!("v {LESSON}"),
+                "m1",
+                "m2",
+                "ended",
+                "== Planning",
+                "m3"
+            ]
+        );
+        for said in &mut messages[..2] {
+            said.struck = true;
+        }
+        let after = rows(&messages);
+        assert_eq!(labels(&after), ["struck", "== Planning", "m3"]);
+        let head = Some(Kept {
+            index: 0,
+            same_row: false,
+        });
+        assert_eq!(same_place(&before, &after, 2), head, "a message it held");
+        assert_eq!(same_place(&before, &after, 0), head, "its head");
     }
 
     #[test]
@@ -1505,15 +1654,21 @@ mod tests {
             ],
             "the lesson ends: its head changes, so every row under it is new to the list"
         );
-        assert_eq!(same_place(&before, &after, 2), Some(2), "the same message");
+        let kept = |index| {
+            Some(Kept {
+                index,
+                same_row: true,
+            })
+        };
+        assert_eq!(same_place(&before, &after, 2), kept(2), "the same message");
         assert_eq!(
             same_place(&before, &after, 1),
-            Some(1),
+            kept(1),
             "the head of the same chapter, now ended"
         );
         assert_eq!(
             same_place(&before, &after[1..], 3),
-            Some(2),
+            kept(2),
             "found by what it is, wherever it moved"
         );
         assert_eq!(same_place(&before, &after, 9), None);

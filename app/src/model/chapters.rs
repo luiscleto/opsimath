@@ -141,8 +141,13 @@ impl Chapter<'_> {
 
 /// Names a run whatever offset its time was written in.
 pub(super) fn chapter_key(session: &str, start: Time, struck: bool) -> String {
-    let struck = if struck { "/struck" } else { "" };
-    format!("{session}@{}{struck}", start.timestamp())
+    let key = format!("{session}@{}", start.timestamp());
+    if struck { struck_key(&key) } else { key }
+}
+
+/// The key of the chapter `key` names once its run is struck.
+pub(super) fn struck_key(key: &str) -> String {
+    format!("{key}/struck")
 }
 
 /// What was said, by run. opsi gives each message the run that held it, so a message

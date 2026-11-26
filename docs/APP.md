@@ -148,11 +148,14 @@ chapter folds to one row with its message count and opens in place on a
 click; the app remembers which are open while it runs. A chapter struck from
 the record is one quiet line with Show. Scrolling up reaches earlier days, one
 at a time as the learner gets to them, each under its date with its chapters
-folded. The top bar names the chapter at the top of the pane; the line above
+folded: the day reached starts at the top of the pane, above the day the
+learner was reading, and the next one waits until they scroll up again. The top bar names the chapter at the top of the pane; the line above
 the box names who it writes to. A short thread starts at the top of the
 window. A full one keeps its newest turn above the reply box and holds its
 place when the learner scrolls up: as chapters end, fold or move, the row at
-the top of the pane stays at the top. In the chapter the box writes to, the
+the top of the pane stays at the top. When that row goes, its chapter's head
+takes its place, from the head's top line; a chapter struck while read leaves
+its struck line there. In the chapter the box writes to, the
 last thing above the box is that session's latest message. The only card that
 may follow it is an examiner's results card, right after its feedback. The chapter that has just ended proposes the next step: one
 compact row under its end line, with the Start button and the step, or the
