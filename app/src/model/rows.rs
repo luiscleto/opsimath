@@ -564,7 +564,19 @@ pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<Kept> {
         .iter()
         .take_while(|row| !starts_part(row))
         .position(|row| !matches!(row, Row::Message(_)) && std::mem::discriminant(row) == kind);
-    Some(like.map_or(instead(head), |after| same(head + 1 + after)))
+    Some(like.map_or(instead(head), |after| {
+        let index = head + 1 + after;
+        // A terminal's notice drawn whole and as one line are rows of different heights.
+        let reshaped = matches!(
+            (was, &new[index]),
+            (Row::Blocked { full: a, .. }, Row::Blocked { full: b, .. }) if a != b
+        );
+        if reshaped {
+            instead(index)
+        } else {
+            same(index)
+        }
+    }))
 }
 
 /// Where the row the learner was at is now, and whether it is that row itself rather than
@@ -1556,6 +1568,39 @@ mod tests {
                 same_row: true
             }),
             "nothing reached back: the same row"
+        );
+    }
+
+    #[test]
+    fn a_terminal_notice_that_shrinks_to_one_line_is_read_from_its_top() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Blocked);
+        let messages = vec![
+            message("m0", &dean, Kind::Say, "2026-11-24T16:05:00Z"),
+            message("m1", &lesson, Kind::Say, "2026-11-24T17:05:00Z"),
+        ];
+        let sessions = [dean.clone(), lesson.clone()];
+        let rows = |to: &Session| {
+            rows_of(
+                views(&messages, &sessions, None),
+                &Recipient::Session(to.clone()),
+                &HashSet::new(),
+                0,
+            )
+        };
+        let (full, short) = (rows(&lesson), rows(&dean));
+        let notice = |rows: &[Row]| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Blocked { .. }))
+                .unwrap()
+        };
+        assert_eq!(
+            same_place(&full, &short, notice(&full)),
+            Some(Kept {
+                index: notice(&short),
+                same_row: false
+            })
         );
     }
 
