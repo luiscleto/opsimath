@@ -103,8 +103,8 @@ the answer; a later miss or assisted answer on it is still a slip. Three counted
 passes earn level 3 with at most one slip between the first and the last. The
 node's lab is one task, worked on until its check passes: a failed check decides
 nothing, and the first pass decides the lab. Practice is told apart by its
-question text, and practice in older logs without question text is a task of its
-own each time. Answers that add nothing are still logged and still give
+question text, whatever its case, runs of spaces or punctuation at the end, and
+practice in older logs without question text is a task of its own each time. Answers that add nothing are still logged and still give
 feedback. A placement, an override, or a failed gate or review below level 5
 starts the count afresh and forgets which tasks were answered.
 
@@ -214,11 +214,11 @@ yet confirmed, then the lesson's next review:
 
 After a `practice` or `lab` record that leaves the lesson below level 3, the
 line ends with how many more new tasks passed unassisted would earn
-level 3 if none is missed, one, two or three. A pass that adds nothing because
-its task was answered before says so first:
+level 3 if none is missed, one, two or three. A pass that adds nothing toward
+level 3 because its task was answered before says so first:
 
     rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; one more new task passed without help earns level 3, if none is missed
-    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; this task was answered before, so its pass adds nothing; one more new task passed without help earns level 3, if none is missed
+    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; this task was answered before, so its pass adds nothing toward level 3; one more new task passed without help earns level 3, if none is missed
 
 The words are those of the learner's panel: 0 not started, 1 heard of it,
 2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.
@@ -357,8 +357,9 @@ tutors have spent on it so far, over all its sittings on every day, as
 `spent_minutes`, counted as a tutor's lesson time is (below) but up to the last
 thing that happened, never to now, and from its latest exam, review or
 teach-back. A closed sitting with no time to measure, under a minute, adds
-nothing to it and counts in `unmeasured_sittings`; with no sitting measured, `spent_minutes` is
-left out. When every sitting was measured, the text gives what the lesson has
+nothing to it and counts in `unmeasured_sittings`; an open one adds nothing
+until it passes a minute. With no sitting measured, `spent_minutes` is left
+out. When every sitting was measured, the text gives what the lesson has
 taken beside what is left, when the charge is the estimate less that time, as
 "about 15 min left; 30 min so far"; else beside what was planned, as "45 min
 planned; 30 min so far", and what the day keeps for it when that is less, as
@@ -750,18 +751,18 @@ sitting carried on past 04:00 counts today only from its last time before
 than close, so a run that worked before 04:00 and was closed after it is none
 of the new day's. With the channel off there are fewer times, so the count is
 lower. Another sitting of the day that counts under a minute, such as one whose
-times are all one moment, has no time to measure and is said so: "about 12 min
-over 2 sittings, 1 of them with no time to measure". From the day's second
+times are all one moment, has no time to measure, adds nothing, and is said so:
+"about 12 min over 2 sittings, 1 of them with no time to measure". From the day's second
 sitting on, the line also gives the time of the sitting that hears it, as "12
 min in this one", so a tutor that agreed a bound when it took over can keep to
 it. The estimate is the node's `minutes`, else `lesson_minutes`.
 
 The line comes only to a registered tutor run, after its `lesson`, `practice`
 or `lab` record or recorded `opsi check` of the lesson, once the time today
-reaches the estimate or 45 minutes, whichever is lower, every time after. It
-also follows the `lesson` record of a run that is not the day's first sitting,
-whatever the time, so a tutor that takes over learns what the lesson has
-already taken.
+reaches the estimate or 45 minutes, whichever is lower, every time after. In a
+run that is not the day's first sitting it follows each of them whatever the
+time, so a tutor that takes over learns what the lesson has already taken and
+has a clock for a bound the learner agreed.
 
     Misses in this lesson today: 4 of 9 graded answers; 3 of the last 4; the last 2 in a row.
 

@@ -74,7 +74,8 @@ waits for your ruling, or the learner wants to plan or change the course.
 
 Keep at most `max_active_modules` parts in progress in each subject. A part
 counts once one of its lessons is taught or worked on or has a review
-scheduled, until the part is finished; a placement alone does not.
+scheduled, until the part is finished; a placement that schedules nothing does
+not.
 Every open part adds reviews, and `opsi today` warns when there are too many. Before the first
 lesson in a part, run its placement check. A request to start a placement
 check, in your first message or in the learner's, names the part to check next.

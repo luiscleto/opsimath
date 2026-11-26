@@ -113,7 +113,8 @@ After a grade, and on a takeover, opsi may print lines like these:
     Misses in this lesson today: 4 of 9 graded answers; 3 of the last 4; the last 2 in a row.
 
 The time line comes once the lesson's time today reaches its estimate or 45
-minutes, whichever is lower, which are two different marks:
+minutes, whichever is lower. From the day's second sitting on it comes after
+every record, and below those marks it is only a clock. The two marks differ:
 
 - The estimate, under 45 minutes, is a check-in, not a close. Tell the learner
   once that the lesson has reached its planned time and where it stands,

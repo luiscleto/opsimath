@@ -649,7 +649,9 @@ impl Outcome {
             _ => None,
         };
         if more.is_some() && self.answered_before {
-            line.push_str("; this task was answered before, so its pass adds nothing");
+            line.push_str(
+                "; this task was answered before, so its pass adds nothing toward level 3",
+            );
         }
         if let Some(more) = more {
             line.push_str(&format!("; {more} level 3, if none is missed"));
@@ -1000,8 +1002,19 @@ module = "m"
         assert_eq!(
             repeat.line(),
             "t/a: stays at level 2 (can follow along), no review scheduled yet; \
-             this task was answered before, so its pass adds nothing; \
+             this task was answered before, so its pass adds nothing toward level 3; \
              one more new task passed without help earns level 3, if none is missed"
+        );
+        let first_counted = Outcome {
+            level_before: 1,
+            answered_before: true,
+            ..outcome(2, Some(3))
+        };
+        assert_eq!(
+            first_counted.line(),
+            "t/a: level 1 to 2 (heard of it to can follow along), no review scheduled yet; \
+             this task was answered before, so its pass adds nothing toward level 3; \
+             three more new tasks passed without help earn level 3, if none is missed"
         );
         assert_eq!(
             outcome(3, None).line(),

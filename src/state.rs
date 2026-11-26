@@ -197,19 +197,28 @@ impl Progress {
 }
 
 /// What tells one task from another toward level 3: every lab answer is the node's one lab,
-/// and practice is told apart by its question. Practice without question text, which older
-/// logs hold, is a task of its own each time.
+/// and practice is told apart by its question, whatever its case, runs of spaces or
+/// punctuation at the end. Practice without question text, which older logs hold, is a task
+/// of its own each time.
 fn task(record: &Record) -> Option<String> {
     match record.kind {
         Kind::Lab => Some("lab".to_string()),
         Kind::Practice => record
             .question
             .as_deref()
-            .map(str::trim)
+            .map(question_task)
             .filter(|question| !question.is_empty())
             .map(|question| format!("practice: {question}")),
         _ => None,
     }
+}
+
+fn question_task(question: &str) -> String {
+    let words: Vec<&str> = question.split_whitespace().collect();
+    words
+        .join(" ")
+        .trim_end_matches(|end: char| end == ' ' || "?.!,;:".contains(end))
+        .to_lowercase()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -681,6 +690,34 @@ mod tests {
             2,
             "help on a lab already passed is still a slip"
         );
+    }
+
+    #[test]
+    fn a_question_written_again_with_other_case_spaces_or_end_is_the_same_task() {
+        let p = replay(&[miss("What is a borrow?")]);
+        for again in [
+            "What is a borrow",
+            "what is a borrow?",
+            "What is  a borrow?",
+            " WHAT is\ta borrow?! ",
+            "What is a borrow...",
+        ] {
+            assert!(p.answered_before(&q(again)), "{again:?}");
+        }
+        for other in [
+            "What is a borrow checker?",
+            "What is a borrow, here?",
+            "Whatis a borrow?",
+        ] {
+            assert!(!p.answered_before(&q(other)), "{other:?}");
+        }
+        let records = [
+            miss("What is a borrow?"),
+            q("What is a borrow"),
+            q("what is a borrow?"),
+            q("What is  a borrow?"),
+        ];
+        assert_eq!(level_after(&records), 2);
     }
 
     #[test]

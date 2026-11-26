@@ -2881,6 +2881,31 @@ fn one_miss_among_three_passes_earns_level_3_where_two_do_not() {
 }
 
 #[test]
+fn a_question_written_again_differently_is_still_the_task_answered_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let answer = |grade: &str, question: &str| practice_answer(vault, now, grade, question, false);
+    answer("good", "what moves here?");
+    answer("good", "is String Copy?");
+    answer("again", "What is a borrow?");
+    for again in [
+        "What is a borrow",
+        "what is a borrow?",
+        "What is  a borrow?",
+    ] {
+        let line = answer("good", again);
+        assert!(
+            line.contains("; this task was answered before, so its pass adds nothing toward level 3; one more new task"),
+            "{again:?}: {line}"
+        );
+    }
+    let line = answer("good", "what does clone cost?");
+    assert!(line.starts_with("rust/r1.1: level 2 to 3 "), "{line}");
+}
+
+#[test]
 fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
@@ -2902,12 +2927,12 @@ fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
         line,
         format!(
             "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; \
-             this task was answered before, so its pass adds nothing; {one_more}"
+             this task was answered before, so its pass adds nothing toward level 3; {one_more}"
         )
     );
     let line = answer("good", "what moves here?");
     assert!(
-        line.ends_with(&format!("its pass adds nothing; {one_more}")),
+        line.ends_with(&format!("its pass adds nothing toward level 3; {one_more}")),
         "{line}"
     );
     let line = answer("good", "what does clone cost?");

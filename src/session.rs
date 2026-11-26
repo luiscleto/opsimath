@@ -615,7 +615,7 @@ mod tests {
             "Do not open a lesson again the day its tutor closed with the learner tired or \
              overloaded, unless the learner asks for it",
             "A part counts once one of its lessons is taught or worked on or has a review \
-             scheduled, until the part is finished; a placement alone does not",
+             scheduled, until the part is finished; a placement that schedules nothing does not",
         ] {
             assert!(dean.contains(phrase), "{phrase}");
         }
@@ -640,6 +640,7 @@ mod tests {
             "if it said nothing this sitting, the rule in a few words",
             "Lesson time today:",
             "12 min in this one;",
+            "From the day's second sitting on it comes after every record, and below those marks it is only a clock.",
             "Misses in this lesson today:",
             "3 of the last 4",
             "is a check-in, not a close",
