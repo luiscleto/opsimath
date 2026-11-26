@@ -1191,19 +1191,9 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
         // now leave it only what is left of it.
         let used = done.minutes_done + done.minutes_under_way;
         if used + more > 1440 {
-            let used_text = match (done.minutes_done, done.minutes_under_way) {
-                (finished, 0) => format!("{finished} minutes are done today"),
-                (0, under_way) => {
-                    format!("lessons under way have used {under_way} minutes of today")
-                }
-                (finished, under_way) => format!(
-                    "{finished} minutes are done today and lessons under way have used \
-                     {under_way} more"
-                ),
-            };
             bail!(
-                "{used_text}, so --more takes at most {}: a day is 24 hours",
-                1440_u32.saturating_sub(used)
+                "{}",
+                more_refusal(done.minutes_done, done.minutes_under_way)
             );
         }
         requested = Some(used + more);
@@ -2120,6 +2110,33 @@ fn here(vault: &Vault) -> Result<(Option<String>, Option<Entry>)> {
     };
     let entry = registry::caller(&vault.root, host.name(), &terminal)?;
     Ok((Some(terminal.id), entry))
+}
+
+/// Why `--more` cannot be given, when `done` minutes are done today and lessons under way
+/// have used `under_way` more: what it takes at most, or that the day has none left.
+fn more_refusal(done: u32, under_way: u32) -> String {
+    let minutes = |count: u32| match count {
+        1 => "1 minute".to_string(),
+        count => format!("{count} minutes"),
+    };
+    let done_text = match done {
+        1 => "1 minute is done today".to_string(),
+        done => format!("{done} minutes are done today"),
+    };
+    let used_text = match (done, under_way) {
+        (_, 0) => done_text,
+        (0, under_way) => format!(
+            "lessons under way have used {} of today",
+            minutes(under_way)
+        ),
+        (_, under_way) => {
+            format!("{done_text} and lessons under way have used {under_way} more")
+        }
+    };
+    match 1440_u32.saturating_sub(done + under_way) {
+        0 => format!("{used_text}, so the day has no time left for --more: a day is 24 hours"),
+        left => format!("{used_text}, so --more takes at most {left}: a day is 24 hours"),
+    }
 }
 
 fn state_command(json: bool) -> Result<i32> {
@@ -3489,7 +3506,7 @@ mod tests {
 
     use chrono::DateTime;
 
-    use super::{Closing, close_registered, close_unstarted};
+    use super::{Closing, close_registered, close_unstarted, more_refusal};
     use crate::clock::Time;
     use crate::host::fake::{FakeHost, on_herdr};
     use crate::host::herdr::{self, LONGEST_HOLD};
@@ -3708,5 +3725,32 @@ mod tests {
         let outcome = close_unstarted(&root, &twice, name, began);
         assert!(outcome.contains("it left open t7, t8"), "{outcome}");
         assert_eq!(twice.live.borrow().len(), 2);
+    }
+    #[test]
+    fn the_more_refusal_says_what_is_left_of_the_day() {
+        assert_eq!(
+            more_refusal(1, 0),
+            "1 minute is done today, so --more takes at most 1439: a day is 24 hours"
+        );
+        assert_eq!(
+            more_refusal(0, 1),
+            "lessons under way have used 1 minute of today, so --more takes at most 1439: a \
+             day is 24 hours"
+        );
+        assert_eq!(
+            more_refusal(15, 1),
+            "15 minutes are done today and lessons under way have used 1 more, so --more takes \
+             at most 1424: a day is 24 hours"
+        );
+        assert_eq!(
+            more_refusal(1440, 0),
+            "1440 minutes are done today, so the day has no time left for --more: a day is 24 \
+             hours"
+        );
+        assert_eq!(
+            more_refusal(1430, 20),
+            "1430 minutes are done today and lessons under way have used 20 more, so the day \
+             has no time left for --more: a day is 24 hours"
+        );
     }
 }

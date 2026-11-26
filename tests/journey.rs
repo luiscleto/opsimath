@@ -12531,13 +12531,97 @@ fn a_tutor_that_takes_over_hears_what_the_lesson_has_taken() {
             "Lesson time today: about 17 min over 2 sittings, 2 min in this one; estimate 30 min. Local time 00:12."
         ]
     );
-    assert!(tutor_told(vault, &at("00:20"), &practice("r1.1", "pass", "q1")).is_empty());
+    assert_eq!(
+        tutor_told(vault, &at("00:20"), &practice("r1.1", "pass", "q1")),
+        [
+            "Lesson time today: about 25 min over 2 sittings, 10 min in this one; estimate 30 min. Local time 00:20."
+        ]
+    );
     assert_eq!(
         tutor_told(vault, &at("00:25"), &practice("r1.1", "pass", "q2")),
         [
             "Lesson time today: about 30 min over 2 sittings, 15 min in this one; estimate 30 min. Local time 00:25."
         ]
     );
+}
+
+#[test]
+fn a_later_sitting_hears_its_own_time_on_every_record_under_the_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-14T20:00:00+00:00", "2026-11-14T20:10:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-14T20:30:00+00:00",
+        &[("t7", run, closed)],
+    );
+    earlier_record(vault, "t7", run, run, "lesson");
+    let at = |time: &str| format!("2026-11-14T{time}:00+00:00");
+    tutor_told(vault, &at("20:32"), &["record", "rust", "r1.1", "lesson"]);
+    assert_eq!(
+        tutor_told(vault, &at("20:35"), &helped("r1.1", "q1")),
+        [
+            "Lesson time today: about 15 min over 2 sittings, 5 min in this one; estimate 30 min. Local time 20:35."
+        ]
+    );
+    assert_eq!(
+        tutor_told(
+            vault,
+            &at("20:40"),
+            &["record", "rust", "r1.1", "lab", "pass", "--assisted"]
+        ),
+        [
+            "Lesson time today: about 20 min over 2 sittings, 10 min in this one; estimate 30 min. Local time 20:40."
+        ]
+    );
+}
+
+#[test]
+fn a_sitting_with_no_time_to_measure_adds_nothing_to_the_days_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let (run, closed) = ("2026-11-14T10:00:00+00:00", "2026-11-14T11:05:00+00:00");
+    lesson_world(
+        vault,
+        "r1.1",
+        "2026-11-14T11:10:00+00:00",
+        &[("t7", run, closed)],
+    );
+    earlier_record(vault, "t7", run, "2026-11-14T10:00:45+00:00", "lesson");
+    assert_eq!(
+        tutor_told(
+            vault,
+            "2026-11-14T11:10:05+00:00",
+            &["record", "rust", "r1.1", "lesson"]
+        ),
+        [
+            "Lesson time today: about 0 min over 2 sittings, 1 of them with no time to measure, \
+             0 min in this one; estimate 30 min. Local time 11:10."
+        ]
+    );
+}
+
+#[test]
+fn an_open_sitting_of_under_a_minute_counts_nothing_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lesson_world(vault, "r1.1", "2026-11-14T20:00:00+00:00", &[]);
+    tutor_told(
+        vault,
+        "2026-11-14T20:00:40+00:00",
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    for now in ["2026-11-14T20:20:00+00:00", "2026-11-15T09:00:00+00:00"] {
+        let (item, line) = today_lesson(vault, now);
+        assert_eq!(item.get("spent_minutes"), None, "{item}");
+        assert_eq!(item.get("unmeasured_sittings"), None, "{item}");
+        assert_eq!(item["minutes"], 30, "{item}");
+        assert!(
+            !line.contains("so far") && !line.contains("measured"),
+            "{line}"
+        );
+    }
 }
 
 /// What t1, started at 09:00 the morning after t7 taught rust/r1.1 from 20:00 to 20:20,

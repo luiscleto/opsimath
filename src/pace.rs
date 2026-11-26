@@ -223,25 +223,19 @@ pub fn lines(
         };
         let sittings = sittings(&sources, &topic.name, &record.node, Some((run, now)));
         let estimate = estimate(topic, &record.node, vault);
-        lines.extend(time_line(&sittings, estimate, record, run, now));
+        lines.extend(time_line(&sittings, estimate, run, now));
     }
     lines.extend(misses_line(&topic.records, record, now));
     Ok(lines)
 }
 
-/// The lesson's time in the study day of `now`, once it reaches the estimate or
-/// `TELL_BY_MINUTES`, or after the lesson record of a run that is not the day's first
-/// sitting, which takes over from another. A gap counts for the day it ends in. Another
-/// sitting that counts under a minute is said to have no time to measure, rather than
-/// counted as none. From the day's second sitting on, the line also gives the time of the
-/// sitting of `run`, so a tutor that agreed a bound when it took over has a clock for it.
-fn time_line(
-    sittings: &[Sitting],
-    estimate: u32,
-    record: &Record,
-    run: &Entry,
-    now: Time,
-) -> Option<String> {
+/// The lesson's time in the study day of `now`: in the day's first sitting once it reaches
+/// the estimate or `TELL_BY_MINUTES`, and on every record of a later sitting, which takes
+/// over from another. A gap counts for the day it ends in. Another sitting that counts
+/// under a minute is said to have no time to measure, and adds nothing. From the day's
+/// second sitting on, the line also gives the time of the sitting of `run`, so a tutor that
+/// agreed a bound when it took over has a clock for it.
+fn time_line(sittings: &[Sitting], estimate: u32, run: &Entry, now: Time) -> Option<String> {
     let mut seconds = 0;
     let mut today = Vec::new();
     let mut unmeasured = 0;
@@ -252,18 +246,19 @@ fn time_line(
         };
         if sitting.run.entry.same_run(run) {
             own = Some(taken);
+            seconds += taken;
         } else if taken < LEAST_MEASURED_SECONDS {
             unmeasured += 1;
+        } else {
+            seconds += taken;
         }
-        seconds += taken;
         today.push(sitting);
     }
     let spent = minutes(seconds);
-    let taking_over = record.kind == Kind::Lesson
-        && today
-            .first()
-            .is_some_and(|first| !first.run.entry.same_run(run));
-    if spent < estimate.min(TELL_BY_MINUTES) && !taking_over {
+    let later_sitting = today
+        .first()
+        .is_some_and(|first| !first.run.entry.same_run(run));
+    if spent < estimate.min(TELL_BY_MINUTES) && !later_sitting {
         return None;
     }
     let mut taken = match today.len() {
@@ -387,9 +382,12 @@ pub fn taken(
             }
             let gaps = sitting.gaps(examined);
             let seconds: i64 = gaps.iter().map(|(_, seconds)| seconds).sum();
-            // A run still open is still being measured.
-            if seconds < LEAST_MEASURED_SECONDS && sitting.run.closed.is_some() {
-                unmeasured += 1;
+            // A run still open counts nothing until it passes a minute, so a time it shows
+            // stays when it closes.
+            if seconds < LEAST_MEASURED_SECONDS {
+                if sitting.run.closed.is_some() {
+                    unmeasured += 1;
+                }
                 continue;
             }
             for (end, seconds) in gaps {
