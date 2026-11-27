@@ -37,6 +37,29 @@ pub fn reading_link(sources: Option<usize>, has_lab: Option<bool>) -> Option<&'s
     }
 }
 
+/// What becomes of the keyboard's focus as the sheet covers Home or stops covering it.
+#[derive(Debug, PartialEq)]
+pub enum SheetFocus {
+    /// The sheet takes it, so no key reaches a box it covers.
+    Take,
+    /// It goes back to where it was before the sheet took it.
+    Return,
+    Stay,
+}
+
+/// What becomes of the focus: `covers`, the sheet covers Home; `inside`, the sheet or
+/// something in it has the focus, such as text selected in its lab task; `nowhere`, nothing
+/// has it; `before`, where it was before the sheet took it is known. Once the sheet no
+/// longer covers, focus the learner moved elsewhere stays there.
+pub fn sheet_focus(covers: bool, inside: bool, nowhere: bool, before: bool) -> SheetFocus {
+    match (covers, inside) {
+        (true, true) => SheetFocus::Stay,
+        (true, false) => SheetFocus::Take,
+        (false, _) if before && (inside || nowhere) => SheetFocus::Return,
+        (false, _) => SheetFocus::Stay,
+    }
+}
+
 /// What the open sheet has read of its lesson: its sources and its lab, each once its read
 /// answers, and whether a read failed. Each opening asks again, and only the answers to the
 /// latest ask count, so of two reads for one lesson the later one wins.
@@ -116,7 +139,9 @@ pub fn sheet_beside(window: f32, plan_right: Option<f32>, wanted: f32) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{SheetReads, plan_links, pressed_link, reading_link, sheet_beside};
+    use super::{
+        SheetFocus, SheetReads, plan_links, pressed_link, reading_link, sheet_beside, sheet_focus,
+    };
     use crate::model::fixtures::{lesson_step, step, today};
     use crate::views::{Lab, Source, StepKind, StepStatus, parse};
 
@@ -300,6 +325,32 @@ mod tests {
             pressed_link(None, closed, "rust/r9.2", None).as_deref(),
             Some("rust/r9.2"),
             "a key presses nowhere"
+        );
+    }
+
+    #[test]
+    fn the_sheet_holds_the_focus_while_it_covers_and_gives_it_back_from_anything_in_it() {
+        assert_eq!(sheet_focus(true, false, false, false), SheetFocus::Take);
+        assert_eq!(
+            sheet_focus(true, true, false, true),
+            SheetFocus::Stay,
+            "text selected in the lab task is in the sheet"
+        );
+        assert_eq!(
+            sheet_focus(false, true, false, true),
+            SheetFocus::Return,
+            "closed or widened with text selected in it"
+        );
+        assert_eq!(sheet_focus(false, false, true, true), SheetFocus::Return);
+        assert_eq!(
+            sheet_focus(false, false, false, true),
+            SheetFocus::Stay,
+            "the learner moved it elsewhere"
+        );
+        assert_eq!(
+            sheet_focus(false, true, false, false),
+            SheetFocus::Stay,
+            "a sheet beside the plan the learner clicked into"
         );
     }
 }

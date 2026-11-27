@@ -54,15 +54,21 @@ impl Workspace {
         Links {
             words: Rc::new(words),
             open: self.home_reading.open.clone(),
-            on_press: Rc::new(move |key, at, _, cx| {
-                entity.update(cx, |this, cx| this.press_reading(key, at, cx))
+            on_press: Rc::new(move |key, at, window, cx| {
+                entity.update(cx, |this, cx| this.press_reading(key, at, window, cx))
             }),
         }
     }
 
     /// A lesson's link was clicked: it opens the lesson's sheet in place of any other, or
     /// closes its own.
-    fn press_reading(&mut self, key: &str, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    fn press_reading(
+        &mut self,
+        key: &str,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let closed = self.home_reading.closed_at.take();
         let open = model::pressed_link(
             self.home_reading.open.as_deref(),
@@ -73,7 +79,11 @@ impl Workspace {
         if open.is_some() {
             self.read_sheet(key, cx);
         }
+        let closed = open.is_none();
         self.home_reading.open = open;
+        if closed {
+            self.move_reading_focus(false, window, cx);
+        }
         cx.notify();
     }
 
@@ -106,9 +116,17 @@ impl Workspace {
         .detach();
     }
 
-    fn close_reading(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    /// Closes the sheet, and gives the focus back at once, so the next key already goes
+    /// where it was.
+    fn close_reading(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(key) = self.home_reading.open.take() {
             self.home_reading.closed_at = at.map(|at| (press(at), key));
+            self.move_reading_focus(false, window, cx);
             cx.notify();
         }
     }
@@ -138,28 +156,38 @@ impl Workspace {
     /// it covers; once it no longer covers, focus goes back to where it was.
     pub(super) fn keep_reading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let covers = self.reading_covers(window);
+        self.move_reading_focus(covers, window, cx);
+    }
+
+    /// Moves the focus as `model::sheet_focus` says. The sheet's place in the last frame
+    /// drawn tells whether the focus is in it, so this works as the sheet goes too.
+    fn move_reading_focus(&mut self, covers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let reading = &mut self.home_reading;
-        if covers {
-            if !reading.focus.contains_focused(window, cx) {
+        let inside = reading.focus.contains_focused(window, cx);
+        let nowhere = window.focused(cx).is_none();
+        let before = reading.focus_before.is_some();
+        match model::sheet_focus(covers, inside, nowhere, before) {
+            model::SheetFocus::Take => {
                 // Tab can reach past the sheet; where focus was before it opened stays.
-                if reading.focus_before.is_none() {
+                if !before {
                     reading.focus_before = window.focused(cx);
                 }
                 window.focus(&reading.focus, cx);
             }
-            return;
-        }
-        let Some(before) = reading.focus_before.take() else {
-            return;
-        };
-        if reading.focus.is_focused(window) || window.focused(cx).is_none() {
-            let field = [self.reply_box.clone(), self.dean_box.clone()]
-                .into_iter()
-                .find(|field| field.read(cx).focus_handle(cx) == before);
-            match field {
-                Some(field) => field.update(cx, |state, cx| state.focus(window, cx)),
-                None => window.focus(&before, cx),
+            model::SheetFocus::Return => {
+                let Some(before) = reading.focus_before.take() else {
+                    return;
+                };
+                let field = [self.reply_box.clone(), self.dean_box.clone()]
+                    .into_iter()
+                    .find(|field| field.read(cx).focus_handle(cx) == before);
+                match field {
+                    Some(field) => field.update(cx, |state, cx| state.focus(window, cx)),
+                    None => window.focus(&before, cx),
+                }
             }
+            model::SheetFocus::Stay if !covers => reading.focus_before = None,
+            model::SheetFocus::Stay => {}
         }
     }
 
@@ -169,10 +197,10 @@ impl Workspace {
         let Some((key, beside)) = self.shown_sheet(width) else {
             return page;
         };
-        let page = page.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+        let page = page.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                this.close_reading(None, cx);
+                this.close_reading(None, window, cx);
             }
         }));
         if beside.is_some() {
@@ -184,7 +212,7 @@ impl Workspace {
             .track_focus(&self.home_reading.focus);
         page.child(over_page(
             "reading-scrim",
-            Box::new(cx.listener(|this, _, _, cx| this.close_reading(None, cx))),
+            Box::new(cx.listener(|this, _, window, cx| this.close_reading(None, window, cx))),
             div()
                 .absolute()
                 .top_0()
@@ -204,8 +232,8 @@ impl Workspace {
         let sheet = self.reading_sheet(key, beside?, cx);
         Some(home::Aside {
             sheet: div().h_full().occlude().child(sheet).into_any_element(),
-            on_press_around: Box::new(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.close_reading(Some(event.position), cx)
+            on_press_around: Box::new(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.close_reading(Some(event.position), window, cx)
             })),
         })
     }
@@ -234,7 +262,9 @@ impl Workspace {
                 unread: read.is_some_and(|read| read.failed),
                 width,
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
-                on_close: Box::new(cx.listener(|this, _, _, cx| this.close_reading(None, cx))),
+                on_close: Box::new(
+                    cx.listener(|this, _, window, cx| this.close_reading(None, window, cx)),
+                ),
             },
             &frame,
         )

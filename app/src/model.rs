@@ -37,7 +37,9 @@ pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, lay
 pub use self::motion::wave;
 pub use self::pictures::fit;
 pub use self::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
-pub use self::reading::{Press, SheetReads, plan_links, pressed_link, sheet_beside};
+pub use self::reading::{
+    Press, SheetFocus, SheetReads, plan_links, pressed_link, sheet_beside, sheet_focus,
+};
 pub use self::recipient::{
     Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
     says_closed, start_outcome, to_line, twin_subject,
