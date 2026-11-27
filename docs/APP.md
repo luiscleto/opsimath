@@ -786,8 +786,9 @@ signing and updates come last.
   before and after it, and what brings it back or opens next (`next`). The
   agenda counts what one examiner session takes (`takes`), today's work and
   what lies beyond today's time each on its own step, so the day can list
-  "Exam and two reviews" without reading lesson names. Each resume note
-  says which role wrote it and when.
+  "Exam and two reviews" without reading lesson names. Each lesson step says
+  how many sources it lists (`sources`) and whether it has a lab
+  (`has_lab`). Each resume note says which role wrote it and when.
 - `opsi map --json` gives the target level, and for each lesson the lessons
   it requires and those it still waits for.
 - `opsi lab <topic> <node> --json` gives a lesson's task, worked example,
@@ -826,9 +827,6 @@ None of these exists yet. Each serves the panel too.
    count toward level 3, shown to the learner.
 4. The checker's verdict for each test, where the lab's checker reports
    tests one by one.
-5. For each lesson step of `opsi today --json`, how many sources it lists and
-   whether it has a lab, so Home needs no `opsi resources` and `opsi lab` of
-   its own for each lesson.
 
 ## What it leaves out
 

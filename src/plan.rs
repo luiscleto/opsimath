@@ -11,7 +11,9 @@ use crate::clock::Time;
 use crate::config::{Config, Profile, Slot};
 use crate::evidence::{Grade, Kind, Record, Ruling};
 use crate::graph::{Node, node_key};
+use crate::lab;
 use crate::note;
+use crate::resources;
 use crate::runs;
 use crate::state::{NodeState, State, levels_around};
 use crate::strike;
@@ -230,6 +232,13 @@ pub struct Step {
     /// left of a lesson begun on an earlier day.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_minutes: Option<u32>,
+    /// For a lesson: how many sources `resources.md` lists under it, as `opsi resources`
+    /// lists them. Left out when the file cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<usize>,
+    /// For a lesson: whether it has a lab, as `opsi lab` says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_lab: Option<bool>,
 }
 
 /// The examined work one examiner session takes together, counted without naming it.
@@ -768,7 +777,16 @@ pub fn today(
     lessons.sort_by_key(|step| !step.started);
     open.extend(lessons);
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
-    let agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
+    let mut agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
+    for step in agenda
+        .iter_mut()
+        .filter(|step| step.kind == StepKind::Lesson)
+    {
+        if let Some((topic, node)) = find_node(all, &step.nodes[0]) {
+            step.sources = sources(topic, node);
+            step.has_lab = Some(lab::has_lab(topic, node));
+        }
+    }
     let (appeals, results) = appeals_and_results(topics, state, config, now);
     let mut titles = BTreeMap::new();
     let named = kept
@@ -998,7 +1016,16 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         spent_minutes: None,
         unmeasured_sittings: None,
         estimate_minutes: None,
+        sources: None,
+        has_lab: None,
     }
+}
+
+/// How many sources `topic`'s `resources.md` lists under `node`; none when it cannot be read.
+fn sources(topic: &Topic, node: &Node) -> Option<usize> {
+    let text = resources::read(topic).ok()?;
+    let sections = resources::sections(&topic.name, &topic.graph, &text, Some(&node.id));
+    Some(sections.first().map_or(0, |section| section.items.len()))
 }
 
 fn topic_of(key: &str) -> &str {

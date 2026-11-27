@@ -279,6 +279,17 @@ fn tail(bytes: &[u8]) -> String {
     text[cut..].to_string()
 }
 
+/// Whether `node` has a lab, as `opsi lab` says: a folder, a `check_cmd`, or a check other
+/// than `question`.
+pub fn has_lab(topic: &Topic, node: &Node) -> bool {
+    let folder = || topic.dir.join("labs").join(&node.id).is_dir();
+    lab_of(node, graph::is_slug(&node.id) && folder())
+}
+
+fn lab_of(node: &Node, folder_exists: bool) -> bool {
+    folder_exists || node.check_cmd.is_some() || node.check != Check::Question
+}
+
 /// The lab of `node` in `topic`, as it stands, with times in the offset of `now`.
 pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabView> {
     let folder = topic.dir.join("labs").join(&node.id);
@@ -301,7 +312,7 @@ pub fn view(root: &Path, topic: &Topic, node: &Node, now: Time) -> Result<LabVie
         check.at = check.at.with_timezone(now.offset());
     }
     let has_checker = node.check_cmd.is_some();
-    let has_lab = exists || has_checker || node.check != Check::Question;
+    let has_lab = lab_of(node, exists);
     let waiting = if has_lab && !exists {
         Some("No lab yet: the builder creates its folder.")
     } else if exists && !has_checker && node.check != Check::Question {

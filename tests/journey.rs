@@ -14009,3 +14009,81 @@ fn an_examiner_and_a_dean_hear_neither_the_time_nor_the_misses() {
     assert!(examiner.status.success(), "{examiner:?}");
     assert!(told(&examiner).is_empty());
 }
+
+/// The open lesson step of rust/`node` in `opsi today --json` at `now`.
+fn open_lesson(vault: &Path, now: &str, node: &str) -> serde_json::Value {
+    agenda_item(&today_json(vault, now, &[]), "lesson", node, false)
+}
+
+#[test]
+fn a_lesson_step_says_how_many_sources_it_lists_and_whether_it_has_a_lab() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    append_line(
+        &vault.join("rust").join("log.jsonl"),
+        &serde_json::json!({
+            "ts": "2026-11-01T09:00:00+00:00", "node": "r1.1", "kind": "lesson",
+            "grader": "tutor", "session": "tutor-0", "role": "tutor",
+        }),
+    );
+    let now = "2026-11-02T10:00:00+00:00";
+    let step = open_lesson(vault, now, "rust/r1.1");
+    assert_eq!(
+        (step["sources"].clone(), step["has_lab"].clone()),
+        (0.into(), false.into())
+    );
+
+    let file = vault.join("rust").join("resources.md");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(
+        "\n## r1 Ownership\n- The whole part. https://example.com/r1\n\
+         \n## r1.1 Moves and copies\n- Book, 4.1. https://example.com/4-1\n- Notes on Copy.\n",
+    );
+    std::fs::write(&file, text).unwrap();
+    std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.1")).unwrap();
+    let step = open_lesson(vault, now, "rust/r1.1");
+    let listed: serde_json::Value = serde_json::from_str(&ok(
+        vault,
+        now,
+        "setup",
+        &["resources", "rust", "r1.1", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(listed[0]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        (step["sources"].clone(), step["has_lab"].clone()),
+        (2.into(), true.into()),
+        "as opsi resources and opsi lab find them"
+    );
+    assert_eq!(lab_json(vault, now, "r1.1")["has_lab"], true);
+
+    std::fs::remove_dir(vault.join("rust").join("labs").join("r1.1")).unwrap();
+    let graph = GRAPH.replacen(
+        "module = \"r1\"\n",
+        "module = \"r1\"\ncheck = \"code\"\n",
+        1,
+    );
+    std::fs::write(vault.join("rust").join("graph.toml"), graph).unwrap();
+    assert_eq!(
+        open_lesson(vault, now, "rust/r1.1")["has_lab"],
+        true,
+        "a lab the builder has not made yet"
+    );
+    assert_eq!(lab_json(vault, now, "r1.1")["has_lab"], true);
+
+    std::fs::write(&file, b"## r1.1\n- \xff\n").unwrap();
+    let step = open_lesson(vault, now, "rust/r1.1");
+    assert!(
+        step.get("sources").is_none(),
+        "a resources.md that cannot be read: {step}"
+    );
+
+    let today = today_json(vault, now, &[]);
+    for step in today["agenda"].as_array().unwrap() {
+        if step["kind"] != "lesson" {
+            assert!(step.get("sources").is_none(), "{step}");
+            assert!(step.get("has_lab").is_none(), "{step}");
+        }
+    }
+}

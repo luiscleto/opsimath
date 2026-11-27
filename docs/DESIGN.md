@@ -360,7 +360,10 @@ arguments, since the same session takes the others. A lesson's are
 lesson whose module it places. The first open examiner
 step for today, and the first beyond today's time, count what the session takes
 with it in `takes`: the reviews, gates and teach checks of that status, which a
-surface can show without naming the nodes.
+surface can show without naming the nodes. Each lesson step, open or done,
+gives `sources`, how many sources its subject's `resources.md` lists under it,
+as `opsi resources` lists them, and `has_lab`, whether it has a lab, as `opsi
+lab` says. `sources` is left out when `resources.md` cannot be read.
 
 A lesson not finished that a tutor has recorded anything of carries what its
 tutors have spent on it so far, over all its sittings on every day, as
