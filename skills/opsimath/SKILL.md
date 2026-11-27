@@ -262,7 +262,7 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
     opsi poke <id-or-name>                remind an idle session to say or ask
 
 `init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
-`check`, `lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
+`record`, `check`, `lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
 `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `sessions --json` and `sessions focus --json` give a live session's `attach`:

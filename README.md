@@ -212,7 +212,7 @@ In the arguments, a topic is a subject, a node is a lesson and a module is a
 part of a subject; the kinds `gate`, `teach` and `diagnostic` are an exam, a
 teach-back and a placement check.
 `init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
-`check`, `lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
+`record`, `check`, `lab`, `week`, `log`, `state`, `sessions`, `start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
 `messages`, except with `--previous`, take `--json`.
 `sessions --json` and `sessions focus --json` give a live session's `attach`:
 the command, as an array of arguments, that puts a terminal on it, for a

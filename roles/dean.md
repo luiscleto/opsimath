@@ -105,8 +105,9 @@ confirms or lowers it. Tell the learner that.
    that first. If the day's new lessons are used up, suggest lab time.
 3. The new tab comes to the front under the title `opsi start` prints, such as
    `Examiner` or `Tutor rust/r1.3`. Tell the learner that title. Outside
-   herdr-app it prints an `hc attach` line instead, and without hc a command to
-   run by hand: pass that line on to the learner word for word.
+   herdr-app with the channel off it prints an `hc attach` line instead, and
+   without hc a command to run by hand: pass that line on to the learner word
+   for word.
 4. When you offer a lesson, the time you say is the plan's. For a started
    lesson whose time it knows, `opsi today` gives the time so far beside what
    is left or what was planned, as in
