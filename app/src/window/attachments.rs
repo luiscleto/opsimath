@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{Shelf, Tray};
-use crate::model::{FilesGo, Pin};
+use crate::model::{self, FilesGo, Pin};
 
 use super::Workspace;
 use super::layout::NARROW;
@@ -228,13 +228,14 @@ impl Workspace {
     }
 
     /// Something covers the boxes of the view: Subjects, Settings, the picture viewer, or
-    /// the day column open over the thread.
+    /// on the thread's page, the day column or the lab drawer open over the thread.
     fn overlaid(&self, window: &Window) -> bool {
         let narrow = window.viewport_size().width < px(NARROW);
-        let folded = narrow || self.drawer_open(&self.recipient());
+        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
         let settings = self.settings.is_some() && self.home == Some(true);
-        let day = self.day_open && folded && self.home != Some(true) && self.room().is_none();
-        self.subjects.is_some() || settings || self.viewing.is_some() || day
+        let thread_page = self.home != Some(true) && self.room().is_none();
+        let over_thread = thread_page && model::covered(layout, false, self.day_open);
+        self.subjects.is_some() || settings || self.viewing.is_some() || over_thread
     }
 
     /// The box that has the keyboard's focus, whether it shows or not.
