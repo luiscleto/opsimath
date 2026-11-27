@@ -185,6 +185,15 @@ pub fn step(place: &mut Place, event: Event, world: &World, boxed: &mut Boxed) -
             if !first && held {
                 go(place, Leave::Home, world, false, boxed);
             } else {
+                // Only the appeals go where an appeal goes; the other words and the files
+                // stay with the conversation they were written for.
+                if let Some(from) = place.pin.clone() {
+                    let appeals = boxed.take_appeals();
+                    if !boxed.is_empty() {
+                        place.aside.put(from, boxed, world.limits, sessions);
+                    }
+                    *boxed = appeals;
+                }
                 go(place, appealed(views), world, true, boxed);
             }
         }
@@ -546,9 +555,11 @@ fn open_to(pin: &Pin, sessions: &[Session]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drafts::Attached;
     use crate::model::chapters::chapter_key;
     use crate::model::fixtures::{message, now, session, tutor, views};
     use crate::views::{Kind, Message};
+    use std::path::PathBuf;
 
     /// The sessions of a day: the dean open since the morning, a tutor, and an examiner.
     fn dean() -> Session {
@@ -591,8 +602,8 @@ mod tests {
     }
 
     /// As `after`, with the learner pressing a control of the thread that takes the box's
-    /// draft along or not, `takes`. The box holds a few words when `draft`, and what the
-    /// event leaves in it for the look.
+    /// draft along or not, `takes`. The box holds a few words when `draft`, an appeal's for
+    /// an appeal, and what the event leaves in it for the look.
     fn after_taking(
         place: &mut Place,
         event: Event,
@@ -612,6 +623,9 @@ mod tests {
         } else {
             Boxed::default()
         };
+        if matches!(event, Event::Appeal { .. }) {
+            boxed.appealing = vec![boxed.text.clone()];
+        }
         // Home, Settings and Subjects take the learner off the thread, and a closed
         // chapter lands them in it, above the end.
         let at_end = match event {
@@ -866,6 +880,51 @@ mod tests {
             place.recipient(views(&messages, &sessions, None)),
             Recipient::Session(dean())
         );
+    }
+
+    #[test]
+    fn an_appeal_takes_only_the_appeals_from_a_closed_deans_draft() {
+        let first = "I want to appeal the result of the exam on Ownership: ";
+        let second = "I want to appeal the result of the review on Borrowing: ";
+        let mut place = Place {
+            pin: pin(&dean()),
+            ..Place::default()
+        };
+        let mut boxed = Boxed {
+            text: format!("Can we drop Friday?\n\n{first}I said Copy.\n\n{second}"),
+            appealing: vec![first.into(), second.into()],
+            ..Boxed::default()
+        };
+        boxed.draft.add(
+            Attached::new(PathBuf::from("/tmp/plan.png"), 1, false),
+            None,
+        );
+        // The dean closed, and an examiner stays open after its results.
+        let sessions = [examiner(false)];
+        let messages = said();
+        let world = World {
+            views: views(&messages, &sessions, None),
+            takes: false,
+            limits: None,
+            now: now(),
+        };
+        step(
+            &mut place,
+            Event::Appeal { first: false },
+            &world,
+            &mut boxed,
+        );
+        assert_eq!(place.pin, pin(&examiner(false)));
+        assert_eq!(boxed.text, format!("{first}I said Copy.\n\n{second}"));
+        assert!(boxed.draft.is_empty());
+        let kept: Vec<_> = place.aside.kept().collect();
+        let [(to, kept)] = kept.as_slice() else {
+            panic!("one draft aside: {kept:?}");
+        };
+        assert_eq!(Some(to), pin(&dean()).as_ref());
+        assert_eq!(kept.text, "Can we drop Friday?");
+        assert_eq!(kept.draft.files.len(), 1);
+        assert!(kept.appealing.is_empty());
     }
 
     #[test]

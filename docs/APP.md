@@ -501,7 +501,11 @@ The button puts the appeal's first words in the reply box, addressed to the
 examiner if one is open, else to the dean, after any draft the learner has
 for that conversation, in the box or put aside. A second appeal joins the first in
 the same box and goes where the first goes. The box holds an appeal while the
-first words of any appeal in it are still there.
+first words of any appeal in it are still there. The appeals run from the
+first one's first words to the end of the box's words. When the
+conversation the box was held to has closed and an appeal turns the box to
+whom it goes to, only the appeals go: the words before them and the files
+stay that conversation's draft.
 Once the examiner's chapter has ended, the card ends with the next step and
 its Start button, or, when nothing is left within today's time, "Done for
 today. If you have more time:" and the first step beyond it. The reply box under the

@@ -19,7 +19,7 @@ use super::conversations;
 use super::fixtures::{message, now, session, tutor, views};
 use super::home::unsaid;
 use super::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
-use super::recipient::{Pin, is_open, pin_after_change};
+use super::recipient::{Pin, appeal_text, is_open, owns, pin_after_change, still_appealing};
 
 /// opsi's limits on files, low so that joining two drafts can pass them.
 const LIMITS: Limits = Limits {
@@ -55,6 +55,8 @@ enum Act {
         takes: bool,
     },
     Appeal,
+    /// An exam ends and its examiner stays open after its results.
+    ExamEnds(String),
     Closes(String),
     Asks(String),
     /// Opens an ended conversation from Home, by its chapter's key.
@@ -273,6 +275,9 @@ impl State {
                 acts.push(Act::FailsAfterStart);
             }
         }
+        if let Some(examining) = self.examining() {
+            acts.push(Act::ExamEnds(examining.id.clone()));
+        }
         for session in self.open() {
             acts.push(Act::GoTo {
                 id: session.id.clone(),
@@ -463,6 +468,14 @@ impl State {
                 self.step(Event::AskDean, *takes);
             }
             Act::Appeal => self.appeal(),
+            Act::ExamEnds(id) => {
+                for session in &mut self.sessions {
+                    if session.id == *id {
+                        session.examining = Some(false);
+                    }
+                }
+                self.look();
+            }
             Act::OpensEnded(key) => {
                 self.home = false;
                 self.step(Event::Chapter(key.clone()), false);
@@ -527,8 +540,11 @@ impl State {
         }
     }
 
-    /// "Appeal this result", as the window does it: refused while the box holds a draft for
-    /// anyone else, else the appeal's words, for whom it goes to, after those in the box.
+    /// "Appeal this result", as the window does it with `ReplyBox::appeal`: refused while
+    /// the box holds a draft for anyone else, else the appeal's words after those in the
+    /// box. A first appeal is for whom it goes to; one joined to the box goes where the
+    /// box goes, and the appeals in the box, with the words after them, are for whom the
+    /// box is for once it went.
     fn appeal(&mut self) {
         // Like typing, an appeal waits for a start on its way.
         if self.place.starting {
@@ -536,23 +552,43 @@ impl State {
         }
         let views = views(&self.messages, &self.sessions, None);
         let to = appeal_to(views);
-        let own = self
-            .place
-            .pin
-            .as_ref()
-            .is_some_and(|pin| same(pin, &to, &self.sessions));
-        if !self.boxed.is_empty() && !own {
-            return;
-        }
-        self.home = false;
-        let first = self.boxed.is_empty();
+        let own = self.place.pin.as_ref().is_some_and(|pin| owns(&to, pin));
+        let already = still_appealing(&self.boxed.text, &self.boxed.appealing) || own;
+        let files = !self.boxed.draft.is_empty();
         let token = self.next("a");
-        self.boxed.text.push(' ');
-        self.boxed.text.push_str(&token);
-        self.boxed.appealing.push(token.clone());
+        let Some(text) = appeal_text(&self.boxed.text, files, &token, already) else {
+            return;
+        };
+        self.home = false;
+        self.boxed.text = text;
+        if already {
+            self.boxed.appealing.push(token.clone());
+        } else {
+            self.boxed.appealing = vec![token.clone()];
+        }
         let for_ = conversation(&to, &self.sessions);
         self.tagged.push(Tagged { token, for_ });
-        self.step(Event::Appeal { first }, false);
+        // The appeals run from the first one's first words to the end of the box's words,
+        // the learner's case for them included.
+        let words: Vec<String> = self
+            .boxed
+            .text
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let first = words.iter().position(|w| self.boxed.appealing.contains(w));
+        let appeals = first.map_or(vec![], |first| words[first..].to_vec());
+        self.step(Event::Appeal { first: !already }, false);
+        let Some(owner) = self.box_owner() else {
+            return;
+        };
+        let owner = conversation(&owner, &self.sessions);
+        let in_box = self.tokens_in_box();
+        for tagged in &mut self.tagged {
+            if appeals.contains(&tagged.token) && in_box.contains(&tagged.token) {
+                tagged.for_ = owner.clone();
+            }
+        }
     }
 
     fn look(&mut self) {
@@ -820,6 +856,16 @@ fn a_tutor_open_that_has_said_nothing() {
     let mut state = open();
     state.sessions.clear();
     state.act(&Act::QuietOpens);
+    walk_from(state);
+}
+
+#[test]
+fn the_dean_open_and_an_exam_under_way() {
+    let mut state = open();
+    state.sessions.retain(|s| s.role == Role::Dean);
+    let mut exam = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+    exam.examining = Some(true);
+    state.sessions.push(exam);
     walk_from(state);
 }
 

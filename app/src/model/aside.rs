@@ -30,6 +30,28 @@ impl Boxed {
         self.text.trim().is_empty() && self.draft.is_empty()
     }
 
+    /// Takes the appeals out: the words from the first appeal's first words on, with the
+    /// first words of each. The words before them and the files stay.
+    pub fn take_appeals(&mut self) -> Boxed {
+        let start = self
+            .appealing
+            .iter()
+            .map(|draft| draft.trim())
+            .filter(|draft| !draft.is_empty())
+            .filter_map(|draft| self.text.find(draft))
+            .min();
+        let Some(start) = start else {
+            return Boxed::default();
+        };
+        let text = self.text.split_off(start);
+        self.text.truncate(self.text.trim_end().len());
+        Boxed {
+            text,
+            draft: Draft::default(),
+            appealing: std::mem::take(&mut self.appealing),
+        }
+    }
+
     /// Puts `later` after this draft: its words after a blank line, its appeals, and those
     /// of its files that are not here already. A file past opsi's `limits` stays, and the
     /// box says why opsi would refuse it, so the learner takes off what they choose. Hands
