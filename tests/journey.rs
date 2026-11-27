@@ -2906,6 +2906,25 @@ fn a_question_written_again_differently_is_still_the_task_answered_before() {
 }
 
 #[test]
+fn a_question_that_differs_only_in_the_case_of_a_flag_is_a_new_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let answer = |question: &str| practice_answer(vault, now, "good", question, false);
+    let line = answer("What does git branch -d do?");
+    assert!(line.contains("; two more new tasks passed"), "{line}");
+    let line = answer("What does git branch -D do?");
+    assert!(
+        line.ends_with(
+            "no review scheduled yet; \
+             one more new task passed without help earns level 3, if none is missed\n"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();

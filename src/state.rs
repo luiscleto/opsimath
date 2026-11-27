@@ -197,9 +197,9 @@ impl Progress {
 }
 
 /// What tells one task from another toward level 3: every lab answer is the node's one lab,
-/// and practice is told apart by its question, whatever its case, runs of spaces or
-/// punctuation at the end. Practice without question text, which older logs hold, is a task
-/// of its own each time.
+/// and practice is told apart by its question, whatever its first letter's case, runs of
+/// spaces, a question mark or full stop at the end or end marks after a last letter.
+/// Practice without question text, which older logs hold, is a task of its own each time.
 fn task(record: &Record) -> Option<String> {
     match record.kind {
         Kind::Lab => Some("lab".to_string()),
@@ -213,12 +213,25 @@ fn task(record: &Record) -> Option<String> {
     }
 }
 
+/// A question as a task: what writing it again a little differently changes is folded away,
+/// and nothing else, since `-d` and `-D` or `5!` and `5` ask different things.
 fn question_task(question: &str) -> String {
     let words: Vec<&str> = question.split_whitespace().collect();
-    words
-        .join(" ")
-        .trim_end_matches(|end: char| end == ' ' || "?.!,;:".contains(end))
-        .to_lowercase()
+    let joined = words.join(" ");
+    let asked = joined
+        .strip_suffix(['?', '.'])
+        .unwrap_or(&joined)
+        .trim_end();
+    let bare = asked.trim_end_matches(|end: char| ".!,;:".contains(end));
+    let text = match bare.chars().next_back() {
+        Some(last) if last.is_alphabetic() => bare,
+        _ => asked,
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -699,7 +712,8 @@ mod tests {
             "What is a borrow",
             "what is a borrow?",
             "What is  a borrow?",
-            " WHAT is\ta borrow?! ",
+            " What is\ta borrow ? ",
+            "What is a borrow.",
             "What is a borrow...",
         ] {
             assert!(p.answered_before(&q(again)), "{again:?}");
@@ -708,6 +722,9 @@ mod tests {
             "What is a borrow checker?",
             "What is a borrow, here?",
             "Whatis a borrow?",
+            "WHAT is a borrow?",
+            "What is a Borrow?",
+            "What is a borrow?!",
         ] {
             assert!(!p.answered_before(&q(other)), "{other:?}");
         }
@@ -718,6 +735,94 @@ mod tests {
             q("What is  a borrow?"),
         ];
         assert_eq!(level_after(&records), 2);
+    }
+
+    /// Questions that a tutor writes again a little differently, each list one task.
+    const SAME: [&[&str]; 5] = [
+        &[
+            "What is a borrow?",
+            "what is a borrow",
+            "What is  a borrow?",
+            "What is a borrow.",
+        ],
+        &["What is O(n)?", "What is O(n)"],
+        &["Explain O(n).", "Explain O(n)", "Explain O(n)?"],
+        &["Convert 7 to base 10.", "Convert 7 to base 10"],
+        &[
+            "Is this a borrow?",
+            " is this a borrow ? ",
+            "Is this a borrow!",
+        ],
+    ];
+
+    /// Questions that differ only where the answer can differ, each pair two tasks.
+    const APART: [[&str; 2]; 9] = [
+        ["What does git branch -d do?", "What does git branch -D do?"],
+        [r"What does \d match?", r"What does \D match?"],
+        ["What is Co?", "What is CO?"],
+        ["Is this O(n)?", "Is this o(n)?"],
+        ["Evaluate 5!", "Evaluate 5"],
+        ["Evaluate 5!", "Evaluate 5."],
+        ["Meaning of ?", "Meaning of !"],
+        ["Meaning of .", "Meaning of ,"],
+        ["Is it a?", "Is it a?!"],
+    ];
+
+    #[test]
+    fn writing_a_question_again_keeps_its_task() {
+        for same in SAME {
+            for question in same {
+                assert_eq!(
+                    question_task(question),
+                    question_task(same[0]),
+                    "{question:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn questions_that_differ_in_what_they_ask_are_two_tasks() {
+        for [one, other] in APART {
+            assert_ne!(
+                question_task(one),
+                question_task(other),
+                "{one:?} and {other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_the_rule_takes_for_one_task_was_one_task_before() {
+        fn old_rule(question: &str) -> String {
+            let words: Vec<&str> = question.split_whitespace().collect();
+            words
+                .join(" ")
+                .trim_end_matches(|end: char| end == ' ' || "?.!,;:".contains(end))
+                .to_lowercase()
+        }
+        let mut questions: Vec<&str> = SAME.iter().flat_map(|same| same.iter().copied()).collect();
+        questions.extend(APART.iter().flatten());
+        questions.extend([
+            "What is a borrow...",
+            " WHAT is\ta borrow?! ",
+            "What is a borrow?!",
+            "what is a borrow?.",
+            "a",
+            "A.",
+            "?",
+            "!",
+            "",
+            "Évaluer 5 !",
+            "évaluer 5!",
+        ]);
+        for one in &questions {
+            for other in &questions {
+                if question_task(one) == question_task(other) {
+                    assert_eq!(old_rule(one), old_rule(other), "{one:?} and {other:?}");
+                }
+            }
+        }
     }
 
     #[test]

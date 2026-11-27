@@ -103,8 +103,8 @@ the answer; a later miss or assisted answer on it is still a slip. Three counted
 passes earn level 3 with at most one slip between the first and the last. The
 node's lab is one task, worked on until its check passes: a failed check decides
 nothing, and the first pass decides the lab. Practice is told apart by its
-question text, whatever its case, runs of spaces or punctuation at the end, and
-practice in older logs without question text is a task of its own each time. Answers that add nothing are still logged and still give
+question text, whatever its first letter's case, runs of spaces, a question mark or
+full stop at the end or end marks after a last letter, and practice in older logs without question text is a task of its own each time. Answers that add nothing are still logged and still give
 feedback. A placement, an override, or a failed gate or review below level 5
 starts the count afresh and forgets which tasks were answered.
 
