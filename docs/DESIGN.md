@@ -517,7 +517,8 @@ may wait up to 82 seconds, since it first asks hc which session it runs in and
 last closes that session.
 Run from outside any session, as a surface runs it, `opsi start` closes no
 caller and shows a tutor or examiner already open for the same work instead of
-starting another. The new tab opens in the herdr-app space of the vault's live
+starting another, except an examiner that has sent its results, which it
+replaces. The new tab opens in the herdr-app space of the vault's live
 sessions, or with none live, in the space they were last in, as Layers
 describes. `--json` prints one object: the session and whether it was started
 or shown, or why not. Once the new session is registered the start has
@@ -1055,7 +1056,8 @@ and `, results` after its kind in `opsi messages`. With the channel on,
 `opsi sessions --json` gives each examiner run `examining`: true from its start,
 false once it has posted that message, so a surface knows the exam is over
 while the session is still open to say what comes next. A run sends one such
-message; opsi refuses a second, so more examining goes to a fresh examiner.
+message; opsi refuses a second, so more examining goes to a fresh examiner,
+which `opsi start examiner` opens in its place whoever asks.
 Only an examiner may post with `--results`; opsi refuses it from the dean or a
 tutor, since no other role holds an exam.
 

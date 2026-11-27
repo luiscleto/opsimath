@@ -2531,7 +2531,15 @@ fn start(
     }
     let mut place = None;
     let (held, sessions, retire, place) = loop {
-        let first = session::decide(role, topic, lesson, &looked.entries, caller.as_deref());
+        let done = finished(&vault.root, &looked.entries)?;
+        let first = session::decide(
+            role,
+            topic,
+            lesson,
+            &looked.entries,
+            &done,
+            caller.as_deref(),
+        );
         if place.is_none() && matches!(first, Decision::Start(_)) {
             // Only sessions that talk to the learner open in a space, so they are asked
             // about first.
@@ -2553,7 +2561,15 @@ fn start(
             sessions.drop_gone(&held, now)?;
             (Some(held), sessions)
         };
-        let decision = session::decide(role, topic, lesson, &sessions.entries, caller.as_deref());
+        let done = finished(&vault.root, &sessions.entries)?;
+        let decision = session::decide(
+            role,
+            topic,
+            lesson,
+            &sessions.entries,
+            &done,
+            caller.as_deref(),
+        );
         match (decision, place.take()) {
             (
                 Decision::Show {
@@ -2712,6 +2728,23 @@ fn start(
         close_caller(host, caller, held, json);
     }
     Ok(0)
+}
+
+/// The examiners among `entries` that have sent their results, so their exam is over.
+fn finished(root: &Path, entries: &[Entry]) -> Result<Vec<Entry>> {
+    let examiners: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.role == session::EXAMINER)
+        .collect();
+    if examiners.is_empty() {
+        return Ok(Vec::new());
+    }
+    let log = channel::read(root)?;
+    Ok(examiners
+        .into_iter()
+        .filter(|entry| channel::posted_results(&log, entry))
+        .cloned()
+        .collect())
 }
 
 /// What became of the terminal a failed start may have opened under `name`, for the end of

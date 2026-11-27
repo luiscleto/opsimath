@@ -278,16 +278,18 @@ pub enum Decision {
     },
 }
 
-/// `sessions` are the vault's registry entries whose session is live, and `caller` is
-/// the host's id for the session opsi runs in. A vault has one dean and one examiner.
-/// Without a caller, as from a surface, a tutor already open for the same lesson, or the
-/// examiner whatever its subject, is shown; a caller that hands off gets a fresh session
-/// instead.
+/// `sessions` are the vault's registry entries whose session is live, `finished` those of
+/// them whose work is over, as an examiner's that sent its results, and `caller` is the
+/// host's id for the session opsi runs in. A vault has one dean and one examiner. Without a
+/// caller, as from a surface, a tutor already open for the same lesson, or the examiner
+/// whatever its subject, is shown unless it is finished; a caller that hands off gets a
+/// fresh session instead.
 pub fn decide(
     role: &str,
     topic: Option<&str>,
     node: Option<&str>,
     sessions: &[Entry],
+    finished: &[Entry],
     caller: Option<&str>,
 ) -> Decision {
     let mut retire = Retire {
@@ -311,7 +313,8 @@ pub fn decide(
                 && session.role == role
                 && (vault_wide(role) || session.topic.as_deref() == topic)
             {
-                if caller.is_none() && (vault_wide(role) || session.node.as_deref() == node) {
+                let same_work = vault_wide(role) || session.node.as_deref() == node;
+                if caller.is_none() && same_work && !finished.contains(session) {
                     return Decision::Show {
                         open: session.clone(),
                         caller: None,
@@ -853,11 +856,18 @@ mod tests {
             entry("t6", "tutor", "rust"),
             entry("t7", "dean", ""),
         ];
-        let retire = started(decide("tutor", Some("rust"), Some("r1"), &sessions, None));
+        let retire = started(decide(
+            "tutor",
+            Some("rust"),
+            Some("r1"),
+            &sessions,
+            &[],
+            None,
+        ));
         assert_eq!(ids(&retire.replaced), vec!["t1", "t6"]);
         assert_eq!(retire.caller, None);
 
-        let builder = started(decide("builder", Some("rust"), None, &sessions, None));
+        let builder = started(decide("builder", Some("rust"), None, &sessions, &[], None));
         assert!(builder.replaced.is_empty());
     }
 
@@ -874,18 +884,30 @@ mod tests {
         };
 
         assert_eq!(
-            decide("tutor", rust, Some("r1"), &sessions, None),
+            decide("tutor", rust, Some("r1"), &sessions, &[], None),
             show(&lesson)
         );
         assert_eq!(
-            decide("examiner", rust, None, &sessions, None),
+            decide("examiner", rust, None, &sessions, &[], None),
             show(&examiner)
         );
-        let next = started(decide("tutor", rust, Some("r2"), &sessions, None));
+        let next = started(decide("tutor", rust, Some("r2"), &sessions, &[], None));
         assert_eq!(ids(&next.replaced), vec!["t1"]);
-        let fresh = started(decide("examiner", rust, None, &sessions, Some("t1")));
+        let fresh = started(decide("examiner", rust, None, &sessions, &[], Some("t1")));
         assert_eq!(ids(&fresh.replaced), vec!["t3"]);
         assert_eq!(fresh.caller, Some(lesson));
+    }
+
+    #[test]
+    fn an_examiner_that_sent_its_results_is_replaced_whoever_asks() {
+        let examiner = entry("t3", "examiner", "rust");
+        let tutor = entry("t1", "tutor", "rust");
+        let sessions = vec![examiner.clone(), tutor.clone()];
+        let finished = std::slice::from_ref(&examiner);
+        for caller in [None, Some("t1")] {
+            let fresh = started(decide("examiner", None, None, &sessions, finished, caller));
+            assert_eq!(ids(&fresh.replaced), vec!["t3"], "{caller:?}");
+        }
     }
 
     #[test]
@@ -895,17 +917,17 @@ mod tests {
         let sessions = vec![tutor.clone(), dean.clone()];
         let rust = Some("rust");
 
-        let retire = started(decide("tutor", rust, None, &sessions, Some("t1")));
+        let retire = started(decide("tutor", rust, None, &sessions, &[], Some("t1")));
         assert!(retire.replaced.is_empty());
         assert_eq!(retire.caller, Some(tutor.clone()));
-        let retire = started(decide("examiner", rust, None, &sessions, Some("t1")));
+        let retire = started(decide("examiner", rust, None, &sessions, &[], Some("t1")));
         assert_eq!(retire.caller, Some(tutor.clone()));
 
-        let builder = started(decide("builder", rust, None, &sessions, Some("t1")));
+        let builder = started(decide("builder", rust, None, &sessions, &[], Some("t1")));
         assert_eq!(builder.caller, None);
-        let from_dean = started(decide("tutor", rust, None, &sessions, Some("t9")));
+        let from_dean = started(decide("tutor", rust, None, &sessions, &[], Some("t9")));
         assert_eq!(from_dean.caller, None);
-        let unregistered = started(decide("tutor", rust, None, &sessions, Some("t8")));
+        let unregistered = started(decide("tutor", rust, None, &sessions, &[], Some("t8")));
         assert_eq!(unregistered.caller, None);
     }
 
@@ -918,9 +940,19 @@ mod tests {
             open: examiner.clone(),
             caller: None,
         };
-        assert_eq!(decide("examiner", Some("go"), None, &sessions, None), show);
-        assert_eq!(decide("examiner", None, None, &sessions, None), show);
-        let handoff = started(decide("examiner", Some("go"), None, &sessions, Some("t1")));
+        assert_eq!(
+            decide("examiner", Some("go"), None, &sessions, &[], None),
+            show
+        );
+        assert_eq!(decide("examiner", None, None, &sessions, &[], None), show);
+        let handoff = started(decide(
+            "examiner",
+            Some("go"),
+            None,
+            &sessions,
+            &[],
+            Some("t1"),
+        ));
         assert_eq!(ids(&handoff.replaced), vec!["t3"]);
         assert_eq!(handoff.caller, Some(tutor));
         assert_eq!(base_name("examiner", Some("rust")), "opsi-examiner");
@@ -950,21 +982,21 @@ mod tests {
         let sessions = vec![tutor.clone(), dean.clone()];
 
         assert_eq!(
-            decide("dean", None, None, &sessions, Some("t4")),
+            decide("dean", None, None, &sessions, &[], Some("t4")),
             Decision::Show {
                 open: dean.clone(),
                 caller: None
             }
         );
         assert_eq!(
-            decide("dean", None, None, &sessions, Some("t1")),
+            decide("dean", None, None, &sessions, &[], Some("t1")),
             Decision::Show {
                 open: dean.clone(),
                 caller: Some(tutor.clone())
             }
         );
 
-        let handoff = started(decide("dean", None, None, &sessions, Some("t5")));
+        let handoff = started(decide("dean", None, None, &sessions, &[], Some("t5")));
         assert!(handoff.replaced.is_empty());
         assert_eq!(handoff.caller, Some(dean.clone()));
 
@@ -973,6 +1005,7 @@ mod tests {
             None,
             None,
             std::slice::from_ref(&tutor),
+            &[],
             None,
         ));
         assert_eq!(first.caller, None);

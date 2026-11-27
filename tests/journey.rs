@@ -6113,6 +6113,33 @@ fn an_examiner_marks_the_end_of_its_exam_with_its_results() {
 }
 
 #[test]
+fn an_examiner_that_sent_its_results_gives_way_to_a_fresh_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    let t = at_minute;
+    fake_at_ok(
+        vault,
+        "t2",
+        &t(1),
+        &["say", "--results", "All done, you passed."],
+    );
+
+    let started = fake_at_ok(vault, "", &t(2), &["start", "examiner", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&started).unwrap();
+    assert_eq!(view["started"], true, "{view}");
+    assert_eq!(view["id"], "t13z");
+    assert_eq!(view["closed"], serde_json::json!(["opsi-examiner-rust"]));
+    assert_eq!(read(&fake.join("killed")), "t2\n");
+    let examiners: Vec<String> = registered(vault)
+        .into_iter()
+        .filter(|line| line.contains(" examiner"))
+        .collect();
+    assert_eq!(examiners, ["t13z opsi-examiner examiner"]);
+}
+
+#[test]
 fn with_the_channel_off_no_examiner_says_whether_it_is_examining() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
