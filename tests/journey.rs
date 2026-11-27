@@ -4911,6 +4911,78 @@ fn a_session_that_hands_off_by_an_attach_line_stays_open_to_pass_it_on() {
     );
 }
 
+/// A vault with the learner's channel on, where the one session `(id, name, role, topic,
+/// node)` is open and has no tab of the learner's window, as under a surface.
+fn channel_without_tabs(vault: &Path, open: (&str, &str, &str, Option<&str>, Option<&str>)) {
+    fake_world(vault);
+    open_channel(vault);
+    let fake = vault.join("fake-hc");
+    let (id, name, role, topic, node) = open;
+    set_live(&fake, &[(id, name, Some("idle"))]);
+    std::fs::write(
+        fake.join(format!("get-{id}")),
+        serde_json::json!({"address": id, "name": name, "labels": {}}).to_string(),
+    )
+    .unwrap();
+    let entry = serde_json::json!([{
+        "id": id, "name": name, "role": role, "topic": topic, "node": node,
+        "started": "2026-11-14T18:00:00+00:00",
+    }]);
+    std::fs::write(
+        vault.join(".opsimath").join("sessions.json"),
+        entry.to_string(),
+    )
+    .unwrap();
+}
+
+/// Starts `args` from the open session `caller` and checks that the caller closed and the
+/// learner was given no attach line, since they reach the new session through the channel.
+fn hands_off_through_the_channel(vault: &Path, caller: &str, args: &[&str], started: &str) {
+    let fake = vault.join("fake-hc");
+    let output = with_fake_hc(vault, caller, args);
+    assert!(!output.contains("hc attach"), "{output}");
+    assert!(!output.contains("stays open"), "{output}");
+    assert!(output.contains("this session closes now"), "{output}");
+    assert_eq!(read(&fake.join("killed")), format!("{caller}\n"));
+    assert_eq!(registered(vault), [started]);
+}
+
+#[test]
+fn a_tutor_taking_over_through_the_channel_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let tutor = ("t1", "opsi-tutor-rust", "tutor", Some("rust"), Some("r1.1"));
+    channel_without_tabs(vault, tutor);
+    hands_off_through_the_channel(
+        vault,
+        "t1",
+        &["start", "tutor", "rust", "r1.1"],
+        "t13z opsi-tutor-rust-2 tutor rust r1.1",
+    );
+}
+
+#[test]
+fn a_tutor_handing_off_to_the_dean_through_the_channel_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let tutor = ("t1", "opsi-tutor-rust", "tutor", Some("rust"), Some("r1.1"));
+    channel_without_tabs(vault, tutor);
+    hands_off_through_the_channel(vault, "t1", &["start", "dean"], "t13z opsi-dean dean");
+}
+
+#[test]
+fn an_examiner_handing_off_to_a_tutor_through_the_channel_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_without_tabs(vault, ("t2", "opsi-examiner", "examiner", None, None));
+    hands_off_through_the_channel(
+        vault,
+        "t2",
+        &["start", "tutor", "rust", "r1.1"],
+        "t13z opsi-tutor-rust tutor rust r1.1",
+    );
+}
+
 fn role_ok(vault: &Path, now: &str, session: &str, role: &str, args: &[&str]) -> String {
     let output = as_role(vault, now, session, Some(role), args);
     assert!(output.status.success(), "opsi {args:?} failed: {output:?}");

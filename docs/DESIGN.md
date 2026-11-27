@@ -480,9 +480,10 @@ session reads at its start.
 
 `opsi start <role> [topic] [node]` opens a session through the session host,
 herdr-core (`hc`), in a herdr-app tab such as `Tutor rust/r1.3`, or prints an
-`hc attach <name>` line. With `[learner] channel` on, the tab opens behind the
-learner's, since they talk to sessions through a surface, and
-`opsi sessions focus` brings it forward. It closes any other live session of
+`hc attach <name>` line. With `[learner] channel` on, the learner talks to
+sessions through a surface, so the tab opens behind theirs and
+`opsi sessions focus` brings it forward, and without a tab no attach line is
+printed. It closes any other live session of
 that role and topic, and a calling tutor or examiner, so each session hands off
 to the next. The examiner, like the dean, is one per vault whatever the topic,
 since it takes every topic's queue. A caller stays open when only an attach line

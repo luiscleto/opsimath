@@ -39,6 +39,8 @@ pub enum Opened {
     TabUnshown,
     /// Running unseen; this command opens it.
     Attach(String),
+    /// Running unseen; the learner reaches it through the channel.
+    Channel,
     /// Running unseen, with nobody to open it.
     Background,
 }

@@ -484,6 +484,7 @@ pub fn started_line(title: &str, name: &str, opened: &Opened) -> String {
              `opsi sessions focus {name}` tries again"
         ),
         Opened::Attach(command) => format!("{title} started. Open it with: {command}"),
+        Opened::Channel => format!("{title} started; the learner reaches it through the channel"),
         Opened::Background => format!("{name} started"),
     }
 }
@@ -768,6 +769,10 @@ mod tests {
                 &Opened::Attach("hc attach opsi-dean".to_string())
             ),
             "Dean started. Open it with: hc attach opsi-dean"
+        );
+        assert_eq!(
+            started_line("Dean", "opsi-dean", &Opened::Channel),
+            "Dean started; the learner reaches it through the channel"
         );
         assert_eq!(
             started_line("Builder rust", "opsi-builder-rust", &Opened::Background),

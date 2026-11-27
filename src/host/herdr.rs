@@ -121,10 +121,11 @@ impl Host for Herdr {
 
     fn present(&self, session: &NewSession, started: &Started) -> Opened {
         let Some(tab) = &started.place else {
-            if session.learner_facing {
-                return Opened::Attach(format!("hc attach {}", session.name));
-            }
-            return Opened::Background;
+            return match (session.learner_facing, session.to_front) {
+                (true, true) => Opened::Attach(format!("hc attach {}", session.name)),
+                (true, false) => Opened::Channel,
+                (false, _) => Opened::Background,
+            };
         };
         let app = session::on_path(APP);
         if app {
