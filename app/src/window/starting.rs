@@ -174,6 +174,7 @@ impl Workspace {
             }),
             open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
             terminals: self.terminals_view(cx),
+            reading: None,
             hold: day::Hold {
                 open: self.holding.as_ref().map(|h| (h.topic.clone(), h.picking)),
                 busy: self.hold_busy.clone(),

@@ -139,6 +139,10 @@ impl Workspace {
                     watch::relevant(&vault, event)
                         && event.paths.iter().any(|p| p.ends_with("resources.md"))
                 });
+                let graphs = events.iter().any(|event| {
+                    watch::relevant(&vault, event)
+                        && event.paths.iter().any(|p| p.ends_with("graph.toml"))
+                });
                 let config = events.iter().any(|event| {
                     watch::relevant(&vault, event)
                         && event
@@ -188,6 +192,9 @@ impl Workspace {
                     if sources {
                         this.reading_asked.clear();
                     }
+                    if graphs {
+                        this.forget_plan_labs();
+                    }
                     if config {
                         this.read_limits(cx);
                     }
@@ -234,6 +241,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.today.set_read(began, today);
+                this.want_plan_reading(cx);
                 this.keep_sessions(began, sessions, cx);
                 this.keep_messages(began, messages);
                 this.map.set_read(began, map);

@@ -39,7 +39,8 @@ impl Workspace {
         let ended = cx.entity();
         let theme_entity = cx.entity();
         let note_entity = cx.entity();
-        let actions = self.day_actions(cx);
+        let mut actions = self.day_actions(cx);
+        actions.reading = Some(self.reading_links(cx));
         let page = home::draw(
             home::Home {
                 day: day.as_ref(),
@@ -117,10 +118,8 @@ impl Workspace {
             width,
             &frame,
         );
-        div()
-            .relative()
-            .size_full()
-            .child(page)
+        let page = div().relative().size_full().child(page);
+        self.with_reading_sheet(page, f32::from(width), cx)
             .children(self.sheet_overlay(cx))
     }
 
@@ -137,6 +136,7 @@ impl Workspace {
     /// Subjects and the day column closed.
     pub(super) fn leave_home(&mut self) {
         self.home = Some(false);
+        self.home_reading.open = None;
         self.settings = None;
         self.subjects = None;
         self.day_open = false;

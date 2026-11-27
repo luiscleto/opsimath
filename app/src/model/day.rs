@@ -70,6 +70,8 @@ pub struct DayStep {
     pub chapter: Option<String>,
     /// The subjects it belongs to, in the plan's order.
     pub topics: Vec<String>,
+    /// The lesson, as `topic/node`, for a lesson's step.
+    pub lesson: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +223,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                 held_back: None,
                 chapter: run.map(|run| chapter_key(session, run, false)),
                 topics: topics_of(results.iter().map(|r| r.node.as_str())),
+                lesson: None,
             }
         })
         .collect()
@@ -332,6 +335,9 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 .flat_map(|s| s.topic.iter().chain(&s.nodes))
                 .map(String::as_str),
         ),
+        lesson: (first.kind == StepKind::Lesson)
+            .then(|| first.nodes.first().cloned())
+            .flatten(),
     }
 }
 
@@ -771,6 +777,23 @@ mod tests {
         assert_eq!(day.steps[0].title, "Exam and a review");
         assert_eq!(day.steps[0].detail, "all passed");
         assert_eq!(day.steps.len(), 2, "a run's grades are one row");
+    }
+
+    #[test]
+    fn a_lessons_step_names_its_lesson_and_others_name_none() {
+        let plan = today(vec![
+            step(
+                StepKind::Gate,
+                StepStatus::Today,
+                &["rust/r9.1"],
+                Some(&["examiner"]),
+            ),
+            step(StepKind::Diagnostic, StepStatus::Today, &["go/g3.1"], None),
+            lesson_step(),
+        ]);
+        let day = day(&plan, &views(&[], &[], Some(&plan)), now());
+        let lessons: Vec<Option<&str>> = day.steps.iter().map(|s| s.lesson.as_deref()).collect();
+        assert_eq!(lessons, [None, None, Some("rust/r9.2")]);
     }
 
     #[test]

@@ -117,6 +117,22 @@ the window, with no day column beside it, since it holds the day itself:
 The top bar holds Home and Subjects buttons, on the home page and in the
 thread.
 
+**A lesson's reading from Home.** A lesson's step in the plan that has
+something to read ends its detail line with a quiet link: "Lab and reading"
+for a lesson with a lab, "Reading" for one with sources, as the thread's top
+bar names them. A step with neither shows no link. The link opens a sheet
+with the lesson's title, its lab's task when it has a lab, and its reading,
+each link with its site. The sheet offers nothing to do but open a link: the
+lab folder and the check stay in the thread's lab drawer. It stands over the
+right of the home page, beside the plan, so every Start stays in sight and
+works while it is open. Where the window has no room for both, it covers the
+page as the lab drawer covers the thread. Escape, a click outside it, Close
+or the link again closes it; another lesson's link opens that lesson in its
+place. The app reads each plan lesson's sources with `opsi resources` and its
+lab with `opsi lab` once, in the background, and again only when a subject's
+`resources.md` or `graph.toml` changes. A link shows once both reads have
+answered. Opening the sheet reads the lab again.
+
 In a wide window the plan stands beside the rest; at about 780 pixels it all
 runs in one column. Starting a step, opening a conversation, sending from the
 box or going back to the thread lands at the thread's end: the newest message
@@ -810,6 +826,9 @@ None of these exists yet. Each serves the panel too.
    count toward level 3, shown to the learner.
 4. The checker's verdict for each test, where the lab's checker reports
    tests one by one.
+5. For each lesson step of `opsi today --json`, how many sources it lists and
+   whether it has a lab, so Home needs no `opsi resources` and `opsi lab` of
+   its own for each lesson.
 
 ## What it leaves out
 

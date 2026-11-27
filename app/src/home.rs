@@ -21,6 +21,20 @@ use crate::thread::{self, OnClick, Voice};
 const TWO_COLUMNS: f32 = 1100.;
 /// The single column's widest.
 const COLUMN: f32 = 720.;
+/// The two columns' widest, and the plan's width in them.
+const TWO_WIDEST: f32 = 1120.;
+const PLAN: f32 = 400.;
+/// The page's margin on each side.
+const MARGIN: f32 = 24.;
+/// The top bar's height.
+pub const BAR: f32 = 46.;
+
+/// Where the plan ends from the window's left edge, in a window `width` wide that sets
+/// the plan beside the rest; none where it stands in one column.
+pub fn plan_right(width: f32) -> Option<f32> {
+    let body = TWO_WIDEST.min(width - 2. * MARGIN);
+    (width >= TWO_COLUMNS).then(|| MARGIN + (width - 2. * MARGIN - body) / 2. + PLAN)
+}
 
 pub struct Home<'a> {
     pub day: Option<&'a Day>,
@@ -166,10 +180,10 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
     let body = if two {
         h_flex()
             .w_full()
-            .max_w(px(1120.))
+            .max_w(px(TWO_WIDEST))
             .items_start()
             .gap(px(48.))
-            .child(div().w(px(400.)).flex_none().child(plan))
+            .child(div().w(px(PLAN)).flex_none().child(plan))
             .child(div().flex_1().min_w_0().child(rest))
     } else {
         v_flex()
@@ -181,7 +195,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
     };
 
     let bar = h_flex()
-        .h(px(46.))
+        .h(px(BAR))
         .flex_none()
         .px(px(16.))
         .gap(px(10.))
@@ -218,14 +232,14 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                     v_flex()
                         .w_full()
                         .items_center()
-                        .px(px(24.))
+                        .px(px(MARGIN))
                         .pt(px(24.))
                         .pb(px(28.))
                         .when_some(banner, |el, banner| {
                             el.child(
                                 div()
                                     .w_full()
-                                    .max_w(px(if two { 1120. } else { COLUMN }))
+                                    .max_w(px(if two { TWO_WIDEST } else { COLUMN }))
                                     .mb(px(20.))
                                     .px(px(14.))
                                     .py(px(10.))
@@ -592,7 +606,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(if two { 1120. } else { COLUMN }))
+                .max_w(px(if two { TWO_WIDEST } else { COLUMN }))
                 .child(
                     h_flex()
                         .mb(px(8.))

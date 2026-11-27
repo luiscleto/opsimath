@@ -9,6 +9,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::lesson_sheet;
 use crate::model::{self, Coming, Day, DayStep, StepState, Subject};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
@@ -47,6 +48,8 @@ pub struct Actions {
     pub hold: Hold,
     /// For a step whose session waits on its own terminal.
     pub terminals: thread::Terminals,
+    /// The links to the lessons' reading, on Home.
+    pub reading: Option<lesson_sheet::Links>,
 }
 
 /// Putting a subject off: whose choices are open, and what is under way.
@@ -341,6 +344,11 @@ fn step(
     let indent = mark.as_ref().map_or(0., |(width, _)| width + 7.);
     let chapter = step.chapter.clone();
     let on_chapter = actions.on_chapter.clone();
+    let link = actions
+        .reading
+        .as_ref()
+        .zip(step.lesson.as_deref())
+        .and_then(|(links, lesson)| links.link(lesson, p));
     v_flex()
         .id(id)
         .px(px(8.))
@@ -419,7 +427,21 @@ fn step(
                             .child("now"),
                     )
                 })
-                .child(div().flex_1().min_w_0().child(unbroken(&step.detail))),
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .child(div().min_w_0().child(unbroken(&step.detail)))
+                        .when_some(link, |el, link| {
+                            el.child(
+                                h_flex()
+                                    .flex_none()
+                                    .child(div().px(px(5.)).child("·"))
+                                    .child(link),
+                            )
+                        }),
+                ),
         )
         .when_some(step.held_back.clone(), |el, why| {
             el.child(

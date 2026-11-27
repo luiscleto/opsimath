@@ -8,6 +8,7 @@ mod home_page;
 mod lab_drawer;
 mod layout;
 mod loading;
+mod reading_sheet;
 mod sending;
 mod settings_page;
 mod starting;
@@ -45,6 +46,7 @@ use crate::{confine, send};
 use self::attachments::discard_later;
 use self::lab_drawer::{Checking, LabState};
 use self::loading::PastRuns;
+use self::reading_sheet::HomeReading;
 use self::starting::Holding;
 use self::subjects_sheet::SubjectsSheet;
 
@@ -92,6 +94,8 @@ pub struct Workspace {
     /// Each lesson's sources by `topic/node`, read once, and the lessons asked for.
     readings: HashMap<String, Vec<Source>>,
     reading_asked: HashSet<String>,
+    /// The reading of the day's lessons on Home, and the sheet open on one.
+    home_reading: HomeReading,
     /// Where each message's files are, from the last read of the messages.
     attachment_files: Rc<confine::Found>,
     /// The vault's folder as the watcher names it, which may differ from the one given.
@@ -321,6 +325,7 @@ impl Workspace {
             limits: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
+            home_reading: HomeReading::default(),
             attachment_files: Rc::new(HashMap::new()),
             watch_root: None,
             watcher: None,

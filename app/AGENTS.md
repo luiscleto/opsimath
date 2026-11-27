@@ -36,6 +36,8 @@ code and holds no rules. Design: `../docs/APP.md`.
       chapters.rs        what each session's run said, as the thread's chapters
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next
+      reading.rs         a lesson's reading from Home: the plan's lessons, a step's
+                         link, where the sheet stands
       motion.rs          how the dots beside "is writing" brighten in turn
       pictures.rs        how large a session's picture draws
       results.rs         the results card of an examiner's run
@@ -63,6 +65,8 @@ code and holds no rules. Design: `../docs/APP.md`.
       subjects_sheet.rs  the Subjects sheet
       settings_page.rs   the Settings page, and switching the theme and notifications
       home_page.rs       the home page and the ways off it
+      reading_sheet.rs   the reading and labs of the plan's lessons, read once, and
+                         the sheet a lesson step's link opens on Home
       thread_pane.rs     the thread's top bar, rows and reply box, and reaching back
                          to earlier days
       layout.rs          what shows where as the width allows, where focus goes, the
@@ -91,6 +95,7 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/day.rs           draws the day column and the day's parts of the home page
     src/lab.rs           draws the lab drawer
     src/home.rs          draws the home page
+    src/lesson_sheet.rs  draws a lesson step's link to its reading, and the sheet it opens
     src/drafts.rs        files waiting in a box: opsi's limits, what a send keeps,
                          and the app's own copies of pasted pictures
     src/confine.rs       where a file or folder opsi names really is, and whether it

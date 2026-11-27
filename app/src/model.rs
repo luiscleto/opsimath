@@ -11,6 +11,7 @@ mod lab;
 mod motion;
 mod pictures;
 mod place;
+mod reading;
 mod recipient;
 mod reply;
 mod results;
@@ -36,6 +37,7 @@ pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, lay
 pub use self::motion::wave;
 pub use self::pictures::fit;
 pub use self::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
+pub use self::reading::{Press, plan_lessons, pressed_link, reading_link, sheet_beside};
 pub use self::recipient::{
     Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
     says_closed, start_outcome, to_line, twin_subject,

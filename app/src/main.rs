@@ -11,6 +11,7 @@ mod drafts;
 mod files;
 mod home;
 mod lab;
+mod lesson_sheet;
 mod markdown;
 mod math;
 mod model;
