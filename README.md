@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo/mark-dark.svg">
+    <img src="docs/img/logo/mark-light.svg" width="96" alt="">
+  </picture>
+</p>
+
 # opsimath
 
 AI made execution fast, but neural implants aren't here to speed up
