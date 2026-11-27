@@ -390,7 +390,8 @@ fn page_root(root: Div, cx: &mut Context<Workspace>) -> Stateful<Div> {
         .font_family(SANS)
 }
 
-/// `panel` over the page, on a scrim that closes it when clicked.
+/// `panel` over the page, on a scrim that closes it when clicked. The scrim takes the press
+/// itself: nothing it covers is pressed.
 pub(super) fn over_page(scrim: &'static str, on_close: OnClick, panel: Div, p: Palette) -> Div {
     div()
         .absolute()
@@ -405,6 +406,7 @@ pub(super) fn over_page(scrim: &'static str, on_close: OnClick, panel: Div, p: P
                 .left_0()
                 .size_full()
                 .bg(p.scrim)
+                .occlude()
                 .on_click(on_close),
         )
         .child(panel)
