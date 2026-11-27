@@ -309,8 +309,9 @@ impl Opsi {
             }
         };
         // opsi has ended, so all it printed is in the pipes: what is still unread is read
-        // at once, and a program it started that keeps them open is not waited for.
-        let until = deadline.min(Instant::now() + AFTER_EXIT);
+        // at once, even at its limit, and a program it started that keeps them open is
+        // not waited for.
+        let until = Instant::now() + AFTER_EXIT;
         for _ in 0..2 {
             let left = until.saturating_duration_since(Instant::now());
             if all_read.recv_timeout(left).is_err() {
@@ -612,7 +613,6 @@ fn signal_group(group: u32, signal: &str) {
 #[cfg(not(unix))]
 fn signal_group(_: u32, _: &str) {}
 
-/// All a pipe gives until it closes.
 /// Reads `pipe` to its end on a thread of its own into `read`, a piece at a time, so what
 /// was read is there to take whenever the reading is given up, and says on `ended` when
 /// it has read it all.
@@ -626,6 +626,7 @@ fn read_into(
             let mut piece = [0u8; 8192];
             loop {
                 match pipe.read(&mut piece) {
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Ok(0) | Err(_) => break,
                     Ok(count) => read
                         .lock()
@@ -885,6 +886,68 @@ pub mod tests {
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert_eq!(ran.stdout, "printed");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_opsi_that_exits_at_its_limit_printed_is_read_whole() {
+        // More than a pipe holds, so the last of it is still unread when opsi exits.
+        let (dir, opsi) = scripted(
+            "at-limit",
+            "sleep 0.05; head -c 300000 /dev/zero | tr '\\0' x; exit 0",
+        );
+        let whole = "x".repeat(300_000);
+        let mut past_limit = 0;
+        for limit in (30..=150).step_by(5) {
+            let limit = Duration::from_millis(limit);
+            let started = std::time::Instant::now();
+            match opsi.run_with(&["start"], None, limit) {
+                Ok(ran) => {
+                    assert!(ran.ok, "{limit:?}: {}", ran.stderr);
+                    assert!(ran.stdout == whole, "{limit:?}: {} read", ran.stdout.len());
+                    if started.elapsed() >= limit {
+                        past_limit += 1;
+                    }
+                }
+                Err(error) => assert!(
+                    format!("{error:#}").contains("did not answer"),
+                    "{limit:?}: {error:#}"
+                ),
+            }
+        }
+        assert!(past_limit > 0, "opsi never exited at its limit");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pipe whose reads are interrupted by a signal before each piece.
+    struct Interrupted {
+        left: Vec<u8>,
+        interrupt: bool,
+    }
+
+    impl std::io::Read for Interrupted {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            let count = into.len().min(self.left.len()).min(3);
+            into[..count].copy_from_slice(&self.left[..count]);
+            self.left.drain(..count);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn a_read_interrupted_by_a_signal_goes_on() {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let (ended, all_read) = std::sync::mpsc::channel();
+        let pipe = Interrupted {
+            left: b"{\"id\": \"t9\"}".to_vec(),
+            interrupt: false,
+        };
+        read_into(Some(pipe), read.clone(), ended);
+        all_read.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(*read.lock().unwrap(), b"{\"id\": \"t9\"}");
     }
 
     #[test]
