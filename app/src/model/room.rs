@@ -114,10 +114,10 @@ pub struct Room {
 /// The room, while an examiner is open and today's plan still holds examined work. Its
 /// last words, the feedback and the next step, then belong to the thread.
 pub fn room(views: Views) -> Option<Room> {
-    let examiner = views.sessions.iter().find(|s| s.role == Role::Examiner)?;
-    if examining(views.today, examiner) != Some(true) {
-        return None;
-    }
+    let examiner = views
+        .sessions
+        .iter()
+        .find(|s| s.role == Role::Examiner && examining(views.today, s) == Some(true))?;
     let run: Vec<&Message> = views.messages.iter().filter(|m| own(m, examiner)).collect();
     let asked = run.iter().rposition(|m| m.kind == Kind::Ask);
     let number = run.iter().filter(|m| m.kind == Kind::Ask).count();
@@ -472,5 +472,21 @@ mod tests {
         assert_eq!(room(views(&messages, &sessions, Some(&done))), None);
         assert_eq!(room(views(&messages, &[tutor], Some(&open))), None);
         assert_eq!(room(views(&messages, &sessions, None)), None);
+    }
+
+    #[test]
+    fn the_room_is_the_examiners_that_examines_beside_one_open_after_its_results() {
+        let done = Session {
+            examining: Some(false),
+            ..session("t2", Role::Examiner, "2026-11-24T16:00:00Z")
+        };
+        let examining = Session {
+            examining: Some(true),
+            ..session("t3", Role::Examiner, "2026-11-24T17:00:00Z")
+        };
+        let messages = exam_run(&examining);
+        let sessions = [done, examining];
+        let room = room(views(&messages, &sessions, None)).unwrap();
+        assert_eq!(room.examiner.id, "t3");
     }
 }
