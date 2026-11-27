@@ -2924,6 +2924,94 @@ fn a_question_that_differs_only_in_the_case_of_a_flag_is_a_new_task() {
     );
 }
 
+/// `opsi record --json` for one practice answer on rust/r1.1, recorded as the tutor.
+fn practice_json(vault: &Path, now: &str, grade: &str, question: &str) -> serde_json::Value {
+    let args = [
+        "record",
+        "rust",
+        "r1.1",
+        "practice",
+        grade,
+        "--question",
+        question,
+        "--json",
+    ];
+    let output = as_role(vault, now, "tutor-1", Some("tutor"), &args);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn record_json_gives_the_passes_to_level_3_and_a_task_answered_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    let view = practice_json(vault, now, "good", "what moves here?");
+    assert_eq!(view["node"], "rust/r1.1");
+    assert_eq!(view["notes"], serde_json::json!([]));
+    assert_eq!(view["warnings"], serde_json::json!([]));
+    assert_eq!(
+        view["outcome"],
+        serde_json::json!({
+            "level_before": 0,
+            "level_after": 2,
+            "provisional": false,
+            "next_review": null,
+            "passes_to_3": 2,
+            "answered_before": false,
+        })
+    );
+    let view = practice_json(vault, now, "good", "What moves here");
+    assert_eq!(view["outcome"]["passes_to_3"], 2);
+    assert_eq!(view["outcome"]["answered_before"], true);
+    let line = practice_answer(vault, now, "good", "is String Copy?", false);
+    assert!(
+        line.ends_with(
+            "; one more new task passed without help earns level 3, if none is missed\n"
+        ),
+        "{line}"
+    );
+    let view = practice_json(vault, now, "good", "what does clone cost?");
+    assert_eq!(view["outcome"]["level_after"], 3);
+    let outcome = view["outcome"].as_object().unwrap();
+    for field in ["passes_to_3", "answered_before"] {
+        assert!(!outcome.contains_key(field), "{field} at level 3: {view}");
+    }
+}
+
+#[test]
+fn check_json_gives_the_passes_to_level_3_and_a_lab_answered_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    lab_vault(vault);
+    let now = "2026-11-02T10:00:00+00:00";
+    practice_answer(vault, now, "good", "what moves here?", false);
+    let check = || -> serde_json::Value {
+        let output = as_role(
+            vault,
+            now,
+            "tutor-1",
+            Some("tutor"),
+            &["check", "rust", "r1.1", "--json"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let view = check();
+    assert_eq!(view["outcome"]["passes_to_3"], 1);
+    assert_eq!(view["outcome"]["answered_before"], false);
+    let view = check();
+    assert_eq!(view["outcome"]["passes_to_3"], 1);
+    assert_eq!(view["outcome"]["answered_before"], true);
+    practice_answer(vault, now, "good", "is String Copy?", false);
+    let outcome = check()["outcome"].as_object().unwrap().clone();
+    assert_eq!(outcome["level_after"], 3);
+    for field in ["passes_to_3", "answered_before"] {
+        assert!(!outcome.contains_key(field), "{field} at level 3");
+    }
+}
+
 #[test]
 fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
     let dir = tempfile::tempdir().unwrap();
@@ -9746,7 +9834,8 @@ fn check_json_gives_the_outcome_as_fields_and_the_checkers_output_on_stderr() {
     assert_eq!(
         view["outcome"],
         serde_json::json!({
-            "level_before": 0, "level_after": 2, "provisional": false, "next_review": null
+            "level_before": 0, "level_after": 2, "provisional": false, "next_review": null,
+            "passes_to_3": 2, "answered_before": false
         })
     );
 

@@ -120,6 +120,14 @@ pub struct LevelLine {
     /// Placed by a diagnostic and not yet confirmed.
     pub provisional: bool,
     pub next_review: Option<Time>,
+    /// How many more new tasks passed without help earn level 3, if none is missed; present
+    /// when the level line says so, after a practice or lab record below level 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passes_to_3: Option<u8>,
+    /// Present with `passes_to_3`: the record is a pass of a task answered before, so it adds
+    /// nothing toward level 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_before: Option<bool>,
 }
 
 /// What `opsi lab` shows.

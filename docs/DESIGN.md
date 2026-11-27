@@ -183,7 +183,8 @@ question-only teaching loses, and sets a problem first for one who has a model.
    `opsi check --json` prints one JSON object whatever happens once its
    arguments parse: whether the checker ran, its exit code, the verdict,
    whether a record was made or why not, the lesson's level before and after
-   the record as `level_before` and `level_after` under `outcome`, and the error
+   the record as `level_before` and `level_after` under `outcome`, with the rest of
+   the level line as `opsi record --json` gives it, and the error
    that stopped opsi, if one did. A record is not made with `--no-record`,
    while a tutor is open for the lesson, when the rules refuse it, when it
    cannot be written, or when the checker did not run. Standard output holds
@@ -222,6 +223,14 @@ level 3 because its task was answered before says so first:
 
 The words are those of the learner's panel: 0 not started, 1 heard of it,
 2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.
+
+`opsi record --json` prints the lesson as `node`, the line as fields under
+`outcome`, and the notes and warnings, and nothing else on standard output; a
+refused record prints no object. `outcome` holds `level_before`,
+`level_after`, `provisional` and `next_review`. Where the line ends with the
+new tasks that earn level 3, it also holds their number as `passes_to_3` and
+whether this task was answered before as `answered_before`; elsewhere both are
+absent. `opsi check --json` gives the same `outcome`.
 
 `opsi record` refuses, and says why, when:
 

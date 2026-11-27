@@ -194,7 +194,7 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
     opsi due                              nodes due for review
     opsi resources <topic> [node]         sources listed for each node
     opsi record <topic> <node> <kind> [grade] [--level N] [--assisted]
-                [--grader G] [--question TEXT] [--note TEXT]
+                [--grader G] [--question TEXT] [--note TEXT] [--json]
     opsi check <topic> <node> [--assisted] [--no-record] [--json]
                                           run the node's checker; run outside
                                           a session while the node's tutor is

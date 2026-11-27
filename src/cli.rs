@@ -497,6 +497,9 @@ struct RecordArgs {
     question: Option<String>,
     #[arg(long)]
     note: Option<String>,
+    /// Print the record's outcome as JSON
+    #[arg(long)]
+    json: bool,
 }
 
 /// The agent manual `opsi --skill` prints.
@@ -1309,7 +1312,7 @@ fn record_command(args: RecordArgs) -> Result<i32> {
         question: args.question,
         note: args.note,
     };
-    append(request)
+    append(request, args.json)
 }
 
 fn override_level(topic: String, node: String, level: u8, note: String) -> Result<i32> {
@@ -1324,17 +1327,36 @@ fn override_level(topic: String, node: String, level: u8, note: String) -> Resul
         question: None,
         note: Some(note),
     };
-    append(request)
+    append(request, false)
 }
 
-fn append(request: Request) -> Result<i32> {
+/// What `opsi record --json` prints.
+#[derive(Serialize)]
+struct RecordView {
+    /// The lesson, as a `topic/id` key.
+    node: String,
+    outcome: lab::LevelLine,
+    notes: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn append(request: Request, json: bool) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
     let topic = request.topic.clone();
     let source = source(&vault)?;
     let record = record::build(request, &source, now);
     let outcome = record::append(&vault, &topic, &record, now, source.run.as_ref())?;
-    print_outcome(&outcome);
+    if json {
+        print_json(&RecordView {
+            node: outcome.key.clone(),
+            outcome: outcome.level_line(),
+            notes: outcome.notes.clone(),
+            warnings: outcome.warnings.clone(),
+        })?;
+    } else {
+        print_outcome(&outcome);
+    }
     let told = tutor_lines(&vault, &topic, &record, &outcome, source.run.as_ref(), now);
     tell_tutor(&told);
     Ok(0)
@@ -1645,12 +1667,7 @@ fn run_check(
     }
     match outcome {
         Some(outcome) if json => {
-            view.outcome = Some(lab::LevelLine {
-                level_before: outcome.level_before,
-                level_after: outcome.level_after,
-                provisional: outcome.provisional,
-                next_review: outcome.next_review,
-            });
+            view.outcome = Some(outcome.level_line());
             view.notes = outcome.notes;
             view.warnings.extend(outcome.warnings);
         }

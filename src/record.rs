@@ -10,6 +10,7 @@ use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::node_key;
 use crate::guard;
 use crate::host;
+use crate::lab::LevelLine;
 use crate::note::LEARNER_ROLES;
 use crate::registry::{self, Entry, Sessions};
 use crate::session;
@@ -642,7 +643,7 @@ impl Outcome {
             Some(due) => line.push_str(&format!(", next review {}", due.format("%Y-%m-%d"))),
             None => line.push_str(", no review scheduled yet"),
         }
-        let more = match self.passes_to_3 {
+        let more = match self.passes_shown() {
             Some(1) => Some("one more new task passed without help earns"),
             Some(2) => Some("two more new tasks passed without help earn"),
             Some(3) => Some("three more new tasks passed without help earn"),
@@ -657,6 +658,24 @@ impl Outcome {
             line.push_str(&format!("; {more} level 3, if none is missed"));
         }
         line
+    }
+
+    /// The passes to level 3 that the level line names, if it names them.
+    fn passes_shown(&self) -> Option<u8> {
+        self.passes_to_3.filter(|passes| (1..=3).contains(passes))
+    }
+
+    /// The level line as data, for `--json`.
+    pub fn level_line(&self) -> LevelLine {
+        let passes_to_3 = self.passes_shown();
+        LevelLine {
+            level_before: self.level_before,
+            level_after: self.level_after,
+            provisional: self.provisional,
+            next_review: self.next_review,
+            passes_to_3,
+            answered_before: passes_to_3.map(|_| self.answered_before),
+        }
     }
 }
 
