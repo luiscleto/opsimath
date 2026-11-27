@@ -125,6 +125,19 @@ pub struct Conversation {
     pub draft: bool,
 }
 
+impl Conversation {
+    /// How much was said: "nothing said yet" while it is open, and "nothing said" once it
+    /// has `ended`.
+    pub fn said(&self, ended: bool) -> String {
+        match self.count {
+            0 if ended => "nothing said".to_string(),
+            0 => "nothing said yet".to_string(),
+            1 => "1 message".to_string(),
+            n => format!("{n} messages"),
+        }
+    }
+}
+
 /// How many more ended conversations the home page lists at a time.
 pub const ENDED_AT_ONCE: usize = 8;
 
@@ -364,6 +377,27 @@ mod tests {
         today, tutor, views,
     };
     use crate::views::{Graded, Kind, StepKind, StepStatus, Takes};
+
+    #[test]
+    fn a_conversation_that_ended_with_nothing_said_says_so_without_yet() {
+        let tutor = tutor("t1", "2026-11-24T16:00:00Z");
+        let drafted = [Pin::Run {
+            id: tutor.id.clone(),
+            run: tutor.run,
+            role: Role::Tutor,
+        }];
+        let ended = unsaid(views(&[], &[], None), &drafted, now());
+        let [ended] = ended.as_slice() else {
+            panic!("{ended:?}");
+        };
+        assert_eq!(ended.said(true), "nothing said");
+        assert_eq!(ended.said(false), "nothing said yet");
+        let more = Conversation {
+            count: 2,
+            ..ended.clone()
+        };
+        assert_eq!(more.said(true), "2 messages");
+    }
 
     #[test]
     fn the_home_page_shows_the_next_steps_subjects_note_first() {

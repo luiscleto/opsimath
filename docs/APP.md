@@ -627,7 +627,8 @@ with Resume.
   way, it stays with its ended conversation, which says "draft" among
   Home's earlier conversations, and opening that conversation shows it in
   the box again. A conversation that ended before its session said anything
-  is listed there too while it holds a draft. The line above the box always names
+  is listed there too while it holds a draft, and reads "nothing said"
+  where an open one that has said nothing reads "nothing said yet". The line above the box always names
   whom Send writes to, and when that is nobody it says why. Clearing the box leaves the hand-off alone.
   Send takes the words and files out of the box at once: they show in the
   thread, quieter, after the last message of their conversation's chapter
@@ -641,8 +642,9 @@ with Resume.
   says why: "It is back in your draft." A send refused because its session
   closed, while the learner stays on that session or was reading it at the
   thread's end with nothing in the box, comes back into the box under the
-  hand-off, held to that session, with the notice; the hand-off's button
-  takes it along. Another box, whose words never left
+  hand-off, held to that session, without the notice, since the line above
+  the box says that session has closed; the hand-off's button takes it
+  along. Another box, whose words never left
   it, says "Your message is still in the box." This holds wherever the
   learner went meanwhile, for a dean the
   app starts first, whether the start or the delivery failed, and when the

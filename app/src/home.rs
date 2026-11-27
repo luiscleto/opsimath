@@ -401,7 +401,7 @@ fn conversation_list(
 ) -> Div {
     let rows = list.open.iter().map(|c| {
         v_flex()
-            .child(conversation_row(c, opens.open, p))
+            .child(conversation_row(c, false, opens.open, p))
             .when_some(c.blocked.as_ref(), |el, blocked| {
                 el.child(
                     div()
@@ -416,7 +416,7 @@ fn conversation_list(
     let ended = list
         .ended
         .iter()
-        .map(|c| conversation_row(c, opens.ended, p));
+        .map(|c| conversation_row(c, true, opens.ended, p));
     v_flex()
         .child(heading("Conversations", p).mb(px(6.)))
         .when(list.open.is_empty(), |el| {
@@ -473,15 +473,11 @@ fn conversation_list(
 }
 
 /// One conversation: what it was, who and when, how much was said, and whether it waits
-/// for the learner's answer.
-fn conversation_row(c: &Conversation, on_open: &OnKey, p: Palette) -> Stateful<Div> {
+/// for the learner's answer; `ended` for one among the earlier conversations.
+fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) -> Stateful<Div> {
     let key = c.key.clone();
     let on_open = on_open.clone();
-    let count = match c.count {
-        0 => "nothing said yet".to_string(),
-        1 => "1 message".to_string(),
-        n => format!("{n} messages"),
-    };
+    let count = c.said(ended);
     row(SharedString::from(format!("conversation-{}", c.key)), p)
         .on_click(move |_, window, cx| on_open(&key, window, cx))
         .child(
