@@ -133,9 +133,10 @@ closes. Escape, a click on the page outside it and the box, Close or the link
 again closes it; another lesson's link opens that lesson in its place. The
 link's words come from the step's `sources` and `has_lab` in `opsi today`, so
 the link is there when Home draws and does not change while the learner looks
-at it. Opening the sheet reads the lesson's sources with `opsi resources` and
-its lab with `opsi lab`: the title shows at once and the rest as the reads
-answer, and a quiet line says so when a read fails.
+at it. Opening the sheet reads the lesson's sources with `opsi resources` and,
+unless the step says it has no lab, its lab with `opsi lab`: the title shows
+at once and the rest as the reads answer, and a quiet line says so when a read
+fails.
 
 In a wide window the plan stands beside the rest; at about 780 pixels it all
 runs in one column. Starting a step, opening a conversation, sending from the

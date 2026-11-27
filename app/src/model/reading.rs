@@ -26,6 +26,16 @@ pub fn plan_links(today: &Today) -> Vec<(String, &'static str)> {
     links
 }
 
+/// Whether the sheet reads `key`'s lab: not for a lesson whose step says it has none, so a
+/// lesson with only reading never says a lab it does not have could not be read.
+pub fn lab_to_read(today: &Today, key: &str) -> bool {
+    !today.agenda.iter().any(|step| {
+        step.kind == StepKind::Lesson
+            && step.nodes.first().is_some_and(|lesson| lesson == key)
+            && step.has_lab == Some(false)
+    })
+}
+
 /// What a lesson step's link says, from what the plan says the lesson has, as the thread's
 /// top bar names the same: "Lab and reading" for a lesson with a lab, "Reading" for one
 /// with sources. Nothing for a lesson with neither, or from an opsi that does not say.
@@ -73,15 +83,18 @@ pub struct SheetReads {
 }
 
 impl SheetReads {
-    /// Asks for `key`'s sources and lab, and gives the number their answers bring. What
-    /// shows of the same lesson stays until they answer.
-    pub fn ask(&mut self, key: &str) -> u64 {
+    /// Asks for `key`'s sources, and its lab `with_lab`, and gives the number their answers
+    /// bring. What shows of the same lesson stays until they answer.
+    pub fn ask(&mut self, key: &str, with_lab: bool) -> u64 {
         if self.key != key {
             *self = SheetReads {
                 asked: self.asked,
                 key: key.to_string(),
                 ..SheetReads::default()
             };
+        }
+        if !with_lab {
+            self.lab = None;
         }
         self.failed = false;
         self.asked += 1;
@@ -140,7 +153,8 @@ pub fn sheet_beside(window: f32, plan_right: Option<f32>, wanted: f32) -> Option
 #[cfg(test)]
 mod tests {
     use super::{
-        SheetFocus, SheetReads, plan_links, pressed_link, reading_link, sheet_beside, sheet_focus,
+        SheetFocus, SheetReads, lab_to_read, plan_links, pressed_link, reading_link, sheet_beside,
+        sheet_focus,
     };
     use crate::model::fixtures::{lesson_step, step, today};
     use crate::views::{Lab, Source, StepKind, StepStatus, parse};
@@ -217,7 +231,7 @@ mod tests {
     #[test]
     fn the_sheet_shows_what_its_reads_answer_and_says_when_one_fails() {
         let mut reads = SheetReads::default();
-        let asked = reads.ask("rust/r9.2");
+        let asked = reads.ask("rust/r9.2", true);
         let shown = reads.of("rust/r9.2").unwrap();
         assert_eq!(
             (&shown.sources, shown.failed),
@@ -232,7 +246,7 @@ mod tests {
         assert!(shown.failed);
         assert!(reads.of("go/g2.1").is_none());
 
-        let again = reads.ask("rust/r9.2");
+        let again = reads.ask("rust/r9.2", true);
         let shown = reads.of("rust/r9.2").unwrap();
         assert_eq!(
             (shown.sources.clone(), shown.failed),
@@ -245,7 +259,7 @@ mod tests {
             Some("Write it.")
         );
 
-        reads.ask("go/g2.1");
+        reads.ask("go/g2.1", true);
         assert!(
             reads.of("go/g2.1").unwrap().sources.is_none(),
             "another lesson"
@@ -255,8 +269,8 @@ mod tests {
     #[test]
     fn of_two_reads_for_one_lesson_the_later_one_wins() {
         let mut reads = SheetReads::default();
-        let first = reads.ask("rust/r9.2");
-        let second = reads.ask("rust/r9.2");
+        let first = reads.ask("rust/r9.2", true);
+        let second = reads.ask("rust/r9.2", true);
         reads.lab_read(second, Ok(lab("The task now.")));
         reads.lab_read(first, Ok(lab("The task before.")));
         reads.sources_read(first, Err(anyhow::anyhow!("graph.toml is broken")));
@@ -266,8 +280,8 @@ mod tests {
         );
         assert!(!reads.failed, "an earlier read's failure is old news");
 
-        let gone = reads.ask("go/g2.1");
-        reads.ask("rust/r9.2");
+        let gone = reads.ask("go/g2.1", true);
+        reads.ask("rust/r9.2", true);
         reads.sources_read(gone, Ok(book()));
         assert!(reads.of("rust/r9.2").unwrap().sources.is_none());
     }
@@ -351,6 +365,29 @@ mod tests {
             sheet_focus(false, true, false, false),
             SheetFocus::Stay,
             "a sheet beside the plan the learner clicked into"
+        );
+    }
+
+    #[test]
+    fn a_lesson_the_plan_says_has_no_lab_is_not_read_for_one() {
+        let plan = today(vec![
+            has(2, false, lesson_step()),
+            has(
+                0,
+                true,
+                step(StepKind::Lesson, StepStatus::Beyond, &["go/g2.1"], None),
+            ),
+        ]);
+        assert!(!lab_to_read(&plan, "rust/r9.2"));
+        assert!(lab_to_read(&plan, "go/g2.1"));
+
+        let mut reads = SheetReads::default();
+        let asked = reads.ask("go/g2.1", true);
+        reads.lab_read(asked, Ok(lab("Write it.")));
+        reads.ask("go/g2.1", false);
+        assert!(
+            reads.lab.is_none(),
+            "a lab the plan no longer says it has goes"
         );
     }
 }

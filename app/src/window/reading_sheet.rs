@@ -87,9 +87,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reads the lesson's sources and lab for its sheet, each in the background.
+    /// Reads the lesson's sources for its sheet, and its lab unless the plan says it has
+    /// none, each in the background.
     fn read_sheet(&mut self, key: &str, cx: &mut Context<Self>) {
-        let asked = self.home_reading.reads.ask(key);
+        let with_lab = self
+            .today
+            .value
+            .as_ref()
+            .is_none_or(|today| model::lab_to_read(today, key));
+        let asked = self.home_reading.reads.ask(key, with_lab);
         let (opsi, lesson) = (self.opsi.clone(), key.to_string());
         cx.spawn(async move |this, cx| {
             let sources = cx
@@ -102,6 +108,9 @@ impl Workspace {
             });
         })
         .detach();
+        if !with_lab {
+            return;
+        }
         let (opsi, lesson) = (self.opsi.clone(), key.to_string());
         cx.spawn(async move |this, cx| {
             let lab = cx
