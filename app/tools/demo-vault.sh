@@ -8,6 +8,7 @@
 #   today and a note the dean wrote for Go since. The app lands on the home page.
 # earlier: as home, with a dean's session two days ago too, for reaching back.
 # hold: as home, with Go put off until next week.
+# home-lab: as home, and Rust's next lesson has a lab, not yet checked, and two readings.
 # days: as lesson, with a conversation with the dean on each of the four days before, for
 #   reaching back a day at a time.
 # lesson: the dean planned the day and is still open; the tutor took over and its
@@ -78,6 +79,9 @@ case $scene in long-*)
   question="Result, the question-mark operator, and the From conversions"
   ;;
 esac
+# The scene a lesson's lab is made for, kept as the scene it is like.
+labbed=$scene
+[ "$scene" = home-lab ] && scene=home
 opsi=${OPSI:-opsi}
 rm -rf "$dir"
 mkdir -p "$dir/fake-bin" "$dir/fake-hc"
@@ -187,7 +191,7 @@ id = "g3.1"
 title = "Errors as values"
 module = "g3"
 EOF
-case $scene in lab*)
+case $labbed in lab* | home-lab)
   printf 'check = "code"\ncheck_cmd = "sh check.sh"\n' >>"$dir/rust/graph.toml"
   lab=$dir/rust/labs/r9.2
   mkdir -p "$lab/src"
@@ -265,7 +269,7 @@ cat >>"$dir/rust/resources.md" <<'EOF'
 
 - Book 9.2 · Recoverable errors with Result https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html
 EOF
-case $scene in lab*)
+case $labbed in lab* | home-lab)
   echo "- Rust by Example · The ? operator https://doc.rust-lang.org/rust-by-example/std/result/question_mark.html" \
     >>"$dir/rust/resources.md"
   ;;
