@@ -799,10 +799,11 @@ for a working session to stop. It also waits for a session opsi started within
 the last minute that reports no status yet: an agent CLI loads and reports its
 first status within seconds, and within half a minute on a slow machine or
 with many plugins. At the deadline it is refused, with a reason that says to
-send again in a moment. A session that claimed its role was running already,
-and one whose start the clock puts in the future says nothing about its age:
-either is refused at once when it reports no status, as is one started longer
-ago.
+send again in a moment. A run the registry moved a second ahead, since its id
+began another run in the same second, counts as just started. A session that
+claimed its role was running already, and one whose start the clock puts
+further in the future says nothing about its age: either is refused at once
+when it reports no status, as is one started longer ago.
 A send goes only into the terminal the session was registered with, by the
 rule above, checked when opsi looks and again in a fresh list, filtered as
 every list is, just before it types; closing or showing a session's terminal

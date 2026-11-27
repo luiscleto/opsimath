@@ -1004,12 +1004,16 @@ fn ready(host: &dyn Host, entry: &Entry, retry: Retry, now: Time) -> Result<Stri
     }
 }
 
+/// How far ahead of the clock a run's start may be and still be taken for now: the registry
+/// moves a run a second ahead of each run of its id that began in the same second.
+const MOVED_AHEAD: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
+
 /// Whether a session that reports no status may still be starting: opsi started it within
-/// `STARTING`. One that claimed its role was running already. A start the clock puts in the
-/// future says nothing about how long ago it was.
+/// `STARTING`. One that claimed its role was running already. A start the clock puts further
+/// in the future than the registry moves one says nothing about how long ago it was.
 fn may_be_starting(entry: &Entry, now: Time) -> bool {
     let age = now.signed_duration_since(entry.started);
-    !entry.claimed && age >= chrono::TimeDelta::zero() && age < STARTING
+    !entry.claimed && age >= -MOVED_AHEAD && age < STARTING
 }
 
 /// This host's registered sessions that are live, for `select` to tell which open asks are

@@ -9208,6 +9208,43 @@ fn two_starts_at_once_open_one_session() {
 }
 
 #[test]
+fn a_run_moved_a_second_ahead_by_a_reused_id_may_still_be_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    channel_world(vault);
+    let fake = vault.join("fake-hc");
+    // An earlier run of t13z began in this second and has closed; the host gives the new
+    // session its id.
+    let now = "2026-11-14T19:02:11+00:00";
+    let earlier = serde_json::json!([{
+        "id": "t13z", "host": "herdr-core", "name": "opsi-builder-rust", "role": "builder",
+        "topic": "rust", "started": now, "closed": now,
+    }]);
+    std::fs::write(
+        vault.join(".opsimath").join("runs.json"),
+        earlier.to_string(),
+    )
+    .unwrap();
+    let mut ls: serde_json::Value = serde_json::from_str(&read(&fake.join("ls"))).unwrap();
+    ls["terminals"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"address": "t13z", "name": "opsi-tutor-rust-2"}));
+    std::fs::write(fake.join("ls-after-run"), ls.to_string()).unwrap();
+
+    let started = with_fake_hc(vault, "", &["start", "tutor", "rust", "r1.2", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&started).unwrap();
+    assert_eq!(view["run"], "2026-11-14T19:02:12Z", "{view}");
+    let output = fake_opsi(vault, "t4", &["tell", "t13z", "hello", "--json"]);
+    let told: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        told["reason"],
+        "the tutor has not said yet when it is waiting, as it may still be starting; send your \
+         message again in a moment"
+    );
+}
+
+#[test]
 fn a_session_that_has_just_started_is_waited_for_until_it_reports_a_status() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
