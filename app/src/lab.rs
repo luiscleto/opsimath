@@ -163,33 +163,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
                     el.child(thread::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
                 })
         });
-    let task_voice = Voice {
-        family: SANS,
-        size: 14.,
-        line: 1.5,
-        ink: p.ink2,
-        code: p.sunk,
-    };
-    let task = v_flex()
-        .p(px(16.))
-        .gap(px(10.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(p.rule)
-        .bg(p.raised)
-        .child(
-            div()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(card.title.clone()),
-        )
-        .when_some(card.task.clone(), |el, task| {
-            el.child(thread::prose("lab-task", task, task_voice, frame))
-        })
-        .when_some(card.missing.clone(), |el, missing| {
-            el.child(div().text_size(px(13.)).text_color(p.muted).child(missing))
-        })
+    let task = task_box(card, true, frame)
         .child(buttons)
         .children(d.check_said.iter().map(|line| {
             div()
@@ -218,6 +192,41 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         col = col.child(example(blocks, inner, frame));
     }
     col
+}
+
+/// The task, under its heading when `titled`, or why there is none yet, in the box the
+/// drawer adds its buttons and the last check to.
+pub fn task_box(card: &LabCard, titled: bool, frame: &Frame) -> Div {
+    let p = frame.palette;
+    let task_voice = Voice {
+        family: SANS,
+        size: 14.,
+        line: 1.5,
+        ink: p.ink2,
+        code: p.sunk,
+    };
+    v_flex()
+        .p(px(16.))
+        .gap(px(10.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(p.rule)
+        .bg(p.raised)
+        .when(titled, |el| {
+            el.child(
+                div()
+                    .text_size(px(15.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(card.title.clone()),
+            )
+        })
+        .when_some(card.task.clone(), |el, task| {
+            el.child(thread::prose("lab-task", task, task_voice, frame))
+        })
+        .when_some(card.missing.clone(), |el, missing| {
+            el.child(div().text_size(px(13.)).text_color(p.muted).child(missing))
+        })
 }
 
 /// A button's place while what it started runs: its words, and no click.
@@ -357,7 +366,7 @@ fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &F
 }
 
 /// One reading: its words, its site, and an arrow for a link, which opens on a click.
-fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Stateful<Div> {
+pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
     let site = source.url.as_deref().and_then(model::site);
     let url = source.url.clone();
