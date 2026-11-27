@@ -666,15 +666,14 @@ mod moving;
 #[cfg(test)]
 mod tests {
     use super::{Kept, MOST_BYTES, Verdict, read, stamp};
+    use crate::scratch::Scratch;
     use std::path::{Path, PathBuf};
 
     fn verdict(path: &Path) -> Verdict {
         read(path).verdict
     }
 
-    fn file(name: &str, bytes: &[u8]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("opsimath-picture-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn file(dir: &Scratch, name: &str, bytes: &[u8]) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
         path
@@ -689,13 +688,17 @@ mod tests {
 
     #[test]
     fn a_raster_picture_is_drawn_only_when_its_header_says_it_fits() {
-        assert_eq!(verdict(&file("plot.png", &png(640, 480))), Verdict::Draw);
+        let dir = Scratch::new("picture-raster");
         assert_eq!(
-            verdict(&file("wide.png", &png(20_000, 100))),
+            verdict(&file(&dir, "plot.png", &png(640, 480))),
+            Verdict::Draw
+        );
+        assert_eq!(
+            verdict(&file(&dir, "wide.png", &png(20_000, 100))),
             Verdict::TooLarge
         );
         assert_eq!(
-            verdict(&file("tall.png", &png(100, 4097))),
+            verdict(&file(&dir, "tall.png", &png(100, 4097))),
             Verdict::TooLarge
         );
         for (name, header) in [
@@ -704,23 +707,23 @@ mod tests {
             ("none.gif", b"GIF89a\x00\x00\x00\x00".to_vec()),
         ] {
             assert_eq!(
-                verdict(&file(name, &header)),
+                verdict(&file(&dir, name, &header)),
                 Verdict::Unreadable,
                 "{name}: a side of no pixels is no picture"
             );
         }
         assert_eq!(
-            verdict(&file("text.png", b"not a picture")),
+            verdict(&file(&dir, "text.png", b"not a picture")),
             Verdict::Unreadable,
             "whatever its name says"
         );
         assert_eq!(
-            verdict(&file("png.gif", &png(320, 240))),
+            verdict(&file(&dir, "png.gif", &png(320, 240))),
             Verdict::Draw,
             "the bytes say what it is"
         );
         assert_eq!(
-            verdict(&file("photo.heic", b"\x00\x00\x00\x18ftypheic")),
+            verdict(&file(&dir, "photo.heic", b"\x00\x00\x00\x18ftypheic")),
             Verdict::Unreadable
         );
         assert_eq!(
@@ -818,7 +821,8 @@ mod tests {
 
     #[test]
     fn a_pictures_stamp_follows_its_bytes() {
-        let path = file("stamped.png", &png(10, 10));
+        let dir = Scratch::new("picture-stamp");
+        let path = file(&dir, "stamped.png", &png(10, 10));
         let read = read(&path).stamp;
         assert!(read.is_some());
         assert_eq!(stamp(&path), read, "unchanged");
@@ -845,7 +849,8 @@ mod tests {
 
     #[test]
     fn a_file_too_large_to_read_is_not_drawn() {
-        let path = file("huge.png", &png(10, 10));
+        let dir = Scratch::new("picture-huge");
+        let path = file(&dir, "huge.png", &png(10, 10));
         std::fs::File::options()
             .append(true)
             .open(&path)
@@ -857,8 +862,15 @@ mod tests {
 
     #[test]
     fn an_svg_is_never_drawn_whatever_it_holds() {
+        let dir = Scratch::new("picture-svg");
         let plain = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9"/></svg>"#;
-        assert_eq!(verdict(&file("plain.svg", plain)), Verdict::Unreadable);
-        assert_eq!(verdict(&file("plain.png", plain)), Verdict::Unreadable);
+        assert_eq!(
+            verdict(&file(&dir, "plain.svg", plain)),
+            Verdict::Unreadable
+        );
+        assert_eq!(
+            verdict(&file(&dir, "plain.png", plain)),
+            Verdict::Unreadable
+        );
     }
 }

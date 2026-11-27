@@ -639,7 +639,6 @@ mod tests {
             args.ends_with("start\n--json\n--\ndean\ngo\ng3.1\n"),
             "{args}"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

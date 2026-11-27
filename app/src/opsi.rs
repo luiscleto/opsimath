@@ -647,6 +647,7 @@ fn first_line(text: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
     /// Writes a program a test runs, through a child process, so this process never holds
     /// it open for writing. A program another test starts meanwhile would inherit that
@@ -666,12 +667,10 @@ pub mod tests {
         assert!(status.success(), "{} was not written", path.display());
     }
 
-    /// A folder of its own under the system's temporary one, with a stand-in opsi that
-    /// keeps its arguments and its input and prints `answer`.
-    fn stand_in(name: &str, answer: &str) -> (PathBuf, Opsi) {
-        let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A folder of its own, removed when the test is done, with a stand-in opsi that keeps
+    /// its arguments and its input and prints `answer`.
+    fn stand_in(name: &str, answer: &str) -> (Scratch, Opsi) {
+        let dir = Scratch::new(&format!("app-{name}"));
         let script = dir.join("opsi");
         write_program(
             &script,
@@ -680,7 +679,7 @@ pub mod tests {
                 dir.display()
             ),
         );
-        let opsi = Opsi::with_program(dir.clone(), script);
+        let opsi = Opsi::with_program(dir.to_path_buf(), script);
         (dir, opsi)
     }
 
@@ -699,7 +698,6 @@ pub mod tests {
             args.ends_with("tell\n--wait\n30\n--run=2026-11-24T15:00:00+00:00\n--json\n--\nt1\n"),
             "{args}"
         );
-        std::fs::remove_dir_all(dir).unwrap();
 
         let (dir, old) = scripted(
             "tell-old",
@@ -710,7 +708,6 @@ pub mod tests {
         assert_eq!(format!("{error:#}"), TOO_OLD);
         let runs = std::fs::read_to_string(dir.join("runs")).unwrap();
         assert_eq!(runs, "ran\n", "never sent again without naming the run");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -727,7 +724,6 @@ pub mod tests {
             "{args}"
         );
         assert!(!args.contains("not-a-flag"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -750,7 +746,6 @@ pub mod tests {
             "{}",
             String::from_utf8_lossy(&args)
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -778,7 +773,6 @@ pub mod tests {
             "start\n--json\n--\ntutor\n--help\n",
         ];
         assert_eq!(&calls[1..], wanted);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -794,7 +788,6 @@ pub mod tests {
             "{args}"
         );
         assert_eq!(std::fs::read_to_string(dir.join("input")).unwrap(), "");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -817,7 +810,6 @@ pub mod tests {
             std::fs::canonicalize(std::env::temp_dir()).unwrap(),
             "a vault the app was started in does not choose for it"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -856,12 +848,11 @@ pub mod tests {
         assert!(opsi.channel_on().is_err());
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(args.ends_with("config\nchannel\non\n--json\n"), "{args}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn an_opsi_that_hangs_is_stopped_and_says_so() {
-        let (dir, opsi) = scripted("hang", "exec sleep 30");
+        let (_dir, opsi) = scripted("hang", "exec sleep 30");
         let started = std::time::Instant::now();
         let error = opsi
             .run_with(&["today"], None, Duration::from_millis(300))
@@ -869,7 +860,6 @@ pub mod tests {
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -885,13 +875,12 @@ pub mod tests {
         let _ = Command::new("kill").arg(held.trim()).status();
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert_eq!(ran.stdout, "printed");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn what_an_opsi_that_exits_at_its_limit_printed_is_read_whole() {
         // More than a pipe holds, so the last of it is still unread when opsi exits.
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "at-limit",
             "sleep 0.05; head -c 300000 /dev/zero | tr '\\0' x; exit 0",
         );
@@ -915,7 +904,6 @@ pub mod tests {
             }
         }
         assert!(past_limit > 0, "opsi never exited at its limit");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A pipe whose reads are interrupted by a signal before each piece.
@@ -956,13 +944,12 @@ pub mod tests {
         let error = missing.send(to("t1"), "hello", &[]).unwrap_err();
         assert!(format!("{error:#}").contains("not installed"), "{error:#}");
 
-        let (dir, silent) = stand_in("silent", "");
+        let (_dir, silent) = stand_in("silent", "");
         assert_eq!(
             silent.send(to("t1"), "hello", &[]).unwrap(),
             None,
             "it ran and said nothing: the log decides"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -998,9 +985,8 @@ pub mod tests {
         );
         let args = std::fs::read_to_string(dir.join("args")).unwrap();
         assert!(args.ends_with("check\n--json\n--\ngo\ng3.1\n"), "{args}");
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "check-not-run",
             "echo '{\"node\":\"go/g3.1\",\"ran\":false,\"passed\":false,\"recorded\":false,\
              \"unrecorded\":\"could_not_run\",\"error\":\"the checker could not run\"}'; \
@@ -1008,22 +994,20 @@ pub mod tests {
         );
         let error = opsi.check("go/g3.1", stop.clone()).unwrap_err();
         assert_eq!(format!("{error:#}"), "the checker could not run");
-        std::fs::remove_dir_all(dir).unwrap();
 
         // An opsi whose `check --json` printed no JSON for a refusal.
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "check-refused",
             "echo 'error: subject go has no lesson \"g9\"' >&2; exit 1",
         );
         let error = opsi.check("go/g9", stop).unwrap_err();
         assert_eq!(format!("{error:#}"), "subject go has no lesson \"g9\"");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn only_opsis_json_says_how_a_check_went() {
         let stop = || Arc::new(Stop::default());
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "check-mimic",
             "echo 'check passed' >&2; echo 'go/g3.1: level 2' >&2; \
              echo '{\"node\":\"go/g3.1\",\"ran\":true,\"exit\":1,\"passed\":false,\
@@ -1034,7 +1018,6 @@ pub mod tests {
             Vec::<String>::new(),
             "a checker printing opsi's words changes nothing"
         );
-        std::fs::remove_dir_all(dir).unwrap();
 
         for (name, json, reason) in [
             (
@@ -1048,10 +1031,9 @@ pub mod tests {
                 "the learner has not answered",
             ),
         ] {
-            let (dir, opsi) = scripted(name, &format!("echo '{json}'; exit 2"));
+            let (_dir, opsi) = scripted(name, &format!("echo '{json}'; exit 2"));
             let error = opsi.check("go/g3.1", stop()).unwrap_err();
             assert_eq!(format!("{error:#}"), reason, "{name}");
-            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
@@ -1072,19 +1054,16 @@ pub mod tests {
             args.ends_with("sessions\nfocus\n--json\n--\nt1\n"),
             "{args}"
         );
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted("focus-shown", "echo '{\"shown\":true,\"id\":\"t1\"}'");
+        let (_dir, opsi) = scripted("focus-shown", "echo '{\"shown\":true,\"id\":\"t1\"}'");
         assert!(opsi.focus("t1").unwrap().shown);
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "focus-old",
             "echo \"error: unrecognized subcommand 'focus'\" >&2; exit 2",
         );
         let error = opsi.focus("t1").unwrap_err();
         assert_eq!(format!("{error:#}"), "unrecognized subcommand 'focus'");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1101,7 +1080,6 @@ pub mod tests {
         assert_eq!(checked.unwrap(), Vec::<String>::new());
         let runs = std::fs::read_to_string(dir.join("runs")).unwrap();
         assert_eq!(runs, "run\n", "the checker ran once");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1197,7 +1175,6 @@ pub mod tests {
             Ok(_) => "finished".to_string(),
             Err(error) => format!("{error:#}"),
         };
-        std::fs::remove_dir_all(dir).unwrap();
         (took, said, pid)
     }
 
@@ -1213,7 +1190,6 @@ pub mod tests {
         assert_eq!(format!("{error:#}"), STOPPED);
         std::thread::sleep(Duration::from_millis(100));
         assert!(!dir.join("ran").exists(), "opsi was started");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1273,20 +1249,19 @@ pub mod tests {
         assert_eq!(how_long(CHECK_LIMIT), "10 minutes");
     }
 
-    /// A stand-in opsi that runs `body` as its script.
-    pub fn scripted(name: &str, body: &str) -> (PathBuf, Opsi) {
-        let dir = std::env::temp_dir().join(format!("opsimath-app-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A stand-in opsi that runs `body` as its script, in a folder of its own removed when
+    /// the test is done.
+    pub fn scripted(name: &str, body: &str) -> (Scratch, Opsi) {
+        let dir = Scratch::new(&format!("app-{name}"));
         let script = dir.join("opsi");
         write_program(&script, &format!("#!/bin/sh\n{body}\n"));
-        let opsi = Opsi::with_program(dir.clone(), script);
+        let opsi = Opsi::with_program(dir.to_path_buf(), script);
         (dir, opsi)
     }
 
     #[test]
     fn a_refusal_reads_from_opsis_answer_or_else_its_error() {
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "refused",
             r#"cat >/dev/null; echo '{"delivered": false, "reason": "the tutor is still working"}'; exit 3"#,
         );
@@ -1296,9 +1271,8 @@ pub mod tests {
             refused.reason.as_deref(),
             Some("the tutor is still working")
         );
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "failed",
             "cat >/dev/null; echo 'error: no question m9\n  hint: opsi messages' >&2; exit 2",
         );
@@ -1308,32 +1282,28 @@ pub mod tests {
             .unwrap();
         assert!(!failed.delivered);
         assert_eq!(failed.reason.as_deref(), Some("no question m9"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_start_reads_what_opsi_answered_or_why_it_could_not() {
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "start",
             r#"echo '{"id": "t5", "role": "dean", "started": true, "shown": false}'"#,
         );
         let started = opsi.start(&["dean".to_string()]).unwrap();
         assert!(started.started);
         assert!(started.warnings.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "start-warned",
             r#"echo '{"id": "t5", "role": "dean", "started": true, "shown": false, "warnings": ["could not close t2: gone"]}'"#,
         );
         let started = opsi.start(&["dean".to_string()]).unwrap();
         assert!(started.started);
         assert_eq!(started.warnings, ["could not close t2: gone"]);
-        std::fs::remove_dir_all(dir).unwrap();
 
-        let (dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
+        let (_dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
         let error = opsi.start(&["dean".to_string()]).unwrap_err();
         assert_eq!(format!("{error:#}"), "no agent is set");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -110,6 +110,7 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/files.rs         draws files: chips, the "+" attach button, the learner's
                          files, a session's files at their place, the picture viewer
     src/settings.rs      what the app remembers between runs, in the config folder
+    src/scratch.rs       for tests: a folder a test makes, removed when it is done or fails
     src/setup.rs         what opens at launch, and what first open and Settings send
                          to opsi for the learner's choice of agents
     src/setup_view.rs    draws first open and Settings: the form's shared pieces

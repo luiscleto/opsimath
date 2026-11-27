@@ -17,6 +17,8 @@ mod model;
 mod opsi;
 mod picture;
 mod room;
+#[cfg(test)]
+mod scratch;
 mod send;
 mod settings;
 mod setup;

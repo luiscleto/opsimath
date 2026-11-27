@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_send_starts_the_dean_it_needs_or_says_why_it_could_not() {
-        let (dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
+        let (_dir, opsi) = scripted("no-dean", "echo 'error: no agent is set' >&2; exit 1");
         let refused = hand_over(&opsi, &Recipient::NewDean, None, "hello", &[], None)
             .delivery
             .unwrap();
@@ -371,7 +371,6 @@ mod tests {
         .delivery
         .unwrap();
         assert_eq!(closed.reason.as_deref(), Some("the tutor has closed"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -447,7 +446,6 @@ mod tests {
             Some("the dean has just closed; press Start again")
         );
         assert_eq!(told(), "", "nothing is sent to a dean that has closed");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn tutor() -> Session {
@@ -476,7 +474,7 @@ mod tests {
             r#"[{{"id":"m1","ts":"2026-11-24T16:00:00Z","session":"t1","role":"tutor","kind":"say","text":"hi"}},
                 {{"id":"m2","ts":"{now}","session":"t1","run":"2026-11-24T15:00:00Z","role":"tutor","kind":"tell","text":"hello","delivered":false,"reason":"the tutor is still working"}}]"#
         );
-        let (dir, opsi) = scripted(
+        let (_dir, opsi) = scripted(
             "unanswered",
             &format!("case \"$2\" in messages) echo '{log}' ;; *) cat >/dev/null ;; esac"),
         );
@@ -508,7 +506,6 @@ mod tests {
             outcome.reason.as_deref(),
             Some("the tutor is still working")
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
