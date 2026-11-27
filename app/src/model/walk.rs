@@ -734,7 +734,7 @@ impl State {
             self.sessions
                 .iter()
                 .chain(&self.away)
-                .map(|s| (&s.id, &s.question, self.away.contains(s)))
+                .map(|s| (&s.id, &s.question, s.examining, self.away.contains(s)))
                 .collect::<Vec<_>>(),
             self.home,
             self.messages.len(),
