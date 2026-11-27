@@ -249,10 +249,10 @@ fn written_path(root: &Path) -> std::path::PathBuf {
     root.join(".opsimath").join("written.jsonl")
 }
 
-/// Records who wrote to a topic's notes. The caller holds the `notes` lock.
-pub fn track(root: &Path, written: &Written) -> Result<()> {
-    jsonl::append(&written_path(root), written)?;
-    Ok(())
+/// Records who wrote to a topic's notes. The caller holds the `notes` lock. Says so when an
+/// unfinished last line of the record was removed first.
+pub fn track(root: &Path, written: &Written) -> Result<Option<String>> {
+    jsonl::append(&written_path(root), written)
 }
 
 /// Everything `track` recorded, oldest first.
@@ -288,6 +288,18 @@ mod tests {
 
     fn at(text: &str) -> Time {
         DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    #[test]
+    fn tracking_a_write_passes_on_the_removal_of_an_unfinished_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".opsimath")).unwrap();
+        std::fs::write(written_path(root), "{\"ts\":").unwrap();
+        let written = Written::new(at("2026-11-14T19:00:00Z"), "t1", "rust", "resume.md");
+        let note = track(root, &written).unwrap();
+        assert!(note.unwrap().contains("removed the unfinished last line"));
+        assert_eq!(track(root, &written).unwrap(), None);
     }
 
     fn entry(role: &str, node: Option<&str>) -> Entry {

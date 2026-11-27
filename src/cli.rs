@@ -1753,7 +1753,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             written.role = who.role.clone();
             written.replaced = Some(replaced);
             written.hash = Some(note::hash(&text));
-            note::track(&vault.root, &written)?;
+            warn(note::track(&vault.root, &written)?);
             vault::write_atomic(&path, &text)?;
             println!("wrote {}/resume.md", topic.name);
         }
@@ -1775,7 +1775,7 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             written.run = who.run.as_ref().map(|run| run.started);
             written.role = who.role.clone();
             written.hash = Some(note::hash(&text));
-            note::track(&vault.root, &written)?;
+            warn(note::track(&vault.root, &written)?);
             vault::write_atomic(&topic.dir.join("sessions").join(&file), &text)?;
             println!("wrote {}/sessions/{file}", topic.name);
         }
@@ -1802,12 +1802,19 @@ fn note_command(command: NoteCommand) -> Result<i32> {
             written.run = who.run.as_ref().map(|run| run.started);
             written.role = who.role.clone();
             written.line = Some(line.trim_end().to_string());
-            note::track(&vault.root, &written)?;
+            warn(note::track(&vault.root, &written)?);
             note::append_line(&topic.dir.join("misconceptions.md"), &line)?;
             println!("added a misconception for {}/{node}", topic.name);
         }
     }
     Ok(0)
+}
+
+/// Prints a warning, if there is one, on standard error.
+fn warn(warning: Option<String>) {
+    if let Some(warning) = warning {
+        eprintln!("warning: {warning}");
+    }
 }
 
 /// The text given as an argument, else on stdin.

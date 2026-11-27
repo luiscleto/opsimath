@@ -357,6 +357,30 @@ mod tests {
     }
 
     #[test]
+    fn a_last_line_cut_inside_a_character_is_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let good = r#"{"ts":"2026-11-14T19:02:11+00:00","node":"a","kind":"lesson","grader":"tutor","session":"s","note":"a — b"}"#;
+        let mut bytes = format!("{good}\n{{\"note\":\"foo ").into_bytes();
+        bytes.extend_from_slice(&[0xE2, 0x80]);
+        std::fs::write(&path, &bytes).unwrap();
+        let records = read_log(&path).unwrap();
+        assert_eq!(records.len(), 1);
+        let note = append(&path, &records[0]).unwrap();
+        assert!(note.unwrap().contains("removed the unfinished last line"));
+        assert_eq!(read_log(&path).unwrap().len(), 2);
+
+        let mut broken = good.as_bytes().to_vec();
+        broken.insert(10, 0xFF);
+        broken.push(b'\n');
+        std::fs::write(&path, &broken).unwrap();
+        assert!(
+            read_log(&path).is_err(),
+            "a whole line that is not text still fails"
+        );
+    }
+
+    #[test]
     fn a_struck_appeal_stays_out_when_a_later_appeal_of_the_result_is_ruled() {
         let lines = [
             r#"{"ts":"2026-11-14T10:00:00Z","node":"a","kind":"gate","grade":"again","grader":"examiner","session":"e1"}"#,

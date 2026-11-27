@@ -2399,6 +2399,43 @@ fn a_record_counts_once_when_the_state_file_cannot_be_written() {
 }
 
 #[test]
+fn a_last_line_cut_inside_a_character_is_ignored_and_replaced_by_the_next_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    let log = vault.join("rust").join("log.jsonl");
+    let lesson = r#"{"ts":"2026-11-02T09:30:00+00:00","node":"r1.1","kind":"lesson","grader":"tutor","session":"tutor-1"}"#;
+    let mut bytes =
+        format!("{lesson}\n{{\"ts\":\"2026-11-02T09:40:00Z\",\"note\":\"foo ").into_bytes();
+    bytes.extend_from_slice(&[0xE2, 0x80]);
+    std::fs::write(&log, bytes).unwrap();
+
+    let now = "2026-11-02T10:00:00+00:00";
+    let output = opsi(vault, now, "setup", &["map", "rust"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("unfinished last line"), "{stderr}");
+
+    let args = [
+        "record",
+        "rust",
+        "r1.1",
+        "practice",
+        "good",
+        "--question",
+        "q",
+    ];
+    let output = opsi(vault, now, "tutor-1", &args);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("removed the unfinished last line"),
+        "{stderr}"
+    );
+    assert_eq!(read(&log).lines().count(), 2);
+}
+
+#[test]
 fn an_unfinished_last_line_is_ignored_and_replaced_by_the_next_record() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();

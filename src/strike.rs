@@ -463,7 +463,9 @@ pub fn take_back(
             entry.put_back = true;
             entry.restores = Some(restores);
             // Recorded before the file changes, as every note write is.
-            note::track(&vault.root, &entry)?;
+            if let Some(warning) = note::track(&vault.root, &entry)? {
+                eprintln!("warning: {warning}");
+            }
             vault::write_atomic(&topic.dir.join("resume.md"), &text)?;
         }
     }
