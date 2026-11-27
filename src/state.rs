@@ -123,7 +123,11 @@ impl Progress {
                 self.start_afresh();
             }
         }
-        if record.kind.is_exam() && passed {
+        let lapsed = matches!(record.kind, Kind::Review | Kind::Gate) && !passed;
+        if lapsed || matches!(record.kind, Kind::Override | Kind::Diagnostic) {
+            // A long hold runs from a passing exam after the latest lapse or reset.
+            self.last_exam_pass = None;
+        } else if record.kind.is_exam() && passed {
             self.last_exam_pass = Some(record.ts);
         }
         if self.level < 3 {
@@ -1503,6 +1507,87 @@ covers = { "a" = 0.5 }
             assert_eq!(p.level(), 4, "{kind:?} to 4 from 5");
             assert!(!p.taught && !p.long_hold, "{kind:?}");
         }
+    }
+
+    /// A lesson at level 5 by evidence, its 30-day review held on day `LONG` after 2026-11-02.
+    fn at_5() -> Vec<Record> {
+        let mut records = vec![with_level(rec(at(1, 9), "n", Kind::Override, None), 4)];
+        records.push(rec(at(1, 10), "n", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(2, 9), "n", Kind::Teach, Some(Grade::Good)));
+        records.push(on_day(LONG, Kind::Review, Grade::Good));
+        assert_eq!(replay(&records).level(), 5);
+        records
+    }
+
+    const LONG: i64 = 30;
+
+    fn on_day(day: i64, kind: Kind, grade: Grade) -> Record {
+        rec(at(2, 9) + Duration::days(day), "n", kind, Some(grade))
+    }
+
+    /// Passing reviews on `first` and 30 days after it: the first is too soon after the
+    /// lapse for level 5, and the second holds long enough.
+    fn needs_a_new_long_hold(mut records: Vec<Record>, first: i64, what: &str) {
+        records.push(on_day(first, Kind::Review, Grade::Good));
+        assert_eq!(replay(&records).level(), 4, "a review a day after {what}");
+        records.push(on_day(first + LONG, Kind::Review, Grade::Good));
+        assert_eq!(replay(&records).level(), 5, "a review 30 days later");
+    }
+
+    #[test]
+    fn a_failed_review_needs_a_new_long_hold_for_level_5() {
+        let mut records = at_5();
+        records.push(on_day(LONG + 40, Kind::Review, Grade::Again));
+        assert_eq!(replay(&records).level(), 4);
+        needs_a_new_long_hold(records, LONG + 41, "a failed review");
+    }
+
+    #[test]
+    fn a_failed_gate_needs_a_new_long_hold_for_level_5() {
+        let mut records = at_5();
+        records.push(on_day(LONG + 40, Kind::Gate, Grade::Again));
+        assert_eq!(replay(&records).level(), 4);
+        needs_a_new_long_hold(records, LONG + 41, "a failed gate");
+    }
+
+    #[test]
+    fn an_override_or_placement_needs_a_new_long_hold_for_level_5() {
+        for kind in [Kind::Override, Kind::Diagnostic] {
+            let mut records = at_5();
+            records.push(with_level(
+                rec(at(2, 9) + Duration::days(LONG + 40), "n", kind, None),
+                4,
+            ));
+            records.push(on_day(LONG + 41, Kind::Review, Grade::Good));
+            records.push(on_day(LONG + 42, Kind::Teach, Grade::Good));
+            assert_eq!(
+                replay(&records).level(),
+                4,
+                "{kind:?} then a review a day later"
+            );
+            records.push(on_day(LONG + 42 + LONG, Kind::Review, Grade::Good));
+            assert_eq!(
+                replay(&records).level(),
+                5,
+                "{kind:?} then a review 30 days later"
+            );
+        }
+    }
+
+    #[test]
+    fn an_override_to_5_still_holds_level_5() {
+        let mut records = at_5();
+        records.push(with_level(
+            rec(
+                at(2, 9) + Duration::days(LONG + 40),
+                "n",
+                Kind::Override,
+                None,
+            ),
+            5,
+        ));
+        records.push(on_day(LONG + 41, Kind::Review, Grade::Good));
+        assert_eq!(replay(&records).level(), 5);
     }
 
     #[test]

@@ -138,7 +138,8 @@ placed at 3 or below also settles when practice and labs earn it level 3 as
 above. Provisional is a label: it changes no level or schedule. The
 learner's `opsi override` sets any level, with a note, and is logged. An
 override or placement resets the teach-back and long-held review behind level
-5: an override to 5 sets both, anything else clears them. Level 4
+5: an override to 5 sets both, anything else clears them, and a new 30-day
+review counts from the next passing exam. Level 4
 takes at least two days per node by default, so the map moves slower than a
 tutor that hands out levels in the chat.
 

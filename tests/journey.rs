@@ -3500,6 +3500,48 @@ fn a_failed_gate_at_level_5_costs_the_long_hold() {
 }
 
 #[test]
+fn a_lapse_or_override_at_level_5_needs_a_new_30_day_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    let record = |now: &str, session: &str, args: &[&str]| {
+        let mut full = vec!["record", "rust", "r1.1"];
+        full.extend_from_slice(args);
+        ok(vault, now, session, &full);
+    };
+    record("2026-01-01T10:00:00Z", "t1", &["lesson"]);
+    for (minute, question) in [("05", "q1"), ("10", "q2"), ("15", "q3")] {
+        let now = format!("2026-01-01T10:{minute}:00Z");
+        record(&now, "t1", &["practice", "pass", "--question", question]);
+    }
+    record("2026-01-02T10:00:00Z", "e1", &["gate", "pass"]);
+    record("2026-01-03T10:00:00Z", "e2", &["teach", "pass"]);
+    let held = "2026-02-03T10:00:00Z";
+    record(held, "e3", &["review", "good"]);
+    assert_eq!(map_line(vault, held, "r1.1"), "[██████████]  5/5");
+
+    record("2026-03-11T10:00:00Z", "e4", &["review", "again"]);
+    let next_day = "2026-03-12T10:00:00Z";
+    record(next_day, "e5", &["review", "good"]);
+    assert_eq!(map_line(vault, next_day, "r1.1"), "[████████░░]  4/5");
+
+    let overridden = "2026-04-15T10:00:00Z";
+    ok(
+        vault,
+        overridden,
+        "learner",
+        &["override", "rust", "r1.1", "4", "--note", "reset to 4"],
+    );
+    record("2026-04-16T10:00:00Z", "e6", &["review", "good"]);
+    let taught = "2026-04-16T10:05:00Z";
+    record(taught, "e6", &["teach", "pass"]);
+    assert_eq!(map_line(vault, taught, "r1.1"), "[████████░░]  4/5");
+    let long_after = "2026-05-17T10:00:00Z";
+    record(long_after, "e7", &["review", "good"]);
+    assert_eq!(map_line(vault, long_after, "r1.1"), "[██████████]  5/5");
+}
+
+#[test]
 fn builders_and_scouts_leave_the_resume_note_to_the_learners_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
