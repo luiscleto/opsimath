@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-use crate::drafts::{self, Attached, Which};
+use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{Shelf, Tray};
+use crate::model::{FilesGo, Pin};
 
 use super::Workspace;
 use super::layout::NARROW;
@@ -64,18 +65,36 @@ impl Workspace {
     }
 
     fn add_files(&mut self, which: Which, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.attach(which, paths, Vec::new(), cx);
+        let to = self.shown_for(which);
+        self.attach(which, paths, Vec::new(), to, cx);
+    }
+
+    /// The conversation the thread's box shows, for files coming into it.
+    fn shown_for(&self, which: Which) -> Option<Pin> {
+        (which == Which::Thread)
+            .then(|| self.place.shown(self.views()))
+            .flatten()
     }
 
     /// Looks at the files and writes the pasted pictures away from the window, then puts
-    /// each in the box, or says why it cannot go.
+    /// each in the box, or says why it cannot go. Files for the thread's box go to the
+    /// conversation it showed when they were picked, `to`, even if it shows another now.
+    /// While a start is on its way the thread's box takes none.
     fn attach(
         &mut self,
         which: Which,
         paths: Vec<PathBuf>,
         pictures: Vec<Image>,
+        to: Option<Pin>,
         cx: &mut Context<Self>,
     ) {
+        let nowhere = matches!(
+            self.place.files_go(to.as_ref(), self.views()),
+            FilesGo::Nowhere
+        );
+        if which == Which::Thread && nowhere {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let found =
                 cx.background_executor()
@@ -108,10 +127,29 @@ impl Workspace {
             let kept: Vec<Attached> = found.iter().flatten().cloned().collect();
             let added = this.update(cx, |this, cx| {
                 let limits = this.limits;
+                // Files that come in after the box turned elsewhere, or while a start is on
+                // its way, wait in the draft they were picked for.
+                let go = (which == Which::Thread)
+                    .then(|| this.place.files_go(to.as_ref(), this.views()));
+                if go == Some(FilesGo::Nowhere) {
+                    discard_later(found.into_iter().flatten().collect(), cx);
+                    return;
+                }
+                if let Some(FilesGo::Aside(to)) = go {
+                    let mut draft = Draft::default();
+                    let unused = draft.add_all(found, limits);
+                    discard_later(unused, cx);
+                    let mut place = std::mem::take(&mut this.place);
+                    place.attach_aside(to, draft, &this.world());
+                    this.place = place;
+                    discard_later(std::mem::take(&mut this.place.aside.dropped), cx);
+                    cx.notify();
+                    return;
+                }
                 let unused = this.drafts.entry(which).or_default().add_all(found, limits);
                 discard_later(unused, cx);
                 if which == Which::Thread {
-                    let text = this.reply_box.read(cx).value().to_string();
+                    let text = this.thread_text(cx);
                     let now = this.recipient();
                     this.box_state(which).attached(&text, &now);
                 }
@@ -135,11 +173,14 @@ impl Workspace {
 
     /// Takes a file off, which changes the draft as typing does.
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
+        if which == Which::Thread && self.place.starting {
+            return;
+        }
         if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
             discard_later(vec![file], cx);
         }
         if which == Which::Thread {
-            let text = self.reply_box.read(cx).value().to_string();
+            let text = self.thread_text(cx);
             let now = self.recipient();
             self.box_state(which).changed(&text, &now);
             self.rebuild(cx);
@@ -150,6 +191,10 @@ impl Workspace {
     }
 
     fn pick_files(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
+        if which == Which::Thread && self.place.starting {
+            return;
+        }
+        let to = self.shown_for(which);
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -159,7 +204,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
             let _ = this.update(cx, |this, cx| match picked {
-                Ok(Ok(Some(paths))) => this.add_files(which, paths, cx),
+                Ok(Ok(Some(paths))) => this.attach(which, paths, Vec::new(), to, cx),
                 Ok(Err(error)) => {
                     this.drafts.entry(which).or_default().refused = Some(format!(
                         "the file picker could not open: {}; drop the files on the box or paste them instead",
@@ -232,7 +277,8 @@ impl Workspace {
         if pictures.is_empty() && paths.is_empty() {
             return false;
         }
-        self.attach(which, paths, pictures, cx);
+        let to = self.shown_for(which);
+        self.attach(which, paths, pictures, to, cx);
         true
     }
 }

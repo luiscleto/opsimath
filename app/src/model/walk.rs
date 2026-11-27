@@ -1,0 +1,783 @@
+//! A walk over every short sequence of what the learner and the sessions do to the thread's
+//! box, from a few starting worlds. Each word and file the learner puts in the box is
+//! tagged with the conversation the box named then, and after every step each one is in
+//! exactly one place, the box, a draft put aside, the send on its way or delivered, and
+//! sits under the conversation it was written for. A word written for whichever dean
+//! opens is the open dean's once one is open, and stays that dean's. A press that takes a
+//! closed session's draft along moves only what the box held at that press.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::drafts::Attached;
+use crate::views::{Kind, Limits, Message, Role, Session};
+
+use super::aside::{Boxed, conversation, same};
+use super::chapters::chapter_key;
+use super::conversations;
+use super::fixtures::{message, now, session, tutor, views};
+use super::home::unsaid;
+use super::place::{Event, Landed, Place, StartedRun, World, appeal_to, step};
+use super::recipient::{Pin, is_open, pin_after_change};
+
+/// opsi's limits on files, low so that joining two drafts can pass them.
+const LIMITS: Limits = Limits {
+    max_files: 1,
+    max_mb: 10,
+};
+
+/// What the learner or a session does next.
+#[derive(Debug, Clone, PartialEq)]
+enum Act {
+    Type,
+    Attach,
+    Send,
+    Lands,
+    Fails,
+    /// A send to whichever dean opens started a dean, then did not arrive.
+    FailsAfterStart,
+    Start {
+        takes: bool,
+    },
+    StartsLesson,
+    StartsExam,
+    StartFails,
+    GoTo {
+        id: String,
+        takes: bool,
+    },
+    Home,
+    AskDean {
+        takes: bool,
+    },
+    Appeal,
+    Closes(String),
+    Asks(String),
+    /// Opens an ended conversation from Home, by its chapter's key.
+    OpensEnded(String),
+    /// A dean opens with nobody asking for it.
+    DeanOpens,
+    /// A session drops out of the list of sessions read, and comes back.
+    Drops(String),
+    Returns(String),
+    /// A tutor opens and has said nothing yet.
+    QuietOpens,
+}
+
+/// One word or file the learner put in the box, and whose it is.
+#[derive(Debug, Clone)]
+struct Tagged {
+    token: String,
+    /// The conversation it belongs to: the one the box named when it went in, then the
+    /// open dean for one written for whichever dean opens, or where a taking press took
+    /// it.
+    for_: Pin,
+}
+
+#[derive(Clone)]
+struct State {
+    place: Place,
+    boxed: Boxed,
+    sessions: Vec<Session>,
+    messages: Vec<Message>,
+    tagged: Vec<Tagged>,
+    /// Tokens delivered, with the conversation each went to.
+    delivered: Vec<(String, Pin)>,
+    /// Tokens the box held at the press of a Start that takes them along, for the session
+    /// it starts.
+    pending: Vec<String>,
+    /// Tokens the last act must have left in the box: a send that did not arrive, to the
+    /// conversation the learner stays on or was reading, while the box held nothing.
+    back_in_box: Vec<String>,
+    /// Sessions dropped out of the list for now.
+    away: Vec<Session>,
+    home: bool,
+    count: usize,
+}
+
+impl State {
+    fn new(sessions: Vec<Session>, messages: Vec<Message>) -> State {
+        State {
+            place: Place::default(),
+            boxed: Boxed::default(),
+            sessions,
+            messages,
+            tagged: vec![],
+            delivered: vec![],
+            pending: vec![],
+            away: vec![],
+            back_in_box: vec![],
+            home: false,
+            count: 0,
+        }
+    }
+
+    fn world(&self, takes: bool) -> World<'_> {
+        World {
+            views: views(&self.messages, &self.sessions, None),
+            takes,
+            limits: Some(LIMITS),
+            now: now(),
+        }
+    }
+
+    /// Runs `event` and the look the window takes after it.
+    fn step(&mut self, event: Event, takes: bool) {
+        let mut place = std::mem::take(&mut self.place);
+        let mut boxed = std::mem::take(&mut self.boxed);
+        let world = self.world(takes);
+        step(&mut place, event, &world, &mut boxed);
+        let look = Event::Look {
+            at_end: !self.home,
+            away: None,
+        };
+        step(&mut place, look, &world, &mut boxed);
+        place.aside.dropped.clear();
+        self.place = place;
+        self.boxed = boxed;
+    }
+
+    fn open(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().filter(|s| s.role.speaks())
+    }
+
+    fn examining(&self) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.examining == Some(true))
+    }
+
+    fn next(&mut self, prefix: &str) -> String {
+        self.count += 1;
+        format!("{prefix}{}", self.count)
+    }
+
+    /// A session that starts now, its run a minute after the last one.
+    fn starting(&mut self, role: Role) -> Session {
+        let id = self.next("s");
+        let at = format!("2026-11-24T17:{:02}:00Z", 30 + self.count);
+        let mut started = match role {
+            Role::Tutor => tutor(&id, &at),
+            _ => session(&id, role, &at),
+        };
+        if role == Role::Examiner {
+            started.examining = Some(true);
+        }
+        let said = message(&self.next("m"), &started, Kind::Say, &at);
+        self.messages.push(said);
+        started
+    }
+
+    /// The learner puts a word or a file in the box, as the window does: the box holds to
+    /// whom it names, and takes nothing while a start is on its way.
+    fn put(&mut self, file: bool) {
+        let views = views(&self.messages, &self.sessions, None);
+        let now = self.place.recipient(views);
+        let pin = pin_after_change(self.place.pin.take(), true, &now, self.place.stay.as_ref());
+        let Some(for_) = pin.clone() else {
+            self.place.pin = pin;
+            return;
+        };
+        self.place.pin = pin;
+        let token = self.next(if file { "f" } else { "w" });
+        if file {
+            let path = PathBuf::from(format!("/tmp/opsimath-walk/{token}"));
+            // A file past opsi's limits does not go in, as the window refuses it.
+            if !self
+                .boxed
+                .draft
+                .add(Attached::new(path, 1, false), Some(LIMITS))
+            {
+                return;
+            }
+        } else {
+            self.boxed.text.push(' ');
+            self.boxed.text.push_str(&token);
+        }
+        let for_ = conversation(&for_, &self.sessions);
+        self.tagged.push(Tagged { token, for_ });
+        self.step(
+            Event::Look {
+                at_end: !self.home,
+                away: None,
+            },
+            false,
+        );
+    }
+
+    /// What the learner and the sessions can do now.
+    fn acts(&self) -> Vec<Act> {
+        let mut acts = vec![];
+        let starting = self.place.starting;
+        if !starting {
+            acts.extend([Act::Type, Act::Attach, Act::Send]);
+            acts.extend([Act::Start { takes: true }, Act::Start { takes: false }]);
+        } else {
+            acts.extend([Act::StartsLesson, Act::StartFails]);
+            // opsi examines one exam at a time.
+            if self.examining().is_none() {
+                acts.push(Act::StartsExam);
+            }
+        }
+        if let Some(way) = &self.place.on_the_way {
+            acts.extend([Act::Lands, Act::Fails]);
+            if way.to == Pin::NewDean {
+                acts.push(Act::FailsAfterStart);
+            }
+        }
+        for session in self.open() {
+            acts.push(Act::GoTo {
+                id: session.id.clone(),
+                takes: false,
+            });
+            if self.place.stay.is_some() {
+                acts.push(Act::GoTo {
+                    id: session.id.clone(),
+                    takes: true,
+                });
+            }
+            acts.push(Act::Closes(session.id.clone()));
+            if session.question.is_none() && session.examining != Some(true) {
+                acts.push(Act::Asks(session.id.clone()));
+            }
+        }
+        for pin in self.place.aside.pins() {
+            if let Pin::Run { id, run, .. } = pin
+                && !is_open(pin, &self.sessions)
+            {
+                acts.push(Act::OpensEnded(chapter_key(id, *run, false)));
+            }
+        }
+        if !self.sessions.iter().any(|s| s.role == Role::Dean) && self.away.is_empty() {
+            acts.push(Act::DeanOpens);
+        }
+        for session in self.open().filter(|_| self.away.is_empty()) {
+            acts.push(Act::Drops(session.id.clone()));
+        }
+        for session in &self.away {
+            acts.push(Act::Returns(session.id.clone()));
+        }
+        acts.extend([
+            Act::Home,
+            Act::AskDean { takes: true },
+            Act::AskDean { takes: false },
+            Act::Appeal,
+        ]);
+        acts
+    }
+
+    fn act(&mut self, act: &Act) {
+        let takes = matches!(
+            act,
+            Act::Start { takes: true }
+                | Act::AskDean { takes: true }
+                | Act::GoTo { takes: true, .. }
+        );
+        let held = self.place.pin.clone();
+        let closed = held
+            .as_ref()
+            .is_some_and(|pin| !is_open(pin, &self.sessions));
+        let carried = if takes && closed {
+            self.tokens_in_box()
+        } else {
+            vec![]
+        };
+        self.back_in_box = match (act, &self.place.on_the_way) {
+            (Act::Fails | Act::FailsAfterStart, Some(way))
+                if self.boxed.is_empty() && !self.place.starting && self.reading(&way.to) =>
+            {
+                tokens(&way.sent)
+            }
+            _ => vec![],
+        };
+        self.act_on(act);
+        match act {
+            Act::Start { .. } => self.pending = carried,
+            Act::StartsLesson => {
+                let pending = std::mem::take(&mut self.pending);
+                self.take_along(&pending);
+            }
+            Act::StartsExam | Act::StartFails => self.pending.clear(),
+            _ => self.take_along(&carried),
+        }
+        // A word for whichever dean opens is the open dean's once one is open.
+        if let Some(dean) = self.sessions.iter().find(|s| s.role == Role::Dean) {
+            let dean = conversation(&Pin::NewDean, std::slice::from_ref(dean));
+            for tagged in &mut self.tagged {
+                if tagged.for_ == Pin::NewDean {
+                    tagged.for_ = dean.clone();
+                }
+            }
+        }
+    }
+
+    /// Whether the learner stays on the conversation of `pin`, which closed under them, or
+    /// was reading it at the thread's end.
+    fn reading(&self, pin: &Pin) -> bool {
+        let stay = self.place.stay.as_ref().map(|stay| Pin::Run {
+            id: stay.id.clone(),
+            run: stay.run,
+            role: stay.role,
+        });
+        let on = |at: Option<&Pin>| at.is_some_and(|at| same(at, pin, &self.sessions));
+        !self.home && (on(stay.as_ref()) || on(self.place.reading.as_ref()))
+    }
+
+    /// The conversation whose draft the box holds: the one it is held to, else whom it
+    /// writes to.
+    fn box_owner(&self) -> Option<Pin> {
+        let views = views(&self.messages, &self.sessions, None);
+        self.place.shown(views)
+    }
+
+    /// Tokens a taking press took along, still in the box, now belong where the box is.
+    fn take_along(&mut self, taken: &[String]) {
+        let in_box = self.tokens_in_box();
+        let Some(owner) = self.box_owner() else {
+            return;
+        };
+        let owner = conversation(&owner, &self.sessions);
+        for tagged in &mut self.tagged {
+            if taken.contains(&tagged.token) && in_box.contains(&tagged.token) {
+                tagged.for_ = owner.clone();
+            }
+        }
+    }
+
+    fn act_on(&mut self, act: &Act) {
+        match act {
+            Act::Type => self.put(false),
+            Act::Attach => self.put(true),
+            Act::Send => {
+                self.home = false;
+                self.step(Event::Send, false);
+            }
+            Act::Lands | Act::Fails | Act::FailsAfterStart => {
+                let Some(way) = self.place.on_the_way.clone() else {
+                    return;
+                };
+                let delivered = *act == Act::Lands;
+                let new_dean = way.to == Pin::NewDean && *act != Act::Fails;
+                // opsi starts a dean for it, or gives the one open now.
+                let open = self.sessions.iter().find(|s| s.role == Role::Dean).cloned();
+                let started = new_dean.then(|| {
+                    let dean = open.unwrap_or_else(|| {
+                        let dean = self.starting(Role::Dean);
+                        self.sessions.push(dean.clone());
+                        dean
+                    });
+                    (dean.id, dean.run)
+                });
+                if delivered {
+                    let to = conversation(&way.to, &self.sessions);
+                    for token in tokens(&way.sent) {
+                        self.delivered.push((token, to.clone()));
+                    }
+                }
+                self.step(Event::Landed(Landed { delivered, started }), false);
+            }
+            Act::Start { takes } => {
+                self.home = false;
+                self.step(Event::Start, *takes);
+            }
+            Act::StartsLesson | Act::StartsExam => {
+                let role = if *act == Act::StartsLesson {
+                    Role::Tutor
+                } else {
+                    Role::Examiner
+                };
+                let started = self.starting(role);
+                self.sessions.push(started.clone());
+                let run = StartedRun {
+                    id: started.id,
+                    run: Some(started.run),
+                    role,
+                };
+                self.step(Event::Started(Some(run)), false);
+            }
+            Act::StartFails => self.step(Event::Started(None), false),
+            Act::GoTo { id, takes } => {
+                self.home = false;
+                let session = self.open().find(|s| s.id == *id).cloned();
+                if let Some(session) = session {
+                    self.step(Event::GoTo(session), *takes);
+                }
+            }
+            Act::Home => {
+                self.home = true;
+                self.step(Event::Home, false);
+            }
+            Act::AskDean { takes } => {
+                self.home = false;
+                self.step(Event::AskDean, *takes);
+            }
+            Act::Appeal => self.appeal(),
+            Act::OpensEnded(key) => {
+                self.home = false;
+                self.step(Event::Chapter(key.clone()), false);
+            }
+            Act::DeanOpens => {
+                let dean = self.starting(Role::Dean);
+                self.sessions.push(dean);
+                self.look();
+            }
+            Act::QuietOpens => {
+                let id = self.next("q");
+                let at = format!("2026-11-24T17:{:02}:00Z", 30 + self.count);
+                self.sessions.push(tutor(&id, &at));
+                self.look();
+            }
+            Act::Drops(id) => {
+                let Some(index) = self.sessions.iter().position(|s| s.id == *id) else {
+                    return;
+                };
+                let session = self.sessions.remove(index);
+                self.away.push(session);
+                self.look();
+            }
+            Act::Returns(id) => {
+                let Some(index) = self.away.iter().position(|s| s.id == *id) else {
+                    return;
+                };
+                let session = self.away.remove(index);
+                self.sessions.push(session);
+                self.look();
+            }
+            Act::Closes(id) => {
+                self.sessions.retain(|s| s.id != *id);
+                self.step(
+                    Event::Look {
+                        at_end: !self.home,
+                        away: None,
+                    },
+                    false,
+                );
+            }
+            Act::Asks(id) => {
+                let Some(index) = self.sessions.iter().position(|s| s.id == *id) else {
+                    return;
+                };
+                let asked = message(
+                    &self.next("m"),
+                    &self.sessions[index],
+                    Kind::Ask,
+                    "2026-11-24T17:59:00Z",
+                );
+                self.sessions[index].question = Some(asked.id.clone());
+                self.messages.push(asked);
+                self.step(
+                    Event::Look {
+                        at_end: !self.home,
+                        away: None,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
+    /// "Appeal this result", as the window does it: refused while the box holds a draft for
+    /// anyone else, else the appeal's words, for whom it goes to, after those in the box.
+    fn appeal(&mut self) {
+        // Like typing, an appeal waits for a start on its way.
+        if self.place.starting {
+            return;
+        }
+        let views = views(&self.messages, &self.sessions, None);
+        let to = appeal_to(views);
+        let own = self
+            .place
+            .pin
+            .as_ref()
+            .is_some_and(|pin| same(pin, &to, &self.sessions));
+        if !self.boxed.is_empty() && !own {
+            return;
+        }
+        self.home = false;
+        let first = self.boxed.is_empty();
+        let token = self.next("a");
+        self.boxed.text.push(' ');
+        self.boxed.text.push_str(&token);
+        self.boxed.appealing.push(token.clone());
+        let for_ = conversation(&to, &self.sessions);
+        self.tagged.push(Tagged { token, for_ });
+        self.step(Event::Appeal { first }, false);
+    }
+
+    fn look(&mut self) {
+        let look = Event::Look {
+            at_end: !self.home,
+            away: None,
+        };
+        self.step(look, false);
+    }
+
+    fn tokens_in_box(&self) -> Vec<String> {
+        tokens(&self.boxed)
+    }
+
+    /// Where each token is now, the box, aside, on its way or delivered, and the
+    /// conversation it sits under there.
+    fn places(&self) -> HashMap<String, Vec<(&'static str, Option<Pin>)>> {
+        let mut found: HashMap<String, Vec<(&'static str, Option<Pin>)>> = HashMap::new();
+        let under = |pin: Option<&Pin>| pin.map(|pin| conversation(pin, &self.sessions));
+        let owner = self.box_owner();
+        for token in tokens(&self.boxed) {
+            let at = ("the box", under(owner.as_ref()));
+            found.entry(token).or_default().push(at);
+        }
+        for (pin, kept) in self.place.aside.kept() {
+            for token in tokens(kept) {
+                found
+                    .entry(token)
+                    .or_default()
+                    .push(("aside", under(Some(pin))));
+            }
+        }
+        if let Some(way) = &self.place.on_the_way {
+            for token in tokens(&way.sent) {
+                let at = ("on its way", under(Some(&way.to)));
+                found.entry(token).or_default().push(at);
+            }
+        }
+        if let Some(carried) = &self.place.carrying {
+            for token in tokens(&carried.draft) {
+                let at = ("carried", under(Some(&carried.from)));
+                found.entry(token).or_default().push(at);
+            }
+        }
+        for (token, to) in &self.delivered {
+            let at = ("delivered", Some(to.clone()));
+            found.entry(token.clone()).or_default().push(at);
+        }
+        found
+    }
+
+    /// What the rules promise, after every step.
+    fn check(&self) -> Result<(), String> {
+        let places = self.places();
+        for tagged in &self.tagged {
+            let at = places.get(&tagged.token).cloned().unwrap_or_default();
+            let [(place, under)] = at.as_slice() else {
+                let at: Vec<_> = at.iter().map(|(place, _)| *place).collect();
+                return Err(format!("a word is in {at:?}"));
+            };
+            if under.as_ref() != Some(&tagged.for_) {
+                return Err(format!(
+                    "a word for {:?} is {place} under {under:?}",
+                    tagged.for_
+                ));
+            }
+        }
+        let in_box = self.tokens_in_box();
+        if self.back_in_box.iter().any(|token| !in_box.contains(token)) {
+            return Err(
+                "a send that did not arrive is not back in the box the learner reads".into(),
+            );
+        }
+        // Each draft put aside for a conversation that ended is one Home lists, to open.
+        let ended: Vec<&Pin> = self
+            .place
+            .aside
+            .pins()
+            .filter(|pin| matches!(pin, Pin::Run { .. }) && !is_open(pin, &self.sessions))
+            .collect();
+        if !ended.is_empty() {
+            let seen = views(&self.messages, &self.sessions, None);
+            let drafts = self.place.draft_keys(seen, !self.boxed.is_empty());
+            let drafted = self.place.drafted(!self.boxed.is_empty());
+            let listed = conversations(seen, now(), usize::MAX)
+                .with_drafts(&drafts)
+                .with_unsaid(unsaid(seen, &drafted, now()));
+            let keys: Vec<&str> = listed.ended.iter().map(|c| c.key.as_str()).collect();
+            for pin in ended {
+                if let Pin::Run { id, run, .. } = pin
+                    && !keys.contains(&chapter_key(id, *run, false).as_str())
+                {
+                    return Err(format!(
+                        "a draft for {pin:?}, which ended, is nowhere to open"
+                    ));
+                }
+            }
+        }
+        let kept: Vec<&Pin> = self.place.aside.pins().collect();
+        for (index, pin) in kept.iter().enumerate() {
+            if kept[index + 1..]
+                .iter()
+                .any(|other| same(pin, other, &self.sessions))
+            {
+                return Err(format!("two drafts aside for {pin:?}"));
+            }
+        }
+        if let Some(pin) = &self.place.pin
+            && !self.boxed.is_empty()
+            && kept.iter().any(|other| same(pin, other, &self.sessions))
+        {
+            return Err(format!("{pin:?} has a draft in the box and one aside"));
+        }
+        let drafts = self.place.aside.drafts().chain([&self.boxed.draft]);
+        for draft in drafts {
+            if (0..draft.files.len()).any(|index| draft.sending(index)) {
+                return Err("a file stays locked with nothing on its way".into());
+            }
+        }
+        let examining = self.examining().map(|s| s.id.clone());
+        let to = self
+            .place
+            .recipient(views(&self.messages, &self.sessions, None));
+        if to
+            .session()
+            .is_some_and(|s| Some(&s.id) == examining.as_ref())
+        {
+            return Err("the box writes to the examiner that examines".into());
+        }
+        Ok(())
+    }
+
+    /// The state with each token named by whose it is, so two walks that reach the same
+    /// state with other words are walked once.
+    fn shape(&self) -> String {
+        let mut shape = format!(
+            "{:?}|{:?}|{:?}|{}|{}",
+            self.place,
+            self.boxed,
+            self.sessions
+                .iter()
+                .chain(&self.away)
+                .map(|s| (&s.id, &s.question, self.away.contains(s)))
+                .collect::<Vec<_>>(),
+            self.home,
+            self.messages.len(),
+        );
+        for tagged in &self.tagged {
+            let pending = self.pending.contains(&tagged.token);
+            let name = format!("<{:?}{pending}>", tagged.for_);
+            shape = shape.replace(&format!("{} ", tagged.token), &format!("{name} "));
+            shape = shape.replace(&format!("{}\"", tagged.token), &format!("{name}\""));
+        }
+        let delivered: Vec<_> = self
+            .delivered
+            .iter()
+            .map(|(_, to)| format!("{to:?}"))
+            .collect();
+        format!("{shape}|{delivered:?}")
+    }
+}
+
+/// The words and files of a draft, by token.
+fn tokens(boxed: &Boxed) -> Vec<String> {
+    let words = boxed.text.split_whitespace().map(str::to_string);
+    let files = boxed.draft.files.iter().map(|file| file.name.clone());
+    words.chain(files).collect()
+}
+
+/// What a walk saw: the states it went through, by shape and depth left, and the
+/// shortest sequence that broke each rule, by what broke.
+#[derive(Default)]
+struct Walked {
+    seen: HashMap<String, usize>,
+    broken: HashMap<String, Vec<Act>>,
+}
+
+/// Walks every sequence of `depth` acts from `state`, once per shape and depth left.
+fn walk(state: &State, depth: usize, path: &mut Vec<Act>, walked: &mut Walked) {
+    if depth == 0 {
+        return;
+    }
+    let shape = state.shape();
+    if walked.seen.get(&shape).is_some_and(|left| *left >= depth) {
+        return;
+    }
+    walked.seen.insert(shape, depth);
+    for act in state.acts() {
+        let mut next = state.clone();
+        next.act(&act);
+        path.push(act);
+        match next.check() {
+            Err(broken) => {
+                let shortest = walked.broken.entry(broken).or_insert_with(|| path.clone());
+                if path.len() < shortest.len() {
+                    *shortest = path.clone();
+                }
+            }
+            Ok(()) => walk(&next, depth - 1, path, walked),
+        }
+        path.pop();
+    }
+}
+
+/// The dean and a tutor open.
+fn open() -> State {
+    let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+    let lesson = tutor("t1", "2026-11-24T16:00:00Z");
+    let said = vec![
+        message("m1", &dean, Kind::Say, "2026-11-24T08:05:00Z"),
+        message("m2", &lesson, Kind::Say, "2026-11-24T16:50:00Z"),
+    ];
+    State::new(vec![dean, lesson], said)
+}
+
+/// As `open`, with a draft for each: the dean's put aside, the tutor's in the box.
+fn with_drafts() -> State {
+    let mut state = open();
+    state.act(&Act::GoTo {
+        id: "t5".into(),
+        takes: false,
+    });
+    state.put(false);
+    state.act(&Act::GoTo {
+        id: "t1".into(),
+        takes: false,
+    });
+    state.put(false);
+    state
+}
+
+/// Walks every sequence of `DEPTH` acts from `start`.
+fn walk_from(start: State) {
+    start.check().unwrap();
+    let mut walked = Walked::default();
+    walk(&start, DEPTH, &mut vec![], &mut walked);
+    let mut broken: Vec<_> = walked.broken.into_iter().collect();
+    broken.sort_by_key(|(_, path)| path.len());
+    let broken: Vec<String> = broken
+        .iter()
+        .map(|(rule, path)| format!("{rule}\n    after {path:?}"))
+        .collect();
+    assert!(broken.is_empty(), "\n{}", broken.join("\n"));
+    assert!(walked.seen.len() > 100, "{} states", walked.seen.len());
+}
+
+/// How many acts each walk takes.
+const DEPTH: usize = 6;
+
+#[test]
+fn the_dean_and_a_tutor_open_with_nothing_written() {
+    walk_from(open());
+}
+
+#[test]
+fn the_dean_and_a_tutor_open_with_a_draft_each() {
+    walk_from(with_drafts());
+}
+
+#[test]
+fn a_tutor_open_that_has_said_nothing() {
+    let mut state = open();
+    state.sessions.clear();
+    state.act(&Act::QuietOpens);
+    walk_from(state);
+}
+
+#[test]
+fn nobody_open() {
+    let mut state = open();
+    state.sessions.clear();
+    walk_from(state);
+}
+
+#[test]
+fn a_lesson_just_ended_with_a_draft_for_it_in_the_box() {
+    let mut state = with_drafts();
+    state.act(&Act::Closes("t1".into()));
+    assert!(state.place.stay.is_some());
+    walk_from(state);
+}

@@ -178,6 +178,7 @@ pub(super) fn labels(rows: &[Row]) -> Vec<String> {
             Row::Struck(_) => "struck".into(),
             Row::Message(m) => m.id.clone(),
             Row::Writing(_) => "writing".into(),
+            Row::OnTheWay { text, .. } => format!("on the way: {text}"),
             Row::Blocked {
                 blocked,
                 full: true,

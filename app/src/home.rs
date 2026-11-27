@@ -514,10 +514,14 @@ fn conversation_row(c: &Conversation, on_open: &OnKey, p: Palette) -> Stateful<D
                 ),
         )
         .child(
-            div()
+            h_flex()
                 .flex_none()
+                .gap(px(4.))
                 .text_size(px(12.5))
                 .text_color(p.muted)
+                .when(c.draft, |el| {
+                    el.child(div().text_color(p.ink2).child("draft")).child("·")
+                })
                 .child(count),
         )
         .child(chevron(p))

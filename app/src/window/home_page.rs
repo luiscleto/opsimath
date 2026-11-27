@@ -23,7 +23,13 @@ impl Workspace {
             .value
             .as_ref()
             .and_then(|today| model::left_off(today, &views, now));
-        let conversations = model::conversations(views, now, self.earlier_shown);
+        let drafts = self
+            .place
+            .draft_keys(views, self.has_draft(Which::Thread, cx));
+        let drafted = self.place.drafted(self.has_draft(Which::Thread, cx));
+        let conversations = model::conversations(views, now, self.earlier_shown)
+            .with_drafts(&drafts)
+            .with_unsaid(model::unsaid(views, &drafted, now));
         let open = self.recipient().session().map(|s| s.role);
         let stepped_out =
             model::stepped_out(model::room(self.views()).as_ref(), self.place.exam.as_ref());

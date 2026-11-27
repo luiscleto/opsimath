@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Role, Session, Time};
+use crate::views::{Limits, Role, Session, Time};
 
 use super::Views;
+use super::aside::{Aside, Boxed, Carried, OnTheWay, conversation, same};
+use super::chapters::chapter_key;
 use super::recipient::{
-    Held, Leave, Look, Pick, Pin, Recipient, Stay, lapsed, leave_stay, pin_after_step, recipient,
-    stay_after, stay_after_exam, while_staying,
+    Drafts, Held, Leave, Look, Pick, Pin, Recipient, Stay, lapsed, leave_stay, pin_after_step,
+    recipient, stay_after, stay_after_exam, while_staying,
 };
 use super::room::{Went, closed_room, entered, room};
 
@@ -29,6 +31,32 @@ pub struct Place {
     pub pin: Option<Pin>,
     /// A step the learner started is on its way.
     pub starting: bool,
+    /// The drafts put aside while the box writes elsewhere, one to a conversation.
+    pub aside: Aside,
+    /// The send from the thread's box on its way.
+    pub on_the_way: Option<OnTheWay>,
+    /// The draft for a session that closed which the learner's press of Start took along,
+    /// for the session it starts.
+    pub carrying: Option<Carried>,
+}
+
+/// Where files for the thread's box go once they are read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FilesGo {
+    /// Into the box, which shows the conversation they were picked for.
+    Box,
+    /// Into the draft of the conversation they were picked for, which the box does not show.
+    Aside(Pin),
+    /// Nowhere: a start is on its way and they were picked for no conversation.
+    Nowhere,
+}
+
+/// How a send from the thread's box came back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Landed {
+    pub delivered: bool,
+    /// The dean the send started first, when it went to whichever dean opens.
+    pub started: Option<(String, Time)>,
 }
 
 /// The run `opsi start` started.
@@ -65,19 +93,26 @@ pub enum Event {
     Home,
     Settings,
     Subjects,
-    /// A closed chapter: a done exam's, from the plan, or an ended conversation, from Home.
-    Chapter,
+    /// A closed chapter, by its key: a done exam's, from the plan, or an ended
+    /// conversation, from Home.
+    Chapter(String),
     /// The home page's box reached the dean.
     SentHome,
-    /// A send from the thread's box arrived.
-    Sent,
+    /// The learner sent the thread's box.
+    Send,
+    /// The send on its way came back.
+    Landed(Landed),
 }
 
 /// What the event is judged against.
 pub struct World<'a> {
     pub views: Views<'a>,
-    /// The thread's box holds words or files.
-    pub draft: bool,
+    /// The learner pressed a control of the thread that takes the box's draft along: the
+    /// hand-off's button, "Ask the dean" or a Start in the thread, with nothing over the
+    /// box.
+    pub takes: bool,
+    /// opsi's limits on the files of one message, when known.
+    pub limits: Option<Limits>,
     pub now: DateTime<Local>,
 }
 
@@ -85,8 +120,10 @@ pub struct World<'a> {
 /// for an exam the learner went to and has not stepped out of; an exam that ends with the
 /// learner in its room lands on its results; an examiner that examines is never the
 /// thread box's to write to; any going elsewhere ends a stay, and a stay that ends does
-/// not begin again. Gives the chapter whose results to land on, when an exam just ended.
-pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
+/// not begin again. The box's draft, `boxed`, belongs to the conversation it was written
+/// in, as `leave_stay` says, and the box shows the draft of whom it writes to. Gives the
+/// chapter whose results to land on, when an exam just ended.
+pub fn step(place: &mut Place, event: Event, world: &World, boxed: &mut Boxed) -> Option<String> {
     let views = world.views;
     let (sessions, messages) = (views.sessions, views.messages);
     let open = room(views);
@@ -99,6 +136,7 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
     let examining = open.as_ref().map(|room| room.examiner.clone());
     let mut results = None;
     let is_look = matches!(event, Event::Look { .. });
+    settle_dean(place, world);
     match event {
         Event::Look { at_end, away } => {
             place.stay = stay_after(
@@ -127,7 +165,7 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
             }
             place.reading = Pin::from(&place.recipient(views));
         }
-        Event::EnterRoom => enter(place, examining.as_ref(), world),
+        Event::EnterRoom => enter(place, examining.as_ref(), world, boxed),
         Event::StepOut => {
             if let Some(went) = &mut place.exam {
                 went.inside = false;
@@ -138,32 +176,31 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
                 .as_ref()
                 .is_some_and(|e| e.id == session.id && e.run == session.run) =>
         {
-            enter(place, examining.as_ref(), world);
+            enter(place, examining.as_ref(), world, boxed);
         }
-        Event::GoTo(session) => go(place, Leave::To(session), world),
-        Event::AskDean => go(place, Leave::Dean(dean(sessions)), world),
+        Event::GoTo(session) => go(place, Leave::To(session), world, false, boxed),
+        Event::AskDean => go(place, Leave::Dean(dean(sessions)), world, false, boxed),
         Event::Appeal { first } => {
             let held = place.pin.as_ref().is_some_and(|pin| open_to(pin, sessions));
             if !first && held {
-                go(place, Leave::Home, world);
+                go(place, Leave::Home, world, false, boxed);
             } else {
-                let examiner = sessions
-                    .iter()
-                    .find(|s| s.role == Role::Examiner && Some(*s) != examining.as_ref())
-                    .cloned();
-                let to = match examiner {
-                    Some(examiner) => Leave::To(examiner),
-                    None => Leave::Dean(dean(sessions)),
-                };
-                go(place, to, world);
+                go(place, appealed(views), world, true, boxed);
             }
         }
-        Event::Start => {
-            go(place, Leave::Start, world);
+        Event::Start if !place.starting => {
+            go(place, Leave::Start, world, false, boxed);
+            // Only what the box holds now goes to the session that starts.
+            if let Some(from) = place.pin.take() {
+                let draft = std::mem::take(boxed);
+                place.carrying = Some(Carried { from, draft });
+            }
             place.starting = true;
         }
+        Event::Start => {}
         Event::Started(started) => {
             place.starting = false;
+            let mut carried = place.carrying.take();
             if let Some(started) = started {
                 // An exam the learner started opens in its room; the thread's box is not
                 // its to write to.
@@ -182,25 +219,103 @@ pub fn step(place: &mut Place, event: Event, world: &World) -> Option<String> {
                         run,
                         role: started.role,
                     });
-                    place.pin = pin_after_step(place.pin.take(), pin, sessions);
+                    if let Some(pin) = pin {
+                        let drafts = Drafts {
+                            boxed,
+                            aside: &mut place.aside,
+                            limits: world.limits,
+                            sessions,
+                        };
+                        let carried = carried.take().map(|carried| carried.draft);
+                        place.pin = pin_after_step(place.pin.take(), pin, carried, drafts);
+                    }
                     place.pick = Some(Pick {
                         role: started.role,
-                        session: Some(started.id),
+                        session: Some(started.id.clone()),
                         after: messages.len(),
                     });
                 }
             }
+            // A start that did not happen, or an exam, leaves the carried draft as it was,
+            // in the box while the box holds nothing else, else with its own conversation.
+            if let Some(carried) = carried {
+                if boxed.is_empty() && place.pin.is_none() {
+                    *boxed = carried.draft;
+                    place.pin = Some(carried.from);
+                } else {
+                    place
+                        .aside
+                        .put_first(carried.from, carried.draft, world.limits, sessions);
+                }
+            }
         }
-        Event::Home | Event::Settings | Event::Subjects | Event::Chapter | Event::Sent => {
-            go(place, Leave::Home, world);
+        Event::Home | Event::Settings | Event::Subjects => {
+            go(place, Leave::Home, world, false, boxed);
+        }
+        Event::Send => {
+            let to = Pin::from(&place.recipient(views));
+            let free = place.on_the_way.is_none() && !place.starting && !boxed.is_empty();
+            if let Some(to) = to.filter(|_| free) {
+                let sent = std::mem::take(boxed);
+                let new_dean = to == Pin::NewDean;
+                place.on_the_way = Some(OnTheWay { to, sent, new_dean });
+                place.pin = None;
+            }
+        }
+        Event::Landed(landed) => {
+            let way = place.on_the_way.take();
+            if landed.delivered {
+                if let Some(way) = way {
+                    place.aside.dropped.extend(way.sent.temporary());
+                }
+                // A send that arrives takes the learner on from a stay.
+                go(place, Leave::Home, world, false, boxed);
+            } else if let Some(way) = way {
+                let to = match (way.new_dean, landed.started) {
+                    (true, Some((id, run))) => Pin::Run {
+                        id,
+                        run,
+                        role: Role::Dean,
+                    },
+                    _ => way.to,
+                };
+                back(place, to, way.sent, world, boxed);
+            }
+        }
+        Event::Chapter(key) => {
+            go(place, Leave::Home, world, false, boxed);
+            let own = place
+                .aside
+                .pins()
+                .find(|pin| key_of(pin) == Some(key.clone()))
+                .cloned();
+            if let Some(own) = own.filter(|_| !place.starting) {
+                if let Some(pin) = place.pin.take().filter(|_| !boxed.is_empty()) {
+                    place.aside.put(pin, boxed, world.limits, sessions);
+                }
+                place.pin = place.aside.bring(&own, boxed, world.limits, sessions);
+            }
         }
         Event::SentHome => {
-            go(place, Leave::Home, world);
+            go(place, Leave::Dean(dean(sessions)), world, false, boxed);
             place.pick = Some(Pick {
                 role: Role::Dean,
                 session: None,
                 after: messages.len(),
             });
+        }
+    }
+    settle_dean(place, world);
+    // The box shows the draft of the conversation it writes to: one put aside comes back,
+    // joining what the box holds for it. A start on its way shows none.
+    let unheld = !boxed.is_empty() && place.pin.is_none();
+    if !unheld && !place.starting {
+        let to = match &place.pin {
+            Some(pin) => Some(pin.clone()),
+            None => Pin::from(&place.recipient(views)),
+        };
+        if let Some(own) = to.and_then(|to| place.aside.bring(&to, boxed, world.limits, sessions)) {
+            place.pin.get_or_insert(own);
         }
     }
     let in_room = entered(open, place.exam.as_ref()).map(|room| room.examiner);
@@ -231,28 +346,181 @@ impl Place {
     pub fn room(&self, views: Views) -> Option<super::Room> {
         entered(room(views), self.exam.as_ref())
     }
+
+    /// The conversation whose draft the box shows: the one it is held to, else whom it
+    /// writes to.
+    pub fn shown(&self, views: Views) -> Option<Pin> {
+        self.pin
+            .clone()
+            .or_else(|| Pin::from(&self.recipient(views)))
+    }
+
+    /// Where files picked for the conversation the box showed then, `to`, go now: into the
+    /// box while it shows that conversation, else into that conversation's draft. While a
+    /// start is on its way the box takes none, so they wait in that draft.
+    pub fn files_go(&self, to: Option<&Pin>, views: Views) -> FilesGo {
+        let shown = self.shown(views);
+        match to {
+            None if self.starting => FilesGo::Nowhere,
+            None => FilesGo::Box,
+            Some(to) => {
+                let here = shown.is_some_and(|shown| same(&shown, to, views.sessions));
+                if here && !self.starting {
+                    FilesGo::Box
+                } else {
+                    FilesGo::Aside(to.clone())
+                }
+            }
+        }
+    }
+
+    /// Puts files that came in after the box turned elsewhere, `files`, in the draft of the
+    /// conversation they were picked for, `to`, as their own draft would take them.
+    pub fn attach_aside(&mut self, to: Pin, draft: crate::drafts::Draft, world: &World) {
+        let mut boxed = Boxed {
+            draft,
+            ..Boxed::default()
+        };
+        let sessions = world.views.sessions;
+        self.aside.put(to, &mut boxed, world.limits, sessions);
+    }
+
+    /// The keys of the chapters with a draft waiting: those put aside, and the box's own
+    /// when it holds one, `draft`. One for whichever dean opens is the open dean's.
+    pub fn draft_keys(&self, views: Views, draft: bool) -> Vec<String> {
+        let open_dean = dean(views.sessions).map(|d| chapter_key(&d.id, d.run, false));
+        self.drafted(draft)
+            .iter()
+            .filter_map(|pin| key_of(pin).or_else(|| open_dean.clone()))
+            .collect()
+    }
+
+    /// Whom the drafts waiting are held to: those put aside, and the box's own when it
+    /// holds one, `draft`.
+    pub fn drafted(&self, draft: bool) -> Vec<Pin> {
+        let boxed = self.pin.iter().filter(|_| draft);
+        self.aside.pins().chain(boxed).cloned().collect()
+    }
 }
 
 /// Into the open room: any stay ends, and the thread's box stays as it was.
-fn enter(place: &mut Place, examiner: Option<&Session>, world: &World) {
+fn enter(place: &mut Place, examiner: Option<&Session>, world: &World, boxed: &mut Boxed) {
     place.exam = examiner.map(Went::to);
-    go(place, Leave::Home, world);
+    go(place, Leave::Home, world, false, boxed);
 }
 
 /// Ends any stay and aims the box as `leave_stay` says, so the stay does not begin again
-/// on the run the box was reading.
-fn go(place: &mut Place, to: Leave, world: &World) {
+/// on the run the box was reading. `carry`: the box holds an appeal just put there for
+/// where the learner goes.
+fn go(place: &mut Place, to: Leave, world: &World, carry: bool, boxed: &mut Boxed) {
     let held = Held {
         pick: place.pick.take(),
         pin: place.pin.take(),
-        draft: world.draft,
         sessions: world.views.sessions,
+        takes: world.takes,
+        carry,
+        moves: !place.starting,
         after: world.views.messages.len(),
     };
-    let left = leave_stay(&mut place.stay, held, &to);
+    let drafts = Drafts {
+        boxed,
+        aside: &mut place.aside,
+        limits: world.limits,
+        sessions: world.views.sessions,
+    };
+    let left = leave_stay(&mut place.stay, held, &to, drafts);
     place.pick = left.pick;
     place.pin = left.pin;
     place.reading = None;
+}
+
+/// Makes a draft held for whichever dean opens the draft of the dean open now, wherever it
+/// is held: in the box, aside, or on its way. It stays that dean's when the dean closes.
+fn settle_dean(place: &mut Place, world: &World) {
+    let sessions = world.views.sessions;
+    let Some(dean) = dean(sessions) else {
+        return;
+    };
+    let to = Pin::Run {
+        id: dean.id,
+        run: dean.run,
+        role: Role::Dean,
+    };
+    if place.pin == Some(Pin::NewDean) {
+        place.pin = Some(to.clone());
+    }
+    if let Some(way) = &mut place.on_the_way
+        && way.to == Pin::NewDean
+    {
+        way.to = to.clone();
+    }
+    place.aside.settle_dean(&to, world.limits, sessions);
+}
+
+/// Puts the words and files of a send that did not arrive, `sent`, back first in the draft
+/// of their conversation, `to`: in the box when it shows that conversation, else aside.
+fn back(place: &mut Place, to: Pin, mut sent: Boxed, world: &World, boxed: &mut Boxed) {
+    let sessions = world.views.sessions;
+    sent.draft.sent(false);
+    // The box shows it when it writes to that conversation, and when it holds nothing
+    // while the learner stays on it, or was reading it, as it closed under them.
+    let stay = place.stay.as_ref().map(|stay| Pin::Run {
+        id: stay.id.clone(),
+        run: stay.run,
+        role: stay.role,
+    });
+    let on = |pin: Option<&Pin>| pin.is_some_and(|pin| same(pin, &to, sessions));
+    let shown = !place.starting
+        && match &place.pin {
+            Some(pin) => same(pin, &to, sessions),
+            None => {
+                boxed.is_empty()
+                    && (on(Pin::from(&place.recipient(world.views)).as_ref())
+                        || on(stay.as_ref())
+                        || on(place.reading.as_ref()))
+            }
+        };
+    if shown {
+        let dropped = sent.join(std::mem::take(boxed), world.limits);
+        place.aside.dropped.extend(dropped);
+        *boxed = sent;
+        place.pin = Some(conversation(&to, sessions));
+    } else {
+        place.aside.put_first(to, sent, world.limits, sessions);
+    }
+}
+
+/// Where an appeal goes: to the examiner open that is not examining, else to the dean.
+fn appealed(views: Views) -> Leave {
+    let examining = room(views).map(|room| room.examiner);
+    let examiner = views
+        .sessions
+        .iter()
+        .find(|s| s.role == Role::Examiner && Some(*s) != examining.as_ref());
+    match examiner {
+        Some(examiner) => Leave::To(examiner.clone()),
+        None => Leave::Dean(dean(views.sessions)),
+    }
+}
+
+/// The conversation an appeal from the thread's box goes to.
+pub fn appeal_to(views: Views) -> Pin {
+    match appealed(views) {
+        Leave::To(session) | Leave::Dean(Some(session)) => Pin::Run {
+            id: session.id,
+            run: session.run,
+            role: session.role,
+        },
+        _ => Pin::NewDean,
+    }
+}
+
+/// The key of the chapter a draft held to `pin` was written in.
+fn key_of(pin: &Pin) -> Option<String> {
+    match pin {
+        Pin::Run { id, run, .. } => Some(chapter_key(id, *run, false)),
+        Pin::NewDean => None,
+    }
 }
 
 fn dean(sessions: &[Session]) -> Option<Session> {
@@ -301,7 +569,8 @@ mod tests {
         Pin::from(&Recipient::Session(session.clone()))
     }
 
-    /// Runs `event` and then the look the window takes after every event.
+    /// Runs `event` and then the look the window takes after every event, with the
+    /// thread's box on screen.
     fn after(
         place: &mut Place,
         event: Event,
@@ -309,21 +578,46 @@ mod tests {
         messages: &[Message],
         draft: bool,
     ) -> Option<String> {
+        after_taking(place, event, sessions, messages, draft, true)
+    }
+
+    /// As `after`, with the learner pressing a control of the thread that takes the box's
+    /// draft along or not, `takes`. The box holds a few words when `draft`, and what the
+    /// event leaves in it for the look.
+    fn after_taking(
+        place: &mut Place,
+        event: Event,
+        sessions: &[Session],
+        messages: &[Message],
+        draft: bool,
+        takes: bool,
+    ) -> Option<String> {
         let world = World {
             views: views(messages, sessions, None),
-            draft,
+            takes,
+            limits: None,
             now: now(),
+        };
+        let mut boxed = if draft {
+            Boxed::words("words")
+        } else {
+            Boxed::default()
         };
         // Home, Settings and Subjects take the learner off the thread, and a closed
         // chapter lands them in it, above the end.
         let at_end = match event {
             Event::Look { at_end, .. } => at_end,
-            Event::Home | Event::Settings | Event::Subjects | Event::Chapter => false,
+            Event::Home | Event::Settings | Event::Subjects | Event::Chapter(_) => false,
             _ => true,
         };
-        let landed = step(place, event, &world);
+        let landed = step(place, event, &world, &mut boxed);
         let at_end = at_end && place.room(world.views).is_none();
-        let looked = step(place, Event::Look { at_end, away: None }, &world);
+        let looked = step(
+            place,
+            Event::Look { at_end, away: None },
+            &world,
+            &mut boxed,
+        );
         landed.or(looked)
     }
 
@@ -449,7 +743,7 @@ mod tests {
             Event::Started(Some(exam)),
             &sessions,
             &messages,
-            true,
+            false,
         );
         assert_eq!(started.pin, written);
         assert!(started.room(views(&messages, &sessions, None)).is_some());
@@ -597,6 +891,395 @@ mod tests {
         );
     }
 
+    /// A send from the thread's box arrived.
+    fn arrived() -> Event {
+        Event::Landed(Landed {
+            delivered: true,
+            started: None,
+        })
+    }
+
+    /// Drafts of a few words put aside for each of `pins`.
+    fn aside_of(pins: &[Pin]) -> Aside {
+        let mut aside = Aside::default();
+        for pin in pins {
+            aside.put(pin.clone(), &mut Boxed::words("kept"), None, &[]);
+        }
+        aside
+    }
+
+    fn other_tutor() -> Session {
+        tutor("t3", "2026-11-24T16:30:00Z")
+    }
+
+    /// Where the box's draft is: in the box, held to `pin`, or put aside.
+    fn draft_of(place: &Place, pin: &Option<Pin>) -> &'static str {
+        match pin {
+            Some(pin) if place.pin.as_ref() == Some(pin) => "in the box",
+            Some(pin) if place.aside.pins().any(|p| p == pin) => "aside",
+            _ => "gone",
+        }
+    }
+
+    #[test]
+    fn each_open_session_keeps_its_own_draft_whichever_way_the_learner_goes() {
+        let sessions = vec![dean(), lesson(), other_tutor()];
+        let messages = said();
+        let seen = views(&messages, &sessions, None);
+        let started = |session: &Session| {
+            Event::Started(Some(StartedRun {
+                id: session.id.clone(),
+                run: Some(session.run),
+                role: session.role,
+            }))
+        };
+        // Each way of leaving, and the session it lands in.
+        let ways: Vec<(&str, Vec<Event>, Session)> = vec![
+            ("Home's list", vec![Event::GoTo(dean())], dean()),
+            (
+                "the other tutor",
+                vec![Event::GoTo(other_tutor())],
+                other_tutor(),
+            ),
+            ("ask the dean", vec![Event::AskDean], dean()),
+            (
+                "start",
+                vec![Event::Start, started(&other_tutor())],
+                other_tutor(),
+            ),
+            ("the home box", vec![Event::SentHome], dean()),
+        ];
+        for (way, events, lands) in ways {
+            for takes in [true, false] {
+                let written = pin(&lesson());
+                let mut place = Place {
+                    pin: written.clone(),
+                    ..Place::default()
+                };
+                let mut draft = true;
+                for event in events.clone() {
+                    after_taking(&mut place, event, &sessions, &messages, draft, takes);
+                    draft = place.pin.is_some();
+                }
+                let case = format!("{way}, takes {takes}: {place:?}");
+                assert_eq!(
+                    place.recipient(seen),
+                    Recipient::Session(lands.clone()),
+                    "lands where the learner chose: {case}"
+                );
+                assert_eq!(place.pin, None, "the box is empty there: {case}");
+                assert_eq!(draft_of(&place, &written), "aside", "{case}");
+                // Back to the tutor: its draft comes back, untouched.
+                after(
+                    &mut place,
+                    Event::GoTo(lesson()),
+                    &sessions,
+                    &messages,
+                    false,
+                );
+                assert_eq!(draft_of(&place, &written), "in the box", "{case}");
+                assert_eq!(place.aside.pins().count(), 0, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_did_not_arrive_goes_back_first_in_its_conversations_draft() {
+        let world = |sessions| World {
+            views: views(&[], sessions, None),
+            takes: false,
+            limits: None,
+            now: now(),
+        };
+        let failed = |started| {
+            Event::Landed(Landed {
+                delivered: false,
+                started,
+            })
+        };
+        // To an open tutor, while the learner went to the dean and wrote more for the tutor.
+        let open = [dean(), lesson()];
+        let mut place = Place {
+            pick: Some(Pick {
+                role: Role::Tutor,
+                session: Some("t1".into()),
+                after: 0,
+            }),
+            ..Place::default()
+        };
+        let mut boxed = Boxed::words("sent");
+        step(&mut place, Event::Send, &world(&open), &mut boxed);
+        assert!(boxed.is_empty() && place.on_the_way.is_some());
+        place.pin = pin(&lesson());
+        let mut more = Boxed::words("more");
+        step(&mut place, Event::GoTo(dean()), &world(&open), &mut more);
+        step(&mut place, failed(None), &world(&open), &mut more);
+        assert_eq!(place.on_the_way, None);
+        assert_eq!(
+            place.aside.get(&pin(&lesson()).unwrap()).unwrap().text,
+            "sent\n\nmore"
+        );
+        // To whichever dean opens: the dean started, then the message did not arrive.
+        let mut place = Place::default();
+        let mut boxed = Boxed::words("hello");
+        step(&mut place, Event::Send, &world(&[]), &mut boxed);
+        assert_eq!(
+            place.on_the_way.as_ref().map(|w| &w.to),
+            Some(&Pin::NewDean)
+        );
+        let new = session("t6", Role::Dean, "2026-11-24T17:50:00Z");
+        let started = Some((new.id.clone(), new.run));
+        let now_open = [new.clone()];
+        step(&mut place, failed(started), &world(&now_open), &mut boxed);
+        assert_eq!(
+            boxed.text, "hello",
+            "back in the box, which shows that dean"
+        );
+        assert_eq!(place.pin, pin(&new));
+    }
+
+    #[test]
+    fn a_send_for_whichever_dean_opens_keeps_to_the_dean_opsi_started_for_it() {
+        let world = |sessions| World {
+            views: views(&[], sessions, None),
+            takes: false,
+            limits: None,
+            now: now(),
+        };
+        let mut place = Place::default();
+        let mut boxed = Boxed::words("hello");
+        step(&mut place, Event::Send, &world(&[]), &mut boxed);
+        // Another dean opens while the send is on its way, and opsi starts one for it.
+        let other = session("t6", Role::Dean, "2026-11-24T17:40:00Z");
+        let look = Event::Look {
+            at_end: false,
+            away: None,
+        };
+        let only = [other.clone()];
+        step(&mut place, look, &world(&only), &mut boxed);
+        let started = session("t7", Role::Dean, "2026-11-24T17:50:00Z");
+        let failed = Event::Landed(Landed {
+            delivered: false,
+            started: Some((started.id.clone(), started.run)),
+        });
+        let both = [other, started.clone()];
+        step(&mut place, failed, &world(&both), &mut boxed);
+        let words = |pin: &Option<Pin>| {
+            let aside = pin.as_ref().and_then(|pin| place.aside.get(pin));
+            aside
+                .map(|kept| kept.text.clone())
+                .or_else(|| (place.pin == *pin).then(|| boxed.text.clone()))
+        };
+        assert_eq!(words(&pin(&started)).as_deref(), Some("hello"), "{place:?}");
+    }
+
+    #[test]
+    fn files_go_to_the_conversation_they_were_picked_for() {
+        let sessions = [dean(), lesson()];
+        let messages = said();
+        let seen = views(&messages, &sessions, None);
+        let for_tutor = pin(&lesson());
+        let mut place = Place {
+            pin: for_tutor.clone(),
+            ..Place::default()
+        };
+        assert_eq!(place.files_go(for_tutor.as_ref(), seen), FilesGo::Box);
+        let for_dean = pin(&dean());
+        assert_eq!(
+            place.files_go(for_dean.as_ref(), seen),
+            FilesGo::Aside(for_dean.clone().unwrap()),
+            "the box turned to another conversation meanwhile"
+        );
+        place.starting = true;
+        assert_eq!(
+            place.files_go(for_tutor.as_ref(), seen),
+            FilesGo::Aside(for_tutor.unwrap()),
+            "picked before a Start and confirmed during it"
+        );
+        assert_eq!(place.files_go(None, seen), FilesGo::Nowhere);
+    }
+
+    #[test]
+    fn a_start_on_its_way_takes_no_draft_the_learner_moves_to() {
+        let sessions = vec![dean(), lesson()];
+        let messages = said();
+        let for_dean = pin(&dean());
+        let mut place = Place {
+            aside: aside_of(&[for_dean.clone().unwrap()]),
+            ..Place::default()
+        };
+        after(&mut place, Event::Start, &sessions, &messages, false);
+        assert!(place.starting);
+        after(&mut place, Event::AskDean, &sessions, &messages, false);
+        assert_eq!(
+            draft_of(&place, &for_dean),
+            "aside",
+            "going anywhere while it starts moves no draft"
+        );
+        let mut boxed = Boxed::words("kept");
+        let world = World {
+            views: views(&messages, &sessions, None),
+            takes: false,
+            limits: None,
+            now: now(),
+        };
+        step(&mut place, Event::Send, &world, &mut boxed);
+        assert_eq!(place.on_the_way, None, "nothing is sent while it starts");
+        let started = Event::Started(Some(StartedRun {
+            id: "t3".into(),
+            run: Some(other_tutor().run),
+            role: Role::Tutor,
+        }));
+        let now_open = [dean(), lesson(), other_tutor()];
+        after(&mut place, started, &now_open, &messages, true);
+        assert_eq!(
+            draft_of(&place, &for_dean),
+            "aside",
+            "the dean's, still: {place:?}"
+        );
+        assert_eq!(
+            place.recipient(views(&messages, &now_open, None)),
+            Recipient::Session(other_tutor())
+        );
+        assert_eq!(place.pin, None);
+    }
+
+    #[test]
+    fn the_box_shows_the_draft_of_whom_it_writes_to() {
+        let sessions = vec![dean(), lesson()];
+        let messages = said();
+        let seen = views(&messages, &sessions, None);
+        let for_tutor = pin(&lesson());
+        let for_dean = pin(&dean());
+        let mut place = Place {
+            pin: for_tutor.clone(),
+            ..Place::default()
+        };
+        after(&mut place, Event::GoTo(dean()), &sessions, &messages, true);
+        place.pin = for_dean.clone();
+        after(
+            &mut place,
+            Event::GoTo(lesson()),
+            &sessions,
+            &messages,
+            true,
+        );
+        assert_eq!(
+            (draft_of(&place, &for_tutor), draft_of(&place, &for_dean)),
+            ("in the box", "aside")
+        );
+        after(&mut place, Event::AskDean, &sessions, &messages, true);
+        assert_eq!(
+            (draft_of(&place, &for_tutor), draft_of(&place, &for_dean)),
+            ("aside", "in the box")
+        );
+        assert_eq!(place.recipient(seen), Recipient::Session(dean()));
+        let mut empty = Place {
+            aside: aside_of(&[for_tutor.clone().unwrap()]),
+            ..Place::default()
+        };
+        let mut asking = said();
+        asking.push(message("m4", &lesson(), Kind::Ask, "2026-11-24T17:40:00Z"));
+        let mut waiting = lesson();
+        waiting.question = Some("m4".into());
+        let look = Event::Look {
+            at_end: true,
+            away: None,
+        };
+        after(&mut empty, look, &[dean(), waiting], &asking, false);
+        assert_eq!(
+            draft_of(&empty, &for_tutor),
+            "in the box",
+            "an empty box that turns to a session shows its draft"
+        );
+    }
+
+    #[test]
+    fn words_typed_for_a_session_join_the_draft_put_aside_for_it() {
+        let sessions = vec![dean(), lesson()];
+        let messages = said();
+        let mut place = Place {
+            pin: pin(&lesson()),
+            aside: aside_of(&[pin(&lesson()).unwrap()]),
+            ..Place::default()
+        };
+        let look = Event::Look {
+            at_end: true,
+            away: None,
+        };
+        after(&mut place, look, &sessions, &messages, true);
+        assert_eq!((place.pin, place.aside), (pin(&lesson()), Aside::default()));
+    }
+
+    #[test]
+    fn a_draft_for_a_closed_session_moves_only_with_a_control_that_takes_it() {
+        let sessions = vec![dean()];
+        let messages = said();
+        let closed = pin(&lesson());
+        for takes in [true, false] {
+            let mut place = Place {
+                pin: closed.clone(),
+                ..Place::default()
+            };
+            after_taking(
+                &mut place,
+                Event::GoTo(dean()),
+                &sessions,
+                &messages,
+                true,
+                takes,
+            );
+            let (where_it_is, held) = if takes {
+                ("gone", pin(&dean()))
+            } else {
+                ("aside", None)
+            };
+            assert_eq!(draft_of(&place, &closed), where_it_is, "takes {takes}");
+            assert_eq!(place.pin, held, "takes {takes}");
+        }
+        let mut place = Place {
+            aside: aside_of(&[closed.clone().unwrap()]),
+            ..Place::default()
+        };
+        let key = chapter_key("t1", lesson().run, false);
+        after(&mut place, Event::Chapter(key), &sessions, &messages, false);
+        assert_eq!(
+            draft_of(&place, &closed),
+            "in the box",
+            "its ended conversation, opened, shows it"
+        );
+        assert_eq!(
+            place.recipient(views(&messages, &sessions, None)),
+            Recipient::Closed(Role::Tutor)
+        );
+    }
+
+    #[test]
+    fn the_chapters_with_a_draft_are_those_put_aside_and_the_boxs() {
+        let sessions = [dean(), lesson()];
+        let seen = views(&[], &sessions, None);
+        let place = Place {
+            pin: pin(&lesson()),
+            aside: aside_of(&[Pin::NewDean, pin(&other_tutor()).unwrap()]),
+            ..Place::default()
+        };
+        let key = |session: &Session| chapter_key(&session.id, session.run, false);
+        assert_eq!(
+            place.draft_keys(seen, true),
+            [key(&dean()), key(&other_tutor()), key(&lesson())]
+        );
+        assert_eq!(
+            place.draft_keys(seen, false),
+            [key(&dean()), key(&other_tutor())],
+            "an empty box holds none"
+        );
+        assert_eq!(
+            place.draft_keys(views(&[], &[], None), false),
+            [key(&other_tutor())],
+            "with no dean open, a draft for whichever opens has no row"
+        );
+    }
+
     /// Every state, every event, every kind of draft: what holds after each.
     #[test]
     fn the_table_of_states_and_events() {
@@ -729,11 +1412,16 @@ mod tests {
             ("home", Event::Home, None, None),
             ("settings", Event::Settings, None, None),
             ("subjects", Event::Subjects, None, None),
-            ("a closed chapter", Event::Chapter, None, None),
-            ("a send arrived", Event::Sent, None, None),
+            (
+                "a closed chapter",
+                Event::Chapter("t9@0".into()),
+                None,
+                None,
+            ),
+            ("a send arrived", arrived(), None, None),
             (
                 "a send arrived as the exam ended",
-                Event::Sent,
+                arrived(),
                 Some(vec![new_dean.clone()]),
                 Some(results.clone()),
             ),
@@ -814,7 +1502,9 @@ mod tests {
                     let messages = messages.clone().unwrap_or_else(said);
                     let was_in = place.in_room.clone();
                     let aimed = (place.pick.clone(), place.pin.clone(), place.starting);
-                    let landed = after(&mut place, event, &sessions, &messages, *draft);
+                    let takes = !matches!(state, "on Home" | "in the room");
+                    let landed =
+                        after_taking(&mut place, event, &sessions, &messages, *draft, takes);
                     let seen = views(&messages, &sessions, None);
                     let case = format!("{state}, {name}, {kind}: {place:?}");
                     let examining = room(seen).map(|room| room.examiner);
@@ -859,6 +1549,29 @@ mod tests {
                         assert!(
                             place.stay.is_some() || closed_pin,
                             "the box says why it sends nowhere: {case}"
+                        );
+                    }
+                    let to_dean = matches!(
+                        *name,
+                        "go to the dean" | "ask the dean" | "the home box reached the dean"
+                    );
+                    if to_dean && sessions.contains(&dean()) {
+                        assert_eq!(
+                            to,
+                            Recipient::Session(dean()),
+                            "going to an open session lands there: {case}"
+                        );
+                    }
+                    if *name == "a lesson started" && place.stay.is_none() {
+                        assert_eq!(to, Recipient::Session(lesson()), "{case}");
+                    }
+                    let appeal = name.starts_with("appeal");
+                    if *kind == "a draft for the open dean" && sessions.contains(&dean()) && !appeal
+                    {
+                        assert!(
+                            place.pin == pin(&dean())
+                                || place.aside.pins().eq([&pin(&dean()).unwrap()]),
+                            "a draft stays with its open session: {case}"
                         );
                     }
                     if reads(name) {
@@ -946,7 +1659,7 @@ mod tests {
         assert_eq!(
             row(
                 &(in_the_room as State),
-                Event::Sent,
+                arrived(),
                 Some(vec![new_dean.clone()]),
                 Some(results.clone())
             ),
@@ -967,7 +1680,12 @@ mod tests {
             "stepped out: the end moves nobody"
         );
         assert_eq!(
-            row(&(on_a_stay as State), Event::Chapter, None, None),
+            row(
+                &(on_a_stay as State),
+                Event::Chapter("t9@0".into()),
+                None,
+                None
+            ),
             (false, None, Role::Dean, false),
             "an earlier conversation ends the stay; the box writes to whom it would anyway"
         );

@@ -11,7 +11,7 @@ use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{Chapter, Head, chapter_key, chapters, what_it_was};
 use super::day::next_step;
-use super::recipient::Recipient;
+use super::recipient::{Pin, Recipient};
 use super::rows::{Place, Show};
 use super::words::when_words;
 
@@ -121,6 +121,8 @@ pub struct Conversation {
     pub waiting: bool,
     /// Its session waits on a prompt in its own terminal.
     pub blocked: Option<Blocked>,
+    /// The learner left words or files for it in the thread's box, not sent yet.
+    pub draft: bool,
 }
 
 /// How many more ended conversations the home page lists at a time.
@@ -139,6 +141,8 @@ pub struct Conversations {
     /// When the oldest run in `ended` began: the past runs read must reach it to name and
     /// date every one.
     pub reaches: Option<Time>,
+    /// The ended ones are unfolded.
+    pub unfolded: bool,
 }
 
 /// The sessions open now, the one that waits for the learner first, then the latest to
@@ -195,6 +199,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
                 count: head.count,
                 waiting: session.question.is_some(),
                 blocked,
+                draft: false,
             };
             (waiting, latest, conversation)
         })
@@ -214,6 +219,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             ended: vec![],
             older: false,
             reaches: None,
+            unfolded: false,
         };
     }
     let mut closed: Vec<(Time, &Chapter)> = all
@@ -255,6 +261,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
                 key: head.key,
                 waiting: false,
                 blocked: None,
+                draft: false,
             }
         })
         .collect();
@@ -264,7 +271,73 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
         ended: listed,
         older: closed.len() > ended,
         reaches,
+        unfolded: true,
     }
+}
+
+impl Conversations {
+    /// The list with each conversation whose key is in `keys` marked as holding a draft.
+    pub fn with_drafts(mut self, keys: &[String]) -> Self {
+        for c in self.open.iter_mut().chain(self.ended.iter_mut()) {
+            c.draft = keys.contains(&c.key);
+        }
+        self
+    }
+
+    /// The list with the conversations `unsaid` gives first among the ended ones, while
+    /// those are unfolded.
+    pub fn with_unsaid(mut self, unsaid: Vec<Conversation>) -> Self {
+        if unsaid.is_empty() {
+            return self;
+        }
+        self.earlier = true;
+        if self.unfolded {
+            self.ended.splice(0..0, unsaid);
+        }
+        self
+    }
+}
+
+/// The conversations that ended with nothing said, so no chapter lists them, but hold a
+/// draft, `drafted`: listed, so their drafts can be opened.
+pub fn unsaid(views: Views, drafted: &[Pin], now: DateTime<Local>) -> Vec<Conversation> {
+    let all = chapters(&views);
+    let today = now.date_naive();
+    let unsaid = drafted.iter().filter_map(|pin| match pin {
+        Pin::Run { id, run, role } => {
+            let open = views.sessions.iter().any(|s| s.id == *id && s.run == *run);
+            let said = all.iter().any(|c| c.is_run(id, *run));
+            (!open && !said).then_some((id, *run, *role))
+        }
+        Pin::NewDean => None,
+    });
+    unsaid
+        .map(|(id, run, role)| {
+            let started = run.with_timezone(&Local).date_naive();
+            let head = Head {
+                key: chapter_key(id, run, false),
+                what: String::new(),
+                role,
+                at: Some(run),
+                day: (started < today).then_some(started),
+                count: 0,
+                open: false,
+                current: false,
+                live: false,
+                until: None,
+                follows: None,
+            };
+            Conversation {
+                what: what_it_was(&views, role, None, None, None),
+                who: format!("{} · ended", head.who()),
+                count: 0,
+                key: head.key,
+                waiting: false,
+                blocked: None,
+                draft: true,
+            }
+        })
+        .collect()
 }
 
 /// Whether a read of past runs names and dates every ended conversation listed: it reaches
@@ -395,6 +468,11 @@ mod tests {
             chapter_key("t1", at("2026-11-24T10:00:00Z"), false)
         );
         assert!(list.earlier, "closed chapters are behind one row");
+
+        let lesson_key = list.open[0].key.clone();
+        let marked = list.clone().with_drafts(std::slice::from_ref(&lesson_key));
+        let drafts: Vec<bool> = marked.open.iter().map(|c| c.draft).collect();
+        assert_eq!(drafts, [true, false, false], "the lesson holds a draft");
 
         let none = conversations(views(&messages[..1], &[], None), now(), 0);
         assert!(none.open.is_empty());

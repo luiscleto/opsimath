@@ -103,14 +103,16 @@ the window, with no day column beside it, since it holds the day itself:
   in place the conversations that have ended, a dean's among them, the
   latest to end first, eight at a time: each says what it was, who with,
   and when it ran and ended, such as "the tutor · Wed 25 Nov, 09:10 to 09:52
-  · ended", with its message count. "Older conversations" under them adds
+  · ended", with its message count. A conversation, open or ended, that holds
+  an unsent draft says "draft" beside its count. "Older conversations" under them adds
   eight more, and the app reads as many past runs as it takes to name and
   date each, so an older exam still says what it examined; when that read
   fails, the next press of either reads again. Home works out
   only the ones it lists, and nothing while they are folded, so a vault with
   hundreds of past runs opens Home no slower;
 - at the foot, a box to the dean with a draft of its own. Once the message
-  arrives, the thread opens on the dean's chapter.
+  arrives, the thread opens on the dean's chapter, its box showing the
+  dean's own draft, if any.
 
 The top bar holds Home and Subjects buttons, on the home page and in the
 thread.
@@ -189,10 +191,10 @@ The stay ends when the learner goes anywhere by any button: that button,
 "Ask the dean", an appeal, the first or a later one, opening a conversation
 or a done exam, the way into the exam room, Home, Settings, Subjects, a send
 or a Start. Whichever way they leave for a session, the box then writes to
-where they went, with any words or files it held, as if they had picked that
-session; after a Start it holds them for the session that starts. Into the
-exam room, the box stays as it was, since the thread's box never writes to an
-examiner that examines. While the stay holds, a box with words for a session
+where they went, as if they had picked that session, and shows that
+conversation's own draft; a draft for the session that closed goes with them,
+as the box's place offers. Into the exam room, the box stays as it was, since
+the thread's box never writes to an examiner that examines. While the stay holds, a box with words for a session
 still open writes to that session and its line names it. The stay also ends after five minutes away from the
 window, once the day changes, and when the session's run is struck. Then the
 window is as it would be had there been no stay. A learner who is elsewhere
@@ -496,7 +498,8 @@ A result that did not pass gives the examiner's reason and what brings the
 exam back. It is not red, and it carries "Think this grade is wrong? Appeal
 it and the dean will rule on it." beside an "Appeal this result" button.
 The button puts the appeal's first words in the reply box, addressed to the
-examiner if one is open, else to the dean. A second appeal joins the first in
+examiner if one is open, else to the dean, after any draft the learner has
+for that conversation, in the box or put aside. A second appeal joins the first in
 the same box and goes where the first goes. The box holds an appeal while the
 first words of any appeal in it are still there.
 Once the examiner's chapter has ended, the card ends with the next step and
@@ -582,18 +585,64 @@ with Resume.
 - What the learner types goes to the session the box named when they began
   typing: that session's run, by its id and start. A file attached to an empty
   box holds it the same way, and attaching or removing a file never moves a
-  box already held to someone. If that session closes first, the box says so
-  and sends nothing until the learner clears it or chooses someone else.
-  During a stay the hand-off stands above that box, and its button takes the
-  words and files to the session it goes to, as "Ask the dean" takes them to
-  the dean and a Start to the session it starts; going into the exam room
-  leaves them where they were. A file that lands during a stay waits in the
-  box under the closed session's name. The line above the box always names
-  whom Send writes to, and when that is nobody it says why. Clearing the box leaves the hand-off alone. A send holds
-  the box to the very run it goes to, even a box written to whichever dean
-  opens. One that arrives clears only what the box still holds for that run:
-  text and files moved to the dean, or written for another session, while it
-  was on its way stay. A message to a session that is not an answer goes with
+  box already held to someone. Words or a file that land during a stay are
+  held to the run that closed.
+- A draft, its words and its files, belongs to the conversation it was
+  written in. Each open session keeps its own, and so does the dean that
+  starts when the learner sends; a draft written before any dean was open
+  is the open dean's as soon as one opens, wherever it waits, and stays that
+  dean's when it closes. Going to another conversation by any way,
+  Home's list, the hand-off's button, "Ask the dean", a Start or a send from
+  Home's box to the dean, puts the draft aside and shows that conversation's
+  own, or an empty box. Coming back shows the first draft again, as it was
+  left; so does the box when it turns to that session by itself, as when the
+  session asks. Going Home, to Settings or Subjects, into the exam room or
+  reading an ended conversation moves no draft. While a Start is on its
+  way the box is empty and takes no words, files or appeals, its line says
+  "Starting…" and names nobody, its placeholder says it opens once the
+  session has started, and Send shows as it does with nothing to send; the
+  learner can still go anywhere meanwhile, and no draft moves. Once the
+  session has started, the box shows that session's draft, then the draft
+  the press of Start took along, if any; a start that did not happen, or an
+  exam, leaves that draft as it was. If opsi's answer to a start does not
+  come, the box comes back when its time is up, and a start that failed
+  gives the box back before the views are read again. A file picked,
+  dropped or pasted goes to the conversation the box showed when it was
+  picked, even if the box shows another by the time it is read, or a Start
+  is on its way. When two
+  drafts of one conversation join, the earlier comes first and a file is
+  kept once; files past opsi's limits stay, and the box says why opsi
+  would refuse them, so the learner takes off the ones they choose.
+- If the session a draft was written for closes first, the box says so and
+  sends nothing until the learner clears it or chooses someone else. Such a
+  draft goes where the learner goes only when they press a control of the
+  thread that takes it, with the window in use and nothing over the thread:
+  the hand-off's button takes the words and files to the session it goes
+  to, as "Ask the dean" takes them to the dean and a Start in the thread to
+  the session it starts, after any draft that session had. Leaving any other
+  way, it stays with its ended conversation, which says "draft" among
+  Home's earlier conversations, and opening that conversation shows it in
+  the box again. A conversation that ended before its session said anything
+  is listed there too while it holds a draft. The line above the box always names
+  whom Send writes to, and when that is nobody it says why. Clearing the box leaves the hand-off alone.
+  Send takes the words and files out of the box at once: they show in the
+  thread, quieter, after the last message of their conversation's chapter
+  with "Sending…", while that chapter is unfolded, until opsi answers, and
+  the box is free for the next message, though Send waits while any send is
+  on its way. "… is writing" shows only under the conversation the send
+  went to.
+  Once they arrive they are gone from every draft. If they do not, they go
+  back to the front of that conversation's draft, in the box when it shows
+  that conversation and put aside otherwise, and the line under the box
+  says why: "It is back in your draft." A send refused because its session
+  closed, while the learner stays on that session or was reading it at the
+  thread's end with nothing in the box, comes back into the box under the
+  hand-off, held to that session, with the notice; the hand-off's button
+  takes it along. Another box, whose words never left
+  it, says "Your message is still in the box." This holds wherever the
+  learner went meanwhile, for a dean the
+  app starts first, whether the start or the delivery failed, and when the
+  session closes before opsi answers. A message to a session that is not an answer goes with
   `opsi tell --run <start>`, the run's start as `opsi sessions --json` gives
   it, and for a dean the app has just started, as `opsi start --json` gives
   it. opsi refuses it when the id or name now belongs to a later run, and

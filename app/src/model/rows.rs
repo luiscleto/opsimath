@@ -9,11 +9,12 @@ use crate::views::{GradedResult, Role, Session, Time};
 
 use super::Views;
 use super::alerts::Blocked;
+use super::aside::{OnTheWay, conversation, same};
 use super::chapters::{
     Chapter, Head, Row, chapter_key, chapters, head_key, struck_key, what_it_was,
 };
 use super::day::next_step;
-use super::recipient::{Recipient, Stay};
+use super::recipient::{Pin, Recipient, Stay};
 use super::results::{Results, results};
 use super::room::examining;
 
@@ -469,6 +470,49 @@ impl Place<'_, '_> {
             closed.with_timezone(&Local).format("%H:%M")
         )
     }
+}
+
+/// Puts what the learner sent, on its way, `way`, after the last message of the chapter of
+/// the conversation it goes to, while that chapter is unfolded; with no chapter yet, as for
+/// a dean that starts, at the end of the thread while the box writes to that conversation,
+/// `shown`, before any row saying that a session writes.
+pub fn with_on_the_way(rows: &mut Vec<Row>, way: &OnTheWay, views: Views, shown: Option<&Pin>) {
+    let files = way.sent.draft.files.iter();
+    let names = files.map(|file| {
+        let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+        name.to_string_lossy().into_owned()
+    });
+    let row = Row::OnTheWay {
+        text: way.sent.text.trim().to_string(),
+        files: names.collect(),
+    };
+    let key = match conversation(&way.to, views.sessions) {
+        Pin::Run { id, run, .. } => Some(chapter_key(&id, run, false)),
+        Pin::NewDean => None,
+    };
+    let head = key.and_then(|key| head_at(rows, &key));
+    let at = match head {
+        Some(head) => {
+            let unfolded = matches!(&rows[head], Row::Chapter(h) if h.open || h.current);
+            if !unfolded {
+                return;
+            }
+            let end = rows[head + 1..]
+                .iter()
+                .position(starts_part)
+                .map_or(rows.len(), |after| head + 1 + after);
+            rows[head + 1..end]
+                .iter()
+                .rposition(|row| matches!(row, Row::Message(_)))
+                .map_or(head + 1, |last| head + 2 + last)
+        }
+        None if shown.is_some_and(|pin| same(pin, &way.to, views.sessions)) => rows
+            .iter()
+            .rposition(|row| !matches!(row, Row::Writing(_)))
+            .map_or(0, |last| last + 1),
+        None => return,
+    };
+    rows.insert(at, row);
 }
 
 /// The head that names the part of the thread at `index`: the chapter it is in, else
@@ -1568,6 +1612,70 @@ mod tests {
                 same_row: true
             }),
             "nothing reached back: the same row"
+        );
+    }
+
+    #[test]
+    fn what_is_on_its_way_shows_at_the_end_of_its_conversations_chapter() {
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let lesson = tutor("t1", "2026-11-24T08:30:00Z");
+        let messages = vec![
+            message("m1", &dean, Kind::Say, "2026-11-24T08:05:00Z"),
+            message("m2", &lesson, Kind::Say, "2026-11-24T09:00:00Z"),
+        ];
+        let toggled = HashSet::from([chapter_key("t5", dean.run, false)]);
+        let mut rows = rows_of(
+            views(&messages, &[dean.clone(), lesson.clone()], None),
+            &Recipient::Session(lesson.clone()),
+            &toggled,
+            0,
+        );
+        let way = OnTheWay {
+            to: Pin::from(&Recipient::Session(dean)).unwrap(),
+            sent: crate::model::Boxed {
+                text: "Can we move the exam?".into(),
+                ..Default::default()
+            },
+            new_dean: false,
+        };
+        let seen = views(&messages, &[], None);
+        with_on_the_way(&mut rows, &way, seen, None);
+        assert_eq!(
+            labels(&rows),
+            [
+                "v Planning",
+                "m1",
+                "on the way: Can we move the exam?",
+                &format!("== {LESSON}"),
+                "m2"
+            ]
+        );
+        let mut folded = rows_of(
+            seen,
+            &Recipient::Session(lesson.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let before = folded.clone();
+        with_on_the_way(&mut folded, &way, seen, None);
+        assert_eq!(folded, before, "not under a folded chapter");
+        let to_new_dean = OnTheWay {
+            to: Pin::NewDean,
+            ..way
+        };
+        let mut rows = rows_of(seen, &Recipient::Session(lesson.clone()), &toggled, 0);
+        let before = rows.clone();
+        with_on_the_way(
+            &mut rows,
+            &to_new_dean,
+            seen,
+            Pin::from(&Recipient::Session(lesson)).as_ref(),
+        );
+        assert_eq!(rows, before, "not in another conversation's chapter");
+        with_on_the_way(&mut rows, &to_new_dean, seen, Some(&Pin::NewDean));
+        assert_eq!(
+            labels(&rows).last().unwrap(),
+            "on the way: Can we move the exam?"
         );
     }
 

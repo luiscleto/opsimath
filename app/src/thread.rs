@@ -38,7 +38,7 @@ use crate::views::Kind;
 use self::blocked::blocked_line;
 use self::cards::{next_row, results_card};
 use self::chapters::{date_line, divider, earlier, ended, folded, struck, writing};
-use self::messages::{learner, poke, session};
+use self::messages::{learner, on_the_way, poke, session};
 
 /// The prose column, about 70 characters, and how far a code figure may run.
 pub const MEASURE: f32 = 640.;
@@ -104,6 +104,7 @@ pub fn row(row: &Row, frame: &Frame, card: Option<Card>, on_toggle: &OnKey) -> A
         (Row::Struck(head), _) => struck(head, frame, on_toggle),
         (Row::Ended(text), _) => ended(text, frame),
         (Row::Writing(role), _) => writing(*role, frame),
+        (Row::OnTheWay { text, files }, _) => on_the_way(text, files, frame),
         (Row::Next(next), Some(card)) => next_row(next, card, frame),
         (Row::Results(results), Some(card)) => results_card(results, card, frame),
         (Row::Next(_) | Row::Results(_), None) => div().into_any_element(),

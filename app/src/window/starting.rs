@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::confine;
 use crate::day;
 use crate::model::{self, Event, StartedRun};
+use crate::send;
 
 use super::Workspace;
 
@@ -23,31 +24,41 @@ pub(super) struct Holding {
 impl Workspace {
     /// Starts a step with `opsi start`; the box then writes to the session it started. Why
     /// it did not start, or what opsi warned of when it did, shows under the box on screen.
-    pub(super) fn start(&mut self, args: Vec<String>, cx: &mut Context<Self>) {
+    /// `takes`: the learner pressed Start in the thread, with nothing over the box, so a
+    /// draft for a session that closed goes to the one that starts.
+    pub(super) fn start(&mut self, args: Vec<String>, takes: bool, cx: &mut Context<Self>) {
         if self.place.starting {
             return;
         }
         self.notices.start_pressed();
         self.leave_home();
+        self.taking = takes;
         self.go(Event::Start, cx);
         self.land(None, cx);
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
-            // The sessions are read with the start, so the box is never shown held to a run
-            // the window has not read yet.
-            let (result, began, messages, sessions) = cx
+            // The sessions are read with a start that worked, so the box is never shown held
+            // to a run the window has not read yet. One that failed gives the box back at
+            // once; the views are read after.
+            let (result, read) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = opsi.start(&args);
-                    let began = Instant::now();
-                    let messages = opsi.messages();
-                    let files = confine::found_files(opsi.vault(), &messages);
-                    (result, began, (messages, files), opsi.sessions())
+                    let worked = send::start_worked(&result);
+                    let read = worked.then(|| {
+                        let began = Instant::now();
+                        let messages = opsi.messages();
+                        let files = confine::found_files(opsi.vault(), &messages);
+                        (began, (messages, files), opsi.sessions())
+                    });
+                    (result, read)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.keep_messages(began, messages);
-                this.keep_sessions(began, sessions, cx);
+                if let Some((began, messages, sessions)) = read {
+                    this.keep_messages(began, messages);
+                    this.keep_sessions(began, sessions, cx);
+                }
                 let run = match &result {
                     Ok(started) => match (model::start_outcome(started), &started.id) {
                         (Ok(Some(role)), Some(id)) => Some(StartedRun {
@@ -152,7 +163,7 @@ impl Workspace {
             }),
             on_start: Rc::new(move |args, _, cx| {
                 let args = args.to_vec();
-                start.update(cx, |this, cx| this.start(args, cx))
+                start.update(cx, |this, cx| this.start(args, false, cx))
             }),
             starting: self.place.starting,
             on_chapter: Rc::new(move |key, _, cx| {

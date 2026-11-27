@@ -150,7 +150,7 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                         cx.notify();
                     } else {
-                        this.ask_the_dean(window, cx);
+                        this.ask_the_dean(false, window, cx);
                     }
                 })),
                 on_resume: Box::new(

@@ -25,6 +25,11 @@ pub enum Row {
     Message(Message),
     /// The session the box writes to is working.
     Writing(Role),
+    /// What the learner sent, on its way: its words and the names of its files.
+    OnTheWay {
+        text: String,
+        files: Vec<String>,
+    },
     /// A session waits on a prompt in its own terminal, after its chapter: the notice in
     /// full, with its button, for the session the box writes to, else one line.
     Blocked {

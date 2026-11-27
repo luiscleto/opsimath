@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Event, Recipient, ReplyBox, Row};
+use crate::model::{self, Appealed, Back, Event, Landed, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -48,9 +48,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Turns the reply box to the dean, and lands the thread at its end.
-    pub(super) fn ask_the_dean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Turns the reply box to the dean, and lands the thread at its end. `takes`: the
+    /// learner pressed it in the thread, with nothing over the box, so a draft for a
+    /// session that closed goes along.
+    pub(super) fn ask_the_dean(
+        &mut self,
+        takes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.notices.sent = None;
+        self.taking = takes;
         self.go(Event::AskDean, cx);
         self.land(None, cx);
         self.focus_reply_box(window, cx);
@@ -60,8 +68,14 @@ impl Workspace {
     /// examiner if one is open, else to the dean, who files it once the learner sends it.
     /// An appeal joined to one already in the box goes where that one goes.
     pub(super) fn appeal(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Like typing, an appeal waits for a start on its way.
+        if self.place.starting {
+            return;
+        }
+        self.show_box_text(window, cx);
         let typed = self.reply_box.read(cx).value().to_string();
-        let (text, first) = match self.box_state(Which::Thread).appeal(&typed, draft) {
+        let to = model::appeal_to(self.views());
+        let (text, first) = match self.box_state(Which::Thread).appeal(&typed, draft, &to) {
             Appealed::Occupied => {
                 self.notices.sent =
                     Some((Notice::Occupied(self.recipient().role()), Which::Thread));
@@ -86,9 +100,11 @@ impl Workspace {
     /// asking the dean starts one first.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Enter in a box behind the Subjects sheet sends nothing the learner cannot see.
-        if self.subjects.is_some() {
+        // Words typed while a start is on its way are for the session it starts.
+        if self.subjects.is_some() || self.place.starting {
             return;
         }
+        self.show_box_text(window, cx);
         let recipient = self.recipient();
         if let Recipient::Closed(role) = recipient {
             self.notices.wrote();
@@ -108,7 +124,8 @@ impl Workspace {
     /// Sends the home page's box to the dean, starting one if none is open. The thread
     /// opens on the dean's chapter once it arrives; until then the text stays on the page.
     pub(super) fn send_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.subjects.is_some() || self.settings.is_some() {
+        // A send that starts a dean would race the start on its way.
+        if self.subjects.is_some() || self.settings.is_some() || self.place.starting {
             return;
         }
         if self.sending.is_some() || !self.has_draft(Which::Dean, cx) {
@@ -138,8 +155,10 @@ impl Workspace {
         self.deliver(Which::Ask, recipient, None, window, cx);
     }
 
-    /// Sends what the box holds. What opsi did not confirm is looked up in the log; text
-    /// that did not arrive stays in the box.
+    /// Sends what the box holds. What opsi did not confirm is looked up in the log. The
+    /// thread's box hands its draft to the model, which keeps it as the send on its way and
+    /// puts what did not arrive back in that conversation's draft; another box keeps text
+    /// that did not arrive.
     fn deliver(
         &mut self,
         which: Which,
@@ -152,8 +171,19 @@ impl Workspace {
             return;
         }
         let field = self.field(which).clone();
-        let text = send::as_sent(&field.read(cx).value()).to_string();
-        let files = self.box_state(which).sending(which, &recipient);
+        let (text, files) = if which == Which::Thread {
+            self.step(Event::Send, cx);
+            self.show_box_text(window, cx);
+            let Some(way) = &self.place.on_the_way else {
+                cx.notify();
+                return;
+            };
+            let files = way.sent.draft.files.iter().map(|f| f.path.clone());
+            (send::as_sent(&way.sent.text).to_string(), files.collect())
+        } else {
+            let text = send::as_sent(&field.read(cx).value()).to_string();
+            (text, self.box_state(which).sending())
+        };
         let role = recipient.role();
         let run = recipient.run();
         let mark = self.messages().last().map(|m| m.id.clone());
@@ -184,6 +214,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.show_box_text(window, cx);
                 this.sending = None;
                 this.sending_box = None;
                 this.keep_messages(began, messages);
@@ -201,23 +232,24 @@ impl Workspace {
                         ..
                     })
                 );
-                // A send that arrives takes the learner on from a stay; the box settles
-                // below and the views are read again.
-                if delivered {
-                    this.step(Event::Sent, cx);
-                }
-                let back = Back {
-                    which,
-                    run,
-                    started,
-                    text: &text,
-                    delivered,
-                };
-                let current = field.read(cx).value().to_string();
-                let settled = this.box_state(which).sent_back(&back, &current);
-                discard_later(settled.discard, cx);
-                if let Some(rest) = settled.text {
-                    field.update(cx, |state, cx| state.set_value(rest, window, cx));
+                if which == Which::Thread {
+                    let landed = Landed {
+                        delivered,
+                        started: started.clone(),
+                    };
+                    this.step(Event::Landed(landed), cx);
+                    this.show_box_text(window, cx);
+                } else {
+                    let back = Back {
+                        text: &text,
+                        delivered,
+                    };
+                    let current = field.read(cx).value().to_string();
+                    let settled = this.box_state(which).sent_back(&back, &current);
+                    discard_later(settled.discard, cx);
+                    if let Some(rest) = settled.text {
+                        field.update(cx, |state, cx| state.set_value(rest, window, cx));
+                    }
                 }
                 // A sent home box goes on in the thread's box, so a notice for it shows there.
                 let notice_box = if which == Which::Dean && delivered {
@@ -269,6 +301,7 @@ impl Workspace {
     pub(super) fn box_state(&mut self, which: Which) -> ReplyBox<'_> {
         ReplyBox {
             pin: &mut self.place.pin,
+            stay: self.place.stay.as_ref(),
             appealing: &mut self.appealing,
             notices: &mut self.notices,
             draft: self.drafts.entry(which).or_default(),
@@ -277,7 +310,31 @@ impl Workspace {
 
     /// The box holds words or files.
     pub(super) fn has_draft(&self, which: Which, cx: &App) -> bool {
-        !self.field(which).read(cx).value().trim().is_empty() || self.has_files(which)
+        let words = match which {
+            Which::Thread => !self.thread_text(cx).trim().is_empty(),
+            _ => !self.field(which).read(cx).value().trim().is_empty(),
+        };
+        words || self.has_files(which)
+    }
+
+    /// The thread box's words, as they are or as it takes them at the next frame.
+    pub(super) fn thread_text(&self, cx: &App) -> String {
+        match &self.box_text {
+            Some(text) => text.clone(),
+            None => self.reply_box.read(cx).value().to_string(),
+        }
+    }
+
+    /// Gives the thread's box the words it is to take, now that the window can.
+    pub(super) fn show_box_text(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(text) = self.box_text.take() else {
+            return;
+        };
+        let end = text.len();
+        self.reply_box.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
+        });
     }
 
     /// An older chapter is in view, so the box's text is not a reply to what shows.

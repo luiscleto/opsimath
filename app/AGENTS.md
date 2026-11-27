@@ -31,6 +31,8 @@ code and holds no rules. Design: `../docs/APP.md`.
       recipient.rs       who the reply box writes to, and what stays after a send
       reply.rs           what typing, a file, an appeal and a finished send do to
                          the reply box's pin, appeals, files and notice
+      aside.rs           the thread box's drafts, one to a conversation, those put
+                         aside while it writes elsewhere, and the send on its way
       chapters.rs        what each session's run said, as the thread's chapters
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next
@@ -44,6 +46,8 @@ code and holds no rules. Design: `../docs/APP.md`.
       lab.rs             the lab drawer's words, and where the drawer stands
       words.rs           numbers, lists, levels, days, headings and links in words
       fixtures.rs        what the model's tests are built from
+      walk.rs            a test that walks short sequences of what the learner and
+                         the sessions do to the thread's box
     src/syntax.rs        the colours of code and compiler output, as tokens
     src/terminal.rs      opens a terminal on a blocked session, through the system's
                          terminal emulator

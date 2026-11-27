@@ -29,7 +29,9 @@ use notify::RecommendedWatcher;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
-use crate::model::{self, Event, Place, Recipient, Room, Row, Show, Terminal, Views, World};
+use crate::model::{
+    self, Boxed, Event, Pin, Place, Recipient, Room, Row, Show, Terminal, Views, World,
+};
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
@@ -40,6 +42,7 @@ use crate::views::{
 };
 use crate::{confine, send};
 
+use self::attachments::discard_later;
 use self::lab_drawer::{Checking, LabState};
 use self::loading::PastRuns;
 use self::starting::Holding;
@@ -114,6 +117,13 @@ pub struct Workspace {
 
     /// The thread's reply box.
     reply_box: Entity<TextareaState>,
+    /// Words the thread's box is to take, set as soon as the window can.
+    box_text: Option<String>,
+    /// The window, for setting the box's words once an event has been worked out.
+    window: AnyWindowHandle,
+    /// The learner pressed a control of the thread that takes the box's draft along, for
+    /// the event on its way to `model::step`.
+    taking: bool,
     /// The home page's box to the dean, a draft of its own.
     dean_box: Entity<TextareaState>,
     /// The exam room's fields: the answer to the open question, and a question about it.
@@ -324,6 +334,9 @@ impl Workspace {
             earlier_shown: 0,
             relayout: false,
             reply_box,
+            box_text: None,
+            window: window.window_handle(),
+            taking: false,
             dean_box,
             answer_box,
             ask_box,
@@ -380,7 +393,18 @@ impl Workspace {
 
     /// The app's own copies of pasted pictures waiting in any box.
     fn temporary_files(&self) -> Vec<Attached> {
-        let files = self.drafts.values().flat_map(|draft| draft.files.iter());
+        let way = self.place.on_the_way.iter().map(|way| &way.sent.draft);
+        let carried = self
+            .place
+            .carrying
+            .iter()
+            .map(|carried| &carried.draft.draft);
+        let aside = self.place.aside.drafts().chain(way).chain(carried);
+        let files = self
+            .drafts
+            .values()
+            .chain(aside)
+            .flat_map(|draft| draft.files.iter());
         files.filter(|file| file.temporary).cloned().collect()
     }
 
@@ -388,7 +412,8 @@ impl Workspace {
         self.reply_box.clone()
     }
 
-    fn focus_reply_box(&self, window: &mut Window, cx: &mut App) {
+    fn focus_reply_box(&mut self, window: &mut Window, cx: &mut App) {
+        self.show_box_text(window, cx);
         self.reply_box
             .update(cx, |state, cx| state.focus(window, cx));
     }
@@ -435,6 +460,16 @@ impl Workspace {
         self.place.room(self.views())
     }
 
+    /// What an event is judged against, with no control pressed that takes a draft along.
+    fn world(&self) -> World<'_> {
+        World {
+            views: self.views(),
+            takes: false,
+            limits: self.limits,
+            now: Local::now(),
+        }
+    }
+
     /// Takes an event that moves the learner or re-aims the box through `model::step`,
     /// then works the thread out again, so all of it agrees before anything draws.
     fn go(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -445,15 +480,36 @@ impl Workspace {
         }
     }
 
-    fn step(&mut self, event: Event, cx: &App) -> Option<String> {
+    /// Hands the event to `model::step` with the thread box's draft, and takes back what
+    /// it leaves in the box.
+    fn step(&mut self, event: Event, cx: &mut Context<Self>) -> Option<String> {
         let mut place = std::mem::take(&mut self.place);
-        let world = World {
-            views: self.views(),
-            draft: self.has_draft(Which::Thread, cx),
-            now: Local::now(),
+        let text = self.thread_text(cx);
+        let mut boxed = Boxed {
+            text: text.clone(),
+            draft: self.drafts.remove(&Which::Thread).unwrap_or_default(),
+            appealing: std::mem::take(&mut self.appealing),
         };
-        let landed = model::step(&mut place, event, &world);
+        let takes = std::mem::take(&mut self.taking);
+        let world = World {
+            takes,
+            ..self.world()
+        };
+        let landed = model::step(&mut place, event, &world, &mut boxed);
         self.place = place;
+        self.drafts.insert(Which::Thread, boxed.draft);
+        self.appealing = boxed.appealing;
+        if boxed.text != text {
+            self.box_text = Some(boxed.text);
+            // Before the next key reaches the box, so no key lands in the words it showed.
+            let (window, entity) = (self.window, cx.entity());
+            cx.defer(move |cx| {
+                _ = window.update(cx, |_, window, cx| {
+                    entity.update(cx, |this, cx| this.show_box_text(window, cx))
+                });
+            });
+        }
+        discard_later(std::mem::take(&mut self.place.aside.dropped), cx);
         landed
     }
 
@@ -478,7 +534,7 @@ impl Workspace {
             self.views(),
             Show {
                 recipient: &recipient,
-                sending: self.sending.is_some(),
+                sending: self.writing_back(&recipient),
                 toggled: &self.toggled,
                 days: self.days_back,
                 now: Local::now(),
@@ -486,7 +542,12 @@ impl Workspace {
             },
         );
         self.most_days_back = thread.earlier;
-        splice(&self.scroller, &mut self.rows, thread.rows, cx);
+        let mut rows = thread.rows;
+        if let Some(way) = &self.place.on_the_way {
+            let shown = self.place.shown(self.views());
+            model::with_on_the_way(&mut rows, way, self.views(), shown.as_ref());
+        }
+        splice(&self.scroller, &mut self.rows, rows, cx);
         self.relayout = true;
         if let Some(key) = results_of {
             self.open_at_results(&key, cx);
@@ -526,6 +587,20 @@ impl Workspace {
         }
         self.want_lab(lesson, cx);
         cx.notify();
+    }
+
+    /// A send is on its way to the conversation the box writes to, whose session is then
+    /// shown writing: the thread's send by the conversation it went to, the home page's by
+    /// the dean.
+    fn writing_back(&self, recipient: &Recipient) -> bool {
+        let shown = Pin::from(recipient);
+        match (self.sending_box, &self.place.on_the_way, shown) {
+            (Some(Which::Thread), Some(way), Some(shown)) => {
+                model::same(&way.to, &shown, self.sessions())
+            }
+            (Some(Which::Dean), _, _) => recipient.role() == Role::Dean,
+            _ => false,
+        }
     }
 
     /// The theme in use, which the window carries over to the next screen.

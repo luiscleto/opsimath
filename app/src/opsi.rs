@@ -24,6 +24,8 @@ const SEND_WAIT_SECONDS: &str = "30";
 const READ_LIMIT: Duration = Duration::from_secs(20);
 const SEND_LIMIT: Duration = Duration::from_secs(60);
 const START_LIMIT: Duration = Duration::from_secs(90);
+/// How long the end of opsi's output is waited for once opsi has ended.
+const AFTER_EXIT: Duration = Duration::from_millis(500);
 /// A lab's check builds and runs its tests, which can take minutes.
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -265,8 +267,13 @@ impl Opsi {
         }
         // Read on threads of their own: a program opsi started may keep the pipes open
         // after opsi is stopped, and waiting for them would wait for it.
-        let out = std::thread::spawn(move || drain(stdout));
-        let err = std::thread::spawn(move || drain(stderr));
+        let (out, err) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let (ended, all_read) = std::sync::mpsc::channel();
+        read_into(stdout, out.clone(), ended.clone());
+        read_into(stderr, err.clone(), ended);
         let deadline = Instant::now() + limit;
         // Once the child is reaped its id may name another process, so the Stop forgets
         // it first.
@@ -301,10 +308,23 @@ impl Opsi {
                 }
             }
         };
+        // opsi has ended, so all it printed is in the pipes: what is still unread is read
+        // at once, and a program it started that keeps them open is not waited for.
+        let until = deadline.min(Instant::now() + AFTER_EXIT);
+        for _ in 0..2 {
+            let left = until.saturating_duration_since(Instant::now());
+            if all_read.recv_timeout(left).is_err() {
+                break;
+            }
+        }
+        let text = |read: &Mutex<Vec<u8>>| {
+            let read = read.lock().unwrap_or_else(PoisonError::into_inner);
+            String::from_utf8_lossy(&read).into_owned()
+        };
         Ok(Ran {
             ok: status.success(),
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
+            stdout: text(&out),
+            stderr: text(&err),
         })
     }
 
@@ -593,12 +613,29 @@ fn signal_group(group: u32, signal: &str) {
 fn signal_group(_: u32, _: &str) {}
 
 /// All a pipe gives until it closes.
-fn drain(pipe: Option<impl std::io::Read>) -> String {
-    let mut bytes = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut bytes);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+/// Reads `pipe` to its end on a thread of its own into `read`, a piece at a time, so what
+/// was read is there to take whenever the reading is given up, and says on `ended` when
+/// it has read it all.
+fn read_into(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    read: Arc<Mutex<Vec<u8>>>,
+    ended: std::sync::mpsc::Sender<()>,
+) {
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut piece = [0u8; 8192];
+            loop {
+                match pipe.read(&mut piece) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => read
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(&piece[..count]),
+                }
+            }
+        }
+        let _ = ended.send(());
+    });
 }
 
 fn first_line(text: &str) -> String {
@@ -831,6 +868,22 @@ pub mod tests {
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_opsi_printed_is_read_though_a_program_it_started_keeps_the_pipe() {
+        let (dir, opsi) = scripted(
+            "held-pipe",
+            "printf '%s' 'printed'; sleep 20 & echo $! > \"$(dirname \"$0\")/held\"; exit 0",
+        );
+        let started = std::time::Instant::now();
+        let ran = opsi.run_with(&["start"], None, START_LIMIT).unwrap();
+        let took = started.elapsed();
+        let held = std::fs::read_to_string(dir.join("held")).unwrap();
+        let _ = Command::new("kill").arg(held.trim()).status();
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+        assert_eq!(ran.stdout, "printed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

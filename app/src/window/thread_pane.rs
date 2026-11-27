@@ -187,11 +187,12 @@ impl Workspace {
             .when(
                 recipient.role() != Role::Dean || matches!(recipient, Recipient::Closed(_)),
                 |el| {
-                    el.child(
-                        button("ask-dean", "Ask the dean".into(), false).on_click(
-                            cx.listener(|this, _, window, cx| this.ask_the_dean(window, cx)),
-                        ),
-                    )
+                    el.child(button("ask-dean", "Ask the dean".into(), false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            let takes = this.takes_along(window);
+                            this.ask_the_dean(takes, window, cx)
+                        }),
+                    ))
                 },
             )
     }
@@ -235,18 +236,26 @@ impl Workspace {
     /// Goes on from a run that closed, where the hand-off's button points, with what the
     /// box holds. An examiner that examines is gone to in its room.
     fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
+        let takes = self.takes_along(window);
         match go {
             Go::To(session) => {
+                self.taking = takes;
                 self.go(Event::GoTo(session), cx);
                 self.land(None, cx);
                 self.focus_reply_box(window, cx);
             }
             Go::Start(args) => {
-                self.start(args, cx);
+                self.start(args, takes, cx);
                 self.focus_reply_box(window, cx);
             }
-            Go::Dean => self.ask_the_dean(window, cx),
+            Go::Dean => self.ask_the_dean(takes, window, cx),
         }
+    }
+
+    /// A control of the thread pressed now takes the box's draft along: the window is the one
+    /// in use, and nothing stands over the thread.
+    fn takes_along(&self, window: &Window) -> bool {
+        self.window_active && !self.covered(window)
     }
 
     /// Something stands over the thread: Subjects, Settings, a picture opened larger, the
@@ -389,7 +398,13 @@ impl Workspace {
         let working = recipient.session().is_some_and(Session::working);
         let closed = matches!(recipient, Recipient::Closed(_));
         let empty = !self.has_draft(Which::Thread, cx) || closed;
-        let wanted = send::placeholder(recipient, working, question);
+        // A start on its way takes no words: nothing typed has to find its session.
+        let starting = self.place.starting;
+        let wanted = if starting {
+            send::STARTING
+        } else {
+            send::placeholder(recipient, working, question)
+        };
         if self.reply_placeholder != wanted {
             self.reply_placeholder = wanted;
             self.reply_box
@@ -407,22 +422,27 @@ impl Workspace {
             .text_size(px(13.))
             .line_height(px(13.))
             .text_color(p.muted)
-            .when(question || blocked, |el| {
-                el.child(div().size(px(7.)).rounded_full().bg(p.accent))
-            })
-            .child("To")
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.ink)
-                    .child(who),
-            )
-            .when_some(state, |el, state| {
-                el.child(
+            // While a start is on its way the box writes to whoever starts, so it names
+            // nobody yet.
+            .when(starting, |el| el.child("Starting…"))
+            .when(!starting, |el| {
+                el.when(question || blocked, |el| {
+                    el.child(div().size(px(7.)).rounded_full().bg(p.accent))
+                })
+                .child("To")
+                .child(
                     div()
-                        .when(blocked, |el| el.text_color(p.accent))
-                        .child(format!("· {state}")),
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
+                        .child(who),
                 )
+                .when_some(state, |el, state| {
+                    el.child(
+                        div()
+                            .when(blocked, |el| el.text_color(p.accent))
+                            .child(format!("· {state}")),
+                    )
+                })
             })
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
@@ -437,6 +457,8 @@ impl Workspace {
                         .child("Jump to latest ↓"),
                 )
             });
+        // One send at a time: while any is on its way, this box cannot send.
+        let busy = self.sending.is_some();
         let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
         let send = h_flex()
@@ -450,7 +472,7 @@ impl Workspace {
             .line_height(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .map(|el| {
-                if empty || sending {
+                if empty || busy || starting {
                     el.text_color(p.muted)
                 } else {
                     el.bg(p.ink)
@@ -495,7 +517,11 @@ impl Workspace {
                     .pb(px(1.))
                     .text_size(px(15.5))
                     .text_color(p.ink)
-                    .child(Textarea::new(&self.reply_box).appearance(false)),
+                    .child(
+                        Textarea::new(&self.reply_box)
+                            .appearance(false)
+                            .disabled(starting),
+                    ),
             )
             .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
@@ -572,9 +598,12 @@ impl Workspace {
                 let args = next.and_then(|n| n.step.start.clone());
                 Card {
                     starting,
-                    on_start: Box::new(move |_, _, cx| {
+                    on_start: Box::new(move |_, window, cx| {
                         if let Some(args) = args.clone() {
-                            entity.update(cx, |this, cx| this.start(args, cx));
+                            entity.update(cx, |this, cx| {
+                                let takes = this.takes_along(window);
+                                this.start(args, takes, cx)
+                            });
                         }
                     }),
                     on_appeal: on_appeal.clone(),
@@ -657,7 +686,7 @@ impl Workspace {
     /// its day.
     pub(super) fn show_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
         self.leave_home();
-        self.go(Event::Chapter, cx);
+        self.go(Event::Chapter(key.to_string()), cx);
         let days = model::days_to(self.views(), key, Local::now()).unwrap_or(0);
         if days > self.days_back {
             self.days_back = days;

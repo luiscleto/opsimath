@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Delivery, Kind, Message, Role, Session, Started, Time, Today};
+use crate::views::{Delivery, Kind, Limits, Message, Role, Session, Started, Time, Today};
+
+use super::aside::{Aside, Boxed, same};
 
 /// Who the reply box writes to.
 #[derive(Debug, Clone, PartialEq)]
@@ -172,14 +174,43 @@ pub enum Leave {
     Home,
 }
 
-/// The box as the learner leaves: whom they picked, whom its draft is held to, whether it
-/// has one, the sessions open, and how many messages the log holds.
+/// The box as the learner leaves: whom they picked, whom its draft is held to, the
+/// sessions open, whether the learner pressed a control of the thread that takes the draft
+/// along, whether the draft was written for where they go, and how many messages the log
+/// holds.
 pub struct Held<'a> {
     pub pick: Option<Pick>,
     pub pin: Option<Pin>,
-    pub draft: bool,
     pub sessions: &'a [Session],
+    /// The hand-off's button, "Ask the dean" or a Start in the thread, with nothing over
+    /// the box.
+    pub takes: bool,
+    /// The draft is an appeal the learner just put in the box for where they go.
+    pub carry: bool,
+    /// Drafts move as the learner goes: not while a start is on its way.
+    pub moves: bool,
     pub after: usize,
+}
+
+/// The thread box's drafts: the one it shows, those put aside, opsi's limits on files, and
+/// the sessions open, which say whose a draft for whichever dean opens is.
+pub struct Drafts<'a> {
+    pub boxed: &'a mut Boxed,
+    pub aside: &'a mut Aside,
+    pub limits: Option<Limits>,
+    pub sessions: &'a [Session],
+}
+
+impl Drafts<'_> {
+    /// Brings the draft of the conversation `to` into the box, before what it holds.
+    fn bring(&mut self, to: &Pin) -> Option<Pin> {
+        self.aside.bring(to, self.boxed, self.limits, self.sessions)
+    }
+
+    /// Puts the box's draft aside for `pin`'s conversation.
+    fn put(&mut self, pin: Pin) {
+        self.aside.put(pin, self.boxed, self.limits, self.sessions);
+    }
 }
 
 /// The box once the learner has left.
@@ -190,27 +221,26 @@ pub struct Left {
 }
 
 /// Ends the stay, then aims the box where the learner went. In that order, the box is
-/// never aimed while the stay still has it writing to nobody. Words and files go with the
-/// learner as if they had picked that session: a draft written for a run that closed, or
-/// held to nobody, is held there now; one held to a session still open stays with it,
-/// except that asking the dean takes any draft. A start holds a draft where it was, or to
-/// the run that closed, until `pin_after_step` knows the session it started. Going Home
-/// leaves the box as it was.
-pub fn leave_stay(stay: &mut Option<Stay>, held: Held, to: &Leave) -> Left {
+/// never aimed while the stay still has it writing to nobody. A draft belongs to the
+/// conversation it was written in: leaving for another, it is put aside, and the box shows
+/// the draft that conversation had, if any. A draft goes with the learner only when it is
+/// theirs to take there: an appeal just put in the box, or a draft for a session that has
+/// closed, when the learner pressed a control of the thread that takes it along; it then
+/// comes after any draft the conversation had. A start puts a draft aside the same way,
+/// and holds one it takes where it was, or to the run that closed, until `pin_after_step`
+/// knows the session it started. Going Home leaves the box as it was.
+pub fn leave_stay(stay: &mut Option<Stay>, held: Held, to: &Leave, mut drafts: Drafts) -> Left {
     let was = stay.take();
     let Held {
         pick,
         pin,
-        draft,
         sessions,
+        takes,
+        carry,
+        moves,
         after,
     } = held;
-    let open = |pin: &Pin| match pin {
-        Pin::Run { id, run, .. } => sessions
-            .iter()
-            .any(|s| s.role.speaks() && s.id == *id && s.run == *run),
-        Pin::NewDean => true,
-    };
+    let draft = !drafts.boxed.is_empty();
     let chose = |role: Role, session: Option<String>| {
         Some(Pick {
             role,
@@ -218,20 +248,15 @@ pub fn leave_stay(stay: &mut Option<Stay>, held: Held, to: &Leave) -> Left {
             after,
         })
     };
-    match to {
-        Leave::Home => Left { pick, pin },
-        Leave::To(session) => Left {
-            pick: chose(session.role, Some(session.id.clone())),
-            pin: if draft {
-                pin.filter(open)
-                    .or_else(|| Pin::from(&Recipient::Session(session.clone())))
-            } else {
-                None
-            },
-        },
-        Leave::Dean(dean) => Left {
-            pick: chose(Role::Dean, None),
-            pin: draft.then(|| match dean {
+    let (pick, to) = match to {
+        Leave::Home => return Left { pick, pin },
+        Leave::To(session) => (
+            chose(session.role, Some(session.id.clone())),
+            Pin::from(&Recipient::Session(session.clone())),
+        ),
+        Leave::Dean(dean) => (
+            chose(Role::Dean, None),
+            Some(match dean {
                 Some(dean) => Pin::Run {
                     id: dean.id.clone(),
                     run: dean.run,
@@ -239,37 +264,87 @@ pub fn leave_stay(stay: &mut Option<Stay>, held: Held, to: &Leave) -> Left {
                 },
                 None => Pin::NewDean,
             }),
-        },
-        Leave::Start => Left {
-            pick: None,
-            pin: if draft {
-                pin.or_else(|| {
-                    was.map(|was| Pin::Run {
-                        id: was.id,
-                        run: was.run,
-                        role: was.role,
-                    })
-                })
-            } else {
-                None
-            },
+        ),
+        Leave::Start => (None, None),
+    };
+    if !moves {
+        return Left { pick, pin };
+    }
+    let written = pin
+        .or_else(|| {
+            was.map(|was| Pin::Run {
+                id: was.id,
+                run: was.run,
+                role: was.role,
+            })
+        })
+        .filter(|_| draft);
+    let Some(written) = written else {
+        // Words held to no one yet, as an appeal just put in the box, go where the
+        // learner goes.
+        let own = to.as_ref().and_then(|to| drafts.bring(to));
+        let pin = if draft { to } else { own };
+        return Left { pick, pin };
+    };
+    let same = to.as_ref().is_some_and(|to| same(to, &written, sessions));
+    if !(same || carry || (takes && !is_open(&written, sessions))) {
+        drafts.put(written);
+        let pin = to.as_ref().and_then(|to| drafts.bring(to));
+        return Left { pick, pin };
+    }
+    match to {
+        Some(to) => {
+            drafts.bring(&to);
+            Left {
+                pick,
+                pin: Some(to),
+            }
+        }
+        None => Left {
+            pick,
+            pin: Some(written),
         },
     }
 }
 
-/// The box's hold once a step the learner started has started, as `started`: a draft held
-/// to a run that has closed goes to it.
-pub fn pin_after_step(pin: Option<Pin>, started: Option<Pin>, sessions: &[Session]) -> Option<Pin> {
-    match (pin, started) {
-        (Some(Pin::Run { id, run, role }), started) => {
-            let open = sessions.iter().any(|s| s.id == id && s.run == run);
-            match started {
-                Some(started) if !open => Some(started),
-                _ => Some(Pin::Run { id, run, role }),
-            }
-        }
-        (pin, _) => pin,
+/// A conversation open to write to: a session's run still open, or whichever dean opens.
+pub fn is_open(pin: &Pin, sessions: &[Session]) -> bool {
+    match pin {
+        Pin::Run { id, run, .. } => sessions
+            .iter()
+            .any(|s| s.role.speaks() && s.id == *id && s.run == *run),
+        Pin::NewDean => true,
     }
+}
+
+/// Whether a draft held to `pin` belongs to the conversation `to`: the same run, or a draft
+/// for whichever dean opens, when `to` is a dean's.
+pub fn owns(to: &Pin, pin: &Pin) -> bool {
+    match (to, pin) {
+        (Pin::Run { role, .. }, Pin::NewDean) => *role == Role::Dean,
+        _ => to == pin,
+    }
+}
+
+/// The box's hold once a session has started, `started`: any draft the box shows is put
+/// aside with its own conversation, and the box shows the started session's own, then the
+/// draft the learner's press of Start took along, `carried`, if any.
+pub fn pin_after_step(
+    pin: Option<Pin>,
+    started: Pin,
+    carried: Option<Boxed>,
+    mut drafts: Drafts,
+) -> Option<Pin> {
+    if let Some(pin) = pin {
+        drafts.put(pin);
+    }
+    let own = drafts.bring(&started);
+    let Some(carried) = carried else {
+        return own;
+    };
+    let dropped = drafts.boxed.join(carried, drafts.limits);
+    drafts.aside.dropped.extend(dropped);
+    Some(started)
 }
 
 /// Whether the hand-off's button takes the keyboard: not while something covers the
@@ -410,7 +485,7 @@ pub(super) fn own(message: &Message, session: &Session) -> bool {
 }
 
 /// The session the box writes to. While the box has text, the one it named when the
-/// learner began typing, or none if that one has closed. The learner's pick holds while
+/// learner began typing, or none if that one has closed or examines. The learner's pick holds while
 /// no other session has spoken since. An examiner that is `examining`, by id, is written to
 /// only in its room, so the box never takes it on its own. Otherwise: the session whose question waits, else the one that spoke
 /// last, else the newest. With no session open, the dean.
@@ -424,7 +499,10 @@ pub fn recipient(
     let speakers: Vec<&Session> = sessions.iter().filter(|s| s.role.speaks()).collect();
     match pin {
         Some(Pin::Run { id, run, role }) => {
-            return match speakers.iter().find(|s| s.id == *id && s.run == *run) {
+            // Words held to an examiner that examines again wait until it stops: only its
+            // room writes to it.
+            let found = speakers.iter().find(|s| s.id == *id && s.run == *run);
+            return match found.filter(|s| Some(s.id.as_str()) != examining) {
                 Some(session) => Recipient::Session((*session).clone()),
                 None => Recipient::Closed(*role),
             };
@@ -625,19 +703,6 @@ pub fn still_appealing(text: &str, drafts: &[String]) -> bool {
     drafts.iter().any(|draft| text.contains(draft.trim()))
 }
 
-/// Whom the box holds to once a send that started a dean has given that dean's run: the
-/// run, where it held to whichever dean opens.
-pub fn pin_after_start(pin: Option<Pin>, started: Option<&(String, Time)>) -> Option<Pin> {
-    match (pin, started) {
-        (Some(Pin::NewDean), Some((id, run))) => Some(Pin::Run {
-            id: id.clone(),
-            run: *run,
-            role: Role::Dean,
-        }),
-        (pin, _) => pin,
-    }
-}
-
 /// Whether a refusal says the run it was for has closed, as opsi words it: "the tutor has
 /// closed", or for an answer, "the tutor that asked has closed".
 pub fn says_closed(reason: &str, role: Role) -> bool {
@@ -646,33 +711,25 @@ pub fn says_closed(reason: &str, role: Role) -> bool {
 }
 
 /// Whom the box holds to once its draft changed, by typing or by a file. An empty box
-/// follows again, and an unheld one with a draft holds to `now`, whom it writes to unheld.
-/// A held one stays held: only the learner's own choice moves a draft.
-pub fn pin_after_change(pin: Option<Pin>, draft: bool, now: &Recipient) -> Option<Pin> {
+/// follows again, and an unheld one with a draft holds to `now`, whom it writes to unheld,
+/// or during a `stay`, when it writes to nobody, to the run that closed. A held one stays
+/// held.
+pub fn pin_after_change(
+    pin: Option<Pin>,
+    draft: bool,
+    now: &Recipient,
+    stay: Option<&Stay>,
+) -> Option<Pin> {
     match (draft, pin) {
         (false, _) => None,
         (true, Some(pin)) => Some(pin),
-        (true, None) => Pin::from(now),
-    }
-}
-
-/// Whether the box is still held to the run a send went to, `to`, as when its text was sent:
-/// only then can its text be what was sent. A box held to whichever dean opens is held to
-/// no run yet.
-pub fn held_to(pin: Option<&Pin>, to: Option<&(String, Time)>) -> bool {
-    match (pin, to) {
-        (Some(Pin::Run { id, run, .. }), Some((to_id, to_run))) => id == to_id && run == to_run,
-        _ => false,
-    }
-}
-
-/// Whom the box stays pinned to once a send arrived: no one when it is empty, else the
-/// session the rest was typed or the files attached for.
-pub fn pin_after_send(rest: &str, files: bool, pin: Option<Pin>) -> Option<Pin> {
-    if rest.trim().is_empty() && !files {
-        None
-    } else {
-        pin
+        (true, None) => Pin::from(now).or_else(|| {
+            stay.map(|stay| Pin::Run {
+                id: stay.id.clone(),
+                run: stay.run,
+                role: stay.role,
+            })
+        }),
     }
 }
 
@@ -931,17 +988,29 @@ mod tests {
         (stay, pin)
     }
 
+    /// The thread box's drafts over `boxed` and `aside`, with no limits on files.
+    fn drafts<'a>(boxed: &'a mut Boxed, aside: &'a mut Aside) -> Drafts<'a> {
+        Drafts {
+            boxed,
+            aside,
+            limits: None,
+            sessions: &[],
+        }
+    }
+
     #[test]
     fn leaving_a_stay_ends_it_first_then_aims_the_box_where_the_learner_went() {
         let (stay, written) = staying();
         let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
         let tutor = tutor("t1", "2026-11-24T17:30:00Z");
         let open = [dean.clone(), tutor.clone()];
-        let held = |pin: Option<Pin>, draft: bool| Held {
+        let held = |pin: Option<Pin>| Held {
             pick: None,
             pin,
-            draft,
             sessions: &open,
+            takes: true,
+            carry: false,
+            moves: true,
             after: 7,
         };
         for (to, aimed) in [
@@ -954,8 +1023,16 @@ mod tests {
         ] {
             for pin in [Some(written.clone()), None] {
                 let mut left = stay.clone();
-                let after = leave_stay(&mut left, held(pin.clone(), true), &to);
+                let (mut boxed, mut aside) = (Boxed::words("for the examiner"), Aside::default());
+                let after = leave_stay(
+                    &mut left,
+                    held(pin.clone()),
+                    &to,
+                    drafts(&mut boxed, &mut aside),
+                );
                 assert_eq!(left, None, "the stay ends first");
+                assert_eq!(aside.pins().count(), 0, "the closed run's draft goes along");
+                assert_eq!(boxed.text, "for the examiner");
                 assert_eq!(after.pin, Pin::from(&aimed), "{to:?} with {pin:?}");
                 assert_eq!(
                     after.pick.as_ref().map(|p| (p.role, p.after)),
@@ -973,7 +1050,9 @@ mod tests {
                 );
             }
             let mut left = stay.clone();
-            assert_eq!(leave_stay(&mut left, held(None, false), &to).pin, None);
+            let (mut boxed, mut aside) = (Boxed::default(), Aside::default());
+            let after = leave_stay(&mut left, held(None), &to, drafts(&mut boxed, &mut aside));
+            assert_eq!(after.pin, None);
         }
     }
 
@@ -985,11 +1064,19 @@ mod tests {
         let held = Held {
             pick: None,
             pin: None,
-            draft: true,
             sessions: &open,
+            takes: true,
+            carry: false,
+            moves: true,
             after: 0,
         };
-        let after = leave_stay(&mut left, held, &Leave::Start);
+        let (mut boxed, mut aside) = (Boxed::words("for the examiner"), Aside::default());
+        let after = leave_stay(
+            &mut left,
+            held,
+            &Leave::Start,
+            drafts(&mut boxed, &mut aside),
+        );
         assert_eq!(left, None);
         assert_eq!(after.pick, None);
         assert_eq!(
@@ -998,27 +1085,34 @@ mod tests {
             "until the start lands, nothing is sent"
         );
         let started = tutor("t1", "2026-11-24T18:00:00Z");
+        let to_started = Pin::from(&Recipient::Session(started)).unwrap();
+        // The start holds the carried draft apart until it lands.
+        let carried = std::mem::take(&mut boxed);
         let landed = pin_after_step(
-            after.pin,
-            Pin::from(&Recipient::Session(started.clone())),
-            &open,
+            None,
+            to_started.clone(),
+            Some(carried),
+            drafts(&mut boxed, &mut aside),
         );
-        assert_eq!(landed, Pin::from(&Recipient::Session(started.clone())));
+        assert_eq!(
+            landed,
+            Some(to_started.clone()),
+            "the draft the press took along"
+        );
+        assert_eq!(boxed.text, "for the examiner");
         let to_dean = Pin::from(&Recipient::Session(open[0].clone()));
+        let mut shown = Boxed::words("for the dean");
         assert_eq!(
             pin_after_step(
                 to_dean.clone(),
-                Pin::from(&Recipient::Session(started)),
-                &open
+                to_started,
+                None,
+                drafts(&mut shown, &mut aside)
             ),
-            to_dean,
-            "a draft held to a session still open stays with it"
+            None,
+            "a draft the box shows for another session stays with it"
         );
-        assert_eq!(
-            pin_after_step(Some(written.clone()), None, &open),
-            Some(written),
-            "a start that did not happen leaves the box as it was"
-        );
+        assert!(aside.pins().eq([&to_dean.unwrap()]));
     }
 
     #[test]
@@ -1033,11 +1127,19 @@ mod tests {
         let held = Held {
             pick: Some(pick.clone()),
             pin: Some(written.clone()),
-            draft: true,
             sessions: &[],
+            takes: false,
+            carry: false,
+            moves: true,
             after: 9,
         };
-        let after = leave_stay(&mut left, held, &Leave::Home);
+        let (mut boxed, mut aside) = (Boxed::words("for the examiner"), Aside::default());
+        let after = leave_stay(
+            &mut left,
+            held,
+            &Leave::Home,
+            drafts(&mut boxed, &mut aside),
+        );
         assert_eq!(left, None);
         assert_eq!((after.pick, after.pin), (Some(pick), Some(written)));
     }
@@ -1152,10 +1254,18 @@ mod tests {
             None,
             &look(reading.as_ref(), std::slice::from_ref(&dean), &messages),
         );
-        let now = while_staying(Recipient::Session(dean), stay.as_ref(), false);
-        let pin = pin_after_change(None, true, &now);
-        assert_eq!(pin, None, "a file that lands now holds to nobody new");
+        let now = while_staying(Recipient::Session(dean.clone()), stay.as_ref(), false);
+        let pin = pin_after_change(None, true, &now, stay.as_ref());
+        assert_eq!(
+            pin, reading,
+            "words or a file that land now are held to the run that closed"
+        );
         assert_eq!(now, Recipient::Closed(Role::Examiner));
+        assert_eq!(
+            recipient(&[dean], &messages, None, pin.as_ref(), None),
+            now,
+            "and still are once the stay ends"
+        );
         let (who, note) = to_line(&now, false, false, None);
         assert_eq!(who, "the examiner");
         assert!(
@@ -1201,37 +1311,6 @@ mod tests {
         ];
         let chosen = recipient(&[dean.clone(), tutor], &messages, None, None, None);
         assert_eq!(chosen, Recipient::Session(dean));
-    }
-
-    #[test]
-    fn text_typed_while_a_dean_starts_is_held_to_the_dean_it_started() {
-        let run = at("2026-11-24T09:00:00Z");
-        let started = ("t9".to_string(), run);
-        let held = pin_after_start(Some(Pin::NewDean), Some(&started));
-        assert_eq!(
-            held,
-            Some(Pin::Run {
-                id: "t9".into(),
-                run,
-                role: Role::Dean,
-            })
-        );
-        let later = session("t7", Role::Dean, "2026-11-24T10:00:00Z");
-        assert_eq!(
-            recipient(&[later], &[], None, held.as_ref(), None),
-            Recipient::Closed(Role::Dean),
-            "a later dean does not take it"
-        );
-        assert_eq!(
-            pin_after_start(Some(Pin::NewDean), None),
-            Some(Pin::NewDean)
-        );
-        let tutor = Some(Pin::Run {
-            id: "t1".into(),
-            run,
-            role: Role::Tutor,
-        });
-        assert_eq!(pin_after_start(tutor.clone(), Some(&started)), tutor);
     }
 
     #[test]
@@ -1466,71 +1545,25 @@ mod tests {
     }
 
     #[test]
-    fn a_send_that_leaves_text_keeps_its_pin() {
-        let pin = Some(Pin::Run {
-            id: "t1".into(),
-            run: at("2026-11-24T09:00:00Z"),
-            role: Role::Tutor,
-        });
-        assert_eq!(pin_after_send("", false, pin.clone()), None);
-        assert_eq!(
-            pin_after_send("Also about lifetimes", false, pin.clone()),
-            pin,
-            "what was typed during the send stays with the session it was typed for"
-        );
-        assert_eq!(
-            pin_after_send("", true, pin.clone()),
-            pin,
-            "so does a file attached during the send"
-        );
-    }
-
-    #[test]
     fn a_file_moves_no_draft_and_only_holds_an_unheld_one() {
         let tutor = tutor("t1", "2026-11-24T09:00:00Z");
         let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
         let held = Pin::from(&Recipient::Session(tutor));
         let now = Recipient::Session(dean);
         assert_eq!(
-            pin_after_change(held.clone(), true, &now),
+            pin_after_change(held.clone(), true, &now, None),
             held,
             "a held draft stays with whom it was written for, whoever asks meanwhile"
         );
-        assert_eq!(pin_after_change(None, true, &now), Pin::from(&now));
+        assert_eq!(pin_after_change(None, true, &now, None), Pin::from(&now));
         assert_eq!(
-            pin_after_change(held, false, &now),
+            pin_after_change(held, false, &now, None),
             None,
             "an emptied box follows again"
         );
         assert_eq!(
-            pin_after_change(None, true, &Recipient::Closed(Role::Tutor)),
+            pin_after_change(None, true, &Recipient::Closed(Role::Tutor), None),
             None
-        );
-    }
-
-    #[test]
-    fn a_finished_send_clears_only_text_still_held_to_the_run_it_went_to() {
-        let tutor = tutor("t1", "2026-11-24T09:00:00Z");
-        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
-        let to_tutor = (tutor.id.clone(), tutor.run);
-        let held = Pin::from(&Recipient::Session(tutor.clone()));
-        assert!(held_to(held.as_ref(), Some(&to_tutor)));
-        let moved = Pin::from(&Recipient::Session(dean.clone()));
-        assert!(
-            !held_to(moved.as_ref(), Some(&to_tutor)),
-            "moved to the dean while the send was on its way"
-        );
-        assert!(!held_to(None, Some(&to_tutor)));
-        let later = Pin::Run {
-            id: tutor.id.clone(),
-            run: at("2026-11-24T10:00:00Z"),
-            role: Role::Tutor,
-        };
-        assert!(!held_to(Some(&later), Some(&to_tutor)));
-        let to_dean = (dean.id.clone(), dean.run);
-        assert!(
-            !held_to(Some(&Pin::NewDean), Some(&to_dean)),
-            "a box moved to a new dean is not held to the dean the send went to"
         );
     }
 

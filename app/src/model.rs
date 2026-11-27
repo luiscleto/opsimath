@@ -3,6 +3,7 @@
 //! names what the rest of the app takes from them, and the views they all read.
 
 mod alerts;
+mod aside;
 mod chapters;
 mod day;
 mod home;
@@ -20,20 +21,23 @@ mod words;
 
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod walk;
 
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
+pub use self::aside::{Boxed, same};
 pub use self::chapters::{Head, Row};
 pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
 pub use self::home::{
     Conversation, Conversations, ENDED_AT_ONCE, LeftOff, Note, conversation_session, conversations,
-    left_off, past_covers,
+    left_off, past_covers, unsaid,
 };
 pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;
-pub use self::place::{Event, Place, StartedRun, World, step};
+pub use self::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
 pub use self::recipient::{
-    Go, Handoff, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
+    Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
     says_closed, start_outcome, to_line, twin_subject,
 };
 pub use self::reply::{Appealed, Back, ReplyBox};
@@ -41,7 +45,7 @@ pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, room, stepped_out};
 pub use self::rows::{
     Landing, Show, at_thread_end, days_to, heading, landing, last_said, new_message, same_place,
-    thread,
+    thread, with_on_the_way,
 };
 pub use self::subjects::{Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts};
 pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};

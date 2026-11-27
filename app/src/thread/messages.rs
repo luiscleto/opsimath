@@ -169,6 +169,45 @@ pub(super) fn learner(message: &Message, frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
+/// What the learner sent, on its way: their words, quieter, and the names of its files.
+pub(super) fn on_the_way(text: &str, files: &[String], frame: &Frame) -> AnyElement {
+    let p = frame.palette;
+    let note = match files.len() {
+        0 => "Sending…".to_string(),
+        _ => format!("Sending… with {}", files.join(", ")),
+    };
+    v_flex()
+        .w(frame.measure)
+        .pl(px(88.))
+        .mt(px(14.))
+        .child(
+            div()
+                .w_full()
+                .px(px(16.))
+                .py(px(13.))
+                .rounded(px(12.))
+                .bg(p.sunk)
+                .opacity(0.7)
+                .when(!text.is_empty(), |el| {
+                    el.child(typed(
+                        "on-the-way",
+                        text.to_string(),
+                        Voice::learner(frame),
+                        frame,
+                    ))
+                })
+                .when(text.is_empty(), |el| el.child(div().h(px(4.)))),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .child(note),
+        )
+        .into_any_element()
+}
+
 pub(super) fn poke(message: &Message, frame: &Frame) -> AnyElement {
     let missed = if message.delivered == Some(false) {
         " · not delivered"
