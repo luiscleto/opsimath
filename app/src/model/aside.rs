@@ -31,7 +31,8 @@ impl Boxed {
     }
 
     /// Takes the appeals out: the words from the first appeal's first words on, with the
-    /// first words of each. The words before them and the files stay.
+    /// first words of each, and the files when no words come before them. Words before them
+    /// stay, and the files with them.
     pub fn take_appeals(&mut self) -> Boxed {
         let start = self
             .appealing
@@ -45,9 +46,13 @@ impl Boxed {
         };
         let text = self.text.split_off(start);
         self.text.truncate(self.text.trim_end().len());
+        let draft = match self.text.is_empty() {
+            true => std::mem::take(&mut self.draft),
+            false => Draft::default(),
+        };
         Boxed {
             text,
-            draft: Draft::default(),
+            draft,
             appealing: std::mem::take(&mut self.appealing),
         }
     }
@@ -275,6 +280,33 @@ mod tests {
             draft,
             appealing: vec![],
         }
+    }
+
+    #[test]
+    fn the_appeals_take_the_files_only_with_no_words_before_them() {
+        let appeal = "I want to appeal the result of the exam on Ownership: ";
+        let proof = || Attached::new(PathBuf::from("/tmp/proof.png"), 1, false);
+        let mut alone = Boxed {
+            text: format!("{appeal}I said Copy."),
+            appealing: vec![appeal.into()],
+            ..Boxed::default()
+        };
+        alone.draft.add(proof(), None);
+        let taken = alone.take_appeals();
+        assert_eq!(taken.text, format!("{appeal}I said Copy."));
+        assert_eq!(taken.draft.files.len(), 1, "the files were the appeal's");
+        assert!(alone.is_empty());
+
+        let mut after_words = Boxed {
+            text: format!("Can we drop Friday?\n\n{appeal}"),
+            appealing: vec![appeal.into()],
+            ..Boxed::default()
+        };
+        after_words.draft.add(proof(), None);
+        let taken = after_words.take_appeals();
+        assert!(taken.draft.is_empty(), "the files stay with the words");
+        assert_eq!(after_words.text, "Can we drop Friday?");
+        assert_eq!(after_words.draft.files.len(), 1);
     }
 
     #[test]

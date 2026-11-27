@@ -543,8 +543,8 @@ impl State {
     /// "Appeal this result", as the window does it with `ReplyBox::appeal`: refused while
     /// the box holds a draft for anyone else, else the appeal's words after those in the
     /// box. A first appeal is for whom it goes to; one joined to the box goes where the
-    /// box goes, and the appeals in the box, with the words after them, are for whom the
-    /// box is for once it went.
+    /// box goes, and the appeals in the box, with the words after them and, when no words
+    /// come before them, the box's files, are for whom the box is for once it went.
     fn appeal(&mut self) {
         // Like typing, an appeal waits for a start on its way.
         if self.place.starting {
@@ -569,7 +569,8 @@ impl State {
         let for_ = conversation(&to, &self.sessions);
         self.tagged.push(Tagged { token, for_ });
         // The appeals run from the first one's first words to the end of the box's words,
-        // the learner's case for them included.
+        // the learner's case for them included, and take the files when no words come
+        // before them.
         let words: Vec<String> = self
             .boxed
             .text
@@ -577,15 +578,19 @@ impl State {
             .map(str::to_string)
             .collect();
         let first = words.iter().position(|w| self.boxed.appealing.contains(w));
-        let appeals = first.map_or(vec![], |first| words[first..].to_vec());
+        let mut appeals = first.map_or(vec![], |first| words[first..].to_vec());
+        // With no words before the appeals, the box's files are theirs too.
+        if first == Some(0) {
+            let files = self.boxed.draft.files.iter().map(|file| file.name.clone());
+            appeals.extend(files);
+        }
         self.step(Event::Appeal { first: !already }, false);
         let Some(owner) = self.box_owner() else {
             return;
         };
         let owner = conversation(&owner, &self.sessions);
-        let in_box = self.tokens_in_box();
         for tagged in &mut self.tagged {
-            if appeals.contains(&tagged.token) && in_box.contains(&tagged.token) {
+            if appeals.contains(&tagged.token) {
                 tagged.for_ = owner.clone();
             }
         }
