@@ -108,7 +108,8 @@ enum Command {
         /// The same in hours, such as 1.5
         #[arg(long)]
         hours: Option<f64>,
-        /// Minutes the learner has from now: the day becomes the minutes done plus these
+        /// Minutes the learner has from now: the day becomes the minutes done, plus what
+        /// lessons under way have already used of their charge, plus these
         #[arg(long, conflicts_with_all = ["minutes", "hours"])]
         more: Option<u32>,
         #[arg(long)]

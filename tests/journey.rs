@@ -7814,6 +7814,11 @@ fn help_and_listings_say_what_is_true() {
         help.contains("refused when it differs in one opsi started"),
         "{help}"
     );
+    let help = with_fake_hc(vault, "", &["today", "--help"]);
+    assert!(
+        help.contains("what lessons under way have already used of their charge"),
+        "{help}"
+    );
 
     // Runs listed for the dean read in the dean's offset.
     write_runs(
