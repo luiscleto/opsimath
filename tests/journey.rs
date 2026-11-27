@@ -8473,6 +8473,44 @@ fn records_of_a_run_opsi_has_no_entry_for_are_struck_by_the_start_they_name() {
 }
 
 #[test]
+fn a_minute_finds_a_run_opsi_has_no_entry_for_that_began_in_an_earlier_minute() {
+    let now = "2026-11-14T20:00:00+00:00";
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    fake_world(vault);
+    append_log(
+        vault,
+        &[
+            r#"{"ts":"2026-11-14T18:30:00Z","node":"r1.2","kind":"lesson","grader":"tutor","session":"t7","role":"tutor","run":"2026-11-14T18:20:00Z"}"#.to_string(),
+            r#"{"ts":"2026-11-14T19:00:30Z","node":"r1.1","kind":"lesson","grader":"tutor","session":"t7","role":"tutor","run":"2026-11-14T18:55:00Z"}"#.to_string(),
+        ],
+    );
+    let struck = fake_at_ok(
+        vault,
+        "t5",
+        now,
+        &[
+            "strike",
+            "t7",
+            "--since",
+            "2026-11-14 19:00",
+            "--reason",
+            "x",
+        ],
+    );
+    assert!(
+        struck.contains("session t7 from Sat 2026-11-14 18:55"),
+        "{struck}"
+    );
+    assert!(
+        struck.contains("1 record in rust no longer counts"),
+        "{struck}"
+    );
+    assert!(map_line(vault, now, "r1.1").contains("0/5"));
+    assert!(map_line(vault, now, "r1.2").contains("1/5"));
+}
+
+#[test]
 fn a_reply_to_an_old_question_names_the_run_it_reaches() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();

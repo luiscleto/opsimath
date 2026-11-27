@@ -1077,8 +1077,9 @@ tutor, since no other role holds an exam.
   the day's plan follow record times and the local date, so they can shift or
   count a day twice. A strike is exact for lines that name their run; others go
   by time, so a strike can miss one or take one from another run of the id.
-  `--since` is exact given a run's start; a minute with lines of two runs is
-  refused with both. `opsi messages --after` can miss a newly struck message
+  `--since` is exact given a run's start; a minute with lines of one run finds
+  that run, whenever it began, and a minute with lines of two runs is refused
+  with both. `opsi messages --after` can miss a newly struck message
   until a full reload.
 
 ## Studies behind the rules

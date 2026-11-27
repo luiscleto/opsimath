@@ -97,8 +97,8 @@ fn stamp(ts: Time) -> String {
 }
 
 /// The run of the session `session` to strike. With `since`, a second or a minute, the
-/// known run that time falls in, or else the session's records from then up to its next
-/// run that opsi knows. Without, its one run, when opsi knows when it began and it has no
+/// known run that time falls in, the one run whose lines fall in it, or else the session's
+/// records from then up to its next run that opsi knows. Without, its one run, when opsi knows when it began and it has no
 /// other; otherwise this refuses and lists what the session recorded and when, so the dean
 /// can name the run.
 pub fn resolve(
@@ -167,6 +167,16 @@ pub fn resolve(
         }
         if let [run] = matched.as_slice() {
             return Ok(Target::of_run(runs, run));
+        }
+        // The one run whose lines fall in the minute began before it.
+        if matched.is_empty()
+            && named.is_empty()
+            && let [start] = starts.as_slice()
+        {
+            if let Some(run) = known.iter().find(|run| run.entry.started == *start) {
+                return Ok(Target::of_run(runs, run));
+            }
+            named.push(*start);
         }
         if let [start] = named.as_slice() {
             // Known only by the start its lines name, it ends before it begins, so the
