@@ -606,10 +606,10 @@ with Resume.
   the press of Start took along, if any; a start that did not happen, or an
   exam, leaves that draft as it was. If opsi's answer to a start does not
   come, the box comes back when its time is up, and a start that failed
-  gives the box back before the views are read again. A file picked,
-  dropped or pasted goes to the conversation the box showed when it was
-  picked, even if the box shows another by the time it is read, or a Start
-  is on its way. When two
+  gives the box back before the views are read again. A file dropped or
+  pasted goes to the conversation the box shows then, and a file picked to
+  the one it showed when the picker opened, even if the box shows another
+  by the time it is read, or a Start is on its way. When two
   drafts of one conversation join, the earlier comes first and a file is
   kept once; files past opsi's limits stay, and the box says why opsi
   would refuse them, so the learner takes off the ones they choose.

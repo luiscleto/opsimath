@@ -355,6 +355,15 @@ impl Place {
             .or_else(|| Pin::from(&self.recipient(views)))
     }
 
+    /// The conversation files coming into the thread's box now are for: the one it shows,
+    /// and none while a start is on its way, when the box takes no file.
+    pub fn files_for(&self, views: Views) -> Option<Pin> {
+        if self.starting {
+            return None;
+        }
+        self.shown(views)
+    }
+
     /// Where files picked for the conversation the box showed then, `to`, go now: into the
     /// box while it shows that conversation, else into that conversation's draft. While a
     /// start is on its way the box takes none, so they wait in that draft.
@@ -1097,6 +1106,20 @@ mod tests {
             "picked before a Start and confirmed during it"
         );
         assert_eq!(place.files_go(None, seen), FilesGo::Nowhere);
+    }
+
+    #[test]
+    fn files_dropped_or_pasted_while_a_start_is_on_its_way_go_nowhere() {
+        let sessions = [dean(), lesson()];
+        let messages = said();
+        let seen = views(&messages, &sessions, None);
+        let mut place = Place::default();
+        assert_eq!(place.files_for(seen), place.shown(seen));
+        assert!(place.files_for(seen).is_some());
+        place.starting = true;
+        assert!(place.shown(seen).is_some(), "the box still names someone");
+        let to = place.files_for(seen);
+        assert_eq!(place.files_go(to.as_ref(), seen), FilesGo::Nowhere);
     }
 
     #[test]

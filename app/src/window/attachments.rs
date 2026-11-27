@@ -65,14 +65,14 @@ impl Workspace {
     }
 
     fn add_files(&mut self, which: Which, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let to = self.shown_for(which);
+        let to = self.files_for(which);
         self.attach(which, paths, Vec::new(), to, cx);
     }
 
-    /// The conversation the thread's box shows, for files coming into it.
-    fn shown_for(&self, which: Which) -> Option<Pin> {
+    /// The conversation files coming into the thread's box now are for.
+    fn files_for(&self, which: Which) -> Option<Pin> {
         (which == Which::Thread)
-            .then(|| self.place.shown(self.views()))
+            .then(|| self.place.files_for(self.views()))
             .flatten()
     }
 
@@ -194,7 +194,7 @@ impl Workspace {
         if which == Which::Thread && self.place.starting {
             return;
         }
-        let to = self.shown_for(which);
+        let to = self.files_for(which);
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -277,7 +277,7 @@ impl Workspace {
         if pictures.is_empty() && paths.is_empty() {
             return false;
         }
-        let to = self.shown_for(which);
+        let to = self.files_for(which);
         self.attach(which, paths, pictures, to, cx);
         true
     }

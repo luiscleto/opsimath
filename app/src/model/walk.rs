@@ -4,12 +4,13 @@
 //! exactly one place, the box, a draft put aside, the send on its way or delivered, and
 //! sits under the conversation it was written for. A word written for whichever dean
 //! opens is the open dean's once one is open, and stays that dean's. A press that takes a
-//! closed session's draft along moves only what the box held at that press.
+//! closed session's draft along moves only what the box held at that press. A file dropped
+//! on the box or pasted into it lands in the box the learner sees, or nowhere.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::drafts::Attached;
+use crate::drafts::{Attached, Draft};
 use crate::views::{Kind, Limits, Message, Role, Session};
 
 use super::aside::{Boxed, conversation, same};
@@ -17,7 +18,7 @@ use super::chapters::chapter_key;
 use super::conversations;
 use super::fixtures::{message, now, session, tutor, views};
 use super::home::unsaid;
-use super::place::{Event, Landed, Place, StartedRun, World, appeal_to, step};
+use super::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
 use super::recipient::{Pin, is_open, pin_after_change};
 
 /// opsi's limits on files, low so that joining two drafts can pass them.
@@ -31,6 +32,9 @@ const LIMITS: Limits = Limits {
 enum Act {
     Type,
     Attach,
+    /// A file dropped on the thread's box, or a picture pasted into it.
+    Drop,
+    Paste,
     Send,
     Lands,
     Fails,
@@ -89,6 +93,9 @@ struct State {
     /// Tokens the last act must have left in the box: a send that did not arrive, to the
     /// conversation the learner stays on or was reading, while the box held nothing.
     back_in_box: Vec<String>,
+    /// Tokens the last act must have left in the box: a file dropped or pasted, which goes
+    /// in the box the learner sees or nowhere.
+    in_sight: Vec<String>,
     /// Sessions dropped out of the list for now.
     away: Vec<Session>,
     home: bool,
@@ -107,6 +114,7 @@ impl State {
             pending: vec![],
             away: vec![],
             back_in_box: vec![],
+            in_sight: vec![],
             home: false,
             count: 0,
         }
@@ -169,31 +177,40 @@ impl State {
     /// The learner puts a word or a file in the box, as the window does: the box holds to
     /// whom it names, and takes nothing while a start is on its way.
     fn put(&mut self, file: bool) {
+        self.put_in(file.then_some(false));
+    }
+
+    /// As `put`, with `file` a file when given, and whether it is the app's own copy of a
+    /// pasted picture. Returns the token put in.
+    fn put_in(&mut self, file: Option<bool>) -> Option<String> {
         let views = views(&self.messages, &self.sessions, None);
         let now = self.place.recipient(views);
         let pin = pin_after_change(self.place.pin.take(), true, &now, self.place.stay.as_ref());
         let Some(for_) = pin.clone() else {
             self.place.pin = pin;
-            return;
+            return None;
         };
         self.place.pin = pin;
-        let token = self.next(if file { "f" } else { "w" });
-        if file {
+        let token = self.next(if file.is_some() { "f" } else { "w" });
+        if let Some(temporary) = file {
             let path = PathBuf::from(format!("/tmp/opsimath-walk/{token}"));
             // A file past opsi's limits does not go in, as the window refuses it.
             if !self
                 .boxed
                 .draft
-                .add(Attached::new(path, 1, false), Some(LIMITS))
+                .add(Attached::new(path, 1, temporary), Some(LIMITS))
             {
-                return;
+                return None;
             }
         } else {
             self.boxed.text.push(' ');
             self.boxed.text.push_str(&token);
         }
         let for_ = conversation(&for_, &self.sessions);
-        self.tagged.push(Tagged { token, for_ });
+        self.tagged.push(Tagged {
+            token: token.clone(),
+            for_,
+        });
         self.step(
             Event::Look {
                 at_end: !self.home,
@@ -201,11 +218,44 @@ impl State {
             },
             false,
         );
+        Some(token)
+    }
+
+    /// A file dropped on the thread's box or pasted into it, as the window takes it: for
+    /// the conversation the box shows now, where `Place::files_go` puts it.
+    fn comes_in(&mut self, pasted: bool) {
+        let views = views(&self.messages, &self.sessions, None);
+        let to = self.place.files_for(views);
+        match self.place.files_go(to.as_ref(), views) {
+            FilesGo::Nowhere => {}
+            FilesGo::Box => {
+                let token = self.put_in(Some(pasted));
+                self.in_sight.extend(token);
+            }
+            FilesGo::Aside(to) => {
+                let token = self.next("f");
+                let path = PathBuf::from(format!("/tmp/opsimath-walk/{token}"));
+                let mut draft = Draft::default();
+                if !draft.add(Attached::new(path, 1, pasted), Some(LIMITS)) {
+                    return;
+                }
+                let mut place = std::mem::take(&mut self.place);
+                place.attach_aside(to.clone(), draft, &self.world(false));
+                place.aside.dropped.clear();
+                self.place = place;
+                let for_ = conversation(&to, &self.sessions);
+                self.tagged.push(Tagged {
+                    token: token.clone(),
+                    for_,
+                });
+                self.in_sight.push(token);
+            }
+        }
     }
 
     /// What the learner and the sessions can do now.
     fn acts(&self) -> Vec<Act> {
-        let mut acts = vec![];
+        let mut acts = vec![Act::Drop, Act::Paste];
         let starting = self.place.starting;
         if !starting {
             acts.extend([Act::Type, Act::Attach, Act::Send]);
@@ -288,6 +338,7 @@ impl State {
             }
             _ => vec![],
         };
+        self.in_sight.clear();
         self.act_on(act);
         match act {
             Act::Start { .. } => self.pending = carried,
@@ -346,6 +397,8 @@ impl State {
         match act {
             Act::Type => self.put(false),
             Act::Attach => self.put(true),
+            Act::Drop => self.comes_in(false),
+            Act::Paste => self.comes_in(true),
             Act::Send => {
                 self.home = false;
                 self.step(Event::Send, false);
@@ -572,6 +625,9 @@ impl State {
             return Err(
                 "a send that did not arrive is not back in the box the learner reads".into(),
             );
+        }
+        if self.in_sight.iter().any(|token| !in_box.contains(token)) {
+            return Err("a file dropped or pasted is not in the box the learner sees".into());
         }
         // Each draft put aside for a conversation that ended is one Home lists, to open.
         let ended: Vec<&Pin> = self
