@@ -2436,6 +2436,25 @@ fn a_last_line_cut_inside_a_character_is_ignored_and_replaced_by_the_next_record
 }
 
 #[test]
+fn messages_are_read_while_a_graph_does_not_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    rust_vault(vault);
+    let said = r#"{"id":"m1","ts":"2026-11-14T19:00:00Z","session":"t1","role":"dean","kind":"say","text":"hello","run":"2026-11-14T19:00:00Z"}"#;
+    std::fs::create_dir_all(vault.join(".opsimath")).unwrap();
+    std::fs::write(
+        vault.join(".opsimath").join("messages.jsonl"),
+        format!("{said}\n"),
+    )
+    .unwrap();
+    let graph = vault.join("rust").join("graph.toml");
+    std::fs::write(&graph, read(&graph) + "not valid toml = = =\n").unwrap();
+    let now = "2026-11-14T19:01:00Z";
+    let listed = ok(vault, now, "setup", &["messages"]);
+    assert_eq!(listed, "m1 2026-11-14 19:00 t1 dean - say\n    hello\n");
+}
+
+#[test]
 fn an_unfinished_last_line_is_ignored_and_replaced_by_the_next_record() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();

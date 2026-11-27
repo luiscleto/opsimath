@@ -1970,7 +1970,7 @@ fn messages(session: Option<&str>, after: Option<&str>, json: bool) -> Result<i3
     let log = channel::read(&vault.root)?;
     let host = host::find();
     let reachable = channel::reachable(&vault.root, host.as_deref())?;
-    let strikes = strike::struck_runs(&vault.load_topics()?);
+    let strikes = strike::struck_in_logs(&vault)?;
     // A strike changes messages sent before it, so a reader past them sees them again.
     let cursor = after.and_then(|after| log.iter().find(|message| message.id == after));
     let mut again = Vec::new();
