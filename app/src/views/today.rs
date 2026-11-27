@@ -129,6 +129,12 @@ pub struct Step {
     /// What the examiner session this step starts takes with it.
     #[serde(default)]
     pub takes: Option<Takes>,
+    /// For a lesson: how many sources it lists.
+    #[serde(default)]
+    pub sources: Option<usize>,
+    /// For a lesson: whether it has a lab.
+    #[serde(default)]
+    pub has_lab: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

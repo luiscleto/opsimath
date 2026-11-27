@@ -36,6 +36,16 @@ pub fn plan_right(width: f32) -> Option<f32> {
     (width >= TWO_COLUMNS).then(|| MARGIN + (width - 2. * MARGIN - body) / 2. + PLAN)
 }
 
+/// What a mouse press does.
+pub type OnMouseDown = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// The sheet that stands beside the plan, between the top bar and the box to the dean,
+/// and what a press on the page around it does: the box is not around it.
+pub struct Aside {
+    pub sheet: AnyElement,
+    pub on_press_around: OnMouseDown,
+}
+
 pub struct Home<'a> {
     pub day: Option<&'a Day>,
     pub error: Option<&'a str>,
@@ -63,6 +73,7 @@ pub struct Home<'a> {
     pub on_theme: OnClick,
     pub theme_label: &'static str,
     pub dean: Dean<'a>,
+    pub aside: Option<Aside>,
 }
 
 /// The box to the dean at the foot.
@@ -104,6 +115,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         on_theme,
         theme_label,
         dean,
+        aside,
     } = home;
     let two = width >= px(TWO_COLUMNS);
 
@@ -216,11 +228,17 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
             el.child(thread::quiet_button("back-to-thread", &back, p).on_click(on_back))
         });
 
-    v_flex()
-        .size_full()
-        .bg(p.paper)
-        .text_color(p.ink)
-        .font_family(SANS)
+    let (aside, on_press_around) = match aside {
+        Some(aside) => (Some(aside.sheet), Some(aside.on_press_around)),
+        None => (None, None),
+    };
+    let above_box = v_flex()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .when_some(on_press_around, |el, on_press| {
+            el.capture_any_mouse_down(on_press)
+        })
         .child(bar)
         .child(
             div()
@@ -269,6 +287,22 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                         ),
                 ),
         )
+        .when_some(aside, |el, sheet| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(px(BAR))
+                    .right_0()
+                    .bottom_0()
+                    .child(sheet),
+            )
+        });
+    v_flex()
+        .size_full()
+        .bg(p.paper)
+        .text_color(p.ink)
+        .font_family(SANS)
+        .child(above_box)
         .child(dean_box(dean, two, p))
 }
 

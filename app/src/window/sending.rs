@@ -125,7 +125,7 @@ impl Workspace {
     /// opens on the dean's chapter once it arrives; until then the text stays on the page.
     pub(super) fn send_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A send that starts a dean would race the start on its way.
-        if self.subjects.is_some() || self.settings.is_some() || self.place.starting {
+        if self.overlaid(window) || self.place.starting {
             return;
         }
         if self.sending.is_some() || !self.has_draft(Which::Dean, cx) {

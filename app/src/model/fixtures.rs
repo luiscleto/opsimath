@@ -132,6 +132,8 @@ pub(super) fn step(
         started: false,
         daily_limit: false,
         takes: None,
+        sources: None,
+        has_lab: None,
     }
 }
 

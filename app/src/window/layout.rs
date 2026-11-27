@@ -46,6 +46,7 @@ impl Render for Workspace {
             )
         });
         self.show_box_text(window, cx);
+        self.keep_reading_focus(window, cx);
         if let Some(room) = self.room() {
             // The exam ends on the thread, at its results, whatever page it began over.
             self.home = Some(false);

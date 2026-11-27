@@ -1,7 +1,7 @@
-//! A lesson's reading from Home: the sources and lab of each lesson of the day's plan,
-//! read once, the links on the lessons' steps, and the sheet a link opens.
+//! A lesson's reading from Home: the links on the lessons' steps, the sheet a link opens
+//! with the reads it makes, and where the keyboard's focus goes while it covers Home.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::Local;
@@ -10,89 +10,45 @@ use gpui_kit::*;
 use crate::lesson_sheet::{self, Links};
 use crate::model;
 use crate::theme::Palette;
-use crate::views::Lab;
 use crate::{home, thread};
 
 use super::layout::over_page;
 use super::{Workspace, page_frame};
 
-#[derive(Default)]
 pub(super) struct HomeReading {
     /// The lesson whose sheet is open, as `topic/node`.
     pub(super) open: Option<String>,
     /// Where the press that closed the sheet from outside it was, and its lesson: when
     /// that press lands on the lesson's own link, its click leaves the sheet closed.
     closed_at: Option<(model::Press, String)>,
-    /// Each lesson's lab by `topic/node`, read once, and the lessons asked for.
-    labs: HashMap<String, Lab>,
-    lab_asked: HashSet<String>,
+    reads: model::SheetReads,
+    /// The sheet's own focus while it covers Home, and where the focus was before.
+    focus: FocusHandle,
+    focus_before: Option<FocusHandle>,
+}
+
+impl HomeReading {
+    pub(super) fn new(focus: FocusHandle) -> HomeReading {
+        HomeReading {
+            open: None,
+            closed_at: None,
+            reads: model::SheetReads::default(),
+            focus,
+            focus_before: None,
+        }
+    }
 }
 
 impl Workspace {
-    /// Reads the sources and the lab of each lesson of the day's plan that has not been
-    /// read: once each, not on every refresh.
-    pub(super) fn want_plan_reading(&mut self, cx: &mut Context<Self>) {
-        let lessons = self
-            .today
-            .value
-            .as_ref()
-            .map(model::plan_lessons)
-            .unwrap_or_default();
-        for key in lessons {
-            self.want_reading(key.clone(), cx);
-            self.want_lesson_lab(key, false, cx);
-        }
-    }
-
-    /// Reads the labs again as the plan's next read asks for them, keeping what shows
-    /// until then: a subject's graph says whether a lesson has a lab.
-    pub(super) fn forget_plan_labs(&mut self) {
-        self.home_reading.lab_asked.clear();
-    }
-
-    /// Reads a lesson's lab with `opsi lab`, unless it was asked for already; `again`
-    /// reads it anyway.
-    fn want_lesson_lab(&mut self, key: String, again: bool, cx: &mut Context<Self>) {
-        if !self.home_reading.lab_asked.insert(key.clone()) && !again {
-            return;
-        }
-        let opsi = self.opsi.clone();
-        cx.spawn(async move |this, cx| {
-            let asked = key.clone();
-            let lab = cx
-                .background_executor()
-                .spawn(async move { opsi.lab(&asked) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match lab {
-                    Ok(lab) => {
-                        this.home_reading.labs.insert(key, lab);
-                    }
-                    Err(_) => {
-                        this.home_reading.lab_asked.remove(&key);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// The links on the day's lesson steps.
+    /// The links on the day's lesson steps, worded from what the plan says each lesson has.
     pub(super) fn reading_links(&self, cx: &mut Context<Self>) -> Links {
-        let lessons = self
+        let words: HashMap<String, &'static str> = self
             .today
             .value
             .as_ref()
-            .map(model::plan_lessons)
-            .unwrap_or_default();
-        let words = lessons
+            .map(model::plan_links)
+            .unwrap_or_default()
             .into_iter()
-            .filter_map(|key| {
-                let sources = self.readings.get(&key).map(Vec::as_slice);
-                let has_lab = self.home_reading.labs.get(&key).map(Lab::has_lab);
-                model::reading_link(sources, has_lab).map(|words| (key, words))
-            })
             .collect();
         let entity = cx.entity();
         Links {
@@ -115,12 +71,39 @@ impl Workspace {
             at.map(press),
         );
         if open.is_some() {
-            // Opened, it shows the lab as it is now, the task the builder may have written
-            // since the plan's read.
-            self.want_lesson_lab(key.to_string(), true, cx);
+            self.read_sheet(key, cx);
         }
         self.home_reading.open = open;
         cx.notify();
+    }
+
+    /// Reads the lesson's sources and lab for its sheet, each in the background.
+    fn read_sheet(&mut self, key: &str, cx: &mut Context<Self>) {
+        let asked = self.home_reading.reads.ask(key);
+        let (opsi, lesson) = (self.opsi.clone(), key.to_string());
+        cx.spawn(async move |this, cx| {
+            let sources = cx
+                .background_executor()
+                .spawn(async move { opsi.reading(&lesson) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.home_reading.reads.sources_read(asked, sources);
+                cx.notify();
+            });
+        })
+        .detach();
+        let (opsi, lesson) = (self.opsi.clone(), key.to_string());
+        cx.spawn(async move |this, cx| {
+            let lab = cx
+                .background_executor()
+                .spawn(async move { opsi.lab(&lesson) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.home_reading.reads.lab_read(asked, lab);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn close_reading(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -130,66 +113,131 @@ impl Workspace {
         }
     }
 
-    /// Home's page with the sheet open over it, and Escape to close it: beside the plan,
-    /// so every Start stays in sight and works, or over the page where the window has no
-    /// room for both.
-    pub(super) fn with_reading_sheet(&self, page: Div, width: f32, cx: &mut Context<Self>) -> Div {
-        let Some(sheet) = self.reading_sheet(width, cx) else {
-            return page;
-        };
-        page.child(sheet)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_reading(None, cx);
-                }
-            }))
-    }
-
-    fn reading_sheet(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+    /// The open sheet's lesson, and the sheet's width beside the plan, none where it covers
+    /// the page; nothing when no sheet shows.
+    fn shown_sheet(&self, width: f32) -> Option<(&str, Option<f32>)> {
         let key = self.home_reading.open.as_deref()?;
         let today = self.today.value.as_ref()?;
         // Subjects covers the page, and stands alone.
-        if self.subjects.is_some() || !model::plan_lessons(today).iter().any(|k| k == key) {
+        if self.subjects.is_some() || !model::plan_links(today).iter().any(|(k, _)| k == key) {
             return None;
         }
+        let beside = model::sheet_beside(width, home::plan_right(width), self.lab_width);
+        Some((key, beside))
+    }
+
+    /// The sheet covers the home page, boxes and all.
+    pub(super) fn reading_covers(&self, window: &Window) -> bool {
+        let width = f32::from(window.viewport_size().width);
+        self.home == Some(true)
+            && self.settings.is_none()
+            && matches!(self.shown_sheet(width), Some((_, None)))
+    }
+
+    /// While the sheet covers Home the keyboard's focus is on it, so no key reaches a box
+    /// it covers; once it no longer covers, focus goes back to where it was.
+    pub(super) fn keep_reading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covers = self.reading_covers(window);
+        let reading = &mut self.home_reading;
+        if covers {
+            if !reading.focus.contains_focused(window, cx) {
+                // Tab can reach past the sheet; where focus was before it opened stays.
+                if reading.focus_before.is_none() {
+                    reading.focus_before = window.focused(cx);
+                }
+                window.focus(&reading.focus, cx);
+            }
+            return;
+        }
+        let Some(before) = reading.focus_before.take() else {
+            return;
+        };
+        if reading.focus.is_focused(window) || window.focused(cx).is_none() {
+            let field = [self.reply_box.clone(), self.dean_box.clone()]
+                .into_iter()
+                .find(|field| field.read(cx).focus_handle(cx) == before);
+            match field {
+                Some(field) => field.update(cx, |state, cx| state.focus(window, cx)),
+                None => window.focus(&before, cx),
+            }
+        }
+    }
+
+    /// Home's page with the sheet open over it, and Escape to close it, where the sheet
+    /// covers the page. Beside the plan it stands in Home's middle: see `reading_beside`.
+    pub(super) fn with_reading_sheet(&self, page: Div, width: f32, cx: &mut Context<Self>) -> Div {
+        let Some((key, beside)) = self.shown_sheet(width) else {
+            return page;
+        };
+        let page = page.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                this.close_reading(None, cx);
+            }
+        }));
+        if beside.is_some() {
+            return page;
+        }
         let p = Palette::get(cx);
+        let sheet = self
+            .reading_sheet(key, self.lab_width.min(width - 48.), cx)
+            .track_focus(&self.home_reading.focus);
+        page.child(over_page(
+            "reading-scrim",
+            Box::new(cx.listener(|this, _, _, cx| this.close_reading(None, cx))),
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .occlude()
+                .child(sheet),
+            p,
+        ))
+    }
+
+    /// The sheet beside the plan, which stands between the top bar and the box to the dean
+    /// so both stay in sight and work: a press on the page around it closes it, and one in
+    /// the box leaves it open.
+    pub(super) fn reading_beside(&self, width: f32, cx: &mut Context<Self>) -> Option<home::Aside> {
+        let (key, beside) = self.shown_sheet(width)?;
+        let sheet = self.reading_sheet(key, beside?, cx);
+        Some(home::Aside {
+            sheet: div().h_full().occlude().child(sheet).into_any_element(),
+            on_press_around: Box::new(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.close_reading(Some(event.position), cx)
+            })),
+        })
+    }
+
+    fn reading_sheet(&self, key: &str, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let now = Local::now();
-        let lab = self
-            .home_reading
-            .labs
-            .get(key)
+        let title = self
+            .today
+            .value
+            .as_ref()
+            .map(|today| today.title(key))
+            .unwrap_or(key);
+        let read = self.home_reading.reads.of(key);
+        let lab = read
+            .and_then(|read| read.lab.as_ref())
             .filter(|lab| lab.has_lab())
             .map(|lab| model::lab_card(lab, now));
-        let beside = model::sheet_beside(width, home::plan_right(width), self.lab_width);
         let frame = page_frame(now, None, cx);
-        let sheet = lesson_sheet::sheet(
+        lesson_sheet::sheet(
             lesson_sheet::Sheet {
-                title: today.title(key),
+                title,
                 lab,
-                readings: self
-                    .readings
-                    .get(key)
-                    .map(Vec::as_slice)
+                readings: read
+                    .and_then(|read| read.sources.as_deref())
                     .unwrap_or_default(),
-                width: beside.unwrap_or(self.lab_width.min(width - 48.)),
+                unread: read.is_some_and(|read| read.failed),
+                width,
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, _, cx| this.close_reading(None, cx))),
             },
             &frame,
-        );
-        let placed = div().absolute().right_0().bottom_0().occlude().child(sheet);
-        Some(match beside {
-            Some(_) => placed.top(px(home::BAR)).on_mouse_down_out(cx.listener(
-                |this, event: &MouseDownEvent, _, cx| this.close_reading(Some(event.position), cx),
-            )),
-            None => over_page(
-                "reading-scrim",
-                Box::new(cx.listener(|this, _, _, cx| this.close_reading(None, cx))),
-                placed.top_0(),
-                p,
-            ),
-        })
+        )
     }
 }
 

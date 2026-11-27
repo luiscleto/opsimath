@@ -96,13 +96,15 @@ pub struct Sheet<'a> {
     /// The lab's task, for a lesson with a lab.
     pub lab: Option<LabCard>,
     pub readings: &'a [Source],
+    /// A read of the lesson's sources or lab failed.
+    pub unread: bool,
     pub width: f32,
     pub on_link: OnLink,
     pub on_close: OnClick,
 }
 
 /// The sheet: the lesson's title, its lab's task, and its reading, each link with its
-/// site.
+/// site, and a quiet line when part of it could not be read.
 pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
     let head = h_flex()
@@ -144,6 +146,14 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
         .line_height(relative(1.45))
         .text_color(p.ink)
         .child(head);
+    if sheet.unread {
+        col = col.child(
+            div()
+                .text_size(px(13.))
+                .text_color(p.muted)
+                .child("Part of this lesson could not be read."),
+        );
+    }
     if let Some(card) = &sheet.lab {
         col = col
             .child(day::label("Lab", p).mt(px(8.)).mb_0())

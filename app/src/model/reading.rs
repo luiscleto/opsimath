@@ -1,38 +1,91 @@
-//! A lesson's reading from Home: the lessons of the day's plan, what a lesson step's link
-//! says, and where the sheet it opens stands.
+//! A lesson's reading from Home: what a lesson step's link says, where the sheet it opens
+//! stands, and what the sheet has read of its lesson.
 
-use crate::views::{Source, StepKind, Today};
+use crate::views::{Lab, Source, StepKind, Today};
 
 /// The narrowest the sheet stands beside Home's plan; narrower, it covers the page.
 const NARROWEST_BESIDE: f32 = 320.;
 /// The room left between the plan and the sheet.
 const GAP: f32 = 24.;
 
-/// The lessons of the day's plan, each once, in its order: those whose reading and lab
-/// Home reads.
-pub fn plan_lessons(today: &Today) -> Vec<String> {
-    let mut lessons: Vec<String> = Vec::new();
-    let keys = today
-        .agenda
-        .iter()
-        .filter(|step| step.kind == StepKind::Lesson)
-        .filter_map(|step| step.nodes.first());
-    for key in keys {
-        if !lessons.contains(key) {
-            lessons.push(key.clone());
+/// The links of the day's plan: each lesson with something to read, once, with its link's
+/// words, in the plan's order.
+pub fn plan_links(today: &Today) -> Vec<(String, &'static str)> {
+    let mut links: Vec<(String, &'static str)> = Vec::new();
+    for step in today.agenda.iter().filter(|s| s.kind == StepKind::Lesson) {
+        let Some(key) = step.nodes.first() else {
+            continue;
+        };
+        if links.iter().any(|(lesson, _)| lesson == key) {
+            continue;
+        }
+        if let Some(words) = reading_link(step.sources, step.has_lab) {
+            links.push((key.clone(), words));
         }
     }
-    lessons
+    links
 }
 
-/// What a lesson step's link says, as the thread's top bar names the same: "Lab and
-/// reading" for a lesson with a lab, "Reading" for one with sources. Nothing for a lesson
-/// with neither, or while either read is on its way, so the link never changes its words.
-pub fn reading_link(sources: Option<&[Source]>, has_lab: Option<bool>) -> Option<&'static str> {
-    match (sources?, has_lab?) {
+/// What a lesson step's link says, from what the plan says the lesson has, as the thread's
+/// top bar names the same: "Lab and reading" for a lesson with a lab, "Reading" for one
+/// with sources. Nothing for a lesson with neither, or from an opsi that does not say.
+pub fn reading_link(sources: Option<usize>, has_lab: Option<bool>) -> Option<&'static str> {
+    match (sources.unwrap_or(0), has_lab.unwrap_or(false)) {
         (_, true) => Some("Lab and reading"),
-        (sources, false) if !sources.is_empty() => Some("Reading"),
+        (sources, false) if sources > 0 => Some("Reading"),
         _ => None,
+    }
+}
+
+/// What the open sheet has read of its lesson: its sources and its lab, each once its read
+/// answers, and whether a read failed. Each opening asks again, and only the answers to the
+/// latest ask count, so of two reads for one lesson the later one wins.
+#[derive(Debug, Default)]
+pub struct SheetReads {
+    asked: u64,
+    key: String,
+    pub sources: Option<Vec<Source>>,
+    pub lab: Option<Lab>,
+    pub failed: bool,
+}
+
+impl SheetReads {
+    /// Asks for `key`'s sources and lab, and gives the number their answers bring. What
+    /// shows of the same lesson stays until they answer.
+    pub fn ask(&mut self, key: &str) -> u64 {
+        if self.key != key {
+            *self = SheetReads {
+                asked: self.asked,
+                key: key.to_string(),
+                ..SheetReads::default()
+            };
+        }
+        self.failed = false;
+        self.asked += 1;
+        self.asked
+    }
+
+    /// What was read of `key`, when it is the lesson last asked for.
+    pub fn of(&self, key: &str) -> Option<&SheetReads> {
+        (self.key == key).then_some(self)
+    }
+
+    pub fn sources_read(&mut self, asked: u64, read: anyhow::Result<Vec<Source>>) {
+        if asked == self.asked {
+            match read {
+                Ok(sources) => self.sources = Some(sources),
+                Err(_) => self.failed = true,
+            }
+        }
+    }
+
+    pub fn lab_read(&mut self, asked: u64, read: anyhow::Result<Lab>) {
+        if asked == self.asked {
+            match read {
+                Ok(lab) => self.lab = Some(lab),
+                Err(_) => self.failed = true,
+            }
+        }
     }
 }
 
@@ -63,45 +116,135 @@ pub fn sheet_beside(window: f32, plan_right: Option<f32>, wanted: f32) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_lessons, pressed_link, reading_link, sheet_beside};
+    use super::{SheetReads, plan_links, pressed_link, reading_link, sheet_beside};
     use crate::model::fixtures::{lesson_step, step, today};
-    use crate::views::{Source, StepKind, StepStatus};
+    use crate::views::{Lab, Source, StepKind, StepStatus, parse};
 
-    #[test]
-    fn the_plan_reads_the_reading_of_its_lessons_only_each_once() {
-        let plan = today(vec![
-            step(StepKind::Gate, StepStatus::Today, &["rust/r9.1"], None),
-            lesson_step(),
-            step(StepKind::Diagnostic, StepStatus::Today, &["go/g3.1"], None),
-            step(StepKind::Lesson, StepStatus::Beyond, &["go/g2.1"], None),
-            lesson_step(),
-        ]);
-        assert_eq!(plan_lessons(&plan), ["rust/r9.2", "go/g2.1"]);
+    fn has(sources: usize, has_lab: bool, mut step: crate::views::Step) -> crate::views::Step {
+        step.sources = Some(sources);
+        step.has_lab = Some(has_lab);
+        step
     }
 
     #[test]
-    fn the_link_names_the_lab_and_waits_for_both_reads() {
-        let book = [Source {
-            text: "Book 9.2".into(),
-            url: Some("https://doc.rust-lang.org/book/ch09-02.html".into()),
-        }];
-        assert_eq!(reading_link(Some(&book), Some(false)), Some("Reading"));
+    fn the_plans_lessons_with_something_to_read_have_a_link_each_once() {
+        let plan = today(vec![
+            step(StepKind::Gate, StepStatus::Today, &["rust/r9.1"], None),
+            has(2, false, lesson_step()),
+            step(StepKind::Diagnostic, StepStatus::Today, &["go/g3.1"], None),
+            has(
+                0,
+                true,
+                step(StepKind::Lesson, StepStatus::Beyond, &["go/g2.1"], None),
+            ),
+            has(
+                0,
+                false,
+                step(StepKind::Lesson, StepStatus::Done, &["go/g1.1"], None),
+            ),
+            has(2, false, lesson_step()),
+        ]);
         assert_eq!(
-            reading_link(Some(&book), Some(true)),
-            Some("Lab and reading")
+            plan_links(&plan),
+            [
+                ("rust/r9.2".to_string(), "Reading"),
+                ("go/g2.1".to_string(), "Lab and reading")
+            ]
         );
+    }
+
+    #[test]
+    fn the_link_names_the_lab_and_says_nothing_the_plan_does_not() {
+        assert_eq!(reading_link(Some(2), Some(false)), Some("Reading"));
+        assert_eq!(reading_link(Some(2), Some(true)), Some("Lab and reading"));
         assert_eq!(
-            reading_link(Some(&[]), Some(true)),
+            reading_link(Some(0), Some(true)),
             Some("Lab and reading"),
             "a lab with no sources listed"
         );
-        assert_eq!(reading_link(Some(&[]), Some(false)), None);
+        assert_eq!(reading_link(Some(0), Some(false)), None);
         assert_eq!(
             reading_link(None, Some(true)),
-            None,
-            "the reading is unread"
+            Some("Lab and reading"),
+            "sources that could not be read"
         );
-        assert_eq!(reading_link(Some(&book), None), None, "the lab is unread");
+        assert_eq!(reading_link(None, None), None, "an opsi that does not say");
+    }
+
+    fn book() -> Vec<Source> {
+        vec![Source {
+            text: "Book 9.2".into(),
+            url: Some("https://doc.rust-lang.org/book/ch09-02.html".into()),
+        }]
+    }
+
+    fn lab(task: &str) -> Lab {
+        parse(
+            "lab",
+            &format!(
+                r#"{{"node":"rust/r9.2","title":"Result","folder":"/v/rust/labs/r9.2",
+                    "exists":true,"check":"code","task":"{task}"}}"#
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_sheet_shows_what_its_reads_answer_and_says_when_one_fails() {
+        let mut reads = SheetReads::default();
+        let asked = reads.ask("rust/r9.2");
+        let shown = reads.of("rust/r9.2").unwrap();
+        assert_eq!(
+            (&shown.sources, shown.failed),
+            (&None, false),
+            "the title alone"
+        );
+        reads.sources_read(asked, Ok(book()));
+        reads.lab_read(asked, Err(anyhow::anyhow!("opsi lab took too long")));
+        let shown = reads.of("rust/r9.2").unwrap();
+        assert_eq!(shown.sources, Some(book()));
+        assert!(shown.lab.is_none());
+        assert!(shown.failed);
+        assert!(reads.of("go/g2.1").is_none());
+
+        let again = reads.ask("rust/r9.2");
+        let shown = reads.of("rust/r9.2").unwrap();
+        assert_eq!(
+            (shown.sources.clone(), shown.failed),
+            (Some(book()), false),
+            "opened again, it keeps what it read until the new reads answer"
+        );
+        reads.lab_read(again, Ok(lab("Write it.")));
+        assert_eq!(
+            reads.lab.as_ref().unwrap().task.as_deref(),
+            Some("Write it.")
+        );
+
+        reads.ask("go/g2.1");
+        assert!(
+            reads.of("go/g2.1").unwrap().sources.is_none(),
+            "another lesson"
+        );
+    }
+
+    #[test]
+    fn of_two_reads_for_one_lesson_the_later_one_wins() {
+        let mut reads = SheetReads::default();
+        let first = reads.ask("rust/r9.2");
+        let second = reads.ask("rust/r9.2");
+        reads.lab_read(second, Ok(lab("The task now.")));
+        reads.lab_read(first, Ok(lab("The task before.")));
+        reads.sources_read(first, Err(anyhow::anyhow!("graph.toml is broken")));
+        assert_eq!(
+            reads.lab.as_ref().unwrap().task.as_deref(),
+            Some("The task now.")
+        );
+        assert!(!reads.failed, "an earlier read's failure is old news");
+
+        let gone = reads.ask("go/g2.1");
+        reads.ask("rust/r9.2");
+        reads.sources_read(gone, Ok(book()));
+        assert!(reads.of("rust/r9.2").unwrap().sources.is_none());
     }
 
     #[test]

@@ -114,6 +114,7 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.send_home(window, cx)),
                     ),
                 },
+                aside: self.reading_beside(f32::from(width), cx),
             },
             width,
             &frame,

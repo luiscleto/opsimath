@@ -325,7 +325,7 @@ impl Workspace {
             limits: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
-            home_reading: HomeReading::default(),
+            home_reading: HomeReading::new(cx.focus_handle()),
             attachment_files: Rc::new(HashMap::new()),
             watch_root: None,
             watcher: None,

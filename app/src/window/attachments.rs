@@ -51,8 +51,12 @@ impl Workspace {
             on_pick: Rc::new(move |window, cx| {
                 pick.update(cx, |this, cx| this.pick_files(which, window, cx))
             }),
-            on_drop: Rc::new(move |paths, _, cx| {
-                drop.update(cx, |this, cx| this.add_files(which, paths, cx))
+            on_drop: Rc::new(move |paths, window, cx| {
+                drop.update(cx, |this, cx| {
+                    if !this.overlaid(window) {
+                        this.add_files(which, paths, cx)
+                    }
+                })
             }),
         })
     }
@@ -227,15 +231,20 @@ impl Workspace {
         self.box_with_focus(window, cx)
     }
 
-    /// Something covers the boxes of the view: Subjects, Settings, the picture viewer, or
-    /// on the thread's page, the day column or the lab drawer open over the thread.
-    fn overlaid(&self, window: &Window) -> bool {
+    /// Something covers the boxes of the view: Subjects, Settings, the picture viewer, on
+    /// the thread's page the day column or the lab drawer open over the thread, or on Home
+    /// a lesson's reading open over the page.
+    pub(super) fn overlaid(&self, window: &Window) -> bool {
         let narrow = window.viewport_size().width < px(NARROW);
         let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
         let settings = self.settings.is_some() && self.home == Some(true);
         let thread_page = self.home != Some(true) && self.room().is_none();
         let over_thread = thread_page && model::covered(layout, false, self.day_open);
-        self.subjects.is_some() || settings || self.viewing.is_some() || over_thread
+        self.subjects.is_some()
+            || settings
+            || self.viewing.is_some()
+            || over_thread
+            || self.reading_covers(window)
     }
 
     /// The box that has the keyboard's focus, whether it shows or not.
