@@ -4,11 +4,12 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use chrono::Local;
+use chrono::{DateTime, Local};
 use gpui_kit::*;
 
 use crate::confine;
 use crate::day;
+use crate::hold;
 use crate::model::{self, Event, StartedRun};
 use crate::send;
 
@@ -146,6 +147,66 @@ impl Workspace {
     pub(super) fn day(&self) -> Option<model::Day> {
         let today = self.today.value.as_ref()?;
         Some(model::day(today, &self.views(), Local::now()))
+    }
+
+    /// The subject's hold control for the Subjects sheet head.
+    pub(super) fn subject_hold(
+        &self,
+        topic: &str,
+        now: DateTime<Local>,
+        cx: &mut Context<Self>,
+    ) -> hold::Control {
+        let day = self.day();
+        let subject = day
+            .as_ref()
+            .and_then(|d| d.subjects.iter().find(|s| s.topic == topic));
+        let (held, status) = match subject {
+            Some(subject) => (subject.held, subject.sheet_status()),
+            None => (false, String::new()),
+        };
+        let choices = cx.entity();
+        let pick = cx.entity();
+        let hold = cx.entity();
+        hold::Control {
+            topic: topic.to_string(),
+            status,
+            held,
+            choosing: self
+                .holding
+                .as_ref()
+                .filter(|h| h.topic == topic)
+                .map(|h| h.picking),
+            busy: self.hold_busy.as_deref() == Some(topic),
+            error: self
+                .hold_error
+                .as_ref()
+                .filter(|(t, _)| t == topic)
+                .map(|(_, error)| error.clone()),
+            now,
+            on_choices: Rc::new(move |topic, _, cx| {
+                choices.update(cx, |this, cx| {
+                    let same = this.holding.as_ref().is_some_and(|h| h.topic == topic);
+                    this.holding = (!same).then(|| Holding {
+                        topic: topic.to_string(),
+                        picking: false,
+                    });
+                    this.hold_error = None;
+                    cx.notify();
+                })
+            }),
+            on_pick: Rc::new(move |_, cx| {
+                pick.update(cx, |this, cx| {
+                    if let Some(holding) = &mut this.holding {
+                        holding.picking = !holding.picking;
+                    }
+                    cx.notify();
+                })
+            }),
+            on_hold: Rc::new(move |topic, until, _, cx| {
+                let topic = topic.to_string();
+                hold.update(cx, |this, cx| this.hold(topic, until, cx))
+            }),
+        }
     }
 
     /// What the day's buttons do, for the day column and the home page.

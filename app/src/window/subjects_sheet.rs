@@ -181,6 +181,7 @@ impl Workspace {
                     this.subjects = None;
                     cx.notify();
                 })),
+                hold: self.subject_hold(&sheet.topic, now, cx),
             },
             &frame,
         ))

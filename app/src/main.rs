@@ -10,6 +10,7 @@ mod controls;
 mod day;
 mod drafts;
 mod files;
+mod hold;
 mod home;
 mod lab;
 mod lesson_sheet;

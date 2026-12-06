@@ -97,6 +97,7 @@ code and holds no rules. Design: `../docs/APP.md`.
                          typeset by RaTeX into a picture with its baseline
     src/room.rs          draws the exam room
     src/subjects.rs      draws the Subjects sheet
+    src/hold.rs          draws the subject hold control ("Not today…" and Resume) in Subjects
     src/day.rs           draws the day column and the day's parts of the home page
     src/lab.rs           draws the lab drawer
     src/home.rs          draws the home page

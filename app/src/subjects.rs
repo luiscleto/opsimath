@@ -37,6 +37,7 @@ pub struct Sheet<'a> {
     pub on_lesson: OnKey,
     pub on_link: OnKey,
     pub on_close: OnClick,
+    pub hold: crate::hold::Control,
 }
 
 pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
@@ -58,6 +59,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         on_lesson,
         on_link,
         on_close,
+        hold,
     } = sheet;
     let tabs = h_flex()
         .flex_1()
@@ -128,7 +130,8 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
             spread_radius: px(0.),
             inset: false,
         }])
-        .child(head);
+        .child(head)
+        .child(crate::hold::head_bar(hold, p));
     if let Some(empty) = no_lessons {
         let pane = Empty {
             empty,
