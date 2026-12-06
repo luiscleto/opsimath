@@ -237,8 +237,8 @@ impl Workspace {
     pub(super) fn overlaid(&self, window: &Window) -> bool {
         let narrow = window.viewport_size().width < px(NARROW);
         let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
-        let settings = self.settings.is_some() && self.home == Some(true);
-        let thread_page = self.home != Some(true) && self.room().is_none();
+        let settings = self.settings.is_some();
+        let thread_page = self.home != Some(true) && !settings && self.room().is_none();
         let over_thread = thread_page && model::covered(layout, false, self.day_open);
         self.subjects.is_some()
             || settings

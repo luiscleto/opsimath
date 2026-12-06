@@ -164,19 +164,29 @@ pub struct Workspace {
     away: Option<Duration>,
     /// The question the answer field was last focused for.
     focused_question: Option<String>,
+    /// Root focus scope for the active page, used to tell whether focus is mounted.
+    page_focus: FocusHandle,
     /// Holds focus in the room when no field does, so its shortcuts still work.
     room_focus: FocusHandle,
     /// The hand-off's button, which has focus while it shows, so Enter goes on.
     handoff_focus: FocusHandle,
-    /// Persistent focus handles for the top bar's controls.
+    /// Persistent focus handles for the page's top bar and Settings' own top bar.
     bar_focus: BarFocus,
-    /// Holds focus on the active overlay (viewer, lab sheet, day column, Subjects) and
-    /// remembers where focus was before it opened.
-    overlay_focus: FocusHandle,
-    overlay_focus_before: Option<FocusHandle>,
-    /// Holds focus on Settings and remembers where focus was before Settings opened.
+    settings_bar_focus: BarFocus,
+    /// Per-layer focus handles and saved pre-layer focus targets so no handle is shared.
+    viewer_focus: FocusHandle,
+    viewer_before: Option<FocusHandle>,
+    subjects_focus: FocusHandle,
+    subjects_before: Option<FocusHandle>,
     settings_focus: FocusHandle,
-    settings_focus_before: Option<FocusHandle>,
+    settings_before: Option<FocusHandle>,
+    lab_focus: FocusHandle,
+    lab_before: Option<FocusHandle>,
+    day_focus: FocusHandle,
+    day_before: Option<FocusHandle>,
+    /// Re-checks focus on the next frame after restoring a handle or crossing narrow width.
+    focus_check: bool,
+    last_narrow: Option<bool>,
 
     /// A change of the day's minutes is on its way, and the one chosen since.
     minutes_busy: bool,
@@ -190,7 +200,7 @@ pub struct Workspace {
     day_resizing: bool,
     day_open: bool,
 
-    /// The Settings page, in place of the home page while it is open.
+    /// The Settings page, as a layer over the current page while it is open.
     settings: Option<Entity<Settings>>,
     subjects: Option<SubjectsSheet>,
     theme: Choice,
@@ -371,13 +381,23 @@ impl Workspace {
             left_at: None,
             away: None,
             focused_question: None,
+            page_focus: cx.focus_handle(),
             room_focus: cx.focus_handle(),
             handoff_focus: controls::tab_handle(cx),
             bar_focus: BarFocus::new(cx),
-            overlay_focus: cx.focus_handle(),
-            overlay_focus_before: None,
+            settings_bar_focus: BarFocus::new(cx),
+            viewer_focus: cx.focus_handle(),
+            viewer_before: None,
+            subjects_focus: cx.focus_handle(),
+            subjects_before: None,
             settings_focus: cx.focus_handle(),
-            settings_focus_before: None,
+            settings_before: None,
+            lab_focus: cx.focus_handle(),
+            lab_before: None,
+            day_focus: cx.focus_handle(),
+            day_before: None,
+            focus_check: false,
+            last_narrow: None,
             minutes_busy: false,
             minutes_next: None,
             holding: None,

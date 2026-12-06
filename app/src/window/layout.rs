@@ -1,10 +1,12 @@
-//! Lays the window out: the exam room, Settings, the home page, or the day column, the
-//! thread and the lab drawer, as the window's width allows. Also where focus goes on each
-//! page, and the edges that resize the day column and the lab drawer.
+//! Lays the window out: the exam room, the home page, or the day column, the thread and
+//! the lab drawer, as the window's width allows, with Settings, Subjects and the picture
+//! viewer as layers above them. Also holds the shared top bar, Escape and global
+//! shortcuts, focus management, and the edges that resize the day column and lab drawer.
 
 use std::rc::Rc;
 
 use chrono::Local;
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::Paste;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,7 +15,8 @@ use gpui_kit::*;
 use crate::drafts::Which;
 use crate::files;
 use crate::model::{
-    self, Close, Effect, Event, KeyAction, Layers, Placement, Room, ShortcutContext, Where,
+    self, Close, Effect, Event, KeyAction, Layers, Placement, Room, SettingsBack, ShortcutContext,
+    Where,
 };
 use crate::settings;
 use crate::theme::{Palette, SANS};
@@ -31,9 +34,19 @@ const LEAST_THREAD: f32 = 560.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width;
+        let narrow = width < px(NARROW);
+        let crossed_narrow = self
+            .last_narrow
+            .replace(narrow)
+            .is_some_and(|w| w != narrow);
         // The box's line and "Jump to latest" read where the list is before it lays out
-        // this frame; once it has, they read again.
-        if std::mem::take(&mut self.relayout) {
+        // this frame; once it has, they read again. Focus restoration and width crossings
+        // also check one frame later so focus never rests on an unmounted control.
+        if std::mem::take(&mut self.relayout)
+            || std::mem::take(&mut self.focus_check)
+            || crossed_narrow
+        {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let viewer = self.viewing.as_ref().map(|viewing| {
@@ -43,48 +56,69 @@ impl Render for Workspace {
                 .top_0()
                 .left_0()
                 .size_full()
-                .track_focus(&self.overlay_focus)
                 .child(files::viewer(
                     viewing,
                     Rc::new(move |window, cx| {
                         entity.update(cx, |this, cx| {
                             this.viewing = None;
-                            this.keep_overlay_focus(window, cx);
+                            this.keep_layers_focus(window, cx);
                             cx.notify();
                         })
                     }),
                 ))
+                .focus_trap("viewer-trap", &self.viewer_focus)
         });
         self.show_box_text(window, cx);
-        self.keep_overlay_focus(window, cx);
-        self.keep_reading_focus(window, cx);
+        self.keep_layers_focus(window, cx);
         if let Some(room) = self.room() {
             // The exam ends on the thread, at its results, whatever page it began over.
             self.home = Some(false);
             self.settings = None;
-            self.settings_focus_before = None;
+            self.settings_before = None;
+            self.subjects = None;
+            self.subjects_before = None;
+            self.lab_before = None;
+            self.day_before = None;
             self.focus_room(&room, window, cx);
             return page_root(div(), cx)
-                .track_focus(&self.room_focus)
-                .child(self.room_view(&room, window, cx))
+                .track_focus(&self.page_focus)
+                .child(
+                    div()
+                        .size_full()
+                        .track_focus(&self.room_focus)
+                        .child(self.room_view(&room, window, cx)),
+                )
                 .children(viewer)
                 .into_any_element();
         }
-        if let Some(settings) = self.settings.clone() {
-            let width = window.viewport_size().width;
-            return page_root(div(), cx)
+        if self.settings.is_none() {
+            if self.home == Some(true) {
+                self.focus_home(window, cx);
+            } else {
+                self.focus_thread(window, cx);
+            }
+        }
+        let base = if self.home == Some(true) {
+            self.home_view(window, cx).into_any_element()
+        } else {
+            self.thread_page(window, cx).into_any_element()
+        };
+        let settings_layer = self.settings.clone().map(|settings| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
                 .child(self.settings_view(&settings, width, cx))
-                .children(viewer)
-                .into_any_element();
-        }
-        if self.home == Some(true) {
-            self.focus_home(window, cx);
-            return page_root(div(), cx)
-                .child(self.home_view(window, cx))
-                .into_any_element();
-        }
-        self.focus_thread(window, cx);
-        self.thread_page(window, cx)
+                .focus_trap("settings-trap", &self.settings_focus)
+        });
+        let subjects_layer = self.overlay_subjects(cx);
+        page_root(div(), cx)
+            .track_focus(&self.page_focus)
+            .child(base)
+            .children(settings_layer)
+            .children(subjects_layer)
             .children(viewer)
             .into_any_element()
     }
@@ -102,6 +136,7 @@ impl Workspace {
             .as_ref()
             .filter(|q| q.is_open_question())
             .map(|q| q.id.clone());
+        let unmounted = !self.page_focus.contains_focused(window, cx);
         if open.is_some() && open != self.focused_question {
             if self.focused_question.is_some() {
                 for field in [&self.answer_box, &self.ask_box] {
@@ -116,7 +151,7 @@ impl Workspace {
         } else if matches!(
             self.box_with_focus(window, cx),
             Some(Which::Thread | Which::Dean)
-        ) || window.focused(cx).is_none()
+        ) || unmounted
             || (open.is_some() && self.room_focus.is_focused(window))
         {
             match open {
@@ -129,7 +164,7 @@ impl Workspace {
     }
 
     /// Focus goes to the box to the dean from a box of another view, from the room's or
-    /// Settings' own focus, or from nowhere.
+    /// Settings' own focus, or from an unmounted handle.
     fn focus_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay_covers(window) || self.reading_covers(window) {
             return;
@@ -138,8 +173,9 @@ impl Workspace {
             self.box_with_focus(window, cx),
             Some(Which::Thread | Which::Answer | Which::Ask)
         );
+        let unmounted = !self.page_focus.contains_focused(window, cx);
         if elsewhere
-            || window.focused(cx).is_none()
+            || unmounted
             || self.room_focus.is_focused(window)
             || self.settings_focus.is_focused(window)
         {
@@ -148,26 +184,36 @@ impl Workspace {
         }
     }
 
-    /// The room's or Settings' own focus, or a box of another view would take keys meant
-    /// for the thread: focus goes to the reply box.
+    /// The room's or Settings' own focus, a box of another view, or an unmounted handle
+    /// would take or drop keys meant for the thread: focus goes to the reply box.
     fn focus_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay_covers(window) {
             return;
         }
+        let unmounted = !self.page_focus.contains_focused(window, cx);
         if matches!(
             self.box_with_focus(window, cx),
             Some(Which::Dean | Which::Answer | Which::Ask)
         ) || self.room_focus.is_focused(window)
             || self.settings_focus.is_focused(window)
-            || (window.focused(cx).is_none() && self.place.stay.is_none())
+            || (unmounted && self.place.stay.is_none())
         {
             self.focus_reply_box(window, cx);
         }
     }
 
+    /// The Subjects sheet is open and its topic exists to paint.
+    fn subjects_shown(&self) -> bool {
+        self.room().is_none()
+            && self
+                .subjects
+                .as_ref()
+                .is_some_and(|sheet| self.map().iter().any(|t| t.name == sheet.topic))
+    }
+
     /// The lab drawer is open as a sheet covering the thread (not beside it).
-    fn lab_sheet_covers(&self, window: &Window) -> bool {
-        if self.home == Some(true) || self.settings.is_some() || self.room().is_some() {
+    pub(super) fn lab_sheet_covers(&self, window: &Window) -> bool {
+        if self.home == Some(true) || self.room().is_some() {
             return false;
         }
         let narrow = window.viewport_size().width < px(NARROW);
@@ -176,7 +222,7 @@ impl Workspace {
 
     /// The day column is open over the thread (not beside it).
     fn day_sheet_covers(&self, window: &Window) -> bool {
-        if self.home == Some(true) || self.settings.is_some() || self.room().is_some() {
+        if self.home == Some(true) || self.room().is_some() {
             return false;
         }
         let narrow = window.viewport_size().width < px(NARROW);
@@ -184,44 +230,106 @@ impl Workspace {
         !layout.day_column && self.day_open
     }
 
-    /// An overlay managed by `overlay_focus` currently covers the page.
+    /// Any covering layer above the base page is open.
     fn overlay_covers(&self, window: &Window) -> bool {
         self.viewing.is_some()
-            || self.subjects.is_some()
+            || self.subjects_shown()
+            || self.settings.is_some()
             || self.lab_sheet_covers(window)
             || self.day_sheet_covers(window)
     }
 
-    /// Moves focus onto the active covering overlay and restores it to where it was once
-    /// the overlay closes, using the same rule as the reading sheet.
-    pub(super) fn keep_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covers = self.overlay_covers(window);
-        let inside = self.overlay_focus.contains_focused(window, cx);
-        let nowhere = window.focused(cx).is_none();
-        let before = self.overlay_focus_before.is_some();
-        match model::sheet_focus(covers, inside, nowhere, before) {
-            model::SheetFocus::Take => {
-                if !before {
-                    self.overlay_focus_before = window.focused(cx);
+    /// Clears saved pre-overlay focus targets when navigating to a different page, and
+    /// schedules a next-frame focus check in case the active control unmounted.
+    pub(super) fn clear_overlay_focus(&mut self) {
+        self.viewer_before = None;
+        self.subjects_before = None;
+        self.settings_before = None;
+        self.lab_before = None;
+        self.day_before = None;
+        self.focus_check = true;
+    }
+
+    /// Takes any saved focus handle from a temporary sheet (viewer, Subjects, day) that is
+    /// being closed as Settings opens.
+    pub(super) fn take_sheet_focus_before(&mut self) -> Option<FocusHandle> {
+        self.viewer_before
+            .take()
+            .or_else(|| self.subjects_before.take())
+            .or_else(|| self.day_before.take())
+    }
+
+    /// Moves focus onto the topmost active covering layer in paint order and restores it
+    /// once that layer closes, leaving lower stacked layers' saved focus untouched.
+    pub(super) fn keep_layers_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewer = self.viewing.is_some();
+        let subjects = self.subjects_shown();
+        let settings = self.settings.is_some() && self.room().is_none();
+        let lab = self.lab_sheet_covers(window);
+        let day = self.day_sheet_covers(window);
+
+        let closed_before = |this: &mut Self| {
+            (!viewer)
+                .then(|| this.viewer_before.take())
+                .flatten()
+                .or_else(|| (!subjects).then(|| this.subjects_before.take()).flatten())
+                .or_else(|| (!lab).then(|| this.lab_before.take()).flatten())
+                .or_else(|| (!day).then(|| this.day_before.take()).flatten())
+        };
+
+        let layers: [(bool, FocusHandle); 5] = [
+            (viewer, self.viewer_focus.clone()),
+            (subjects, self.subjects_focus.clone()),
+            (settings, self.settings_focus.clone()),
+            (lab, self.lab_focus.clone()),
+            (day, self.day_focus.clone()),
+        ];
+
+        for (slot, (covers, focus)) in layers.into_iter().enumerate() {
+            let inside = focus.contains_focused(window, cx);
+            let nowhere = !self.page_focus.contains_focused(window, cx);
+            let has_before = self.layer_before_mut(slot).is_some();
+            match model::sheet_focus(covers, inside, nowhere, has_before) {
+                model::SheetFocus::Take => {
+                    if !has_before {
+                        let before = closed_before(self).or_else(|| window.focused(cx));
+                        *self.layer_before_mut(slot) = before;
+                    }
+                    window.focus(&focus, cx);
                 }
-                window.focus(&self.overlay_focus, cx);
+                model::SheetFocus::Return => {
+                    let before = self.layer_before_mut(slot).take();
+                    self.restore_focus(before, window, cx);
+                }
+                model::SheetFocus::Stay if !covers => *self.layer_before_mut(slot) = None,
+                model::SheetFocus::Stay => {}
             }
-            model::SheetFocus::Return => {
-                let before = self.overlay_focus_before.take();
-                self.restore_focus(before, window, cx);
+            if covers {
+                return;
             }
-            model::SheetFocus::Stay if !covers => self.overlay_focus_before = None,
-            model::SheetFocus::Stay => {}
+        }
+        self.keep_reading_focus(window, cx);
+    }
+
+    fn layer_before_mut(&mut self, slot: usize) -> &mut Option<FocusHandle> {
+        match slot {
+            0 => &mut self.viewer_before,
+            1 => &mut self.subjects_before,
+            2 => &mut self.settings_before,
+            3 => &mut self.lab_before,
+            _ => &mut self.day_before,
         }
     }
 
-    /// Gives keyboard focus back to `before`, handling text fields and regular handles alike.
+    /// Gives keyboard focus back to `before`, handling text fields and regular handles alike,
+    /// and schedules a next-frame check so an unmounted handle is recovered automatically.
     pub(super) fn restore_focus(
         &mut self,
         before: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_check = true;
         let Some(before) = before else {
             return;
         };
@@ -239,25 +347,39 @@ impl Workspace {
         }
     }
 
-    /// Opens or closes the Subjects sheet, restoring focus when closing it.
+    /// Opens or closes the Subjects sheet, closing any covering sheet beneath it and
+    /// restoring focus when closing it.
     pub(super) fn toggle_subjects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.subjects.is_some() {
             self.close_subjects(window, cx);
         } else {
-            self.open_any_subject(cx);
+            self.open_subjects_layer(window, cx);
         }
+    }
+
+    /// Opens Subjects as the sole covering sheet, clearing the viewer, day sheet, and narrow
+    /// lab sheet.
+    fn open_subjects_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewing = None;
+        self.day_open = false;
+        if self.lab_sheet_covers(window) {
+            self.drawer_run = None;
+        }
+        self.open_any_subject(cx);
+        self.keep_layers_focus(window, cx);
     }
 
     /// Closes the Subjects sheet and gives focus back immediately.
     pub(super) fn close_subjects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.subjects.take().is_some() {
-            self.keep_overlay_focus(window, cx);
+            self.keep_layers_focus(window, cx);
             cx.notify();
         }
     }
 
-    /// The Subjects sheet overlay wrapped in `overlay_focus` so focus returns when it closes.
-    pub(super) fn overlay_subjects(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The Subjects sheet overlay wrapped in its own focus trap so Tab stays inside it and
+    /// focus returns when it closes.
+    fn overlay_subjects(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sheet = self.sheet_overlay(cx)?;
         Some(
             div()
@@ -265,8 +387,9 @@ impl Workspace {
                 .top_0()
                 .left_0()
                 .size_full()
-                .track_focus(&self.overlay_focus)
-                .child(sheet),
+                .child(sheet)
+                .focus_trap("subjects-trap", &self.subjects_focus)
+                .into_any_element(),
         )
     }
 
@@ -283,49 +406,96 @@ impl Workspace {
         } else {
             place
         };
+        let focus = if place == topbar::Current::Settings {
+            &self.settings_bar_focus
+        } else {
+            &self.bar_focus
+        };
         let open_role = self.recipient().session().map(|s| s.role);
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
-        let (exam, back) = match model::back_action(open_role, open_room.is_some(), stepped_out) {
-            Some(action) if action.enters_exam => (
-                Some(topbar::Action {
-                    label: action.label,
-                    active: false,
-                    on_click: Box::new(cx.listener(|this, _, _, cx| {
-                        this.notices.sent = None;
-                        this.leave_home();
-                        this.go(Event::EnterRoom, cx);
-                    })),
-                }),
-                None,
-            ),
-            Some(action) => (
-                None,
-                Some(topbar::Action {
-                    label: action.label,
-                    active: false,
-                    on_click: Box::new(cx.listener(|this, _, window, cx| {
-                        this.leave_home();
-                        this.rebuild(cx);
-                        this.land(None, cx);
-                        this.focus_reply_box(window, cx);
-                    })),
-                }),
-            ),
-            None => (None, None),
+        let (exam, back) = if place == topbar::Current::Settings {
+            match model::settings_back(
+                self.home == Some(false),
+                open_role,
+                open_room.is_some(),
+                stepped_out,
+            ) {
+                Some(SettingsBack::Exam(label)) => (
+                    Some(topbar::Action {
+                        label,
+                        active: false,
+                        on_click: Box::new(cx.listener(|this, _, _, cx| {
+                            this.notices.sent = None;
+                            this.leave_home();
+                            this.go(Event::EnterRoom, cx);
+                        })),
+                    }),
+                    None,
+                ),
+                Some(SettingsBack::Conversation(label)) => (
+                    None,
+                    Some(topbar::Action {
+                        label,
+                        active: false,
+                        on_click: Box::new(cx.listener(|this, _, window, cx| {
+                            this.leave_home();
+                            this.rebuild(cx);
+                            this.land(None, cx);
+                            this.focus_reply_box(window, cx);
+                        })),
+                    }),
+                ),
+                Some(SettingsBack::Back) => (
+                    None,
+                    Some(topbar::Action {
+                        label: "Back".into(),
+                        active: false,
+                        on_click: Box::new(
+                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                        ),
+                    }),
+                ),
+                None => (None, None),
+            }
+        } else {
+            match model::back_action(open_role, open_room.is_some(), stepped_out) {
+                Some(action) if action.enters_exam => (
+                    Some(topbar::Action {
+                        label: action.label,
+                        active: false,
+                        on_click: Box::new(cx.listener(|this, _, _, cx| {
+                            this.notices.sent = None;
+                            this.leave_home();
+                            this.go(Event::EnterRoom, cx);
+                        })),
+                    }),
+                    None,
+                ),
+                Some(action) => (
+                    None,
+                    Some(topbar::Action {
+                        label: action.label,
+                        active: false,
+                        on_click: Box::new(cx.listener(|this, _, window, cx| {
+                            this.leave_home();
+                            this.rebuild(cx);
+                            this.land(None, cx);
+                            this.focus_reply_box(window, cx);
+                        })),
+                    }),
+                ),
+                None => (None, None),
+            }
         };
         topbar::draw(
             topbar::TopBar {
                 current,
                 narrow,
-                focus: &self.bar_focus,
+                focus,
                 on_home: Box::new(cx.listener(move |this, _, window, cx| {
                     if place == topbar::Current::Home && this.subjects.is_none() {
-                        if this.home_reading.open.is_some() {
-                            this.home_reading.open = None;
-                            this.keep_reading_focus(window, cx);
-                            cx.notify();
-                        }
+                        this.close_reading(None, window, cx);
                     } else {
                         this.go_home(cx);
                     }
@@ -349,20 +519,26 @@ impl Workspace {
     }
 
     fn layers(&self, window: &Window) -> Layers {
+        if self.room().is_some() {
+            return Layers::default();
+        }
+        let width = f32::from(window.viewport_size().width);
         let reading =
-            self.home == Some(true) && self.settings.is_none() && self.home_reading.open.is_some();
+            self.home == Some(true) && self.settings.is_none() && self.shown_sheet(width).is_some();
         Layers {
             viewer: self.viewing.is_some(),
             reading,
             lab_sheet: self.lab_sheet_covers(window),
             day_sheet: self.day_sheet_covers(window),
-            subjects: self.subjects.is_some(),
-            settings: self.settings.is_some() && self.room().is_none(),
+            subjects: self.subjects_shown(),
+            settings: self.settings.is_some(),
         }
     }
 
     fn shortcut_context(&self) -> ShortcutContext {
-        let place = if self.room().is_some() {
+        let place = if self.home.is_none() {
+            Where::Loading
+        } else if self.room().is_some() {
             Where::ExamRoom
         } else if self.settings.is_some() {
             Where::Settings
@@ -374,7 +550,7 @@ impl Workspace {
         let recipient = self.recipient();
         ShortcutContext {
             place,
-            subjects: self.subjects.is_some(),
+            subjects: self.subjects_shown(),
             has_lab: self.current_lab().is_some(),
             lab_open: self.drawer_open(&recipient),
         }
@@ -388,25 +564,21 @@ impl Workspace {
         match close {
             Close::Viewer => {
                 self.viewing = None;
-                self.keep_overlay_focus(window, cx);
+                self.keep_layers_focus(window, cx);
                 cx.notify();
             }
             Close::LabSheet => {
                 self.drawer_run = None;
-                self.keep_overlay_focus(window, cx);
+                self.keep_layers_focus(window, cx);
                 cx.notify();
             }
             Close::DaySheet => {
                 self.day_open = false;
-                self.keep_overlay_focus(window, cx);
+                self.keep_layers_focus(window, cx);
                 cx.notify();
             }
             Close::Subjects => self.close_subjects(window, cx),
-            Close::Reading => {
-                self.home_reading.open = None;
-                self.keep_reading_focus(window, cx);
-                cx.notify();
-            }
+            Close::Reading => self.close_reading(None, window, cx),
             Close::Settings => self.close_settings(window, cx),
         }
         true
@@ -418,20 +590,20 @@ impl Workspace {
         };
         match effect {
             Effect::GoHome => self.go_home(cx),
-            Effect::OpenSubjects => {
-                self.viewing = None;
-                self.open_any_subject(cx);
-            }
+            Effect::OpenSubjects => self.open_subjects_layer(window, cx),
             Effect::CloseSubjects => self.close_subjects(window, cx),
             Effect::OpenLab => {
                 let recipient = self.recipient();
+                self.viewing = None;
+                self.day_open = false;
                 self.drawer_run = recipient.run();
-                self.keep_overlay_focus(window, cx);
+                self.keep_layers_focus(window, cx);
                 cx.notify();
             }
             Effect::CloseLab => {
+                self.viewing = None;
                 self.drawer_run = None;
-                self.keep_overlay_focus(window, cx);
+                self.keep_layers_focus(window, cx);
                 cx.notify();
             }
             Effect::OpenSettings => self.open_settings(window, cx),
@@ -442,7 +614,7 @@ impl Workspace {
 
     /// The day column, the thread's pane and the lab drawer, side by side where the window
     /// is wide enough and over the thread where it is not.
-    fn thread_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn thread_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = Palette::get(cx);
         let width = window.viewport_size().width;
         let narrow = width < px(NARROW);
@@ -481,7 +653,6 @@ impl Workspace {
             )
         });
         let foot = self.reply_box_view(&recipient, measure, window, cx);
-        let sheet = self.overlay_subjects(cx);
         let pane_view = v_flex()
             .relative()
             .flex_1()
@@ -491,15 +662,14 @@ impl Workspace {
             .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
             .children(banner)
             .child(div().flex_1().min_h_0().child(list))
-            .child(foot)
-            .children(sheet);
+            .child(foot);
 
         let day_over = (!layout.day_column && self.day_open).then(|| {
             over_page(
                 "scrim",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.day_open = false;
-                    this.keep_overlay_focus(window, cx);
+                    this.keep_layers_focus(window, cx);
                     cx.notify();
                 })),
                 div()
@@ -508,8 +678,8 @@ impl Workspace {
                     .left_0()
                     .h_full()
                     .occlude()
-                    .track_focus(&self.overlay_focus)
-                    .child(self.day_column(cx)),
+                    .child(self.day_column(cx))
+                    .focus_trap("day-trap", &self.day_focus),
                 p,
             )
         });
@@ -527,7 +697,7 @@ impl Workspace {
                     "lab-scrim",
                     Box::new(cx.listener(|this, _, window, cx| {
                         this.drawer_run = None;
-                        this.keep_overlay_focus(window, cx);
+                        this.keep_layers_focus(window, cx);
                         cx.notify();
                     })),
                     div()
@@ -536,15 +706,16 @@ impl Workspace {
                         .right_0()
                         .h_full()
                         .occlude()
-                        .track_focus(&self.overlay_focus)
-                        .child(drawer),
+                        .child(drawer)
+                        .focus_trap("lab-trap", &self.lab_focus),
                     p,
                 )
             }),
             _ => None,
         };
-        page_root(h_flex(), cx)
+        h_flex()
             .relative()
+            .size_full()
             .bg(p.paper)
             .text_color(p.ink)
             .when(self.day_resizing, |el| {
@@ -685,10 +856,12 @@ impl Workspace {
 }
 
 /// The root of every page: Ctrl+V with files attaches them to the box with focus, Escape
-/// closes what is on top, and the global shortcuts act outside the exam room.
+/// bubbles from controls and text boxes to close what is on top, and the global shortcuts
+/// act outside the exam room.
 fn page_root(root: Div, cx: &mut Context<Workspace>) -> Stateful<Div> {
     root.id("workspace")
-        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        .relative()
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape"
                 && !event.keystroke.modifiers.modified()
                 && this.handle_escape(window, cx)
@@ -722,7 +895,12 @@ fn page_root(root: Div, cx: &mut Context<Workspace>) -> Stateful<Div> {
 
 /// `panel` over the page, on a scrim that closes it when clicked. The scrim takes the press
 /// itself: nothing it covers is pressed.
-pub(super) fn over_page(scrim: &'static str, on_close: OnClick, panel: Div, p: Palette) -> Div {
+pub(super) fn over_page(
+    scrim: &'static str,
+    on_close: OnClick,
+    panel: impl IntoElement,
+    p: Palette,
+) -> Div {
     div()
         .absolute()
         .top_0()

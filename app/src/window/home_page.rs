@@ -98,17 +98,16 @@ impl Workspace {
         );
         let page = div().relative().size_full().child(page);
         self.with_reading_sheet(page, f32::from(width), cx)
-            .children(self.overlay_subjects(cx))
     }
 
     /// Shows the home page, with Settings, Subjects and the day column closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
         self.settings = None;
-        self.settings_focus_before = None;
         self.subjects = None;
         self.day_open = false;
         self.viewing = None;
+        self.clear_overlay_focus();
         self.go(Event::Home, cx);
     }
 
@@ -118,10 +117,10 @@ impl Workspace {
         self.home = Some(false);
         self.home_reading.open = None;
         self.settings = None;
-        self.settings_focus_before = None;
         self.subjects = None;
         self.day_open = false;
         self.viewing = None;
+        self.clear_overlay_focus();
     }
 
     /// Opens an open session's conversation: the box writes to it and the thread lands at

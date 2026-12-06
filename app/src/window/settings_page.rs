@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::model::Event;
 use crate::settings;
 use crate::setup_view::{self, Settings, SettingsEvent};
@@ -24,9 +25,8 @@ impl Workspace {
             }
             return;
         }
-        self.settings_focus_before = self
-            .overlay_focus_before
-            .take()
+        self.settings_before = self
+            .take_sheet_focus_before()
             .or_else(|| window.focused(cx));
         let opsi = self.opsi.clone();
         let settings = cx.new(|cx| Settings::new(opsi, window, cx));
@@ -38,7 +38,6 @@ impl Workspace {
         self.subjects = None;
         self.day_open = false;
         self.viewing = None;
-        self.home_reading.open = None;
         self.go(Event::Settings, cx);
         window.focus(&self.settings_focus, cx);
     }
@@ -46,7 +45,7 @@ impl Workspace {
     /// Closes Settings and returns focus to where the learner came from.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
-            let before = self.settings_focus_before.take();
+            let before = self.settings_before.take();
             self.restore_focus(before, window, cx);
             cx.notify();
         }
@@ -79,12 +78,12 @@ impl Workspace {
         v_flex()
             .relative()
             .size_full()
-            .track_focus(&self.settings_focus)
             .bg(p.paper)
             .text_color(p.ink)
             .font_family(SANS)
             .child(self.page_bar(topbar::Current::Settings, width < px(NARROW), cx))
-            .child(
+            .child(controls::scroll_y(
+                "settings-scroll",
                 div()
                     .id("settings-page")
                     .flex_1()
@@ -106,8 +105,7 @@ impl Workspace {
                                     .child(notifications),
                             ),
                     ),
-            )
-            .children(self.overlay_subjects(cx))
+            ))
     }
 
     /// Moves to the next theme, and keeps it.

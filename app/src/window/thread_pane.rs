@@ -105,8 +105,14 @@ impl Workspace {
                 lab: has_lab.then(|| topbar::LabAction {
                     open: drawer_open,
                     on_click: Box::new(cx.listener(move |this, _, window, cx| {
-                        this.drawer_run = if drawer_open { None } else { run.clone() };
-                        this.keep_overlay_focus(window, cx);
+                        this.viewing = None;
+                        if drawer_open {
+                            this.drawer_run = None;
+                        } else {
+                            this.day_open = false;
+                            this.drawer_run = run.clone();
+                        }
+                        this.keep_layers_focus(window, cx);
                         cx.notify();
                     })),
                 }),
@@ -119,7 +125,10 @@ impl Workspace {
                     active: self.day_open,
                     on_click: Box::new(cx.listener(|this, _, window, cx| {
                         this.day_open = !this.day_open;
-                        this.keep_overlay_focus(window, cx);
+                        if this.day_open && this.lab_sheet_covers(window) {
+                            this.drawer_run = None;
+                        }
+                        this.keep_layers_focus(window, cx);
                         cx.notify();
                     })),
                 }),
@@ -212,25 +221,27 @@ impl Workspace {
     fn handoff_view(&self, handoff: Handoff, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = Palette::get(cx);
         let reply = self.reply_box.read(cx).focus_handle(cx);
-        let elsewhere = window
-            .focused(cx)
-            .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
+        let elsewhere = self.page_focus.contains_focused(window, cx)
+            && window
+                .focused(cx)
+                .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
         let typing = self.has_draft(Which::Thread, cx);
         if model::handoff_takes_keys(self.covered(window), typing, elsewhere)
             && !self.handoff_focus.is_focused(window)
         {
-            window.focus(&self.handoff_focus, cx);
+            controls::give_focus(&self.handoff_focus, window, cx);
         }
         let on_click = handoff.go.clone();
-        let button = controls::primary_button("go-on", &handoff.label, false, p)
-            .px(px(14.))
-            .py(px(9.))
-            .text_size(px(13.5))
-            .line_height(px(14.))
-            .track_focus(&self.handoff_focus)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)),
-            );
+        let button = controls::with_focus(
+            controls::primary_button("go-on", &handoff.label, false, p)
+                .px(px(14.))
+                .py(px(9.))
+                .text_size(px(13.5))
+                .line_height(px(14.)),
+            &self.handoff_focus,
+            false,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)));
         h_flex()
             .w_full()
             .mb(px(10.))

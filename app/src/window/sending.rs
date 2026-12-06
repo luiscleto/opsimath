@@ -262,10 +262,20 @@ impl Workspace {
                         delivered: true, ..
                     }) => {
                         if which == Which::Dean {
-                            this.leave_home();
-                            this.go(Event::SentHome, cx);
-                            this.land(None, cx);
-                            this.focus_reply_box(window, cx);
+                            if this.settings.is_some() {
+                                this.home = Some(false);
+                                this.home_reading.open = None;
+                                this.subjects = None;
+                                this.day_open = false;
+                                this.viewing = None;
+                                this.go(Event::SentHome, cx);
+                                this.land(None, cx);
+                            } else {
+                                this.leave_home();
+                                this.go(Event::SentHome, cx);
+                                this.land(None, cx);
+                                this.focus_reply_box(window, cx);
+                            }
                         }
                         send::warned(Role::Dean, warnings)
                     }

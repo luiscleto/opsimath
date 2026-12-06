@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::Local;
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::*;
 
 use crate::lesson_sheet::{self, Links};
@@ -127,7 +128,7 @@ impl Workspace {
 
     /// Closes the sheet, and gives the focus back at once, so the next key already goes
     /// where it was.
-    fn close_reading(
+    pub(super) fn close_reading(
         &mut self,
         at: Option<Point<Pixels>>,
         window: &mut Window,
@@ -142,7 +143,7 @@ impl Workspace {
 
     /// The open sheet's lesson, and the sheet's width beside the plan, none where it covers
     /// the page; nothing when no sheet shows.
-    fn shown_sheet(&self, width: f32) -> Option<(&str, Option<f32>)> {
+    pub(super) fn shown_sheet(&self, width: f32) -> Option<(&str, Option<f32>)> {
         let key = self.home_reading.open.as_deref()?;
         let today = self.today.value.as_ref()?;
         // Subjects covers the page, and stands alone.
@@ -184,41 +185,27 @@ impl Workspace {
                 window.focus(&reading.focus, cx);
             }
             model::SheetFocus::Return => {
-                let Some(before) = reading.focus_before.take() else {
-                    return;
-                };
-                let field = [self.reply_box.clone(), self.dean_box.clone()]
-                    .into_iter()
-                    .find(|field| field.read(cx).focus_handle(cx) == before);
-                match field {
-                    Some(field) => field.update(cx, |state, cx| state.focus(window, cx)),
-                    None => window.focus(&before, cx),
-                }
+                let before = reading.focus_before.take();
+                self.restore_focus(before, window, cx);
             }
             model::SheetFocus::Stay if !covers => reading.focus_before = None,
             model::SheetFocus::Stay => {}
         }
     }
 
-    /// Home's page with the sheet open over it, and Escape to close it, where the sheet
-    /// covers the page. Beside the plan it stands in Home's middle: see `reading_beside`.
+    /// Home's page with the sheet open over it where the sheet covers the page. Beside the
+    /// plan it stands in Home's middle: see `reading_beside`.
     pub(super) fn with_reading_sheet(&self, page: Div, width: f32, cx: &mut Context<Self>) -> Div {
         let Some((key, beside)) = self.shown_sheet(width) else {
             return page;
         };
-        let page = page.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.close_reading(None, window, cx);
-            }
-        }));
         if beside.is_some() {
             return page;
         }
         let p = Palette::get(cx);
         let sheet = self
             .reading_sheet(key, self.lab_width.min(width - 48.), cx)
-            .track_focus(&self.home_reading.focus);
+            .focus_trap("reading-trap", &self.home_reading.focus);
         page.child(over_page(
             "reading-scrim",
             Box::new(cx.listener(|this, _, window, cx| this.close_reading(None, window, cx))),
