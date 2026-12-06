@@ -1,40 +1,43 @@
 # The opsimath app
 
-The opsimath app is a desktop window for studying with opsimath. The learner
-installs it, says what they want to learn, and studies. They never open a
-terminal of their own, type an `opsi` command or manage a session.
+The opsimath app is a desktop window for studying with opsimath, built in
+[`app/`](../app/). The learner picks a folder and an agent, says what they want
+to learn, and studies without running agent CLIs by hand. `opsi` owns the
+record and decides what it adds up to.
 
-*The app is being built in [`app/`](../app/). The home page, the thread, the
-day column, the exam room for open questions, results, Subjects, the lab
-drawer, first open, Settings and the notice of a session blocked on its own
-terminal exist. The terminal view inside the window, installing a session host
-or an agent from inside the app, closed questions and installers do not.
-This document is the design of the whole.*
-
-It is for someone who wants to learn a subject properly without running agent
-CLIs by hand. `opsi` still owns the record and decides what it adds up to.
+In its interface the app calls the learner's folder "your study folder" and the
+learner channel "in-app messages". The engine, the command line and the rest of
+the documentation call them a vault and `[learner] channel`. This document uses
+"vault" except where it quotes the app's own words.
 
 ## Where it sits
 
-The app is one more surface in the [layers](DESIGN.md#layers). It talks only
-to `opsi`, with `[learner] channel` on: it reads the `--json` views, shows
-what sessions say and ask, sends the learner's words with `opsi reply`,
-`opsi tell` and `opsi poke`, and runs a lab's check with `opsi check`. It
-holds no rules. The one other thing it does
-is draw a terminal [when one is needed](#when-a-terminal-appears).
+The app is one more surface in the [layers](DESIGN.md#layers). It talks only to
+`opsi`, with `[learner] channel` on: it reads the `--json` views (`today`,
+`sessions`, `messages`, `map`, `log`, `resources`, `lab` and `config show`),
+sends the learner's words with `opsi reply` and `opsi tell`, starts sessions
+with `opsi start`, runs a lab's check with `opsi check`, holds or resumes a
+subject with `opsi topic hold` and `opsi topic resume`, focuses a blocked
+session with `opsi sessions focus`, and writes settings with `opsi init` and
+`opsi config`. Before running `opsi`, it strips inherited session environment
+variables (`HC_TERMINAL_ID`, `OPSI_SESSION`, `OPSI_ROLE`, `OPSI_VAULT`). It
+holds no learning rules.
 
-It starts no agents. `opsi` starts sessions through the session host
-interface, and they run under the session host, as they do for the
-[herdr-app panel](../surfaces/herdr-app/). So the app works with any agent
-the host can run and holds no code for a particular agent. Which agent runs
-stays a setting. What the app knows about a session reaches it through
-`opsi`: which sessions are open, and whether each is working, waiting or
-blocked.
+It starts no agents itself. `opsi` starts sessions through the session host
+(`hc`), as it does for the [herdr-app panel](../surfaces/herdr-app/). So the
+app works with any agent the host can run and holds no code for a particular
+agent. What the app knows about a session reaches it through `opsi`: which
+sessions are open, and whether each is working, waiting or blocked.
 
-Sessions outlive the app: closing the window ends no session. Whether a
-session survives a restart of the host or the machine is up to the host. The
-app runs on any system that has a session host. It can run beside the
-herdr-app panel, over the same host and the same vault.
+Sessions outlive the app: closing the window ends no session. Whether a session
+survives a host or machine restart is up to the host. The app can run beside
+the herdr-app panel over the same host and vault.
+
+To stay current, the app watches the vault's root, `.opsimath` and each
+subject's folder for relevant file changes (settling over 250 ms), polls
+`opsi sessions` while sessions are open (every 1.5 s while one is working or a
+send is on its way, every 3 s while open and idle), and refreshes all views
+every 60 s.
 
 ## Build from source
 
@@ -46,7 +49,7 @@ build and run the app from `app/` with Rust 1.92 or newer:
 
 Pass a vault after `--` (`cargo run --locked --release -- ~/learning`), or
 build the binary alone with `cargo build --locked --release`
-(`app/target/release/opsimath [vault]`).
+(`app/target/release/opsimath [study-folder]`).
 
 Platform requirements:
 
@@ -58,807 +61,595 @@ Platform requirements:
 
 ## First open and Settings
 
-`opsimath <vault>` opens that vault. `opsimath` alone opens the vault it
-opened last, which it keeps in its config folder beside the theme; with none,
-it shows first open, in two steps.
+`opsimath <study-folder>` opens that vault; passing a folder without
+`opsimath.toml` prints an error and exits. `opsimath` alone opens the vault it
+opened last. With none remembered, or when the last vault is gone (which first
+open says in a banner), the app opens two-step first open.
 
-The first asks "Where should your studies live?" with a folder such as
-`~/opsimath` written out, which the learner can change, and "Choose a
-folder…", the system's folder picker. A folder that is a vault already opens
-as it is. Any other folder becomes a vault when the second step is done; one
-that holds other files says opsimath adds its own beside them, and a file is
-refused. When the vault opened last has gone, first open says so.
+Between runs, the app keeps five preferences in its config folder
+(`$XDG_CONFIG_HOME/opsimath`, `~/.config/opsimath`, or `%APPDATA%\opsimath`):
+the last vault, theme (`system`, `light` or `dark`), desktop notifications
+(`on` or `off`), day-column width and lab-drawer width.
 
-The second asks which agent runs the sessions. The agents are the ones
-`opsi config show --json` knows: those installed can be picked, the rest say
-they are not installed, and "A command of your own" comes last. One choice
-serves every role. A model field follows for an agent that takes one. Folded
-under "Give a role its own agent or model", each of dean, tutor, examiner,
-builder and scout can have an agent, a model or a command of its own; one
-sentence says that a different model for the examiner than for the tutor
-keeps grading independent. The app holds no list of agents or model flags:
-everything shown comes from opsi.
+**First open.** Both steps support `Ctrl+Shift+T` to switch themes and
+`PageUp`/`PageDown` to scroll.
 
-The app turns the learner channel on for the vault without asking, since it
-needs it, and says so in one line. When opsi finds no session host, the step
-names the missing program and says that sessions cannot start until it is
-installed; setup can still finish. Finishing runs `opsi init` with the agent,
-the model and `--channel`, then `opsi config role` for each role with its own
-choice, and opens the new vault's home page, where the box to the dean starts
-the dean.
+1. *"Where should your studies live?"* pre-fills `~/opsimath` and offers
+   "Choose a folder…" (the system's folder picker; if unavailable, the app
+   tells the learner to type the path) and "Continue". A file is refused. A
+   folder that is already a vault opens directly, turning `[learner] channel`
+   on if it is off. A folder where setup stopped part way continues into Step
+   2. A non-empty folder notes the files opsimath adds beside existing ones.
+2. *"Which agent should run your studies?"* lists the agents from
+   `opsi config show --json` with arrow-key selection. Installed agents can be
+   picked and the rest say "not installed"; when no supported agent is
+   installed, every listed agent becomes pickable so setup can finish ahead of
+   installing one. "Own command" comes last. Agents that accept a model show a
+   "Model" field. Folded under "Give a role its own agent or model", each of
+   dean, tutor, examiner, builder and scout can override the shared choice; one
+   line notes that a different model for the examiner than for the tutor keeps
+   grading independent. The step states that in-app messages are turned on
+   without asking, and warns if the session host (`herdr-core (hc)`) is not
+   installed while allowing setup to finish. "Set up and start" runs
+   `opsi init --channel` and any per-role `opsi config role`, then opens the
+   vault's home page.
 
-Settings opens from the home page's top bar. It shows the vault's folder with
-"Open another vault…", the same agents part, which saves to the open vault
-through `opsi config`, and the theme. It names a role's command that runs a
-program not installed here, and anything opsi finds wrong with one. Wherever
-opsi refuses a change, the app shows opsi's own words. A Notifications line
-turns the desktop notifications on or off; they are on until turned off, and
-the app keeps the choice with the theme.
+**Settings.** Settings opens from the top bar's "Settings" button or `Ctrl+,`
+on Home, the thread or Settings itself. It has five sections:
 
-The app does not yet install a session host or an agent itself; see [when a
-terminal appears](#when-a-terminal-appears).
+- **Your study folder:** shows the vault path and "Open another study folder…"
+  (picking a non-vault opens first open pre-filled with that path; if the
+  system picker cannot open, the app explains how to pass the path on the
+  command line).
+- **Agents:** the same agent form, warnings for any role whose command runs an
+  uninstalled program or has a syntax problem, the in-app messages status with
+  "Turn them on" when off, an "Unsaved changes" badge while edits differ from
+  what is saved, and an explicit "Save" button. Permission and write failures
+  show plain guidance; other refusals show opsi's own words.
+- **Theme:** "As the system", "Light", "Dark".
+- **Notifications:** "On" or "Off" (on until turned off).
+- **Keyboard shortcuts:** a reference list of the app's shortcuts and where
+  each applies, noting that navigation and theme shortcuts are inactive inside
+  the exam room and while a picture or a confirmation is open.
+
+Leaving Settings with unsaved agent edits (by the top bar, `Esc`, opening
+another folder or closing the window) opens a focus-trapped "Leave without
+saving?" prompt with "Discard changes" and "Keep editing" (`Esc` or clicking
+outside keeps edits and returns focus). Switching themes or opening Subjects
+keeps unsaved edits intact. If an exam starts while Settings holds unsaved
+edits, Settings stays on screen until saved or discarded (the top bar's
+"Subjects" tab is dimmed and disabled and `Ctrl+2` is inactive while an exam
+sits behind Settings); "Discard changes" goes where the learner asked, stepping
+out of the exam room when that is Home.
 
 ## The window
 
-**The home page.** The window opens on the home page when no session is open,
-and the Home button in the thread's top bar returns to it at any time. It fills
-the window, with no day column beside it, since it holds the day itself:
+**Top bar, keyboard and focus.** Home, the thread and Settings share one top
+bar: "Home" (`Ctrl+1`), "Subjects" (`Ctrl+2`) and "Settings" (`Ctrl+,`) on the
+left, the current top-of-pane chapter heading in the middle on the thread, and
+context actions on the right. At most one right-side button takes the filled
+primary style: an exam button first, else a closed "Lab and reading" button.
 
-- today's plan: the time picked for today, the steps in order with a Start on
-  each, the next one set larger with a filled Start, "If you have more time",
-  and the dates coming up;
-- "Where you left off": the resume note of the subject the next step belongs
-  to, with the role that wrote it and when. An exam that spans subjects
-  shows the note of the subject taught most recently. The other subjects'
-  notes fold under it, one row each under the subject's name, and open in
-  place;
-- the subjects. Each row opens Subjects on that subject and ends in a
-  chevron. It shows how many of the subject's lessons are at the target, as
-  a thin bar and a count such as "2 of 5 lessons at your target", or says
-  "no lessons yet", and names the next lesson. "Not today…" on the row puts
-  the subject off without opening it;
-- the conversations open now, each with what it is, who with and when. The
-  one waiting for the learner's answer comes first, marked as now. With none
-  open, one quiet line says so. Under them, "Earlier conversations" unfolds
-  in place the conversations that have ended, a dean's among them, the
-  latest to end first, eight at a time: each says what it was, who with,
-  and when it ran and ended, such as "the tutor · Wed 25 Nov, 09:10 to 09:52
-  · ended", with its message count. A conversation, open or ended, that holds
-  an unsent draft says "draft" beside its count. "Older conversations" under them adds
-  eight more, and the app reads as many past runs as it takes to name and
-  date each, so an older exam still says what it examined; when that read
-  fails, the next press of either reads again. Home works out
-  only the ones it lists, and nothing while they are folded, so a vault with
-  hundreds of past runs opens Home no slower;
-- at the foot, a box to the dean with a draft of its own. Once the message
-  arrives, the thread opens on the dean's chapter, its box showing the
-  dean's own draft, if any.
+The app binds these shortcuts:
 
-The top bar holds Home and Subjects buttons, on the home page and in the
-thread.
+| Shortcut | Action | Where |
+| --- | --- | --- |
+| `Ctrl+1` | Home | Outside the exam room |
+| `Ctrl+2` | Subjects | Outside the exam room |
+| `Ctrl+3` | Lab and reading | In a lesson with a lab |
+| `Ctrl+,` | Settings | Outside the exam room |
+| `Ctrl+Shift+T` | Switch theme | First open and outside the exam room |
+| `Esc` | Close the topmost layer, or leave Settings | When a sheet, picture, confirmation or Settings is open |
+| `PageUp` / `PageDown` | Scroll the active page or layer | Scrollable pages and sheets (inside a text box whose draft overflows its height, moves the caret instead) |
+| `Ctrl+V` | Paste files into the focused message box | Home, thread and exam room |
 
-**A lesson's reading from Home.** A lesson's step in the plan that has
-something to read ends its detail line with a quiet link: "Lab and reading"
-for a lesson with a lab, "Reading" for one with sources, as the thread's top
-bar names them. A step with neither shows no link. The link opens a sheet
-with the lesson's title, its lab's task when it has a lab, and its reading,
-each link with its site. The sheet offers nothing to do but open a link: the
-lab folder and the check stay in the thread's lab drawer. It stands on the
-right of the home page, beside the plan and between the top bar and the box
-to the dean, so every Start, the box and Send stay in sight and work while it
-is open. Where the window has no room for both, it covers the page as the lab
-drawer covers the thread: the keyboard's focus moves to it, so no key, paste
-or dropped file reaches the box it covers, and goes back where it was when it
-closes. Escape, a click on the page outside it and the box, Close or the link
-again closes it; another lesson's link opens that lesson in its place. The
-link's words come from the step's `sources` and `has_lab` in `opsi today`, so
-the link is there when Home draws and does not change while the learner looks
-at it. Opening the sheet reads the lesson's sources with `opsi resources` and,
-unless the step says it has no lab, its lab with `opsi lab`: the title shows
-at once and the rest as the reads answer, and a quiet line says so when a read
-fails.
+Inside the exam room, navigation and theme shortcuts are inactive and `Esc`
+closes only the picture viewer. While the picture viewer or "Leave without
+saving?" is open, shortcuts and `PageUp`/`PageDown` beneath it do not fire.
 
-In a wide window the plan stands beside the rest; at about 780 pixels it all
-runs in one column. Starting a step, opening a conversation, sending from the
-box or going back to the thread lands at the thread's end: the newest message
-sits just above the reply box, which has focus. A done exam or review in the
-plan is the one exception: it opens its run's chapter at the results card.
-An earlier conversation opens its chapter unfolded, reaching back to its day,
-with its last message in view; the box writes to whoever it would anyway.
-When an exam ends with the learner in its room, the room closes onto the
-thread at that exam's chapter, open at its results card, whatever session
-opened meanwhile and whatever the box holds. That is the one time the app
-moves the learner by itself; a learner who stepped out of the room is not
-moved. A session that
-ends while the learner reads it moves nothing: see the stay below.
+`Esc` closes one layer at a time, in order from top to bottom: picture viewer,
+"Leave without saving?", hold choices or calendar inside Subjects, Subjects,
+Settings, covering lab sheet, covering day sheet, and the reading sheet on
+Home. Entering the exam room, opening Settings, or opening or closing Subjects
+clears transient layers beneath it that must not carry over.
 
-![A lesson: the day column on the left with the day's steps and the subjects, the thread with the tutor's code, the compiler output, a short exchange and the tutor's question waiting for an answer, and the reply box addressed to the tutor, answering the question above](img/app/lesson.png)
+Every enabled control is a Tab stop in paint order, activates on Enter or
+Space, scrolls into view when focused by keyboard, and draws an accent focus
+ring only on keyboard or app-given focus, never on a pointer press: inset on
+bordered or quiet controls, outset with a gap of the ground's colour on filled
+buttons. Disabled controls take no focus. Covering overlays (picture viewer,
+"Leave without saving?", Subjects, Settings, and covering lab, day and reading
+sheets) trap Tab focus. Opened by keyboard, a layer gives focus to its first
+control (in Subjects, the selected subject tab) with its ring showing; opened
+by pointer, focus enters the layer with no ring. Closing a layer returns focus
+to what opened it if still on screen, else to the page's box. Scrollable pages
+and sheets share one vertical scrolling container with a visible scrollbar.
 
-*A lesson in a wide window. The day column lists the steps, the thread
-carries the lesson, and the reply box answers the tutor's question.*
+![Home showing today's plan on the left, resume notes and subjects on the right, and the dean box below.](img/app/home.png)
 
-**One thread, in chapters.** Every conversation runs in one thread: the dean,
-the tutor, the examiner's handoff and results, and rulings on appeals. Each
-session's run is a chapter under a head that says what it was, who with and
-when, such as "Lesson: Lifetime annotations · the tutor · 13:05". What the
-learner reads at the bottom is the chapter of whoever the reply box writes to,
-or, during a stay, the chapter of the session that ended. With no session open, that is the dean's, under a divider naming
-the dean even before the dean has said anything. With two sessions of one role
-open, such as tutors of two subjects, the line above the box names the
-subject, and opening either conversation points the box at that one. A chapter that has just
-ended stays open above it, closed by its results card or an end line, until
-the learner writes to someone else or starts the next step. Every other
-chapter folds to one row with its message count and opens in place on a
-click; the app remembers which are open while it runs. A chapter struck from
-the record is one quiet line with Show. Scrolling up reaches earlier days, one
-at a time as the learner gets to them, each under its date with its chapters
-folded: the day reached starts at the top of the pane, above the day the
-learner was reading, and the next one waits until they scroll up again. The top bar names the chapter at the top of the pane; the line above
-the box names who it writes to. A short thread starts at the top of the
-window. A full one keeps its newest turn above the reply box and holds its
-place when the learner scrolls up: as chapters end, fold or move, the row at
-the top of the pane stays at the top. When that row goes, its chapter's head
-takes its place, from the head's top line; a chapter struck while read leaves
-its struck line there. In the chapter the box writes to, the
-last thing above the box is that session's latest message. The only card that
-may follow it is an examiner's results card, right after its feedback. The chapter that has just ended proposes the next step: one
-compact row under its end line, with the Start button and the step, or the
-Next row of its results card. With no session open, the reply box sends to
-the dean, starting the dean if none is open.
+*Home in a wide window. Today's plan stands beside the resume notes, subjects
+and earlier conversations, with the box to the dean at the foot.*
 
-**When the session the learner is reading ends.** The learner reads a
-session when the thread is on screen and they are at its end, or scrolled up
-within that session's chapter. A folded chapter's one line at the top of the
-pane has nothing to read, so the chapter under it is the one they read. When that session closes having said
-something, the window stays. Nothing scrolls, opens, folds or changes place by
-itself, whatever other sessions then write, ask or close, and the chapter gets
-its end line. The reply box does not turn to someone else. In its place the
-box's area says who closed and who is open or opening next, as things are
-now, with one button to go there, such as "The examiner has closed. The dean
-is open and has written." and "Go to the dean". Two sessions of one role are
-told apart by subject, as "the tutor (Go)", or as "another examiner". The
-button has the keyboard's focus, so Enter goes on, and it lands at that
-session's newest words with the box writing to it. When nobody is open next,
-the area says who closed, and its button starts the next step, or, with none
-left, writes to the dean; the chapter that ended proposes no step of its own
-meanwhile. A session is "opening" only while it is starting and has said
-nothing; one waiting on a prompt in its own terminal says so. When a tutor or
-the dean hands over to an examiner, the line reads "The tutor has closed. The
-examiner is open." and the button, "Go to the exam", takes the learner into
-the room. An exam whose room closes stays the same way on its results card,
-with the line saying who is next.
+**The home page.** The window opens on Home when no speaking session is live at
+launch, and "Home" (`Ctrl+1`) returns to it at any time. At 1100 px and wider,
+the day's plan sits on the left and the rest on the right; narrower, it runs in
+one column. Home has no day column beside it. Its top bar's right side shows
+"Go to the exam" or "Back to the exam" while an exam is open, else "Back to the
+<role>" while another speaking session is open, and nothing when no session is
+open.
 
-The stay ends when the learner goes anywhere by any button: that button,
-"Ask the dean", an appeal, the first or a later one, opening a conversation
-or a done exam, the way into the exam room, Home, Settings, Subjects, a send
-or a Start. Whichever way they leave for a session, the box then writes to
-where they went, as if they had picked that session, and shows that
-conversation's own draft; a draft for the session that closed goes with them,
-as the box's place offers. Into the exam room, the box stays as it was, since
-the thread's box never writes to an examiner that examines. While the stay holds, a box with words for a session
-still open writes to that session and its line names it. The stay also ends after five minutes away from the
-window, once the day changes, and when the session's run is struck. Then the
-window is as it would be had there been no stay. A learner who is elsewhere
-when the session closes, on Home, on Subjects, in the exam room or scrolled up
-in another chapter, has no stay: the box writes to whoever it would write to.
+Home shows:
 
-A chapter whose session has closed is read-only and says so: its head gives
-when it ran and that it ended, such as "Planning · the dean · 09:50 to 14:30 ·
-ended", and its last row is its end line. The open chapter's head says "now".
-Folded rows and heads give each chapter's time range and message count, so
-chapters of one role on one day are told apart. A message is in the chapter
-of the run `opsi messages --json` gives it, which is the run that held it. The
-app works out no run of its own: a message opsi gives no run belongs to no
-run, and joins the chapter of its session on its day that has no run, which
-takes no exam results. A
-session that continues an earlier one
-says "continues the conversation from 09:50" and sits right under
-it. While an older chapter is in view, the line above the box says the
-message is new, such as "To the dean · open now; a new message, not a reply to
-the conversation above", and the first key typed scrolls the box's chapter
-into view.
+- **Today:** "Time today" chips ("30 min", "45 min", "1 h", "2 h", plus any
+  custom day budget in sorted order), today's steps in order with "Start" (or
+  "Continue" for a step begun today), "If you have more time", and "Coming up"
+  (stating that dates are openings, not deadlines). The first startable step is
+  set larger with a filled primary button, except while an exam is open "now",
+  when no later step is promoted to the filled lead.
+- **Where you left off:** the resume note of the next step's subject (or, for a
+  multi-subject exam, the subject taught most recently), with role and time.
+  Other subjects' closed notes sit beneath as wrapping inline chips and open in
+  place.
+- **Subjects:** when every subject shares one target level, the section heading
+  names it once ("lessons at target: level N, ...") and each row shows a
+  compact count and thin progress bar; otherwise each row states its own count,
+  or "no lessons yet". A held subject notes its hold. Each row ends in a
+  chevron and opens Subjects on that subject.
+- **Conversations:** open conversations first, with the one waiting for an
+  answer on top ("now · waiting for your answer ·") or a blocked session's full
+  notice (which quiets any open-question accent). Below them, "Earlier
+  conversations" unfolds ended conversations in place, eight at a time, newest
+  ended first, with "Older conversations" loading eight more on demand (only
+  listed conversations are computed). Any conversation with an unsent draft
+  shows "draft" beside its message count; an ended one that said nothing and
+  holds a draft shows "nothing said". With neither open nor earlier
+  conversations, one quiet line invites writing to the dean.
+- **To the dean:** a message box at the foot with its own draft. Sending starts
+  the dean if none is open, disables "Send" while a Start is in flight, and
+  opens the thread on the dean's chapter once the message arrives. If the dean
+  is blocked, the box follows the blocked-box rule below.
 
-Every box that sends to a session takes files: the thread's reply box, the
-home page's box to the dean, and the exam room's answer and its question
-about the question. A picture or a file on the clipboard pastes in with
-Ctrl+V, which is how a screenshot arrives; files can be dropped on the box;
-and a round "+" button at the box's left edge, named "Attach files", opens
-the system's file picker. It sits on the box's first line, level with the
-text and the send button, and stays beside the last line as the box grows.
-Tab reaches it. Each file waits above the box as a
-chip with its name and size, a picture shown small, and a button that takes
-it off. A file over opsi's limits, or one too many, is refused at once in
-opsi's words, from the limits `opsi config show --json` gives; whatever opsi
-refuses on sending, it says why, and the files stay with the text. A message
-may be files alone. A pasted picture is saved to a temporary file, which the
-app removes once it is sent or taken off. In the thread, a message's files
-show under its words: pictures small, which open larger on a click, and other
-files as a row with name, type and size, which open with the system's opener.
-A file shows and opens only from its own message's folder in the vault, links
-followed; any other is a row that opens nothing.
+If the vault cannot be read, or if in-app messages are turned off ("In-app
+messages are turned off for this study folder. Turn them on in Settings."), a
+banner shows above Home and the thread.
 
-The app draws rasters only: PNG, JPEG, GIF and WebP. It draws every picture,
-in the thread, the exam room, the viewer or a chip above a box, the same way.
-It reads the file once, away from the window, and judges the bytes it read,
-not the file's name or what the log says. Then it decodes those same bytes and
-draws them. It never reads the file again to draw it, so a file changed after
-it was judged is not drawn. It draws a picture only when the file is at most
-64 MB and its header gives a size of no more than 4096 pixels on either side,
-and more than none. It draws a GIF or WebP only when it reads all of the file
-as the decoder that draws it does, by the rules opsi walks it by (see
-`docs/DESIGN.md`): every block or chunk one the format defines, nothing after
-the end, and each frame inside the picture at the size its own header gives.
-GIF's decoder reads some broken files for ever, so a stray byte, an unknown
-block or a file cut short is not drawn. A GIF or WebP of more than one frame
-is decoded whole before it shows, so it is drawn only when frames times width
-times height is at most 16,000,000 pixels, counted from the file without
-decoding it. The app never draws an SVG, whoever sent it: an SVG is a program
-for whatever draws it. A picture it does not draw is a row that says why: "too large to show
-here", "pictures of this kind are not shown here" for an SVG, or "cannot be
-shown here". Only a drawn picture opens in the viewer. The app keeps at most
-32 decoded pictures, or 256 MB of them, and lets go first of those drawn
-longest ago, their textures on the GPU too. A frame that draws more keeps all
-it draws. A frame of the window that draws none of them, such as a chapter of
-text, the home page, Settings or first open, lets go of them all. A chip's picture follows its file: the
-app looks at the file's length and time written at most once a second while
-the chip shows, away from the window, and reads the picture again when either
-changed. A picture is drawn at its pixel size
-divided by the `scale` opsi gives (1, 2 or 3, from a name such as
-`circuit@2x.png`; 1 when opsi gives none), so a picture made at twice the size
-is sharp on a dense screen and the size its maker meant on any. Neither the
-thread nor the viewer draws it larger than that.
+**A lesson's reading from Home.** A lesson step in Home's plan ends its detail
+line with "Lab and reading" if it has a lab, or "Reading" if it lists sources
+without a lab, taken from `has_lab` and `sources` in `opsi today`. Clicking it
+opens a sheet with the lesson's title, its lab task (if any) and its reading
+links, read from `opsi resources` and `opsi lab` (showing "Part of this lesson
+could not be read." if a read fails). The lab folder and check stay in the
+thread's lab drawer.
 
-A session's files are part of what it says. The app draws the `blocks` opsi
-gives each message, so a file stands where the session's words place it and
-the rest follow the words. A picture shows at its drawn size, made smaller to
-fit the width a code figure may run to and the height of the pane it is read
-in, with its caption under it in the muted colour. Every such picture
-sits on a light plate, white in the light theme and a pale warm grey in the
-dark one, so a drawing of dark lines on a transparent ground stays readable;
-the plate shows around an opaque picture as a thin frame. A click opens the
-picture in the app's own viewer, on the same plate; a session's picture never
-goes to the system's opener. Every other file of a session's shows as a row,
-the same row a learner's file gets, at its place. Such a row opens with the
-system's opener only when three things agree: opsi logged the file as audio,
-video or PDF, the copy's extension is one of that type's, and the file's first
-bytes, read when the learner clicks the row, are that type's signature. Any other row of a session's, a picture the
-app does not draw among them, opens nothing. The thread, the exam room's
-question card, the examiner's words under it and the results message all draw
-a session's message this way. The learner's own files show as above. From an
-opsi that gives no `blocks`, a session's message is its text as prose, and
-its files follow it.
-With an opsi that gives no limits, no box offers to attach files, and each box
-has no "+" and no room kept for one.
+At 1100 px and wider, the sheet stands in flow in Home's right column beside
+the plan and scrolls Home to the top, keeping every "Start" and the dean box
+visible and usable; narrower, it covers Home as a focus-trapped overlay sheet.
+`Esc`, `Ctrl+1`, "Close", clicking outside it, or the link again closes it;
+another lesson's link replaces it in place.
 
-Messages sit in a column of about 70 characters. Code and compiler output
-share one block, which grows past the text column when its lines are long.
-Past its widest, it scrolls sideways in its own box. It never wraps. The
-learner can select and copy any text, and copied code stays plain text. Copy
-gives everything selected, spaces at either end included, but no line break
-at its end, except in a text box, whose own Copy takes what is selected in it.
-A selection of nothing but white space copies nothing.
+![A lesson with the day column on the left, compiler output and the tutor's question, and the reply box.](img/app/lesson.png)
 
-Nothing in prose draws a picture or loads an address. A picture arrives only
-as a file of its message. Before a session's prose reaches the text view, the
-app checks it with the same Markdown parser and options the view uses, in at
-most six rounds. Each round escapes every mark of every picture the parser
-finds, so it reads as the text it is, and turns to text every formula that
-fails the rule below. When a round finds nothing to change, the app compares
-the result with the text as written, read with no formulas. No picture may be
-left, every formula must pass the rule, every link must go to an address that
-a link in the text as written went to, and every piece of code must be as
-written. Prose that fails that check or has not settled in six rounds shows as
-typed, as the learner's own words do: every word, space, tab, blank line and
-line break is where it was typed, lines wrap at spaces, and there is no
-formula, no link and nothing drawn. A tab stays a tab, and the platform's text
-shaper draws it. On Linux it reaches the next stop of four space widths from
-the line's start, so a tab at the start of a line is four spaces wide and one
-after a wide letter can be narrow; elsewhere it takes the platform's own
-default. Selected and copied, it gives back the text as typed, tabs and all,
-with each line ending a plain line feed.
+*A lesson in a wide window. The day column lists the steps, the thread carries
+the lesson, and the reply box answers the tutor's question.*
 
-The parser's work grows with the square of some marks in a paragraph:
-brackets, `*`, `_`, `~`, table pipes, runs of backticks and dollars,
-parentheses, which it balances at the end of a bare web address, and line
-endings. The mark that opens a quote or a list item costs it about two of
-them, and counts as two. Its work grows with quotes and lists nested in each
-other too, and its depth grows with them. The app reads lines as the parser does: a line ends
-at a line feed, a carriage return and line feed, or a carriage return alone. So
-the check has limits, and prose past them shows as typed at once. Prose of at
-most 4 KB, 512 such marks and 128 line endings is checked while the window
-waits when it settles within four parses, which take a few milliseconds at
-most. Any other prose of at most 64 KB and 2,048 such marks is checked away
-from the window, in a few hundred milliseconds at most, and shows as typed
-until that is done. One such check runs at a time, for the prose the window
-drew last, and its result is kept with the other checked prose, at most 512
-texts and 8 MB. Prose over 64 KB or 2,048 such marks shows as typed, and so
-does prose whose quotes and lists may nest more than 16 deep. That depth is
-counted without parsing, as at most what the parser could make of it: a line
-carries on a quote with its `>` and a list item with two spaces of indentation
-besides the space after a mark, opens one for each mark, and may lie in all
-those open above it. Indentation alone, as in an aligned diagram, is no
-nesting, and each quote counts once. So `![a](b)` shows as written wherever it is: in a sentence, a
-quote, a list item, a callout, a hint, an older message or the learner's
-words. Raw HTML such as `<img>` or `<b>` shows as written too. Copy gives the
-text as written. Should a picture get past all that, the view is told to load
-nothing for it.
+**One thread, in chapters.** When any speaking session is open at launch, the
+window opens on the thread (landing at today's ended exam results card if
+nothing spoke after it, else at the thread's end with focus in the reply box).
+Starting a step, opening an open conversation or sending from Home lands at the
+thread's end; a done exam or review opens at its results card; an earlier
+conversation opens unfolded at its last message.
 
-The text view parses prose too, and that must not hold up the window either.
-Prose within the limits for checking while the window waits is parsed there,
-in a few milliseconds. Any other prose is handed to the view once the frame
-is drawn, and the view parses it away from the window and shows it when it is
-ready. Prose shown as typed reaches the view as code blocks, whose text the
-parser keeps as it is, drawn in the words' own type, without the line breaks
-after its last line. It is cut at its line breaks into views of at most 64 KB
-and 2,048 lines, each parsed on its own, so a long compiler log shows in full
-however large it is. Within a view it is cut into blocks of at most 4 KB and
-256 lines, and a line longer than 2 KB is cut after its last space within
-them, or within them when it has none: selecting walks every character of the
-block an end of the selection is in, and a drag stays at a few milliseconds a
-frame. A line cut so shows the cut as a line break and copies one. A selection
-that crosses from one view into the next copies one more line break between
-them, which matters only for text past those sizes.
+Every speaking role runs in one thread: the dean, the tutor, the examiner and
+rulings on appeals. Each run of a session is a chapter grouped by the run
+`opsi messages --json` gives it (runless messages join a same-day runless
+chapter, which takes no exam results). Its head gives what it was, who with,
+when it ran, "now" or "ended", and its message count. A session continuing an
+earlier one sits directly under it and says "continues the conversation from
+...". Consecutive messages from the same session within ten minutes omit the
+repeated speaker header, except open questions. A poke message ("You asked the
+<role> how it is going") shows as a quiet centred line.
 
-A session's prose may hold callouts. A quote whose first line is `[!note]`,
-`[!tip]` or `[!warning]` alone, as GitHub writes its alerts, shows as a box
-with its kind named at the top and a quiet colour of its own: blue for a
-note, green for a tip, amber for a warning. `[!important]` reads as a note
-and `[!caution]` as a warning. The words inside are ordinary prose: they
-select, and their links, code and formulas work as they do outside. A quote
-with no marker stays a quote. The colours follow the ground the words sit on,
-so a callout under the exam room's card reads as one on the dark ground.
+The chapter the reply box writes to (or the chapter of a stay) stays open at
+the bottom; with no session open, an empty dean divider stands there except
+while an exam is open and the dean is silent. With two open sessions of one
+role, the line above the box names the subject. Today's just-ended chapter
+stays open above it, closed by its end line and, outside a stay, a separate
+compact next-step row ("Start" or "Continue"). Other chapters fold to one
+toggle row whose open state persists while the app runs. A chapter struck from
+the record is one quiet line with "Show"/"Hide", drawing open struck messages
+in muted ink.
 
-A code block whose info string is `hint` is a hint. It shows closed, as a row
-"Show hint", and a click or Enter on it opens it in place. It stays open
-until the app closes; nothing records that it was opened. Open, it is a box
-with the title "Hint" over the session's words, Markdown included, and code
-in it is coloured as a figure's. A message with several hints numbers them,
-"Show hint 1", "Show hint 2", and each opens on its own, in any order. A hint
-is never part of a code figure and has no Copy. Tab reaches each hint, and a
-screen reader hears it as a button that says whether it is open. Hints are
-for lessons; one that arrives on an exam's question card draws the same. The
-learner's own words never show a callout or a hint: they show as typed.
+Scrolling to the top or clicking "↑ Show earlier · <Day>" loads earlier days
+one at a time, each under its date line with chapters folded. As chapters end,
+fold or move, the row at the top of the pane stays anchored (or its chapter
+head or struck line takes its place). While scrolled up, "Jump to latest ↓"
+appears on the line above the box; while reading an older chapter, that line
+notes that the message is new, and the first key typed scrolls to the box's
+chapter.
 
-**Formulas.** Wherever a session's message is drawn, the app typesets its
-formulas with RaTeX, in KaTeX's fonts and the text's ink, in both themes. A
-`code` block with the info string `math` is a formula on its own line,
-centred in the column. It never shares a figure with code. One wider than the
-column runs as far as a code figure may; past that it sets smaller, down to
-three quarters of its size, and past that it scrolls sideways. Copy, shown
-while the pointer is over it, puts its LaTeX on the clipboard. In a session's
-prose, `$…$` is a formula in the sentence, set on the line's baseline at the
-text's size and wrapping with the line, when the parser reads it as math and
-it passes pandoc's rule and GitHub's together. No letter, digit or backslash
-comes just before the opening dollar, and no space just after it. No space
-comes just before the closing dollar, and no letter or digit just after it.
-No backtick is inside, and RaTeX parses it. In the first round, every run of
-dollars outside code, outside a formula that passes, and outside the address
-of a link or a picture is escaped at once when it can neither open a formula
-nor close one: a letter or digit comes
-before it, or a space, a digit or nothing after it, and a space or nothing
-comes before it, or a letter or digit after it. So a shell prompt `$ ls`, a
-price `$5` and `a$b` read as written however many share a paragraph, and an
-address such as `https://docs.example/Map$Entry.html`, bare, between `<` and
-`>` or in a link, keeps its dollars, even after a stray dollar earlier in its
-paragraph: a backslash in a bare address would be part of it. Addresses are
-found as the text is written, with no formulas read. A picture's dollars are escaped once, with its other
-marks. A span
-that fails has its opening dollars escaped. That can change how the parser
-pairs the dollars after it in its paragraph, so a later span there whose
-opening dollar could not open a formula, or that lies in code as written,
-waits for the next round. Every other dollar shows as written, so `$PATH is
-set to "$HOME/bin"`, `$5 ($x = 1$)` and a price beside a link or in a table
-read as written, and `\$` is a dollar sign.
-`$\text{cost } \$5$` is a formula: the app gives it two dollars each side,
-the form the parser reads past a dollar in. Selecting and copying an inline formula gives its
-source, dollars included. A formula that does not parse, or whose picture
-would be over 4096 device pixels on a side, counted as RaTeX rounds them,
-shows its source: on its own line as a code figure labelled `math`, in a
-sentence as the text it was. A paragraph that is only `$$`, a formula and `$$`
-on one line, outside a list or a quote, is a formula on its own line.
-Anywhere else, `$$x$$` on one line shows as written. Inside prose, as in a
-callout, an opened hint, a quote or a list item, a formula on its own lines is
-typeset centred in the box, and scrolls sideways when wider than it. That is a
-formula between lines of `$$`, or a `math` fence. One that does not parse, or
-whose picture would be over 4096 pixels on a side on a screen four times as
-dense as a plain one, shows as a code block. A formula on its own line takes one of a
-few sizes as the window narrows, so resizing draws few pictures. The app keeps
-the layouts and pictures of at most 400 formulas, and lets go first of those
-drawn longest ago, in GPUI's store and on the GPU too. A frame that draws more
-keeps all it draws, and a frame of the window that draws no formula lets go of
-them all. The learner's own words are never read for formulas.
+While an exam is open outside its room and no stay holds, an "Exam in progress"
+card sits in the thread showing question status, any blocked-examiner line, and
+"Go to the exam" (or "Back to the exam" after "Stop for now"). The top bar
+hides its exam button while that card is in view.
 
-**The day column.** Beside the thread in a wide window, a column shows the
-day: the time picked for today, the steps in order, "If you have more time",
-the dates coming up, and the subjects. Each step that can be started has a
-quiet Start on its row, so the learner can take any step, not only the one
-proposed. Start runs `opsi start` with the step's `start` from `opsi today
---json` as it is. For a placement check, `start` names a lesson of its part,
-so the dean, started or already open, hears which part to check. A new lesson
-past the day's limit says so and waits for tomorrow.
-Steps one examiner session graded are one row once done, such as "Exam and a
-review · one did not pass", and open that session's chapter at its results; a
-single done exam or review names its lesson. "Not today…" beside a subject
-offers Not today, Next week, a date picked from the next four weeks, or On
-hold until it is resumed; a subject put off shows until when, with Resume.
-Dates are openings, and the column says so: nothing is lost by coming later.
-Each step's title sits beside its Start, and its detail wraps on the line
-below across the whole row; nothing the learner needs ends in an ellipsis.
-The column's edge drags to widen or narrow it, within limits; the app
-remembers the width, and a double click on the edge restores the usual one.
-In a window narrower than about 1000 pixels, the column folds into a button in
-the top bar, such as "Today · 45 min".
+**When the session the learner is reading ends.** A learner is reading a
+session when the thread is on screen at its end or scrolled up within that
+session's chapter (skipping a folded row at the top). When that session closes
+having said something, or when the exam room closes onto its results card, the
+window holds a *stay*: nothing scrolls, opens, folds or moves by itself, and
+the chapter gets its end line. Instead of turning the reply box to someone
+else, the box's area shows a hand-off stating who closed and who is open,
+opening or blocked next (telling two sessions of one role apart by subject, or
+as "Another <role>"), with one button ("Go to the <role>", "Go to the exam" or
+"Back to the exam", "Start: <step>", or "Write to the dean"). If the box holds
+a draft, the hand-off sits above the box; otherwise it replaces the box and its
+button takes focus when nothing covers the thread and the learner is not
+focused elsewhere.
 
-![The exam room: a dark background, a question card with a code snippet and four options, option B picked with a "Send B as your answer?" row, and below the card a short exchange asking the examiner about the question](img/app/exam.png)
+The stay ends when the learner acts on any navigation or send control (the
+hand-off button, "Ask the dean", an appeal, opening a conversation or done
+exam, entering the exam room, Home, Subjects, a send or a Start), after five
+minutes away from the window, at a calendar day change, or when the run is
+struck. Opening Settings does not end a stay.
 
-*Design drawing: the exam room with a closed question. Picking an option
-does not send it. Asking the examiner about the question sits under the card.*
+**Files, pictures, prose and code.** Every box that sends to a session (the
+thread's reply box, Home's box to the dean, and the exam room's answer and
+question boxes) takes files by `Ctrl+V` (clipboard images or file paths),
+drag-and-drop, or the "Attach files" (`+`) picker. In the thread, Home and the
+exam room's question box, `+` sits on the left edge and waiting file chips sit
+above the field; in the exam room's answer box, `+` sits in a bottom bar inside
+the field and chips sit below it. Each chip shows name, size, a small preview
+for pictures, and a focusable "×" remove button; removing a waiting file moves
+focus to the next remaining chip's "×", or back to the box when the last file
+is removed. Pasting files or pictures into a box that cannot attach consumes
+the paste without attaching (never inserting file paths as text), and a file
+picker that returns after the box stopped accepting attachments drops the pick.
+Files over the limits in
+`opsi config show --json` are refused at once (naming `max_attachments` or
+`max_attachment_mb` under `[learner]` in `opsimath.toml`); if `opsi` reports no
+limits, attach controls are omitted. A message may be files alone. Pasted
+pictures are written to a private temporary folder and deleted once sent, taken
+off or when the app closes.
 
-**The exam room.** The examiner's work, which is reviews, exams and
-teach-backs, leaves the thread for a room that fills the window. The room
-opens when the learner goes to it: by starting the exam from the app, by the
-button of a stay, by "Go to the exam" above the thread, or by the examiner's
-conversation on Home. An examiner that a tutor or the dean starts takes no
-one anywhere: the learner stays where they were, on Home, in Settings, in
-Subjects or in a chapter, and the day column and the thread show the exam as
-an open step, its question waiting like any other. Words waiting in the
-thread's box stay there when the learner goes into the room, held where they
-were: the thread's box never writes to the examiner while it examines, and
-after "Stop for now" its line names whom it writes to, or says that session
-has closed. Its
-background is dark in the light theme and the dark theme alike, and a bar
-across the top reads "Exam · no hints · feedback at the end". It shows no day
-column, no lesson name and no reading, so the learner always knows they are
-being examined. Each question sits on a raised card. Questions are numbered
-without a total, since the examiner decides how many to ask. An open question
-takes a plain text field. A closed question shows its options in a grid.
-Picking an option does not send it: a row under the grid asks, for example,
-"Send B as your answer?", and picking another option changes the choice.
-Enter starts a new line in an answer; Ctrl+Enter or "Send answer" sends it.
-Under the card the learner can ask the examiner what the question means. That
-is not an answer, and the question stays open. "Stop for now" returns to the
-thread, and what has not been examined stays due; "Back to the exam" above
-the thread goes back in. There is no timer.
+In messages, files show and open only from their own message's folder in the
+vault, symlinks resolved; any other shows as a non-clickable row ("not found in
+the study folder"). The app draws rasters only (PNG, JPEG, GIF and WebP),
+reading each file once off the UI thread and judging the bytes read rather than
+the extension, never re-reading to draw. Pictures must be at most 64 MiB and 1
+to 4096 px per side; GIF and WebP files must pass full structural validation
+matching `opsi` (see [DESIGN.md](DESIGN.md)), with multi-frame files capped at
+16,000,000 frame-pixels. SVGs are never drawn. Undrawn pictures show as rows
+explaining why ("too large to show here", "pictures of this kind are not shown
+here", or "cannot be shown here"). Decoded pictures are cached up to 32 entries
+or 256 MiB LRU (keeping all used in the current frame, and releasing all,
+including GPU textures, on frames that draw none). Waiting chip thumbnails
+re-check file length and modification time at most once a second.
 
-![The results card in the thread after the exam has ended: a review that passed, still at 4, can do alone, with the date it opens next; an exam that did not pass, with the examiner's reason, the line "Down a level: from 3, can do with help, to 2, can follow along.", what brings the exam back and an appeal button; and a Next row with the placement check and its Start button](img/app/results.png)
+Pictures draw at pixel size divided by `scale` (1, 2 or 3 from `opsi`, else 1)
+and are never enlarged past that size. Session messages render the `blocks`
+`opsi` gives (falling back to prose plus trailing files from an older `opsi`).
+Session pictures sit on a light plate in both themes and open in the
+focus-trapped in-app viewer (`Esc` or "Close"), never in the system opener.
+Other session files open with the system opener only when three checks agree:
+`opsi` logged audio, video or PDF, the copy's extension matches that type, and
+the file's leading bytes match that format's signature on click.
 
-*Results as a card in the thread, after the examiner has closed: each
-lesson's outcome, how its level moved, and the next step.*
+Outside text boxes, copying selected text preserves spaces and trims only
+trailing line breaks; text boxes use their own Copy. Prose never loads remote
+images or renders raw HTML (`<img>`, `<b>`, `![a](b)` show as text). Before
+rendering, session prose is verified with the view's own Markdown parser in up
+to six rounds, escaping images and invalid formulas and checking against the
+text as written: synchronously up to 4 KB, 512 structural marks, 128 line
+endings and four parses, or asynchronously one at a time up to 64 KB and 2,048
+marks (depth cap 16; cache 512 texts / 8 MB). Prose past those limits or
+failing verification displays as typed (split into 64 KB / 2,048-line views,
+4 KB / 256-line blocks and 2 KB line cuts) while preserving tabs. Only `http`
+and `https` links with a valid host open, showing their target URL on hover.
 
-**Results.** When the exam ends, the window returns to the thread with the
-examiner's results in view, as a card. The card stands right after the
-examiner's feedback, the message that ended the exam, whether the examiner is
-still open or not, so whatever the examiner says after it comes below the
-card. Without that message, the card stands where the grades were given. Each
-entry names the lesson and says whether it passed. On a line of its own, in
-the text's ink, it says how the level moved, by number and words, a drop as
-plainly as a rise: "Down a level: from 4, can do alone, to 3, can do with
-help.", "Up a level: from 3, can do with help, to 4, can do alone." or "Still
-at 4, can do alone." A pass gives the date the lesson next opens, or says it is open now.
-A result that did not pass gives the examiner's reason and what brings the
-exam back. It is not red, and it carries "Think this grade is wrong? Appeal
-it and the dean will rule on it." beside an "Appeal this result" button.
-The button puts the appeal's first words in the reply box, addressed to the
-examiner if one is open, else to the dean, after any draft the learner has
-for that conversation, in the box or put aside. A second appeal joins the first in
-the same box and goes where the first goes. The box holds an appeal while the
-first words of any appeal in it are still there. The appeals run from the
-first one's first words to the end of the box's words. When the
-conversation the box was held to has closed and an appeal turns the box to
-whom it goes to, only the appeals go, and the files with them when no words
-come before them. Words before them stay that conversation's draft, with the
-files.
-Once the examiner's chapter has ended, the card ends with the next step and
-its Start button, or, when nothing is left within today's time, "Done for
-today. If you have more time:" and the first step beyond it. The reply box under the
-card sends to the examiner, so the learner can ask about any result with the
-card still in view.
+Session prose supports three callout kinds: quotes starting with `[!note]` or
+`[!important]` (blue), `[!tip]` (green), or `[!warning]` or `[!caution]`
+(amber), coloured for the ground they sit on. A fenced `hint` code block
+renders as a focusable "Show hint" button (numbered "Show hint 1", "Show hint
+2" when several share a message) that toggles open and closed in place ("Hint"
+/ "Hint 1"), with Markdown and syntax-coloured code inside, no Copy, and state
+kept only while the app runs. Adjacent code and compiler-output blocks share a
+widened non-wrapping figure with syntax colouring, sideways scroll with a
+right-edge fade, and a head strip showing the language on the left and an
+always-visible keyboard-focusable "Copy" button ("Copied" for 1.5 s) on the
+right. The learner's own words show as typed, with no callouts, hints or
+formulas.
 
-![A lesson with its lab: the thread on the left and a drawer on the right with the lab task, buttons to open the lab folder and run the check, the checker's verdict per test, the reading and a worked example](img/app/lab.png)
+**Formulas.** Wherever a session's message is drawn, formulas are typeset with
+RaTeX in bundled KaTeX fonts and the text's ink on both themes and grounds.
+Top-level `math` code blocks and standalone single-line `$$…$$` paragraphs sit
+centred on their own line at 1.15× text size, shrinking down to 0.75× before
+scrolling sideways with a fade; an always-visible keyboard-focusable "Copy"
+button copies the LaTeX source (reserving top space when needed so it never
+overlaps). Display formulas inside prose (`$$` blocks or `math` fences in
+callouts, hints, quotes or lists) also typeset centred and scroll sideways.
 
-*Design drawing: the lab drawer open beside a lesson. The day column has
-folded into the "Today · 45 min" button.*
+Inline `$…$` follows pandoc's and GitHub's rules together (no letter, digit or
+backslash before opening `$`; no space inside either `$`; no letter or digit
+after closing `$`; no backtick inside; valid RaTeX). Stray dollars such as
+`$5`, `$ ls`, `a$b`, and URLs containing `$` remain literal; `\$` inside a
+formula is preserved. Selecting an inline formula copies its LaTeX source with
+dollars. Unparseable formulas or ones exceeding 4096 device pixels fall back to
+source (`math` code figure or literal text). Up to 400 laid-out and drawn
+formulas are cached LRU, clearing completely on frames that draw none.
 
-**The lab drawer.** A lesson with a lab has a "Lab and reading" button in the
-top bar; a lesson without one shows only its reading link. The button opens a
-drawer on the right of the thread. A lesson starts with it closed.
+**The day column.** Beside the thread at 1000 px and wider, a draggable column
+(double-click its edge to reset; width remembered across runs) shows "Time
+today", today's steps ("Start" / "Continue"), "If you have more time", "Coming
+up", and compact subject rows showing each subject's next lesson and opening
+Subjects on click. Steps run `opsi start` with the `start` arguments from
+`opsi today --json`. A new lesson past the daily limit says so and waits for
+tomorrow. Done examiner steps group by session and open that chapter's results
+card. Below 1000 px, or while the lab drawer stands beside the thread, the
+column folds into a "Today · <time>" button in the top bar that opens it as a
+focus-trapped sheet over the thread.
 
-- The task, from the lab's `README.md`, under its own heading, with "Open the
-  lab folder", which opens the system's file manager, and "Run the check".
-  A lab the builder has not made yet, or one with no check, says so.
-- The last check: passed or "Not passed yet", when it ran, and whether it was
-  recorded, recorded as assisted work, or not recorded. Under it, what the
-  checker printed, in a code figure with Copy that scrolls both ways and opens
-  at its end, where test runners sum up.
-- The lesson's reading, each link with its site.
-- The worked example, when the lab has one.
+![The exam room on a dark ground with an open question card, an answer box, and an Ask exchange below.](img/app/exam.png)
 
-"Run the check" runs `opsi check --json` away from the window, with a deadline
-of ten minutes. While it runs the button says so, and Stop ends the check and
-everything the checker started; nothing is recorded then. Closing the window
-or opening another vault ends it the same way. One check runs at a time: the
-drawer of another lesson says which lesson is being checked. Afterwards the
-drawer reads `opsi lab` again and shows what it says. The app decides nothing
-about passing. When opsi refuses or the checker cannot run, the drawer gives
-opsi's reason, and any notes or warnings opsi has about a check that ran.
+*The exam room with an open question. Asking the examiner about the question
+sits under the card.*
 
-While a tutor is open for the lesson, a check the learner runs records
-nothing: opsi leaves the record to the tutor, since only it knows whether it
-helped. Under the result the drawer says so, as "Not recorded: your tutor
-records your practice and labs, since only it knows whether it helped. Tell
-it what you did." Every check not recorded says why, from what `opsi lab`
-keeps of it. The app tells no session of a check: the learner says in the
-thread how it went, as for any other work.
+**The exam room.** Examiner sessions (reviews, exams and teach-backs) leave the
+thread for a full-window room only when the learner enters it: by starting an
+exam, the hand-off button, "Exam in progress", the top bar's exam button, or
+the examiner's conversation on Home. An examiner started by a tutor or the dean
+never moves the learner. Thread drafts stay untouched while in the room.
 
-The drawer follows the lab's task, its worked example and the check opsi
-keeps, so a check the tutor runs shows too; the lab's build folders are not
-watched. When `opsi lab` cannot be read again, the drawer says why and keeps
-what it showed.
+The room always uses a dark ground in both light and dark themes, with a top
+band reading "Stop for now", "Exam · no hints · feedback at the end", and "The
+examiner", and no day column, lesson name, reading or timer. Each question sits
+on a raised page-ground card numbered without a total ("Question 1", "Question
+2", or "The exam is starting" before the first). Open questions provide a
+multi-line Answer box (`Enter` starts a new line, `Ctrl+Enter` or "Send answer"
+sends), with "You can edit this until you send it. Once sent, it is graded."
+above the button. A new question clears the answer draft and opens at its first
+line; Tabbing to the Answer or Ask box scrolls the box, its key hint and its
+button into view. Once sent, the card shows "Your answer, sent" (or an
+unconfirmed note) while the examiner writes the next question.
 
-While the drawer is open, the day column folds into its button, so the thread
-keeps its width. The drawer's edge drags like the day column's, and the app
-remembers the width. In a window narrower than about 1000 pixels the drawer
-opens as a sheet over the thread, with Close.
+Under the card, "Ask the examiner about this question" ("not an answer · the
+question stays open") lets the learner ask what a question means (`Enter` sends
+via `opsi tell`) without answering it; the exchange stays visible under
+"Questions about this question" after the answer is sent. "Stop for now"
+returns to the thread with remaining work due; "Back to the exam" re-enters and
+restores focus to the Answer box (or "Show its terminal" if blocked). When the
+exam ends (`opsi say --results`) while the learner is inside the room, the room
+closes onto that exam's results card, the one time the app moves the learner by
+itself; stepping out first prevents automatic movement.
 
-**Subjects.** Subjects opens as a sheet over the thread or the home page, from
-the top bar's Subjects button or a subject's row, with the day column still
-in view. It lists each subject's lessons by part, with each lesson's
-level, what is due and when its next review or exam opens. Opening a lesson
-shows its level and the evidence that earned it, such as "Exam passed Thu 5
-Nov, graded by the examiner", and its recall. A lesson with low recall is
-marked "fading" in the list. A lesson at the target level says "At your
-target. Reviews keep it there." A subject with no lessons yet shows one pane
-instead of the list: "No lessons yet.", the note from its last session when
-there is one, "Ask the dean" to plan it, and, while it is on hold, its hold
-with Resume.
+![An examiner results card in the thread showing a passed review, a failed exam with Appeal, and the day column.](img/app/results.png)
+
+*Results as a card in the thread after the examiner's feedback: each lesson's
+outcome, how its level moved, and an appeal option on a failure.*
+
+**Results.** A results card stands immediately after the examiner's feedback
+message (`opsi say --results`), or where the grades were given if no feedback
+message is marked. Each entry names the lesson, its outcome ("Passed", "Did not
+pass", or "Set aside", never red), how its level moved in numbers and words
+("Up a level: ...", "Down a level: ...", "Still at 4, can do alone."), when the
+next review or exam opens or what level brings it back, and the examiner's
+reason on a failure (or "The examiner's feedback above says why." when none is
+attached).
+
+An appealable failure carries "Think this grade is wrong? Appeal it and the
+dean will rule on it." and "Appeal this result". The button drafts an appeal in
+the reply box addressed to the open non-examining examiner, else to the dean,
+and shows a confirmation line under the box. If the box holds a draft for
+another conversation, the button leaves it untouched and says so. Multiple
+appeals join in the same box; if words for a closed conversation sit before
+them, only the appeals move when the box turns to the appeal's recipient. Filed
+and ruled entries display "Under appeal. The dean rules on it.", "Appeal
+decided: the grade stands.", "Regraded: it counts as passed.", or "Set aside:
+it counts for nothing.", followed by the dean's reason.
+
+Once the examiner's chapter has ended (outside a stay), a separate compact
+"Next" row below the end line proposes the next step with "Start" or
+"Continue", or "Done for today. If you have more time:" with the first step
+beyond today's budget.
+
+![A lesson thread beside an open lab drawer showing the task, a failed check's output, and the reading links.](img/app/lab.png)
+
+*The lab drawer open beside a lesson. The day column folds into the "Today · 45
+min" button while the drawer is open.*
+
+**The lab drawer.** In a lesson with a lab, "Lab and reading" (`Ctrl+3`) in the
+top bar opens a drawer on the right (closed at the start of each lesson); a
+lesson without a lab shows its first web reading link directly in the top bar.
+At 1000 px and wider, the drawer stands beside the thread (folding the day
+column into "Today · <time>"), draggable within limits while keeping room for
+the thread (double-click its edge to reset; width remembered across runs);
+below 1000 px it opens as a focus-trapped sheet with "Close".
+
+The drawer shows:
+
+- the task from `README.md` (or a note when the builder has not made the lab or
+  check yet), with "Open the lab folder" (verified inside the vault before
+  opening) and "Run the check";
+- the last check ("Not checked yet.", or "Passed" / "Not passed yet" with time
+  and recording status: "Recorded", "Recorded as assisted work", or "Not
+  recorded" with opsi's reason, such as a live tutor recording practice and
+  labs itself);
+- checker output in a figure sharing the same head strip ("Output" + "Copy")
+  and right-edge fade as code figures, auto-scrolling to the bottom on new
+  output and scrollable in both axes by keyboard (`Up`/`Down`/`Left`/`Right`/
+  `PageUp`/`PageDown`);
+- the lesson's reading links and worked example (`example.md`, rendered as
+  prose, code, hints and math; file blocks are skipped).
+
+"Run the check" runs `opsi check --json` in its own process group with a
+ten-minute deadline, one check at a time across lessons. Focus moves to "Stop"
+while running and back to "Run the check" when done. "Stop", closing the window
+or switching vaults kills the check and records nothing. The drawer watches
+only the lab's `README.md`, `example.md` and check JSON (not build folders),
+re-reads `opsi lab` on changes, and keeps prior content with a note if a
+re-read fails.
+
+**Subjects.** Subjects opens as a full-window focus-trapped sheet over Home,
+the thread or Settings (`Ctrl+2`, top bar "Subjects", or a subject row), with
+"Close" (`Esc`). Its layout depends on the window width alone: two columns when
+the sheet is 900 px or wider, one column when narrower (with "← All lessons"
+restoring focus to the lesson row).
+
+Subject tabs scroll horizontally with roving focus (`Left`/`Right` arrows wrap
+and keep the active tab in view, including on resize). The head bar under the
+tabs shows subject status on the left and the hold control on the right: "Not
+today…" opens choices ("Not today", "Next week", "On hold", or "Pick a date…"
+with a keyboard-navigable four-week Monday-to-Sunday calendar) and a held
+subject shows "Resume" (remaining busy across tabs while a hold change runs).
+`Esc` closes the calendar or choices before closing Subjects and returns focus
+to "Not today…".
+
+Lesson rows group by part with roving focus (`Up`/`Down` arrows), a 5-pip level
+bar (hollow when fading), standing ("placed, unconfirmed", "fading") and due
+status. The keyboard-scrollable detail pane shows rounded recall percentage,
+prerequisites ("Builds on ..."), target note ("At your target. Reviews keep it
+there."), reading links, the 5-step level ladder, and "Where the level comes
+from" evidence (newest first, up to 2,000 records, noting assisted work and
+appeal rulings). A subject with no lessons yet shows "No lessons yet.", its
+resume note if any, and "Ask the dean"; its hold and "Resume" remain in the
+head bar.
 
 **Rules that hold everywhere.**
 
-- One proposal per moment. The chapter that has just ended proposes one next
-  step with a Start button: the row under its end line, or the Next row of
-  its results card. It always offers a step when one can be started: today's
-  next, else the first beyond today's time. The day column and the home page
-  can start any other. Outside an exam, "Ask the dean" stays in reach to
-  change the plan.
-- The learner can always write to whoever they are with: the dean before a
-  session starts, the tutor in a lesson, the examiner during an exam (under
-  the question card) and after it (under the results). The reply box names
-  who it sends to. While a box has focus, a line under it says which keys
-  send. Every box sends what was typed as it was typed, the first line's
-  indentation and the last line's spaces too, without the blank lines
-  before and after the words; a box of nothing but white space sends
-  nothing. opsi keeps the learner's words the same way.
-- What the learner types goes to the session the box named when they began
-  typing: that session's run, by its id and start. A file attached to an empty
-  box holds it the same way, and attaching or removing a file never moves a
-  box already held to someone. Words or a file that land during a stay are
-  held to the run that closed.
-- A draft, its words and its files, belongs to the conversation it was
-  written in. Each open session keeps its own, and so does the dean that
-  starts when the learner sends; a draft written before any dean was open
-  is the open dean's as soon as one opens, wherever it waits, and stays that
-  dean's when it closes. Going to another conversation by any way,
-  Home's list, the hand-off's button, "Ask the dean", a Start or a send from
-  Home's box to the dean, puts the draft aside and shows that conversation's
-  own, or an empty box. Coming back shows the first draft again, as it was
-  left; so does the box when it turns to that session by itself, as when the
-  session asks. Going Home, to Settings or Subjects, into the exam room or
-  reading an ended conversation moves no draft. While a Start is on its
-  way the box is empty and takes no words, files or appeals, its line says
-  "Starting…" and names nobody, its placeholder says it opens once the
-  session has started, and Send shows as it does with nothing to send; the
-  learner can still go anywhere meanwhile, and no draft moves. Once the
-  session has started, the box shows that session's draft, then the draft
-  the press of Start took along, if any; a start that did not happen, or an
-  exam, leaves that draft as it was. If opsi's answer to a start does not
-  come, the box comes back when its time is up, and a start that failed
-  gives the box back before the views are read again. A file dropped or
-  pasted goes to the conversation the box shows then, and a file picked to
-  the one it showed when the picker opened, even if the box shows another
-  by the time it is read, or a Start is on its way. When two
-  drafts of one conversation join, the earlier comes first and a file is
-  kept once; files past opsi's limits stay, and the box says why opsi
-  would refuse them, so the learner takes off the ones they choose.
-- If the session a draft was written for closes first, the box says so and
-  sends nothing until the learner clears it or chooses someone else. Such a
-  draft goes where the learner goes only when they press a control of the
-  thread that takes it, with the window in use and nothing over the thread:
-  the hand-off's button takes the words and files to the session it goes
-  to, as "Ask the dean" takes them to the dean and a Start in the thread to
-  the session it starts, after any draft that session had. Leaving any other
-  way, it stays with its ended conversation, which says "draft" among
-  Home's earlier conversations, and opening that conversation shows it in
-  the box again. A conversation that ended before its session said anything
-  is listed there too while it holds a draft, and reads "nothing said"
-  where an open one that has said nothing reads "nothing said yet". The line above the box always names
-  whom Send writes to, and when that is nobody it says why. Clearing the box leaves the hand-off alone.
-  Send takes the words and files out of the box at once: they show in the
-  thread, quieter, after the last message of their conversation's chapter
-  with "Sending…", while that chapter is unfolded, until opsi answers, and
-  the box is free for the next message, though Send waits while any send is
-  on its way. "… is writing" shows only under the conversation the send
-  went to.
-  Once they arrive they are gone from every draft. If they do not, they go
-  back to the front of that conversation's draft, in the box when it shows
-  that conversation and put aside otherwise, and the line under the box
-  says why: "It is back in your draft." A send refused because its session
-  closed, while the learner stays on that session or was reading it at the
-  thread's end with nothing in the box, comes back into the box under the
-  hand-off, held to that session, without the notice, since the line above
-  the box says that session has closed; the hand-off's button takes it
-  along. Another box, whose words never left
-  it, says "Your message is still in the box." This holds wherever the
-  learner went meanwhile, for a dean the
-  app starts first, whether the start or the delivery failed, and when the
-  session closes before opsi answers. A message to a session that is not an answer goes with
-  `opsi tell --run <start>`, the run's start as `opsi sessions --json` gives
-  it, and for a dean the app has just started, as `opsi start --json` gives
-  it. opsi refuses it when the id or name now belongs to a later run, and
-  sends an answer or a message only into the terminal the session was
-  registered with. When opsi refuses a send because its run has closed, the box
-  turns to closed at once, whether or not the sessions read after the send
-  succeeds, and the line above the box is the one line that says so: the
-  refusal does not show under the box while that line says the same role has
-  closed. It shows when the line says something else as it arrives, as when
-  the learner asked the dean while the send was on its way. Typing, taking a
-  file off, appealing or asking the dean clears it. Text typed while the app starts a dean is held to the run
-  `opsi start --json` gave, not to whichever dean is open later. A start that
-  gives a reason sends nothing, and the box says why. A start that worked
-  but came with warnings in `opsi start --json`, such as a session it could
-  not close, opens the session and turns the box to it as usual, and a quiet
-  line under the box gives the warnings. What a press of Start leaves, "Could
-  not start it" with opsi's reason or the warnings of a start that worked, is
-  kept apart from what a send leaves, so neither replaces the other. It shows
-  under the box on screen, the thread's, the home page's or the exam room's,
-  wherever Start was pressed and wherever the learner went while it ran, below
-  a send's notice when both show. It goes when Start is pressed again, and when
-  the learner types, takes a file off or sends. An `opsi` too old to take `--run` gets no
-  message: the app says it is too old, and never sends without the run; when
-  it found that out after opening a dean, it says a dean was opened. Outside the exam room the box
-  never answers an exam question, and an appeal is never sent as an answer.
-- Open steps do not name what an exam covers. The day lists "Exam and two
-  reviews", and the exam room shows no lesson name. The names come with the
-  results.
-- Messages arrive whole. While a session works, the thread shows one quiet
-  row, such as "The tutor is writing", whose three dots brighten in turn, as
-  do the exam room's while the examiner writes. Nothing streams in.
-- One signal gets the accent colour and may notify: a session waits for the
-  learner, with a question or on a prompt in its own terminal. Everything else
-  waits on screen. When a question opens or a session becomes blocked while
-  the app's window is not the one in use, the app shows one desktop
-  notification through `notify-send`, such as "The tutor is waiting for your
-  answer" or "The tutor needs you in its terminal", with no message text in
-  it. It sends one per event, none for what the learner did, none while the
-  window is in use, and none on a system without `notify-send`.
-- When `opsi` refuses to deliver a message, the app says why and what happens
-  next in plain words, and names a session by its role.
-- A link in anything a session wrote, a reading or a lab's files opens only
-  when it is a web address, `http` or `https`, and shows where it leads before
-  it is followed. Any other link reads as plain text.
+- *One proposal per moment:* an ended chapter proposes one next step with
+  "Start" or "Continue". Home and the day column can start any startable step,
+  and "Ask the dean" stays in reach outside exams.
+- *Drafts and targeting:* every box names who it writes to, shows its send-key
+  hint while focused and able to send (hiding the hint without shifting layout
+  when it cannot send), preserves leading indentation and trailing spaces while
+  trimming outer blank lines, and sends nothing when blank. Typing or attaching
+  a file holds the box to that conversation's run; each conversation keeps its
+  own draft across switches (going Home, to Settings or Subjects, into the exam
+  room or reading an ended conversation moves no draft). A closed-session draft
+  carries over only when triggered by an explicit thread control with nothing
+  covering the thread. While a Start is in flight (90 s timeout), the thread
+  box reads "Starting…", ignores appeals, and restores on failure or exam
+  start.
+- *Sending and notices:* thread sends appear at once at the chapter's end as
+  "Sending…" while `opsi reply --wait 30` or `opsi tell --wait 30 --run
+  <start>` runs (60 s timeout, one send at a time; an `opsi` too old for
+  `--run` is refused). Starting a send from a button moves focus into the
+  owning box. Failed or refused sends return to the front of the draft with a
+  notice under the box (deduplicated against message-row errors and closed
+  headers). Send notices and Start notices/warnings are tracked separately and
+  clear on edit, file removal or send. Outside the exam room, no box answers an
+  exam question and no appeal is sent as an answer.
+- *Blocked or busy boxes:* across all four boxes, a box locks (text field,
+  waiting files, focus style and accent border) only while its own send is in
+  flight. While its target session is blocked or closed, another box's send or
+  a start is on its way, or an overlay covers the box, the box stays editable
+  and waiting files can still be removed, while sending (button, `Enter`,
+  `Ctrl+Enter`) and attaching (button, paste, drop) do nothing and a blocked
+  box yields the accent to the blocked notice.
+- *Exam secrecy:* open plan steps and the exam room never name which lessons an
+  exam covers; names appear only with the results.
+- *Whole messages and motion:* messages arrive whole. While a session works, a
+  quiet "The <role> is writing" row animates three dots.
+- *Accent and notifications:* only a session waiting for an answer or blocked
+  on its terminal takes the accent and may notify. When notifications are on
+  and the window is unfocused, the app runs `notify-send` once per new event
+  with a short summary (no message text), and does nothing if `notify-send` is
+  absent.
 
 ## When a terminal appears
 
 Two moments need a terminal: a session blocked on a prompt of its own, and
-first setup with a session host or an agent missing.
+first setup with a session host or agent missing.
 
-**A blocked session.** A session can stop on a prompt in its own terminal,
-such as a permission question or a login. opsi then gives its status as
-`blocked`, and nothing the learner writes in the app reaches it. Each view
-then says so once, in full and in the accent colour, as it does a question
-waiting for the learner: "The tutor is waiting on a prompt in its own
-terminal, such as a permission question or a login. Answer it there; nothing
-you write here reaches it until then." In the thread that is the row above
-the box, on the home page it is under the session's conversation, and in the
-exam room it is above the question. Everywhere else it is one accent line:
-"needs you in its terminal" under the session's step in the day column and
-the home page's plan, "· waiting on a prompt in its own terminal" on the line
-above the box, and a line under the folded chapter of another blocked
-session.
+**A blocked session.** When `opsi` reports a session as `blocked` (for example
+on a permission prompt or login), the app shows one full accent notice per
+view, above the thread's box, under the session's conversation on Home, or
+above the exam room's question card: "Needs you in its terminal", explaining
+that nothing written in the app reaches the session until answered there, with
+"Show its terminal". The notice takes the accent (quieting any open question)
+and app-given focus on "Show its terminal" unless the learner is typing or
+focused elsewhere. Elsewhere, short accent lines mark the session in the day
+plan, above the reply box, on folded chapters and on the "Exam in progress"
+card.
 
-The full notice has one button, "Show its terminal", which runs `opsi
-sessions focus <id> --json`:
+"Show its terminal" runs `opsi sessions focus <id> --json`:
 
-- When the host brings the session's window forward, the notice says so.
-- Otherwise opsi gives the command that attaches a terminal to the session.
-  The app runs it in the system's terminal emulator through
-  `xdg-terminal-exec`, when that program is installed.
-- Without it, the notice shows the command in a code figure with Copy, and
-  says to run it in a terminal and answer the prompt there.
-- When opsi cannot show it at all, the notice gives opsi's reason.
+- if the host brings the session's window forward, the notice says so;
+- else if `opsi` gives an attach command and `xdg-terminal-exec` is installed,
+  the app opens it in the system's terminal emulator;
+- else the notice shows the command in a copyable code figure to run by hand;
+- else it shows opsi's reason.
 
-A message sent meanwhile is refused by opsi, and the box says why in opsi's
-words, as for any refusal; the message stays in the box. Once the session
-leaves `blocked`, the notice goes.
+While blocked, the session's box stays editable for drafts and removing waiting
+files, blocks sending and attaching, and returns to normal once the session
+leaves `blocked`.
 
-The app does not yet draw a session's terminal inside its own window.
-
-**First setup.** When the app looks for a session host and an agent and finds
-one missing, first open names what is missing. The app does not install them
-itself, and does not yet open a terminal of its own on the install and login
-steps. After setup, the first run is to hand over to the dean, and the day
-column to become a "Getting started" list that ends with the first day.
+**First setup.** When the session host (`herdr-core (hc)`) or an agent is
+missing, first open names what is missing and lets setup finish so the learner
+can install and log in from a terminal outside the app.
 
 ## Technology
 
-The app is written in Rust with GPUI and Longbridge's
-[gpui-kit](https://github.com/longbridge/gpui-kit), and draws its own window
-on each platform, with no web view. It lives in this repository as its own
-package, because a desktop app needs async code and the engine has none.
+The app is written in Rust (`edition = 2024`, MSRV 1.92) with GPUI and
+Longbridge's [gpui-kit](https://github.com/longbridge/gpui-kit) (`=0.11.0`),
+drawing its own window on each platform with no web view. It is a separate
+package in `app/` so async UI code stays out of the synchronous engine.
 
-Four things are not yet proven on this stack. Each is tested before the app
-is built on it:
-
-- a long conversation of rich text and code that scrolls smoothly;
-- text input through an input method;
-- a screen reader reaching a message and the reply box;
-- a terminal view attached to a running session.
-
-The first release does not have to work with a screen reader, but the stack
-must not rule one out. A gap in the component library can be closed later. A
-gap in the platform layer cannot.
-
-The app is built in this order. First it runs on sessions as they are today,
-with the thread, the day column, the exam room, results, Subjects and the lab
-drawer. Then come the terminal view for blocked sessions and the first run.
-A blocked session already says so and offers to show its terminal outside
-the window.
-Then closed questions and asking the examiner about a question. Installers,
-signing and updates come last.
+Key parts: `ratex-*` for LaTeX typesetting with embedded KaTeX fonts,
+`markdown` for prose safety checks, `notify` for vault and lab watching,
+bundled fonts (`Source Serif 4`, `Geist` and `JetBrains Mono` in
+`third_party/`), a custom syntax tokenizer, a window-independent model layer
+unit-tested without GPUI, and ARIA roles, labels and focus traps on interactive
+controls.
 
 ## What the engine gives it
 
-- `opsi today --json` gives each result the grader's note, the lesson's level
-  before and after it, and what brings it back or opens next (`next`). The
-  agenda counts what one examiner session takes (`takes`), today's work and
-  what lies beyond today's time each on its own step, so the day can list
-  "Exam and two reviews" without reading lesson names. Each lesson step says
-  how many sources it lists (`sources`) and whether it has a lab
-  (`has_lab`). Each resume note says which role wrote it and when.
-- `opsi map --json` gives the target level, and for each lesson the lessons
-  it requires and those it still waits for.
-- `opsi lab <topic> <node> --json` gives a lesson's task, worked example,
-  folder and last check with the checker's output, and why a check was not
-  recorded. `opsi check --json` runs the checker and says what became of the
-  check, with the checker's output left to `opsi lab`.
-- `opsi sessions --past --json` gives each run's results, for the results
-  card of a past chapter.
-- `opsi messages --json` gives each file sent with a message: its name, its
-  path from the vault's root, size, type and SHA-256. It gives each message
-  `blocks`, which the thread draws as described above, and for each picture
-  its pixel `width`, `height` and `scale`. `opsi lab --json` gives the worked
-  example's `example_blocks` the same way. `opsi config show --json` gives the
-  limits on files, `attachments`, and only an opsi that can attach files gives
-  it.
-- `opsi sessions --json` gives each examiner run `examining`, true until it
-  posts its feedback with `opsi say --results`, so the exam room closes on it
-  rather than on the plan.
-- `opsi sessions --json` gives each session its status, `blocked` among
-  them, and `attach`, the command that attaches a terminal to it as a list of
-  words. `opsi sessions focus <id> --json` asks the host to bring the
-  session's window forward and answers whether it did (`shown`), why not
-  (`reason`), and `attach` while the session is live.
-- The resume notes for "Where you left off" do not name what an exam covers.
-  That is a rule of the role prompts, not a check in the engine; the notes are
-  the sessions' own words.
+- `opsi today --json` (`--minutes`): day budget, agenda steps with `start`,
+  `takes`, `sources`, `has_lab`, `started` and `daily_limit`, resume notes with
+  `role` and `written`, upcoming dates, held subjects, `channel`, and today's
+  `results` (with `level_before`, `level_after`, `note`, `appeal`, `reason` and
+  `next`). Resume notes' exam-secrecy rule stays a role-prompt rule, not an
+  engine check.
+- `opsi sessions --json`, `opsi sessions --past --json` and
+  `opsi sessions focus <id> --json`: live session status (`blocked` included),
+  `question`, `run`, `follows`, `examining` (true until `opsi say --results`),
+  `attach`, past runs with `results` and `follows`, and focus outcomes
+  (`shown`, `reason`, `attach`).
+- `opsi messages --json`: messages with `kind`, `run`, `struck`, `results`,
+  `delivered`, `reason`, `state`, `attachments` (`name`, `path`, `size`, `type`
+  and `scale`) and `blocks` (`prose`, `code` and `file`).
+- `opsi map --json`, `opsi log -n 2000 --json` and `opsi resources --json`:
+  target levels, prerequisites (`requires`, `waits_for`), retrievability and
+  fading, evidence records (including `assisted`, `ruling`, `struck` and
+  `void`), and lesson reading links.
+- `opsi lab --json` and `opsi check --json`: lab folder, task, worked example
+  (`example_blocks`), `has_lab`, `can_check`, `waiting`, `last_check`
+  (`passed`, `output`, `recorded`, `assisted`, `unrecorded`), and check run
+  notes, warnings and errors.
+- `opsi config show --json`, `opsi init`, `opsi config agent`/`role`/`channel`,
+  `opsi topic hold`/`resume`, `opsi start --json`, `opsi reply --wait 30
+  --attach --json`, and `opsi tell --wait 30 --run --attach --json`: agent
+  discovery and configuration, attachment limits (`attachments`), holds,
+  session startup with `warnings`, and run-pinned delivery.
 
-## What the engine will provide
+## What is not built
 
-None of these exists yet. Each serves the panel too.
-
-1. A way to ask the examiner about a question without answering it, which
-   leaves the question open.
-2. Closed questions: a question with options, and a reply that names one.
-3. Whether a passing practice or lab record was assisted, and so did not
-   count toward level 3, shown to the learner.
-4. The checker's verdict for each test, where the lab's checker reports
-   tests one by one.
+- Drawing a session's terminal inside the app window.
+- Installing a session host (`hc`) or an agent from inside the app, and an
+  in-app login step.
+- Closed (multiple-choice) questions in the engine and exam room.
+- Per-test checker verdicts in the engine and lab drawer (the drawer shows
+  overall pass/fail and raw checker output).
+- End-to-end screen-reader verification and input-method (IME) verification on
+  every platform.
+- Installers, code signing and automatic updates.
 
 ## What it leaves out
 
-The app has no timer, points, leagues or reminders to study. It does not
-resume a closed conversation, and it does not run on phones or the web. The
-[fixed schedule profile](DESIGN.md#schedule-profiles) stays in the terminal
-and the panel.
+The app has no timer, points, leagues or scheduled study reminders (desktop
+notifications cover only live sessions waiting for an answer or blocked on a
+terminal). It does not resume a closed conversation, does not run on phones or
+the web, and leaves the [fixed schedule profile](DESIGN.md#schedule-profiles)
+to the terminal and the panel.
 
-Running agents with no separate host and no terminal at all would arrive as
-one more session host behind the same interface. The app would not change.
+Running agents with no separate host and no terminal at all would arrive as one
+more session host behind the same interface without changing the app.
