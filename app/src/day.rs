@@ -96,11 +96,17 @@ impl RenderOnce for VerticalScroll {
             }
         }
         let p = self.p;
+        let scroll_keys = handle.clone();
         div()
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(controls::scroll_y_with_handle(
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&scroll_keys, event, window) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(controls::scroll_y(
                 handle.clone(),
                 div()
                     .id(self.id.clone())

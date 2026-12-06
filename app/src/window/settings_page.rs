@@ -282,7 +282,7 @@ impl Workspace {
             .text_color(p.ink)
             .font_family(SANS)
             .child(self.page_bar(topbar::Current::Settings, width < px(NARROW), cx))
-            .child(controls::scroll_y_with(
+            .child(controls::scroll_y(
                 scroll,
                 div()
                     .id("settings-page")

@@ -151,7 +151,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
             Some(error) => format!("The lab could not be read: {error}"),
             None => "Reading the lab…".to_string(),
         };
-        return controls::scroll_y_with(
+        return controls::scroll_y(
             d.drawer_scroll,
             col.child(div().text_size(px(13.)).text_color(p.muted).child(words)),
         );
@@ -243,7 +243,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
         col = col.child(day::label(label, p).mt(px(14.)).mb_0());
         col = col.child(example(blocks, inner, frame));
     }
-    controls::scroll_y_with(d.drawer_scroll, col)
+    controls::scroll_y(d.drawer_scroll, col)
 }
 
 /// The task, under its heading when `titled`, or why there is none yet, in the box the

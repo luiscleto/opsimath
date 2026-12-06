@@ -1,9 +1,6 @@
 //! Draws the exam room: the band, the question on its card with the answer field, and
 //! under the card the learner's questions about it to the examiner.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,7 +10,7 @@ use crate::controls;
 use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block};
-use crate::model::{self, Blocked, Room};
+use crate::model::{Blocked, Room};
 use crate::theme::{Ground, Palette, SANS, SERIF};
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
 use crate::views::{Kind, Message};
@@ -47,7 +44,7 @@ pub struct Parts<'a> {
     pub terminal_focus: &'a FocusHandle,
 }
 
-pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
+pub fn draw(parts: Parts, frame: &Frame, width: Pixels, window: &mut Window, cx: &mut App) -> Div {
     let x = frame.palette.room;
     let column = px(COLUMN).min(width - px(32.));
     let Parts {
@@ -182,18 +179,26 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
     } else {
         None
     };
-    let answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-    let ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
     let has_ask_notice = !ask_notices.is_empty();
+    let question_id = room.question.as_ref().map(|q| q.id.clone());
+    let (scroll, reveal) = room_scroll(question_id, focused_field, has_ask_notice, window, cx);
+    let scroll_keys = scroll.clone();
     let card = card(
         room,
         answer,
         answer_notices,
-        answer_bounds.clone(),
+        reveal == Some(Which::Answer),
         frame,
         column,
     );
-    let aside = aside(room, ask, ask_notices, ask_bounds.clone(), frame, column);
+    let aside = aside(
+        room,
+        ask,
+        ask_notices,
+        reveal == Some(Which::Ask),
+        frame,
+        column,
+    );
     let content = v_flex()
         .w(column)
         .mx_auto()
@@ -202,32 +207,26 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .children(blocked)
         .child(card)
         .child(aside);
-    let question_id = room.question.as_ref().map(|q| q.id.clone());
     v_flex()
         .size_full()
         .bg(x.ground)
         .text_color(x.ground_ink)
         .font_family(SANS)
-        .child(band)
-        .child(RoomScroll {
-            question_id,
-            focused: focused_field,
-            has_ask_notice,
-            answer_bounds,
-            ask_bounds,
-            content,
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if controls::scroll_by_key(&scroll_keys, event, window) {
+                cx.stop_propagation();
+            }
         })
-}
-
-fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| {
-            slot.set(Some(bounds));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
+        .child(band)
+        .child(controls::scroll_y(
+            scroll,
+            div()
+                .id("room")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(content),
+        ))
 }
 
 struct RoomScrollState {
@@ -239,113 +238,68 @@ struct RoomScrollState {
     has_ask_notice: bool,
 }
 
-#[derive(IntoElement)]
-struct RoomScroll {
+fn room_scroll(
     question_id: Option<String>,
     focused: Option<Which>,
     has_ask_notice: bool,
-    answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    content: Div,
-}
-
-impl RenderOnce for RoomScroll {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state("room-scroll", cx, |_, _| RoomScrollState {
-            scroll: ScrollHandle::new(),
-            question_id: None,
-            initialized: false,
-            awaiting_entry_focus: false,
-            focused: None,
-            has_ask_notice: false,
-        });
-        let (scroll, was_question, initialized, awaiting_entry, was_focused, had_ask_notice) = {
-            let s = state.read(cx);
-            (
-                s.scroll.clone(),
-                s.question_id.clone(),
-                s.initialized,
-                s.awaiting_entry_focus,
-                s.focused,
-                s.has_ask_notice,
-            )
-        };
-        let new_question = !initialized || self.question_id != was_question;
-        let next_awaiting = if new_question {
-            self.focused != Some(Which::Answer)
-        } else if self.focused.is_some() {
-            false
-        } else {
-            awaiting_entry
-        };
-        let target = if new_question {
-            if initialized {
-                scroll.set_offset(point(px(0.), px(0.)));
-            }
-            None
-        } else if awaiting_entry && self.focused == Some(Which::Answer) {
-            None
-        } else if self.focused != was_focused {
-            self.focused
-        } else if self.has_ask_notice && !had_ask_notice {
-            Some(Which::Ask)
-        } else {
-            None
-        };
-        if new_question
-            || next_awaiting != awaiting_entry
-            || self.focused != was_focused
-            || self.has_ask_notice != had_ask_notice
-        {
-            state.update(cx, |s, _| {
-                s.question_id = self.question_id;
-                s.initialized = true;
-                s.awaiting_entry_focus = next_awaiting;
-                s.focused = self.focused;
-                s.has_ask_notice = self.has_ask_notice;
-            });
-        }
-        if let Some(which) = target {
-            let slot = match which {
-                Which::Answer => Some(self.answer_bounds),
-                Which::Ask => Some(self.ask_bounds),
-                _ => None,
-            };
-            if let Some(slot) = slot {
-                let scroll = scroll.clone();
-                window.on_next_frame(move |window, _cx| {
-                    let Some(bounds) = slot.get() else {
-                        return;
-                    };
-                    let view = scroll.bounds();
-                    let offset = scroll.offset();
-                    let max = f32::from(scroll.max_offset().y).abs();
-                    if let Some(next_y) = model::scroll_into_view(
-                        f32::from(offset.y),
-                        f32::from(view.top()) + 16.,
-                        f32::from(view.bottom()) - 16.,
-                        f32::from(bounds.top()),
-                        f32::from(bounds.bottom()),
-                    ) {
-                        let clamped = next_y.clamp(-max, 0.);
-                        if (clamped - f32::from(offset.y)).abs() >= 0.5 {
-                            scroll.set_offset(point(offset.x, px(clamped)));
-                            window.refresh();
-                        }
-                    }
-                });
-            }
-        }
-        controls::scroll_y_with_handle(
-            scroll,
-            div()
-                .id("room")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.content),
+    window: &mut Window,
+    cx: &mut App,
+) -> (ScrollHandle, Option<Which>) {
+    let state = window.use_keyed_state("room-scroll", cx, |_, _| RoomScrollState {
+        scroll: ScrollHandle::new(),
+        question_id: None,
+        initialized: false,
+        awaiting_entry_focus: false,
+        focused: None,
+        has_ask_notice: false,
+    });
+    let (scroll, was_question, initialized, awaiting_entry, was_focused, had_ask_notice) = {
+        let s = state.read(cx);
+        (
+            s.scroll.clone(),
+            s.question_id.clone(),
+            s.initialized,
+            s.awaiting_entry_focus,
+            s.focused,
+            s.has_ask_notice,
         )
+    };
+    let new_question = !initialized || question_id != was_question;
+    let next_awaiting = if new_question {
+        focused != Some(Which::Answer)
+    } else if focused.is_some() {
+        false
+    } else {
+        awaiting_entry
+    };
+    let target = if new_question {
+        if initialized {
+            scroll.set_offset(point(px(0.), px(0.)));
+        }
+        None
+    } else if awaiting_entry && focused == Some(Which::Answer) {
+        None
+    } else if focused != was_focused {
+        focused
+    } else if has_ask_notice && !had_ask_notice {
+        Some(Which::Ask)
+    } else {
+        None
+    };
+    if new_question
+        || next_awaiting != awaiting_entry
+        || focused != was_focused
+        || has_ask_notice != had_ask_notice
+    {
+        state.update(cx, |s, _| {
+            s.question_id = question_id;
+            s.initialized = true;
+            s.awaiting_entry_focus = next_awaiting;
+            s.focused = focused;
+            s.has_ask_notice = has_ask_notice;
+        });
     }
+    (scroll, target)
 }
 
 /// A text field with its send button.
@@ -383,7 +337,7 @@ fn card(
     room: &Room,
     field: Field,
     notices: Vec<String>,
-    answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    reveal_answer: bool,
     frame: &Frame,
     column: Pixels,
 ) -> Div {
@@ -534,7 +488,7 @@ fn card(
                 v_flex()
                     .relative()
                     .w_full()
-                    .child(bounds_probe(answer_bounds))
+                    .when(reveal_answer, |el| el.child(controls::reveal_in_scroll()))
                     .child(field)
                     .children(
                         tray.as_ref()
@@ -718,7 +672,7 @@ fn aside(
     room: &Room,
     field: Field,
     notices: Vec<String>,
-    ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    reveal_ask: bool,
     frame: &Frame,
     column: Pixels,
 ) -> Div {
@@ -957,7 +911,7 @@ fn aside(
             v_flex()
                 .relative()
                 .w_full()
-                .child(bounds_probe(ask_bounds))
+                .when(reveal_ask, |el| el.child(controls::reveal_in_scroll()))
                 .child(asking)
                 .child(
                     div()

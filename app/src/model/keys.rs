@@ -54,7 +54,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: KEY_SCROLL,
         action: "Scroll the current page or sheet",
-        scope: "First open, Settings, Subjects, and the lab",
+        scope: "Scrollable pages and sheets",
     },
     Shortcut {
         keys: KEY_PASTE,

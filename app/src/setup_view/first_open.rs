@@ -495,7 +495,7 @@ impl Render for Setup {
             Step::Agents => "Step 2 of 2",
         };
         let scroll = self.scroll.clone();
-        controls::scroll_y_with(
+        controls::scroll_y(
             self.scroll.clone(),
             div()
                 .id("setup")

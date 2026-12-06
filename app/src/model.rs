@@ -36,11 +36,9 @@ pub use self::home::{
 };
 pub use self::keys::{
     Close, Effect, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KEY_THEME, KeyAction,
-    Layers, SettingsBack, ShortcutContext, StandOut, Where, back_action, bar_shows_exam,
+    Layers, SHORTCUTS, SettingsBack, ShortcutContext, StandOut, Where, back_action, bar_shows_exam,
     bar_stand_out, on_escape, on_shortcut, scroll_into_view, settings_back,
 };
-#[allow(unused_imports)]
-pub use self::keys::{SHORTCUTS, Shortcut};
 pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;

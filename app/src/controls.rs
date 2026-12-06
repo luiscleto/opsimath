@@ -1,12 +1,12 @@
-//! Shared interactive controls: quiet and filled buttons, links in text, icon buttons,
-//! and choices in a group (chips and radio rows). Every enabled control is a Tab stop in
-//! paint order, activates on Enter and Space through `on_click`, scrolls into view when
-//! focused by Tab, and shows a 2 px accent focus ring on keyboard or app-given focus
-//! (never on a pointer press).
+//! Shared interactive controls: quiet and filled buttons, links in text, and choices in
+//! a group (chips and radio rows). Every enabled control is a Tab stop in paint order,
+//! activates on Enter and Space through `on_click`, scrolls into view when focused by Tab,
+//! and shows a 2 px accent focus ring on keyboard or app-given focus (never on a pointer
+//! press).
 //!
 //! Never chain `.track_focus(&handle)` by hand onto a control returned by this module:
 //! GPUI ignores `.tab_index` / disabled gating once `tracked_focus_handle` is set. Use
-//! [`with_focus`] or [`focusable_with_handle`] instead.
+//! [`with_focus`] or [`focusable_roving`] instead.
 
 use std::cell::RefCell;
 
@@ -81,7 +81,7 @@ pub fn outer_focus_ring(accent: Hsla) -> Vec<BoxShadow> {
 }
 
 /// A `FocusHandle` that participates in Tab order. Attach it to a control with
-/// [`with_focus`] or [`focusable_with_handle`] — never chain `.track_focus` by hand.
+/// [`with_focus`] or [`focusable_roving`] — never chain `.track_focus` by hand.
 pub fn tab_handle(cx: &mut App) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
@@ -91,9 +91,9 @@ pub fn tab_handle(cx: &mut App) -> FocusHandle {
 /// focus and stops left presses from reaching a row beneath it.
 ///
 /// Do not chain `.track_focus` onto the returned element; use [`with_focus`] or
-/// [`focusable_with_handle`] instead.
+/// [`focusable_roving`] instead.
 pub fn focusable(el: Stateful<Div>, disabled: bool, accent: Hsla) -> Stateful<Div> {
-    focusable_inner(el, None, disabled, accent, false, px(7.))
+    focusable_inner(el, disabled, accent, false, px(7.))
 }
 
 /// Attaches a persistent `handle` to a control returned by this module while keeping it a
@@ -107,9 +107,9 @@ pub fn with_focus(el: Stateful<Div>, handle: &FocusHandle, disabled: bool) -> St
     el.track_focus(&handle)
 }
 
-/// Like [`focusable_with_handle`], controlling whether `handle` is a Tab stop. Used for
-/// roving-focus groups (tabs, lesson lists) where Tab enters and leaves the group on the
-/// active item and arrow keys move within it.
+/// Like [`focusable`], tracking a persistent `handle` and controlling whether it is a Tab
+/// stop. Used for roving-focus groups (tabs, lesson lists) where Tab enters and leaves the
+/// group on the active item and arrow keys move within it.
 pub fn focusable_roving(
     mut el: Stateful<Div>,
     handle: &FocusHandle,
@@ -129,21 +129,8 @@ pub fn focusable_roving(
         })
 }
 
-/// Like [`focusable`], optionally tracking a persistent `handle` when enabled and keeping
-/// the control out of the Tab order when disabled. Never chain `.track_focus` by hand.
-#[allow(dead_code)]
-pub fn focusable_with_handle(
-    el: Stateful<Div>,
-    handle: Option<&FocusHandle>,
-    disabled: bool,
-    accent: Hsla,
-) -> Stateful<Div> {
-    focusable_inner(el, handle, disabled, accent, false, px(7.))
-}
-
 fn focusable_inner(
     mut el: Stateful<Div>,
-    handle: Option<&FocusHandle>,
     disabled: bool,
     accent: Hsla,
     outer: bool,
@@ -157,25 +144,19 @@ fn focusable_inner(
     if el.style().position.is_none() {
         el.style().position = Some(Position::Relative);
     }
-    let el = match handle {
-        Some(handle) => {
-            let handle = handle.clone().tab_stop(true);
-            el.track_focus(&handle)
-        }
-        None => el.tab_index(0),
-    };
-    el.focus_visible(move |style| {
-        style.shadow(if outer {
-            outer_focus_ring(accent)
-        } else {
-            focus_ring(accent)
+    el.tab_index(0)
+        .focus_visible(move |style| {
+            style.shadow(if outer {
+                outer_focus_ring(accent)
+            } else {
+                focus_ring(accent)
+            })
         })
-    })
-    .child(FocusReveal {
-        accent,
-        outer,
-        radius,
-    })
+        .child(FocusReveal {
+            accent,
+            outer,
+            radius,
+        })
 }
 
 /// Names `shortcut` in `el`'s tooltip and accessibility metadata.
@@ -191,39 +172,35 @@ pub fn tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div
     el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-/// Wraps a vertically scrollable container so any control inside it that takes focus by
-/// Tab scrolls into view automatically.
-pub fn scroll_y(id: impl Into<ElementId>, content: Stateful<Div>) -> ScrollY {
-    ScrollY {
-        key: ScrollKey::Id(id.into()),
-        content,
-    }
-}
-
 /// Wraps a vertically scrollable container tracked by `handle` so any control inside it
-/// that takes focus by keyboard scrolls into view automatically.
-pub fn scroll_y_with(handle: ScrollHandle, content: Stateful<Div>) -> ScrollY {
-    ScrollY {
-        key: ScrollKey::Handle(handle),
-        content,
-    }
-}
-
-/// Like [`scroll_y_with`], returning an `AnyElement`.
-pub fn scroll_y_with_handle(handle: ScrollHandle, content: Stateful<Div>) -> AnyElement {
-    scroll_y_with(handle, content).into_any_element()
+/// that takes focus by keyboard or requests [`reveal_in_scroll`] scrolls into view.
+pub fn scroll_y(handle: ScrollHandle, content: Stateful<Div>) -> ScrollY {
+    ScrollY { handle, content }
 }
 
 /// Wraps a horizontally scrollable container tracked by `handle` so any control inside it
-/// that takes focus by keyboard scrolls into view automatically.
-pub fn scroll_x_with(handle: ScrollHandle, content: Stateful<Div>) -> ScrollX {
+/// that takes focus by keyboard or requests [`reveal_in_scroll`] scrolls into view.
+pub fn scroll_x(handle: ScrollHandle, content: Stateful<Div>) -> ScrollX {
     ScrollX { handle, content }
 }
 
-/// Requests that the enclosing [`scroll_y_with`] or [`scroll_x_with`] container scroll
-/// this element into view on the current frame.
+/// Requests that the enclosing [`scroll_y`] or [`scroll_x`] container scroll this element
+/// into view on the current frame.
 pub fn reveal_in_scroll() -> impl IntoElement {
     RevealInScroll
+}
+
+fn scroll_by(handle: &ScrollHandle, dx: f32, dy: f32, window: &mut Window) {
+    let offset = handle.offset();
+    let max = handle.max_offset();
+    let min_x = -f32::from(max.x).abs();
+    let min_y = -f32::from(max.y).abs();
+    let next_x = (f32::from(offset.x) + dx).clamp(min_x, 0.);
+    let next_y = (f32::from(offset.y) + dy).clamp(min_y, 0.);
+    if (next_x - f32::from(offset.x)).abs() > 0.5 || (next_y - f32::from(offset.y)).abs() > 0.5 {
+        handle.set_offset(point(px(next_x), px(next_y)));
+        window.refresh();
+    }
 }
 
 /// Scrolls a vertically scrollable container by one step on PageDown or PageUp, refreshing
@@ -232,19 +209,12 @@ pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut W
     if event.keystroke.modifiers.modified() {
         return false;
     }
-    let step = match event.keystroke.key.as_str() {
+    let dy = match event.keystroke.key.as_str() {
         "pagedown" => -360.,
         "pageup" => 360.,
         _ => return false,
     };
-    let offset = handle.offset();
-    let max = handle.max_offset();
-    let min_y = -f32::from(max.y).abs();
-    let next_y = (f32::from(offset.y) + step).clamp(min_y, 0.);
-    if (next_y - f32::from(offset.y)).abs() > 0.5 {
-        handle.set_offset(point(offset.x, px(next_y)));
-        window.refresh();
-    }
+    scroll_by(handle, 0., dy, window);
     true
 }
 
@@ -267,16 +237,7 @@ pub fn scroll_area_by_key(
         "left" => (80., 0.),
         _ => return false,
     };
-    let offset = handle.offset();
-    let max = handle.max_offset();
-    let min_x = -f32::from(max.x).abs();
-    let min_y = -f32::from(max.y).abs();
-    let next_x = (f32::from(offset.x) + dx).clamp(min_x, 0.);
-    let next_y = (f32::from(offset.y) + dy).clamp(min_y, 0.);
-    if (next_x - f32::from(offset.x)).abs() > 0.5 || (next_y - f32::from(offset.y)).abs() > 0.5 {
-        handle.set_offset(point(px(next_x), px(next_y)));
-        window.refresh();
-    }
+    scroll_by(handle, dx, dy, window);
     true
 }
 
@@ -320,7 +281,7 @@ pub fn quiet_button_state(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, None, disabled, p.accent, false, px(7.))
+    focusable_inner(el, disabled, p.accent, false, px(7.))
 }
 
 /// A filled primary button, used for the one action that stands out in a bar or card.
@@ -358,7 +319,7 @@ pub fn primary_button(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, None, disabled, p.accent, true, px(7.))
+    focusable_inner(el, disabled, p.accent, true, px(7.))
 }
 
 /// A quiet link in text, underlined so it reads as clickable.
@@ -388,7 +349,7 @@ pub fn text_link(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, None, disabled, p.accent, false, px(5.))
+    focusable_inner(el, disabled, p.accent, false, px(5.))
 }
 
 /// An external link whose `↗` arrow sits in its own unshrinking slot so truncating a long
@@ -423,45 +384,7 @@ pub fn external_link(
         })
         .child(div().min_w_0().truncate().child(label.to_string()))
         .child(div().flex_none().child("↗"));
-    focusable_inner(el, None, disabled, p.accent, false, px(6.))
-}
-
-/// A compact square button holding a short symbol or glyph, named by `label` in its
-/// tooltip and for assistive technology. Keeps its tooltip when disabled.
-#[allow(dead_code)]
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    icon: &str,
-    label: &str,
-    disabled: bool,
-    p: Palette,
-) -> Stateful<Div> {
-    let tip = SharedString::from(label.to_string());
-    let el = div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .flex_none()
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .text_size(px(14.))
-        .line_height(px(14.))
-        .map(|el| {
-            if disabled {
-                el.text_color(p.faint).opacity(0.65)
-            } else {
-                el.text_color(p.muted)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
-                    .active(|el| el.bg(p.selected).text_color(p.ink2))
-            }
-        })
-        .child(icon.to_string());
-    focusable_inner(el, None, disabled, p.accent, false, px(6.))
+    focusable_inner(el, disabled, p.accent, false, px(6.))
 }
 
 /// One choice in a horizontal group of chips (such as today's minutes or theme choice).
@@ -505,11 +428,10 @@ pub fn choice_chip(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, None, disabled, p.accent, false, px(7.))
+    focusable_inner(el, disabled, p.accent, false, px(7.))
 }
 
 /// One choice in a vertical group of radio rows (such as an agent or a hold length).
-#[allow(dead_code)]
 pub fn radio_row(
     id: impl Into<ElementId>,
     label: &str,
@@ -581,7 +503,7 @@ pub fn radio_row(
                     .child(note.to_string()),
             )
         });
-    focusable_inner(el, None, disabled, p.accent, false, px(8.))
+    focusable_inner(el, disabled, p.accent, false, px(8.))
 }
 
 /// Invisible zero-layout child attached to every focusable control: requests autoscroll
@@ -722,31 +644,19 @@ impl Element for FocusReveal {
     }
 }
 
-enum ScrollKey {
-    Id(ElementId),
-    Handle(ScrollHandle),
-}
-
-/// Vertically scrollable wrapper created by [`scroll_y`] or [`scroll_y_with`] that brings
-/// keyboard-focused controls into view.
+/// Vertically scrollable wrapper created by [`scroll_y`] that brings keyboard-focused
+/// controls and [`reveal_in_scroll`] targets into view.
 #[derive(IntoElement)]
 pub struct ScrollY {
-    key: ScrollKey,
+    handle: ScrollHandle,
     content: Stateful<Div>,
 }
 
 impl RenderOnce for ScrollY {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = match self.key {
-            ScrollKey::Handle(handle) => handle,
-            ScrollKey::Id(id) => window
-                .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
-                .read(cx)
-                .clone(),
-        };
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         ScrollYElement {
-            handle: handle.clone(),
-            inner: self.content.track_scroll(&handle).into_any_element(),
+            handle: self.handle.clone(),
+            inner: self.content.track_scroll(&self.handle).into_any_element(),
         }
     }
 }
@@ -798,8 +708,12 @@ impl Element for ScrollYElement {
                 f32::from(target.top()),
                 f32::from(target.bottom()),
             ) {
-                self.handle.set_offset(point(offset.x, px(new_y)));
-                window.refresh();
+                let min_y = -f32::from(self.handle.max_offset().y).abs();
+                let clamped = new_y.clamp(min_y, 0.);
+                if (clamped - f32::from(offset.y)).abs() >= 0.5 {
+                    self.handle.set_offset(point(offset.x, px(clamped)));
+                    window.refresh();
+                }
             }
         }
         if let Some(prior) = prior {
@@ -821,8 +735,8 @@ impl Element for ScrollYElement {
     }
 }
 
-/// Horizontally scrollable wrapper created by [`scroll_x_with`] that brings
-/// keyboard-focused controls into view.
+/// Horizontally scrollable wrapper created by [`scroll_x`] that brings keyboard-focused
+/// controls and [`reveal_in_scroll`] targets into view.
 #[derive(IntoElement)]
 pub struct ScrollX {
     handle: ScrollHandle,
@@ -885,8 +799,12 @@ impl Element for ScrollXElement {
                 f32::from(target.left()),
                 f32::from(target.right()),
             ) {
-                self.handle.set_offset(point(px(new_x), offset.y));
-                window.refresh();
+                let min_x = -f32::from(self.handle.max_offset().x).abs();
+                let clamped = new_x.clamp(min_x, 0.);
+                if (clamped - f32::from(offset.x)).abs() >= 0.5 {
+                    self.handle.set_offset(point(px(clamped), offset.y));
+                    window.refresh();
+                }
             }
         }
         if let Some(prior) = prior {

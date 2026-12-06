@@ -159,7 +159,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 el.on_click(move |_, window, cx| on_topic(&name, window, cx))
             })
         }));
-    let tabs = controls::scroll_x_with(tabs_scroll, tabs_row);
+    let tabs = controls::scroll_x(tabs_scroll, tabs_row);
     let close = controls::with_shortcut(
         controls::quiet_button("close-subjects", "Close", p),
         "Close",
@@ -204,10 +204,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         .child(crate::hold::head_bar(hold, p));
     if let Some(empty) = no_lessons {
         let pane = Empty { empty, on_ask_dean };
-        return sheet.child(controls::scroll_y_with(
-            list_scroll,
-            empty_pane(pane, frame),
-        ));
+        return sheet.child(controls::scroll_y(list_scroll, empty_pane(pane, frame)));
     }
     let first_lesson_key = parts
         .iter()
@@ -254,11 +251,11 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                         cx.stop_propagation();
                     }
                 })
-                .child(controls::scroll_y_with(detail_scroll, content))
+                .child(controls::scroll_y(detail_scroll, content))
                 .into_any_element()
         } else {
             let list_keys = list_scroll.clone();
-            controls::scroll_y_with(
+            controls::scroll_y(
                 list_scroll,
                 lesson_list(
                     &parts,
@@ -286,7 +283,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         }
     } else {
         let list_keys = list_scroll.clone();
-        let list = controls::scroll_y_with(
+        let list = controls::scroll_y(
             list_scroll,
             lesson_list(
                 &parts,
@@ -344,7 +341,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                     cx.stop_propagation();
                 }
             })
-            .child(controls::scroll_y_with(detail_scroll, right_content));
+            .child(controls::scroll_y(detail_scroll, right_content));
         h_flex()
             .flex_1()
             .min_h_0()

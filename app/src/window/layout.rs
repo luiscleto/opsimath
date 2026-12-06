@@ -94,23 +94,7 @@ impl Render for Workspace {
                     .children(viewer)
                     .into_any_element();
             }
-            let settings_layer = self.settings.clone().map(|settings| {
-                let scroll = settings.read(cx).scroll();
-                let blocked = settings.read(cx).pending_leave().is_some();
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(self.settings_view(&settings, width, cx))
-                    .focus_trap("settings-trap", &self.settings_focus)
-            });
+            let settings_layer = self.settings_layer(width, cx);
             return page_root(div(), cx)
                 .track_focus(&self.page_focus)
                 .child(
@@ -136,23 +120,7 @@ impl Render for Workspace {
         } else {
             self.thread_page(window, cx).into_any_element()
         };
-        let settings_layer = self.settings.clone().map(|settings| {
-            let scroll = settings.read(cx).scroll();
-            let blocked = settings.read(cx).pending_leave().is_some();
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(self.settings_view(&settings, width, cx))
-                .focus_trap("settings-trap", &self.settings_focus)
-        });
+        let settings_layer = self.settings_layer(width, cx);
         let subjects_layer = self.overlay_subjects(window, cx);
         page_root(div(), cx)
             .track_focus(&self.page_focus)
@@ -453,6 +421,30 @@ impl Workspace {
             self.keep_layers_focus(window, cx);
             cx.notify();
         }
+    }
+
+    /// The Settings page overlay wrapped in its own focus trap and PageUp/PageDown
+    /// scroll handler.
+    fn settings_layer(&self, width: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let settings = self.settings.clone()?;
+        let scroll = settings.read(cx).scroll();
+        let blocked = settings.read(cx).pending_leave().is_some();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if !blocked && controls::scroll_by_key(&scroll, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(self.settings_view(&settings, width, cx))
+                .focus_trap("settings-trap", &self.settings_focus)
+                .into_any_element(),
+        )
     }
 
     /// The Subjects sheet overlay wrapped in its own focus trap so Tab stays inside it and
@@ -901,6 +893,8 @@ impl Workspace {
             },
             &frame,
             width,
+            window,
+            cx,
         )
     }
 
