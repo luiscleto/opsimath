@@ -263,8 +263,8 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.try_leave_settings(LeaveTo::Home, window, cx);
             }))
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if setup_view::scroll_by_key(&scroll_for_keys, event) {
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&scroll_for_keys, event, window) {
                     cx.stop_propagation();
                 }
             })
@@ -272,11 +272,10 @@ impl Workspace {
             .text_color(p.ink)
             .font_family(SANS)
             .child(self.settings_bar(width < px(NARROW), cx))
-            .child(controls::scroll_y(
-                "settings-scroll",
+            .child(controls::scroll_y_with(
+                scroll,
                 div()
                     .id("settings-page")
-                    .track_scroll(&scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

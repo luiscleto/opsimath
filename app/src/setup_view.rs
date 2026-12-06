@@ -108,21 +108,3 @@ fn one_folder() -> PathPromptOptions {
         prompt: Some("Choose".into()),
     }
 }
-
-/// Scrolls a scrollable container by one step on PageDown or PageUp.
-pub(crate) fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent) -> bool {
-    if event.keystroke.modifiers.modified() {
-        return false;
-    }
-    let step = match event.keystroke.key.as_str() {
-        "pagedown" => -360.,
-        "pageup" => 360.,
-        _ => return false,
-    };
-    let offset = handle.offset();
-    let max = handle.max_offset();
-    let min_y = -f32::from(max.y).abs();
-    let next_y = (f32::from(offset.y) + step).clamp(min_y, 0.);
-    handle.set_offset(point(offset.x, px(next_y)));
-    true
-}

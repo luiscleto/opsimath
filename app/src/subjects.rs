@@ -10,7 +10,6 @@ use gpui_kit::*;
 use crate::controls;
 use crate::home;
 use crate::model::{self, Lesson, LessonDetail, NoLessons, Part, Placement};
-use crate::setup_view;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Frame, OnClick};
 use crate::views::{MapTopic, Source};
@@ -232,8 +231,8 @@ impl RenderOnce for SubjectsBody {
                 return v_flex()
                     .id("lesson")
                     .track_scroll(&detail_scroll)
-                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                        if setup_view::scroll_by_key(&scroll_keys, event) {
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if controls::scroll_by_key(&scroll_keys, event, window) {
                             cx.stop_propagation();
                         }
                     })
@@ -261,8 +260,8 @@ impl RenderOnce for SubjectsBody {
             let scroll_keys = list_scroll.clone();
             return lesson_list(&self.parts, open, &self.on_lesson, p)
                 .track_scroll(&list_scroll)
-                .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                    if setup_view::scroll_by_key(&scroll_keys, event) {
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if controls::scroll_by_key(&scroll_keys, event, window) {
                         cx.stop_propagation();
                     }
                 })
@@ -277,8 +276,8 @@ impl RenderOnce for SubjectsBody {
         let list_keys = list_scroll.clone();
         let list = lesson_list(&self.parts, open, &self.on_lesson, p)
             .track_scroll(&list_scroll)
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if setup_view::scroll_by_key(&list_keys, event) {
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&list_keys, event, window) {
                     cx.stop_propagation();
                 }
             })
@@ -297,8 +296,8 @@ impl RenderOnce for SubjectsBody {
         let right = v_flex()
             .id("lesson")
             .track_scroll(&detail_scroll)
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if setup_view::scroll_by_key(&detail_keys, event) {
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&detail_keys, event, window) {
                     cx.stop_propagation();
                 }
             })

@@ -492,8 +492,8 @@ impl Render for Setup {
             .on_action(
                 cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
             )
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if super::scroll_by_key(&scroll, event) {
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&scroll, event, window) {
                     cx.stop_propagation();
                 }
             })

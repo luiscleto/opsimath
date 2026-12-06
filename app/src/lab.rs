@@ -11,7 +11,6 @@ use crate::controls;
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
-use crate::setup_view;
 use crate::theme::{Ground, MONO, SANS};
 use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
@@ -117,8 +116,8 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
     let mut col = v_flex()
         .id("lab-drawer")
         .track_scroll(&d.drawer_scroll)
-        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            if setup_view::scroll_by_key(&drawer_scroll, event) {
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if controls::scroll_by_key(&drawer_scroll, event, window) {
                 cx.stop_propagation();
             }
         })

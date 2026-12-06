@@ -173,19 +173,45 @@ pub fn tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div
 /// Tab scrolls into view automatically.
 pub fn scroll_y(id: impl Into<ElementId>, content: Stateful<Div>) -> ScrollY {
     ScrollY {
-        id: id.into(),
+        key: ScrollKey::Id(id.into()),
         content,
     }
 }
 
-/// Like [`scroll_y`], tracking an existing [`ScrollHandle`] so callers can also attach a
-/// scrollbar or reset the scroll position.
-pub fn scroll_y_with_handle(handle: ScrollHandle, content: Stateful<Div>) -> AnyElement {
-    ScrollYElement {
-        handle: handle.clone(),
-        inner: content.track_scroll(&handle).into_any_element(),
+/// Wraps a vertically scrollable container tracked by `handle` so any control inside it
+/// that takes focus by keyboard scrolls into view automatically.
+pub fn scroll_y_with(handle: ScrollHandle, content: Stateful<Div>) -> ScrollY {
+    ScrollY {
+        key: ScrollKey::Handle(handle),
+        content,
     }
-    .into_any_element()
+}
+
+/// Like [`scroll_y_with`], returning an `AnyElement`.
+pub fn scroll_y_with_handle(handle: ScrollHandle, content: Stateful<Div>) -> AnyElement {
+    scroll_y_with(handle, content).into_any_element()
+}
+
+/// Scrolls a vertically scrollable container by one step on PageDown or PageUp, refreshing
+/// the window so the new offset paints immediately.
+pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut Window) -> bool {
+    if event.keystroke.modifiers.modified() {
+        return false;
+    }
+    let step = match event.keystroke.key.as_str() {
+        "pagedown" => -360.,
+        "pageup" => 360.,
+        _ => return false,
+    };
+    let offset = handle.offset();
+    let max = handle.max_offset();
+    let min_y = -f32::from(max.y).abs();
+    let next_y = (f32::from(offset.y) + step).clamp(min_y, 0.);
+    if (next_y - f32::from(offset.y)).abs() > 0.5 {
+        handle.set_offset(point(offset.x, px(next_y)));
+        window.refresh();
+    }
+    true
 }
 
 /// A plain bordered button, such as "Appeal this result" or "Close".
@@ -630,21 +656,32 @@ impl Element for FocusReveal {
     }
 }
 
-/// Vertically scrollable wrapper created by [`scroll_y`] that brings Tab-focused controls
-/// into view.
+enum ScrollKey {
+    Id(ElementId),
+    Handle(ScrollHandle),
+}
+
+/// Vertically scrollable wrapper created by [`scroll_y`] or [`scroll_y_with`] that brings
+/// keyboard-focused controls into view.
 #[derive(IntoElement)]
 pub struct ScrollY {
-    id: ElementId,
+    key: ScrollKey,
     content: Stateful<Div>,
 }
 
 impl RenderOnce for ScrollY {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window
-            .use_keyed_state(self.id, cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
-        scroll_y_with_handle(handle, self.content)
+        let handle = match self.key {
+            ScrollKey::Handle(handle) => handle,
+            ScrollKey::Id(id) => window
+                .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
+                .read(cx)
+                .clone(),
+        };
+        ScrollYElement {
+            handle: handle.clone(),
+            inner: self.content.track_scroll(&handle).into_any_element(),
+        }
     }
 }
 
