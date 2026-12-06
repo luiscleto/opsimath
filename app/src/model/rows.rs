@@ -515,26 +515,36 @@ pub fn with_on_the_way(rows: &mut Vec<Row>, way: &OnTheWay, views: Views, shown:
     rows.insert(at, row);
 }
 
-/// The head that names the part of the thread at `index`: the chapter it is in, else
-/// the first one after it. A struck chapter names it only while it is shown.
+/// The head that names the first open chapter in view at `index`: never a folded row or
+/// a struck chapter while it is closed, and an ended one-line row gives way to an open
+/// chapter below it.
 pub fn heading(rows: &[Row], index: usize) -> Option<&Head> {
-    fn head(row: &Row) -> Option<&Head> {
+    fn open_head(row: &Row) -> Option<&Head> {
         match row {
-            Row::Chapter(head) => Some(head),
-            Row::Struck(head) if head.open => Some(head),
+            Row::Chapter(head) | Row::Struck(head) if head.open => Some(head),
             _ => None,
         }
     }
+    fn folded(row: &Row) -> bool {
+        matches!(row, Row::Chapter(head) | Row::Struck(head) if !head.open)
+    }
     let index = index.min(rows.len().checked_sub(1)?);
-    for row in rows[..=index].iter().rev() {
-        if matches!(row, Row::Date(_) | Row::Earlier(_)) {
-            break;
-        }
-        if let Some(found) = head(row) {
-            return Some(found);
+    if matches!(rows[index], Row::Ended(_) | Row::Next(_))
+        && let Some(next) = rows[index + 1..].iter().find_map(open_head)
+    {
+        return Some(next);
+    }
+    if !folded(&rows[index]) {
+        for row in rows[..=index].iter().rev() {
+            if matches!(row, Row::Date(_) | Row::Earlier(_)) || folded(row) {
+                break;
+            }
+            if let Some(found) = open_head(row) {
+                return Some(found);
+            }
         }
     }
-    rows[index..].iter().find_map(head)
+    rows[index..].iter().find_map(open_head)
 }
 
 /// Whether the learner reads the thread's end: the thread is on screen, `in_thread`, and
@@ -981,14 +991,75 @@ mod tests {
         assert_eq!(
             heading(rows, 0).unwrap().what,
             LESSON,
-            "a date line names what follows"
+            "a date line skips folded chapters to the first open chapter in view"
         );
         assert_eq!(
             heading(rows, 0).unwrap().who(),
-            "the tutor · Mon 23 Nov, 10:00 to 10:05 · ended"
+            "the tutor · 10:00 · now"
         );
         assert_eq!(heading(rows, 999).unwrap().what, LESSON);
         assert!(heading(&[], 0).is_none());
+    }
+
+    #[test]
+    fn heading_skips_folded_chapters_and_ended_one_line_rows() {
+        let old = tutor("t1", "2026-11-24T09:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T10:00:00Z");
+        let messages = vec![
+            message("m1", &old, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("m2", &dean, Kind::Say, "2026-11-24T10:05:00Z"),
+        ];
+        let sessions = [dean.clone()];
+        let folded_rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(labels(&folded_rows), [&format!("> {LESSON}"), "== Planning", "m2"]);
+        assert_eq!(
+            heading(&folded_rows, 0).unwrap().what,
+            "Planning",
+            "a folded ended row at the top never names the bar"
+        );
+        assert_eq!(heading(&folded_rows, 0).unwrap().who(), "the dean · 10:00 · now");
+
+        let opened = HashSet::from([chapter_key("t1", old.run, false)]);
+        let open_rows = rows_of(
+            views(&messages, &sessions, None),
+            &Recipient::Session(dean),
+            &opened,
+            0,
+        );
+        assert_eq!(
+            labels(&open_rows),
+            [&format!("v {LESSON}"), "m1", "ended", "== Planning", "m2"]
+        );
+        assert_eq!(
+            heading(&open_rows, 0).unwrap().what,
+            LESSON,
+            "an unfolded chapter names the bar while it is read"
+        );
+        assert_eq!(heading(&open_rows, 1).unwrap().what, LESSON);
+        assert_eq!(
+            heading(&open_rows, 2).unwrap().what,
+            "Planning",
+            "an ended one-line row at the top gives way to the open chapter below"
+        );
+        assert_eq!(heading(&open_rows, 3).unwrap().what, "Planning");
+
+        let only_ended = rows_of(
+            views(&messages[..1], &[], None),
+            &Recipient::Closed(Role::Tutor),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(labels(&only_ended), [&format!("v {LESSON}"), "m1", "ended"]);
+        assert_eq!(
+            heading(&only_ended, 2).unwrap().what,
+            LESSON,
+            "an ended line with no open chapter below still names its own open chapter"
+        );
     }
 
     #[test]
