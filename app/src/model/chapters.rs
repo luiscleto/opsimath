@@ -54,6 +54,13 @@ pub enum Row {
 }
 
 impl Row {
+    /// Whether a thread row's primary button ("Show its terminal" or "Go to the exam")
+    /// takes the keyboard: only when nothing covers the thread, the box holds no draft
+    /// or files, focus is in the box or nowhere, and the row is in view.
+    pub fn takes_keys(covered: bool, typing: bool, elsewhere: bool, in_view: bool) -> bool {
+        !covered && !typing && !elsewhere && in_view
+    }
+
     /// The id of the learner's latest message whose undelivered note is already shown by
     /// `notice` under the reply box, so the thread says it once.
     pub fn covered_by_notice(rows: &[Row], notice: Option<&crate::send::Notice>) -> Option<String> {
@@ -551,5 +558,14 @@ mod tests {
             Row::covered_by_notice(&rows, Some(&unsure)).as_deref(),
             Some("m3")
         );
+    }
+
+    #[test]
+    fn a_rows_primary_button_takes_keys_only_when_the_box_is_free_and_in_view() {
+        assert!(Row::takes_keys(false, false, false, true));
+        assert!(!Row::takes_keys(true, false, false, true));
+        assert!(!Row::takes_keys(false, true, false, true));
+        assert!(!Row::takes_keys(false, false, true, true));
+        assert!(!Row::takes_keys(false, false, false, false));
     }
 }

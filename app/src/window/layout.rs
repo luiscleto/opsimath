@@ -128,6 +128,7 @@ impl Workspace {
     /// Focus goes to the answer field when a new question opens, and back to the room from
     /// a box of the thread or the home page, which would take keys meant for the room.
     fn focus_room(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = crate::thread::drop_exam_focus(window, cx);
         if self.viewing.is_some() {
             return;
         }

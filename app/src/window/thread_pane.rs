@@ -17,7 +17,7 @@ use crate::model::{self, Blocked, Event, Go, Handoff, Landing, Recipient, Row};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal, RowLook};
 use crate::topbar;
-use crate::views::{Kind, Role, Session, Time};
+use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
 
 use super::layout::NARROW;
@@ -291,6 +291,8 @@ impl Workspace {
             }
         }
         if let Some(handoff) = self.handoff() {
+            let _ = thread::drop_exam_focus(window, cx);
+            let _ = thread::prune_blocked_focus(window, None, cx);
             let panel = self.handoff_view(handoff, window, cx);
             let draft = self.has_draft(Which::Thread, cx);
             let frame = |inner: Div| {
@@ -311,22 +313,26 @@ impl Workspace {
         }
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
-        if let Some(room) = &open_room {
+        let has_exam_row = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }));
+        if let Some(room) = open_room.as_ref().filter(|_| has_exam_row) {
             let key = (room.examiner.id.clone(), room.examiner.run, stepped_out);
             let first = thread::exam_auto(window, cx).as_ref() != Some(&key);
             let focus = thread::exam_focus(window, cx);
             let reply = self.reply_box.read(cx).focus_handle(cx);
-            let on_reply_or_none = window.focused(cx).is_none_or(|focused| focused == reply);
-            if !self.covered(window)
-                && (first || window.focused(cx).is_none())
-                && on_reply_or_none
+            let elsewhere = window
+                .focused(cx)
+                .is_some_and(|focused| focused != reply && focused != focus);
+            let typing = self.has_draft(Which::Thread, cx);
+            let in_view = !scrolled_up(self.scroller.read(cx));
+            if first
+                && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
                 && !focus.is_focused(window)
             {
                 thread::set_exam_auto(window, Some(key), cx);
                 window.focus(&focus, cx);
             }
-        } else if thread::exam_auto(window, cx).is_some() {
-            thread::set_exam_auto(window, None, cx);
+        } else if thread::drop_exam_focus(window, cx) && !self.covered(window) {
+            self.focus_reply_box(window, cx);
         }
         let inner = self.reply_box_inner(recipient, measure, window, cx);
         h_flex()
@@ -356,26 +362,40 @@ impl Workspace {
         let empty = !self.has_draft(Which::Thread, cx) || closed;
         let blocked_session = recipient.session().filter(|s| s.blocked());
         let blocked = blocked_session.is_some();
-        let blocked_auto = window.use_keyed_state("blocked-terminal-auto", cx, |_, _| {
-            Option::<(String, Time)>::None
-        });
-        if let Some(session) = blocked_session {
-            let asking = self.terminals.get(&session.id) == Some(&model::Terminal::Asking);
+        let blocked_keep = blocked_session
+            .filter(|session| {
+                self.terminals.get(&session.id) != Some(&model::Terminal::Asking)
+                    && self.rows.iter().any(|row| {
+                        matches!(
+                            row,
+                            Row::Blocked {
+                                blocked,
+                                full: true
+                            } if blocked.id == session.id
+                        )
+                    })
+            })
+            .map(|session| session.id.as_str());
+        let lost_blocked = thread::prune_blocked_focus(window, blocked_keep, cx);
+        if let Some(session) = blocked_session.filter(|_| blocked_keep.is_some()) {
             let focus = thread::blocked_focus(&session.id, window, cx);
             let run = (session.id.clone(), session.run);
-            let first = blocked_auto.read(cx).as_ref() != Some(&run);
+            let first = thread::blocked_auto(window, cx).as_ref() != Some(&run);
             let reply = self.reply_box.read(cx).focus_handle(cx);
-            let on_reply_or_none = window.focused(cx).is_none_or(|focused| focused == reply);
-            if !asking
-                && !self.covered(window)
-                && (first || on_reply_or_none)
+            let elsewhere = window
+                .focused(cx)
+                .is_some_and(|focused| focused != reply && focused != focus);
+            let typing = self.has_draft(Which::Thread, cx);
+            let in_view = !scrolled_up(self.scroller.read(cx));
+            if first
+                && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
                 && !focus.is_focused(window)
             {
-                blocked_auto.update(cx, |state, _| *state = Some(run));
+                thread::set_blocked_auto(window, Some(run), cx);
                 window.focus(&focus, cx);
             }
-        } else if blocked_auto.read(cx).is_some() {
-            blocked_auto.update(cx, |state, _| *state = None);
+        } else if !blocked && lost_blocked && !self.covered(window) {
+            self.focus_reply_box(window, cx);
         }
         let question_active = question && !blocked;
         // A start on its way or a blocked session takes no words.
@@ -636,8 +656,7 @@ impl Workspace {
                 let focus = thread::exam_focus(window, cx);
                 let entity = entity.clone();
                 let on_enter =
-                    Box::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        thread::set_exam_auto(window, None, cx);
+                    Box::new(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                         entity.update(cx, |this, cx| {
                             this.notices.sent = None;
                             this.go(Event::EnterRoom, cx);
