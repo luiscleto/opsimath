@@ -1,0 +1,17 @@
+{"ts":"2026-11-02T09:00:00Z","node":"r1.1","kind":"lesson","assisted":false,"grader":"tutor","session":"t1","role":"tutor"}
+{"ts":"2026-11-02T09:10:00Z","node":"r1.1","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t1","role":"tutor","question":"What happens to s1 after let s2 = s1 for a String?"}
+{"ts":"2026-11-02T09:18:00Z","node":"r1.1","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t1","role":"tutor","question":"Why does i32 copy while String moves?"}
+{"ts":"2026-11-02T09:26:00Z","node":"r1.1","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t1","role":"tutor","question":"When does a function call drop a String parameter?"}
+{"ts":"2026-11-03T09:00:00Z","node":"r1.1","kind":"gate","grade":"good","assisted":false,"grader":"examiner","session":"e1","role":"examiner","question":"Trace ownership across helper call and return","note":"Clean trace of move and drop."}
+{"ts":"2026-11-08T09:00:00Z","node":"r1.2","kind":"lesson","assisted":false,"grader":"tutor","session":"t2","role":"tutor"}
+{"ts":"2026-11-08T09:10:00Z","node":"r1.2","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t2","role":"tutor","question":"Why can two shared references coexist?"}
+{"ts":"2026-11-08T09:18:00Z","node":"r1.2","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t2","role":"tutor","question":"Why does a mutable borrow block shared borrows?"}
+{"ts":"2026-11-08T09:25:00Z","node":"r1.2","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t2","role":"tutor","question":"When does a non-lexical borrow end?"}
+{"ts":"2026-11-10T09:00:00Z","node":"r1.2","kind":"gate","grade":"good","assisted":false,"grader":"examiner","session":"e2","role":"examiner","question":"Fix conflicting borrows in a loop","note":"Explained NLL scope and split the borrow."}
+{"ts":"2026-11-11T09:00:00Z","node":"r1.3","kind":"lesson","assisted":false,"grader":"tutor","session":"t3","role":"tutor"}
+{"ts":"2026-11-11T09:10:00Z","node":"r1.3","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t3","role":"tutor","question":"What two fields does a &str slice hold?"}
+{"ts":"2026-11-11T09:17:00Z","node":"r1.3","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t3","role":"tutor","question":"Why does a slice prevent mutating the String behind it?"}
+{"ts":"2026-11-11T09:24:00Z","node":"r1.3","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t3","role":"tutor","question":"Why is &str preferred over &String in function parameters?"}
+{"ts":"2026-11-11T16:00:00Z","node":"r1.4","kind":"lesson","assisted":false,"grader":"tutor","session":"t4","role":"tutor"}
+{"ts":"2026-11-11T16:12:00Z","node":"r1.4","kind":"practice","grade":"good","assisted":true,"grader":"tutor","session":"t4","role":"tutor","question":"Which fields move in a struct update expression?"}
+{"ts":"2026-11-11T16:20:00Z","node":"r1.4","kind":"practice","grade":"good","assisted":false,"grader":"tutor","session":"t4","role":"tutor","question":"Why does &self keep ownership with the caller?"}

@@ -1,0 +1,79 @@
+title = "Rust programming"
+
+[[module]]
+id = "r1"
+title = "Ownership and borrowing"
+
+[[node]]
+id = "r1.1"
+title = "Moves and copies"
+module = "r1"
+check = "question"
+source = "The Rust Book 4.1"
+
+[[node]]
+id = "r1.2"
+title = "References and borrowing"
+module = "r1"
+requires = ["r1.1"]
+covers = { "r1.1" = 0.5 }
+check = "question"
+source = "The Rust Book 4.2"
+
+[[node]]
+id = "r1.3"
+title = "Slices"
+module = "r1"
+requires = ["r1.2"]
+covers = { "r1.2" = 0.5 }
+check = "question"
+source = "The Rust Book 4.3"
+
+[[node]]
+id = "r1.4"
+title = "Structs and ownership"
+module = "r1"
+requires = ["r1.3"]
+covers = { "r1.1" = 0.3 }
+check = "code"
+check_cmd = "sh check.sh"
+source = "The Rust Book 5.1"
+minutes = 30
+
+[[module]]
+id = "r2"
+title = "Errors and collections"
+
+[[node]]
+id = "r2.1"
+title = "Recoverable errors with Result"
+module = "r2"
+requires = ["r1.4"]
+check = "question"
+source = "The Rust Book 9.2"
+
+[[node]]
+id = "r2.2"
+title = "Propagating errors with ?"
+module = "r2"
+requires = ["r2.1"]
+covers = { "r2.1" = 0.5 }
+check = "question"
+source = "The Rust Book 9.2"
+
+[[node]]
+id = "r2.3"
+title = "Vectors and iteration"
+module = "r2"
+requires = ["r1.4"]
+check = "question"
+source = "The Rust Book 8.1"
+
+[[node]]
+id = "r2.4"
+title = "Strings and UTF-8"
+module = "r2"
+requires = ["r2.3"]
+covers = { "r1.3" = 0.3 }
+check = "question"
+source = "The Rust Book 8.2"
