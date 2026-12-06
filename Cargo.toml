@@ -6,6 +6,17 @@ rust-version = "1.91"
 description = "Local, LLM-guided learning: a prerequisite graph, an evidence log, and levels the tutor cannot assign"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/luiscleto/opsimath"
+exclude = [
+    "/AGENTS.md",
+    "/CLAUDE.md",
+    "/docs/img/",
+    "/surfaces/",
+    "/third_party/geist/",
+    "/third_party/jetbrains-mono/",
+    "/third_party/katex-fonts/",
+    "/third_party/prism/",
+    "/third_party/source-serif-4/",
+]
 
 [[bin]]
 name = "opsi"
