@@ -111,7 +111,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
         back,
     } = bar;
 
-    let stand_out = model::bar_stand_out(exam.is_some(), lab.is_some());
+    let stand_out = model::bar_stand_out(exam.is_some(), lab.as_ref().is_some_and(|l| !l.open));
     let has_heading = heading.is_some();
     let pad = if narrow { px(10.) } else { px(12.) };
 
@@ -179,10 +179,13 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
         .when_some(reading.filter(|_| lab.is_none()), |el, source| {
             let url = source.url;
             let tip = url.clone();
+            let link = controls::with_focus(
+                controls::external_link("reading", &source.text, false, p),
+                &focus.reading,
+                false,
+            );
             el.child(
-                controls::external_link("reading", &source.text, false, p)
-                    .track_focus(&focus.reading)
-                    .max_w(px(if narrow { 140. } else { 240. }))
+                link.max_w(px(if narrow { 140. } else { 240. }))
                     .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
                     .on_click(move |_, _, cx| thread::open_web(&url, cx)),
             )
@@ -193,47 +196,46 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             } else {
                 controls::quiet_button_state("lab", "Lab and reading", lab.open, false, p)
             };
-            let button = button
-                .px(pad)
-                .aria_expanded(lab.open)
-                .track_focus(&focus.lab);
+            let button =
+                controls::with_focus(button.px(pad).aria_expanded(lab.open), &focus.lab, false);
             el.child(
                 controls::with_shortcut(button, "Lab and reading", model::KEY_LAB)
                     .on_click(lab.on_click),
             )
         })
         .when_some(exam, |el, exam| {
-            el.child(
-                controls::primary_button("back-to-exam", &exam.label, false, p)
-                    .px(pad)
-                    .track_focus(&focus.exam)
-                    .on_click(exam.on_click),
-            )
+            let button = controls::with_focus(
+                controls::primary_button("back-to-exam", &exam.label, false, p).px(pad),
+                &focus.exam,
+                false,
+            );
+            el.child(button.on_click(exam.on_click))
         })
         .when_some(today, |el, today| {
-            el.child(
+            let button = controls::with_focus(
                 controls::quiet_button_state("today", &today.label, today.active, false, p)
                     .px(pad)
-                    .aria_expanded(today.active)
-                    .track_focus(&focus.today)
-                    .on_click(today.on_click),
-            )
+                    .aria_expanded(today.active),
+                &focus.today,
+                false,
+            );
+            el.child(button.on_click(today.on_click))
         })
         .when_some(ask_dean, |el, on_ask| {
-            el.child(
-                controls::quiet_button("ask-dean", "Ask the dean", p)
-                    .px(pad)
-                    .track_focus(&focus.ask_dean)
-                    .on_click(on_ask),
-            )
+            let button = controls::with_focus(
+                controls::quiet_button("ask-dean", "Ask the dean", p).px(pad),
+                &focus.ask_dean,
+                false,
+            );
+            el.child(button.on_click(on_ask))
         })
         .when_some(back, |el, back| {
-            el.child(
-                controls::quiet_button("back-to-thread", &back.label, p)
-                    .px(pad)
-                    .track_focus(&focus.back)
-                    .on_click(back.on_click),
-            )
+            let button = controls::with_focus(
+                controls::quiet_button("back-to-thread", &back.label, p).px(pad),
+                &focus.back,
+                false,
+            );
+            el.child(button.on_click(back.on_click))
         });
 
     h_flex()
@@ -282,11 +284,11 @@ fn nav_tab(
             } else {
                 el.font_weight(FontWeight::MEDIUM)
                     .text_color(p.muted)
-                    .hover(|el| el.bg(p.hover).text_color(p.ink))
-                    .active(|el| el.bg(p.selected))
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
             }
         })
         .child(label);
-    let el = controls::focusable(el, false, p.accent).track_focus(focus);
+    let el = controls::with_focus(controls::focusable(el, false, p.accent), focus, false);
     controls::with_shortcut(el, label, shortcut).on_click(on_click)
 }

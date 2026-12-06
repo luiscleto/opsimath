@@ -195,6 +195,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Every frame of the window passes here, first open's and Settings' too, so
         // pictures kept for a page no longer drawn are let go.
+        controls::begin_frame();
         files::end_frame_once_drawn(window, cx);
         thread::end_formula_frame(window, cx);
         let content = match &self.screen {
@@ -204,6 +205,7 @@ impl Render for Root {
         };
         div()
             .size_full()
+            .capture_any_mouse_down(|_, _, cx| controls::clear_app_focus(cx))
             .capture_action(copy_selection)
             .child(content)
     }

@@ -1,17 +1,63 @@
 //! Shared interactive controls: quiet and filled buttons, links in text, icon buttons,
 //! and choices in a group (chips and radio rows). Every enabled control is a Tab stop in
-//! paint order, activates on Enter and Space through `on_click`, and shows the same 2 px
-//! accent focus ring on keyboard or programmatic focus, never on a pointer press.
+//! paint order, activates on Enter and Space through `on_click`, scrolls into view when
+//! focused by Tab, and shows a 2 px accent focus ring on keyboard or app-given focus
+//! (never on a pointer press).
+//!
+//! Never chain `.track_focus(&handle)` by hand onto a control returned by this module:
+//! GPUI ignores `.tab_index` / disabled gating once `tracked_focus_handle` is set. Use
+//! [`with_focus`] or [`focusable_with_handle`] instead.
+
+use std::cell::RefCell;
 
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::model;
 use crate::theme::Palette;
 
-/// The app's single focus ring: 2 px solid in `accent`, inset so transparent controls
-/// (tabs, links, icon buttons, radio rows) draw a crisp ring instead of a solid fill.
+/// The handle most recently given focus programmatically by the app, cleared on any
+/// pointer press so the focus ring shows for keyboard or app-given focus only.
+#[derive(Default)]
+struct AppGivenFocus(Option<FocusHandle>);
+
+impl Global for AppGivenFocus {}
+
+thread_local! {
+    static TAB_SCROLL: RefCell<TabScroll> = RefCell::new(TabScroll::default());
+    static APP_RING_TARGET: RefCell<Option<GlobalElementId>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct TabScroll {
+    last_focused: Option<FocusHandle>,
+    pending: bool,
+}
+
+/// Focuses `handle` programmatically and marks it so its focus ring shows even when no
+/// key has been pressed yet.
+pub fn give_focus(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+    cx.default_global::<AppGivenFocus>().0 = Some(handle.clone());
+    window.focus(handle, cx);
+}
+
+/// Clears any remembered app-given focus ring, called on pointer presses at the window
+/// root.
+pub fn clear_app_focus(cx: &mut App) {
+    if cx.has_global::<AppGivenFocus>() {
+        cx.global_mut::<AppGivenFocus>().0 = None;
+    }
+}
+
+/// Resets per-frame focus ring tracking at the start of each frame.
+pub fn begin_frame() {
+    APP_RING_TARGET.with(|target| *target.borrow_mut() = None);
+}
+
+/// The app's inset focus ring: 2 px solid in `accent`, for transparent or bordered
+/// controls.
 pub fn focus_ring(accent: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: accent,
@@ -22,22 +68,92 @@ pub fn focus_ring(accent: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
-/// A `FocusHandle` that participates in Tab order, for callers that track a control's
-/// focus explicitly across renders.
+/// The app's outset focus ring: 2 px solid in `accent`, drawn outside opaque filled
+/// buttons against the page ground.
+pub fn outer_focus_ring(accent: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: accent,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }]
+}
+
+/// A `FocusHandle` that participates in Tab order. Attach it to a control with
+/// [`with_focus`] or [`focusable_with_handle`] — never chain `.track_focus` by hand.
 pub fn tab_handle(cx: &mut App) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
 
-/// Makes `el` a Tab stop in paint order with the 2 px `accent` focus ring. Focus shows
-/// when moved by the keyboard or given by the app, never from a pointer press. A disabled
-/// control takes no focus.
+/// Makes `el` a Tab stop in paint order with the 2 px inset `accent` focus ring, shown on
+/// keyboard or app-given focus and never on a pointer press. A disabled control takes no
+/// focus and stops left presses from reaching a row beneath it.
+///
+/// Do not chain `.track_focus` onto the returned element; use [`with_focus`] or
+/// [`focusable_with_handle`] instead.
 pub fn focusable(el: Stateful<Div>, disabled: bool, accent: Hsla) -> Stateful<Div> {
+    focusable_inner(el, None, disabled, accent, false, px(7.))
+}
+
+/// Attaches a persistent `handle` to a control returned by this module while keeping it a
+/// Tab stop when enabled and out of the Tab order when disabled. Never chain
+/// `.track_focus` by hand on a control.
+pub fn with_focus(el: Stateful<Div>, handle: &FocusHandle, disabled: bool) -> Stateful<Div> {
     if disabled {
         return el;
     }
-    el.tab_index(0)
-        .focus(move |style| style.shadow(focus_ring(accent)))
-        .on_any_mouse_down(|_, window, _| window.prevent_default())
+    let handle = handle.clone().tab_stop(true);
+    el.track_focus(&handle)
+}
+
+/// Like [`focusable`], optionally tracking a persistent `handle` when enabled and keeping
+/// the control out of the Tab order when disabled. Never chain `.track_focus` by hand.
+#[allow(dead_code)]
+pub fn focusable_with_handle(
+    el: Stateful<Div>,
+    handle: Option<&FocusHandle>,
+    disabled: bool,
+    accent: Hsla,
+) -> Stateful<Div> {
+    focusable_inner(el, handle, disabled, accent, false, px(7.))
+}
+
+fn focusable_inner(
+    mut el: Stateful<Div>,
+    handle: Option<&FocusHandle>,
+    disabled: bool,
+    accent: Hsla,
+    outer: bool,
+    radius: Pixels,
+) -> Stateful<Div> {
+    if disabled {
+        return el
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    if el.style().position.is_none() {
+        el.style().position = Some(Position::Relative);
+    }
+    let el = match handle {
+        Some(handle) => {
+            let handle = handle.clone().tab_stop(true);
+            el.track_focus(&handle)
+        }
+        None => el.tab_index(0),
+    };
+    el.focus_visible(move |style| {
+        style.shadow(if outer {
+            outer_focus_ring(accent)
+        } else {
+            focus_ring(accent)
+        })
+    })
+    .child(FocusReveal {
+        accent,
+        outer,
+        radius,
+    })
 }
 
 /// Names `shortcut` in `el`'s tooltip and accessibility metadata.
@@ -52,6 +168,15 @@ pub fn with_shortcut(el: Stateful<Div>, label: &str, shortcut: &str) -> Stateful
 pub fn tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+}
+
+/// Wraps a vertically scrollable container so any control inside it that takes focus by
+/// Tab scrolls into view automatically.
+pub fn scroll_y(id: impl Into<ElementId>, content: Stateful<Div>) -> ScrollY {
+    ScrollY {
+        id: id.into(),
+        content,
+    }
 }
 
 /// A plain bordered button, such as "Appeal this result" or "Close".
@@ -94,10 +219,11 @@ pub fn quiet_button_state(
             }
         })
         .child(label.to_string());
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(7.))
 }
 
 /// A filled primary button, used for the one action that stands out in a bar or card.
+/// Its focus ring is drawn outside the fill against the page ground.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: &str,
@@ -131,7 +257,7 @@ pub fn primary_button(
             }
         })
         .child(label.to_string());
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, true, px(7.))
 }
 
 /// A quiet link in text, underlined so it reads as clickable.
@@ -162,7 +288,7 @@ pub fn text_link(
             }
         })
         .child(label.to_string());
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(5.))
 }
 
 /// An external link whose `↗` arrow sits in its own unshrinking slot so truncating a long
@@ -192,16 +318,16 @@ pub fn external_link(
                 el.text_color(p.ink2)
                     .cursor_pointer()
                     .hover(|el| el.bg(p.hover).text_color(p.ink).underline())
-                    .active(|el| el.bg(p.selected))
+                    .active(|el| el.bg(p.selected).text_color(p.ink))
             }
         })
         .child(div().min_w_0().truncate().child(label.to_string()))
         .child(div().flex_none().child("↗"));
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(6.))
 }
 
 /// A compact square button holding a short symbol or glyph, named by `label` in its
-/// tooltip and for assistive technology.
+/// tooltip and for assistive technology. Keeps its tooltip when disabled.
 #[allow(dead_code)]
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -215,6 +341,7 @@ pub fn icon_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label.to_string())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .flex_none()
         .size(px(28.))
         .flex()
@@ -229,13 +356,12 @@ pub fn icon_button(
             } else {
                 el.text_color(p.muted)
                     .cursor_pointer()
-                    .hover(|el| el.bg(p.hover).text_color(p.ink))
-                    .active(|el| el.bg(p.selected))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
             }
         })
         .child(icon.to_string());
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(6.))
 }
 
 /// One choice in a horizontal group of chips (such as today's minutes or theme choice).
@@ -280,7 +406,7 @@ pub fn choice_chip(
             }
         })
         .child(label.to_string());
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(7.))
 }
 
 /// One choice in a vertical group of radio rows (such as an agent or a hold length).
@@ -304,6 +430,7 @@ pub fn radio_row(
         .px(px(10.))
         .py(px(7.))
         .rounded(px(8.))
+        .text_color(secondary)
         .map(|el| {
             if disabled {
                 el.opacity(0.75)
@@ -311,8 +438,8 @@ pub fn radio_row(
                 el.bg(p.selected).cursor_pointer()
             } else {
                 el.cursor_pointer()
-                    .hover(|el| el.bg(p.hover))
-                    .active(|el| el.bg(p.selected))
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
             }
         })
         .child(
@@ -343,7 +470,6 @@ pub fn radio_row(
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
-                    .text_color(secondary)
                     .child(detail.to_string()),
             )
         })
@@ -353,9 +479,237 @@ pub fn radio_row(
                 div()
                     .flex_none()
                     .text_size(px(12.5))
-                    .text_color(secondary)
                     .child(note.to_string()),
             )
         });
-    focusable(el, disabled, p.accent)
+    focusable_inner(el, None, disabled, p.accent, false, px(8.))
+}
+
+/// Invisible zero-layout child attached to every focusable control: requests autoscroll
+/// when its parent takes focus via Tab, and draws the focus ring when focus was given
+/// programmatically by the app before any key press.
+struct FocusReveal {
+    accent: Hsla,
+    outer: bool,
+    radius: Pixels,
+}
+
+impl Element for FocusReveal {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<GlobalElementId>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::Name("focus-reveal".into()))
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(Length::Definite(px(0.).into())),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<GlobalElementId> {
+        let global_id = global_id?;
+        let current = window.focused(cx);
+        let keyboard = window.last_input_was_keyboard();
+        TAB_SCROLL.with(|state| {
+            let mut state = state.borrow_mut();
+            if state.last_focused != current {
+                state.last_focused = current.clone();
+                state.pending = keyboard && current.is_some();
+            } else if !keyboard {
+                state.pending = false;
+            }
+        });
+        let (probe, fresh) =
+            window.with_element_state(global_id, |state: Option<FocusHandle>, _| match state {
+                Some(handle) => ((handle.clone(), false), handle),
+                None => {
+                    let handle = cx.focus_handle();
+                    ((handle.clone(), true), handle)
+                }
+            });
+        window.set_focus_handle(&probe, cx);
+        if !probe.within_focused(window, cx) {
+            if fresh {
+                let pending = (!keyboard
+                    && cx
+                        .try_global::<AppGivenFocus>()
+                        .and_then(|g| g.0.as_ref())
+                        .is_some())
+                    || TAB_SCROLL.with(|state| state.borrow().pending);
+                if pending {
+                    window.refresh();
+                }
+            }
+            return None;
+        }
+        if keyboard {
+            let should_scroll = TAB_SCROLL.with(|state| {
+                let mut state = state.borrow_mut();
+                if state.pending {
+                    state.pending = false;
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_scroll {
+                window.request_autoscroll(bounds.dilate(px(12.)));
+            }
+        }
+        let app_given = !window.last_input_was_keyboard()
+            && cx
+                .try_global::<AppGivenFocus>()
+                .and_then(|g| g.0.as_ref())
+                .is_some_and(|handle| handle.is_focused(window));
+        if app_given {
+            APP_RING_TARGET.with(|target| *target.borrow_mut() = Some(global_id.clone()));
+            return Some(global_id.clone());
+        }
+        None
+    }
+
+    fn paint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        matched: &mut Option<GlobalElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let Some(id) = matched.as_ref() else {
+            return;
+        };
+        let is_target = APP_RING_TARGET.with(|target| target.borrow().as_ref() == Some(id));
+        if !is_target {
+            return;
+        }
+        if self.outer {
+            window.paint_quad(PaintQuad {
+                bounds: bounds.dilate(px(2.)),
+                corner_radii: Corners::all(self.radius + px(2.)),
+                background: Hsla::transparent_black().into(),
+                border_widths: Edges::all(px(2.)),
+                border_color: self.accent,
+                border_style: BorderStyle::Solid,
+            });
+        } else {
+            window.paint_inset_shadows(bounds, Corners::all(self.radius), &focus_ring(self.accent));
+        }
+    }
+}
+
+/// Vertically scrollable wrapper created by [`scroll_y`] that brings Tab-focused controls
+/// into view.
+#[derive(IntoElement)]
+pub struct ScrollY {
+    id: ElementId,
+    content: Stateful<Div>,
+}
+
+impl RenderOnce for ScrollY {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state(self.id, cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        ScrollYElement {
+            handle: handle.clone(),
+            inner: self.content.track_scroll(&handle).into_any_element(),
+        }
+    }
+}
+
+struct ScrollYElement {
+    handle: ScrollHandle,
+    inner: AnyElement,
+}
+
+impl Element for ScrollYElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let prior = window.take_autoscroll();
+        self.inner.prepaint(window, cx);
+        if let Some(target) = window.take_autoscroll() {
+            let offset = self.handle.offset();
+            if let Some(new_y) = model::scroll_into_view(
+                f32::from(offset.y),
+                f32::from(bounds.top()),
+                f32::from(bounds.bottom()),
+                f32::from(target.top()),
+                f32::from(target.bottom()),
+            ) {
+                self.handle.set_offset(point(offset.x, px(new_y)));
+                window.refresh();
+            }
+        }
+        if let Some(prior) = prior {
+            window.request_autoscroll(prior);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
 }

@@ -10,6 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::day::{self, Actions};
 use crate::files::{self, Tray};
 use crate::model::{Conversation, Conversations, Day, LeftOff, Note};
@@ -27,8 +28,6 @@ const TWO_WIDEST: f32 = 1120.;
 const PLAN: f32 = 400.;
 /// The page's margin on each side.
 const MARGIN: f32 = 24.;
-/// The top bar's height.
-pub const BAR: f32 = topbar::HEIGHT;
 
 /// Where the plan ends from the window's left edge, in a window `width` wide that sets
 /// the plan beside the rest; none where it stands in one column.
@@ -208,7 +207,8 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
             el.capture_any_mouse_down(on_press)
         })
         .child(bar)
-        .child(
+        .child(controls::scroll_y(
+            "home-scroll",
             div()
                 .id("home")
                 .flex_1()
@@ -239,12 +239,12 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                         })
                         .child(body),
                 ),
-        )
+        ))
         .when_some(aside, |el, sheet| {
             el.child(
                 div()
                     .absolute()
-                    .top(px(BAR))
+                    .top(px(topbar::HEIGHT))
                     .right_0()
                     .bottom_0()
                     .child(sheet),
