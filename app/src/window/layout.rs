@@ -488,7 +488,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .bg(p.paper)
-            .child(self.top_bar(&recipient, narrow, !layout.day_column, cx))
+            .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
             .children(banner)
             .child(div().flex_1().min_h_0().child(list))
             .child(foot)
