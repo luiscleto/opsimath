@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::files::{self, Tray};
 use crate::markdown::{self, Block};
 use crate::model::{Blocked, Room};
-use crate::theme::{SANS, SERIF};
+use crate::theme::{Ground, SANS, SERIF};
 use crate::thread::{self, Figure, Frame, OnClick, Voice};
 use crate::views::{Kind, Message};
 
@@ -202,6 +202,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                 line: 1.5,
                 ink: x.ink,
                 code: x.soft,
+                ground: Ground::Page,
             };
             let look = Figure {
                 code: x.code,
@@ -344,6 +345,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                             line: 1.6,
                             ink: x.ink,
                             code: x.card,
+                            ground: Ground::Page,
                         },
                         frame,
                     ))
@@ -484,6 +486,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     line: 1.5,
                     ink: x.ground_ink,
                     code: x.ground_field,
+                    ground: Ground::Room,
                 },
             )
         } else {
@@ -495,6 +498,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     line: 1.5,
                     ink: x.ground_ink,
                     code: x.ground_field,
+                    ground: Ground::Room,
                 },
             )
         };

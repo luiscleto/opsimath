@@ -15,7 +15,7 @@ use crate::day::{self, Actions};
 use crate::files::{self, Tray};
 use crate::model::{Conversation, Conversations, Day, LeftOff, Note};
 use crate::subjects::OnKey;
-use crate::theme::{Palette, SANS};
+use crate::theme::{Ground, Palette, SANS};
 use crate::thread::{self, OnClick, Voice};
 use crate::topbar;
 
@@ -377,6 +377,7 @@ pub fn note_lines(note: &Note, frame: &thread::Frame) -> Div {
                     line: 1.55,
                     ink: p.ink2,
                     code: p.sunk,
+                    ground: Ground::Page,
                 },
                 frame,
             )))

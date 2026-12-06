@@ -10,7 +10,7 @@ use gpui_kit::*;
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
-use crate::theme::{MONO, Palette, SANS};
+use crate::theme::{Ground, MONO, Palette, SANS};
 use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
 
@@ -204,6 +204,7 @@ pub fn task_box(card: &LabCard, titled: bool, frame: &Frame) -> Div {
         line: 1.5,
         ink: p.ink2,
         code: p.sunk,
+        ground: Ground::Page,
     };
     v_flex()
         .p(px(16.))
@@ -417,6 +418,7 @@ fn example(blocks: &[Block], inner: Pixels, frame: &Frame) -> Div {
         line: 1.5,
         ink: p.ink2,
         code: p.sunk,
+        ground: Ground::Page,
     };
     let look = Figure {
         code: p.raised,

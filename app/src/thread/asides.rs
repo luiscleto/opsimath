@@ -16,9 +16,8 @@ use super::Frame;
 use super::figures::Figure;
 use super::prose::{Voice, prose};
 
-/// `extensions`, with a box for each kind of callout, coloured for the ground under `voice`.
-pub fn with_callouts(extensions: MarkdownExtensions, voice: Voice) -> MarkdownExtensions {
-    let dark_ground = voice.ink.l > 0.5;
+/// `extensions`, with a box for each kind of callout, coloured for a light or dark ground.
+pub fn with_callouts(extensions: MarkdownExtensions, dark_ground: bool) -> MarkdownExtensions {
     Callout::MARKERS
         .into_iter()
         .fold(extensions, |extensions, (marker, kind)| {

@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 
 use crate::markdown::{is_plain, typed_views};
 use crate::model;
-use crate::theme::{MONO, SANS, SERIF};
+use crate::theme::{Ground, MONO, SANS, SERIF};
 use crate::viewed;
 
 use super::Frame;
@@ -22,7 +22,8 @@ use super::asides::with_callouts;
 use super::figures::{code_in_prose, prose_highlighter};
 use super::formulas::{DisplayFormula, InlineFormula};
 
-/// How a piece of prose reads: its type, size, ink, and the fill behind its inline code.
+/// How a piece of prose reads: its type, size, ink, the fill behind its inline code, and
+/// the ground it sits on.
 #[derive(Clone, Copy)]
 pub struct Voice {
     pub family: &'static str,
@@ -30,6 +31,7 @@ pub struct Voice {
     pub line: f32,
     pub ink: Hsla,
     pub code: Hsla,
+    pub ground: Ground,
 }
 
 impl Voice {
@@ -41,6 +43,7 @@ impl Voice {
             line: 1.55,
             ink: frame.palette.ink,
             code: frame.palette.sunk,
+            ground: Ground::Page,
         }
     }
 
@@ -51,6 +54,7 @@ impl Voice {
             line: 1.55,
             ink: frame.palette.ink,
             code: frame.palette.raised,
+            ground: Ground::Page,
         }
     }
 
@@ -402,18 +406,18 @@ impl Reading {
         }
     }
 
-    fn callouts(self, voice: Voice) -> Reading {
+    fn callouts(self, dark_ground: bool) -> Reading {
         Reading {
-            extensions: with_callouts(self.extensions, voice),
+            extensions: with_callouts(self.extensions, dark_ground),
             ..self
         }
     }
 }
 
 /// What a session's prose reads with: callouts, and formulas in a line and on their own.
-fn prose_reading(id: &str, voice: Voice) -> Reading {
+fn prose_reading(id: &str, voice: Voice, dark_ground: bool) -> Reading {
     Reading::new()
-        .callouts(voice)
+        .callouts(dark_ground)
         .plugin(InlineFormula)
         .plugin(DisplayFormula {
             prose: SharedString::from(id.to_string()),
@@ -445,15 +449,16 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         .font_family(MONO)
         .text_size(rems(0.84))
         .font_features(FontFeatures::disable_ligatures());
-    let dark_ground = voice.ink.l > 0.5 && !frame.dark;
+    let on_room = voice.ground == Ground::Room;
+    let dark_ground = voice.ground.is_dark(frame.dark);
     let style = TextViewStyle::default()
         .with_foreground(voice.ink)
-        .with_muted_foreground(if dark_ground {
+        .with_muted_foreground(if on_room {
             p.room.ground_muted
         } else {
             p.muted
         })
-        .with_link(if dark_ground { p.room.accent } else { p.accent })
+        .with_link(if on_room { p.room.accent } else { p.accent })
         .with_selection(p.selection)
         .with_code_background(voice.code)
         .with_border(p.rule)
@@ -465,7 +470,7 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         .style(code_in_prose(style))
         .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
         .inline_code_style(inline);
-    read_with(view, prose_reading(id, voice))
+    read_with(view, prose_reading(id, voice, dark_ground))
 }
 
 fn no_picture() -> ImageCacheError {
@@ -487,7 +492,7 @@ pub fn web_tooltip(url: &str, window: &mut Window, cx: &mut App) -> AnyView {
 #[cfg(test)]
 mod tests {
     use super::{InlineFormula, MarkdownPlugin, Reading, Voice, as_markdown, prose_reading};
-    use crate::theme::SERIF;
+    use crate::theme::{Ground, SERIF};
     use crate::viewed::escaped_for_view;
     use gpui_kit::Hsla;
 
@@ -499,6 +504,7 @@ mod tests {
             line: 1.55,
             ink: Hsla::default(),
             code: Hsla::default(),
+            ground: Ground::Page,
         };
         let display = super::DisplayFormula {
             prose: "m1".into(),
@@ -506,7 +512,7 @@ mod tests {
             ink: voice.ink,
         };
         assert_eq!(
-            prose_reading("m1", voice).plugins,
+            prose_reading("m1", voice, false).plugins,
             [InlineFormula.name(), display.name()]
         );
         assert!(Reading::new().plugins.is_empty());

@@ -124,6 +124,23 @@ pub fn apply(choice: Choice, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// The ground a piece of prose or code sits on: the theme's own, or the exam room's
+/// dark ground, which stays dark in both themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Page,
+    Room,
+}
+
+impl Ground {
+    pub const fn is_dark(self, theme_dark: bool) -> bool {
+        match self {
+            Ground::Page => theme_dark,
+            Ground::Room => true,
+        }
+    }
+}
+
 /// The app's own colours.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -663,6 +680,14 @@ mod tests {
             "contrast failures:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn ground_is_dark_for_the_exam_room_in_both_themes() {
+        assert!(!Ground::Page.is_dark(false));
+        assert!(Ground::Page.is_dark(true));
+        assert!(Ground::Room.is_dark(false));
+        assert!(Ground::Room.is_dark(true));
     }
 
     fn hex_string(colour: Hsla) -> String {
