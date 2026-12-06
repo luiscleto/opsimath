@@ -107,6 +107,28 @@ pub fn with_focus(el: Stateful<Div>, handle: &FocusHandle, disabled: bool) -> St
     el.track_focus(&handle)
 }
 
+/// Like [`focusable_with_handle`], controlling whether `handle` is a Tab stop. Used for
+/// roving-focus groups (tabs, lesson lists) where Tab enters and leaves the group on the
+/// active item and arrow keys move within it.
+pub fn focusable_roving(
+    mut el: Stateful<Div>,
+    handle: &FocusHandle,
+    tab_stop: bool,
+    accent: Hsla,
+) -> Stateful<Div> {
+    if el.style().position.is_none() {
+        el.style().position = Some(Position::Relative);
+    }
+    let handle = handle.clone().tab_stop(tab_stop);
+    el.track_focus(&handle)
+        .focus_visible(move |style| style.shadow(focus_ring(accent)))
+        .child(FocusReveal {
+            accent,
+            outer: false,
+            radius: px(7.),
+        })
+}
+
 /// Like [`focusable`], optionally tracking a persistent `handle` when enabled and keeping
 /// the control out of the Tab order when disabled. Never chain `.track_focus` by hand.
 #[allow(dead_code)]
@@ -192,6 +214,18 @@ pub fn scroll_y_with_handle(handle: ScrollHandle, content: Stateful<Div>) -> Any
     scroll_y_with(handle, content).into_any_element()
 }
 
+/// Wraps a horizontally scrollable container tracked by `handle` so any control inside it
+/// that takes focus by keyboard scrolls into view automatically.
+pub fn scroll_x_with(handle: ScrollHandle, content: Stateful<Div>) -> ScrollX {
+    ScrollX { handle, content }
+}
+
+/// Requests that the enclosing [`scroll_y_with`] or [`scroll_x_with`] container scroll
+/// this element into view on the current frame.
+pub fn reveal_in_scroll() -> impl IntoElement {
+    RevealInScroll
+}
+
 /// Scrolls a vertically scrollable container by one step on PageDown or PageUp, refreshing
 /// the window so the new offset paints immediately.
 pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut Window) -> bool {
@@ -209,6 +243,38 @@ pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut W
     let next_y = (f32::from(offset.y) + step).clamp(min_y, 0.);
     if (next_y - f32::from(offset.y)).abs() > 0.5 {
         handle.set_offset(point(offset.x, px(next_y)));
+        window.refresh();
+    }
+    true
+}
+
+/// Scrolls a focused scrollable region on PageDown, PageUp, and arrow keys, refreshing
+/// the window when the offset moves.
+pub fn scroll_area_by_key(
+    handle: &ScrollHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+) -> bool {
+    if event.keystroke.modifiers.modified() {
+        return false;
+    }
+    let (dx, dy) = match event.keystroke.key.as_str() {
+        "pagedown" => (0., -360.),
+        "pageup" => (0., 360.),
+        "down" => (0., -60.),
+        "up" => (0., 60.),
+        "right" => (-80., 0.),
+        "left" => (80., 0.),
+        _ => return false,
+    };
+    let offset = handle.offset();
+    let max = handle.max_offset();
+    let min_x = -f32::from(max.x).abs();
+    let min_y = -f32::from(max.y).abs();
+    let next_x = (f32::from(offset.x) + dx).clamp(min_x, 0.);
+    let next_y = (f32::from(offset.y) + dy).clamp(min_y, 0.);
+    if (next_x - f32::from(offset.x)).abs() > 0.5 || (next_y - f32::from(offset.y)).abs() > 0.5 {
+        handle.set_offset(point(px(next_x), px(next_y)));
         window.refresh();
     }
     true
@@ -752,5 +818,148 @@ impl Element for ScrollYElement {
         cx: &mut App,
     ) {
         self.inner.paint(window, cx);
+    }
+}
+
+/// Horizontally scrollable wrapper created by [`scroll_x_with`] that brings
+/// keyboard-focused controls into view.
+#[derive(IntoElement)]
+pub struct ScrollX {
+    handle: ScrollHandle,
+    content: Stateful<Div>,
+}
+
+impl RenderOnce for ScrollX {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        ScrollXElement {
+            handle: self.handle.clone(),
+            inner: self.content.track_scroll(&self.handle).into_any_element(),
+        }
+    }
+}
+
+struct ScrollXElement {
+    handle: ScrollHandle,
+    inner: AnyElement,
+}
+
+impl Element for ScrollXElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let prior = window.take_autoscroll();
+        self.inner.prepaint(window, cx);
+        if let Some(target) = window.take_autoscroll() {
+            let offset = self.handle.offset();
+            if let Some(new_x) = model::scroll_into_view(
+                f32::from(offset.x),
+                f32::from(bounds.left()),
+                f32::from(bounds.right()),
+                f32::from(target.left()),
+                f32::from(target.right()),
+            ) {
+                self.handle.set_offset(point(px(new_x), offset.y));
+                window.refresh();
+            }
+        }
+        if let Some(prior) = prior {
+            window.request_autoscroll(prior);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
+}
+
+/// Zero-size marker that requests the enclosing scroll wrapper to bring its parent bounds
+/// into view on this frame.
+struct RevealInScroll;
+
+impl Element for RevealInScroll {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(Length::Definite(px(0.).into())),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        window.request_autoscroll(bounds.dilate(px(12.)));
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
     }
 }

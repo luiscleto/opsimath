@@ -59,7 +59,9 @@ pub use self::rows::{
     Landing, Show, at_thread_end, days_to, heading, landing, last_said, new_message, same_place,
     thread, with_on_the_way,
 };
-pub use self::subjects::{Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts};
+pub use self::subjects::{
+    Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts, step_list,
+};
 pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};
 
 use crate::views::{MapTopic, Message, PastRun, Session, Today};

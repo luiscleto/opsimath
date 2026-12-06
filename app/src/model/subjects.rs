@@ -46,13 +46,18 @@ pub struct Part {
     pub lessons: Vec<Lesson>,
 }
 
-impl Part {
-    /// Below this sheet width, Subjects shows one column at a time (list or lesson).
-    pub const ONE_COLUMN_BELOW: f32 = 900.;
-
-    pub fn single_column(sheet_width: f32) -> bool {
-        sheet_width < Self::ONE_COLUMN_BELOW
+/// Steps one item backward (`delta < 0`) or forward (`delta >= 0`) in a list of `len`
+/// items, wrapping around at either end.
+pub fn step_list(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
     }
+    let step = if delta < 0 { len - 1 } else { 1 };
+    Some(match current {
+        Some(i) if i < len => (i + step) % len,
+        _ if delta < 0 => len - 1,
+        _ => 0,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,11 +75,10 @@ pub struct Lesson {
 }
 
 impl Lesson {
-    /// Short statuses sit beside `standing`; longer lines such as "waits for …" take the
-    /// full row width below so they never wrap in a narrow column.
+    /// Short statuses sit beside `standing`; longer lines take the full row width below.
     pub fn waits_inline(&self) -> bool {
         !self.waits.is_empty()
-            && self.waits.len() <= 16
+            && self.waits.chars().count() <= 16
             && !self.waits.starts_with("waits for ")
             && !self.waits.contains(" · ")
     }
@@ -678,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn long_waits_lines_take_full_width_and_narrow_sheets_use_one_column() {
+    fn long_waits_lines_take_full_width_and_step_list_wraps() {
         let with_waits = |waits: &str| Lesson {
             key: "rust/r9.1".into(),
             title: "Result".into(),
@@ -695,14 +699,21 @@ mod tests {
         assert!(with_waits("locked").waits_inline());
         assert!(with_waits("under appeal").waits_inline());
         assert!(with_waits("at your target").waits_inline());
+        assert!(
+            with_waits("at your target…").waits_inline(),
+            "15 characters (17 bytes in UTF-8) still fits inline"
+        );
         assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("review opens Tue 1 Dec").waits_inline());
         assert!(!with_waits("at your target · review opens Tue 1 Dec").waits_inline());
         assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
         assert!(!with_waits("waits for X").waits_inline());
 
-        assert!(Part::single_column(872.));
-        assert!(!Part::single_column(972.));
-        assert!(!Part::single_column(1252.));
+        assert_eq!(step_list(None, 0, 1), None);
+        assert_eq!(step_list(None, 3, 1), Some(0));
+        assert_eq!(step_list(None, 3, -1), Some(2));
+        assert_eq!(step_list(Some(0), 3, -1), Some(2));
+        assert_eq!(step_list(Some(2), 3, 1), Some(0));
+        assert_eq!(step_list(Some(1), 3, 1), Some(2));
     }
 }

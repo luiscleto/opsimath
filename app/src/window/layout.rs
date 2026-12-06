@@ -32,7 +32,7 @@ use super::{CTRL_ENTER_SENDS, ENTER_SENDS, Workspace, page_frame, remember};
 /// opens over the thread.
 pub(super) const NARROW: f32 = 1000.;
 /// The narrowest the thread gets beside the lab drawer.
-const LEAST_THREAD: f32 = 560.;
+pub(super) const LEAST_THREAD: f32 = 560.;
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -139,7 +139,7 @@ impl Render for Workspace {
                 .child(self.settings_view(&settings, width, cx))
                 .focus_trap("settings-trap", &self.settings_focus)
         });
-        let subjects_layer = self.overlay_subjects(cx);
+        let subjects_layer = self.overlay_subjects(window, cx);
         page_root(div(), cx)
             .track_focus(&self.page_focus)
             .child(base)
@@ -438,8 +438,8 @@ impl Workspace {
 
     /// The Subjects sheet overlay wrapped in its own focus trap so Tab stays inside it and
     /// focus returns when it closes.
-    fn overlay_subjects(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.sheet_overlay(cx)?;
+    fn overlay_subjects(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sheet = self.sheet_overlay(window, cx)?;
         Some(
             div()
                 .absolute()

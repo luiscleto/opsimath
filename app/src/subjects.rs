@@ -1,6 +1,7 @@
 //! Draws the Subjects sheet: one subject's lessons by part, and the open lesson's level,
 //! recall, reading and the evidence behind its level.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -9,7 +10,7 @@ use gpui_kit::*;
 
 use crate::controls;
 use crate::home;
-use crate::model::{self, Lesson, LessonDetail, NoLessons, Part, Placement};
+use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Frame, OnClick};
 use crate::views::{MapTopic, Source};
@@ -17,32 +18,14 @@ use crate::views::{MapTopic, Source};
 /// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
 pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
-/// What sits beside the thread pane when Subjects opens over it, so the sheet knows its
-/// own width and switches to one column when narrow.
-#[derive(Debug, Clone, Copy)]
-pub struct SheetRoom {
-    pub on_thread: bool,
-    pub drawer_open: bool,
-    pub day_width: f32,
-    pub lab_width: f32,
-}
+/// Steps backward (`-1`) or forward (`1`) through tabs or lessons.
+pub type OnStep = Rc<dyn Fn(isize, &mut Window, &mut App) + 'static>;
 
-impl SheetRoom {
-    /// Available width of the Subjects sheet inside a window of `viewport` pixels.
-    pub fn sheet_width(self, viewport: f32) -> f32 {
-        let mut pane = viewport;
-        if self.on_thread {
-            let narrow = viewport < 1000.;
-            let layout = model::layout(narrow, self.drawer_open);
-            if layout.day_column {
-                pane -= self.day_width;
-            }
-            if layout.drawer == Placement::Beside {
-                pane -= self.lab_width.min(viewport - 560.).max(0.);
-            }
-        }
-        (pane - 28.).max(0.)
-    }
+/// Below this sheet width, Subjects shows one column at a time (list or lesson).
+pub const ONE_COLUMN_BELOW: f32 = 900.;
+
+pub fn single_column(sheet_width: f32) -> bool {
+    sheet_width < ONE_COLUMN_BELOW
 }
 
 pub struct Sheet<'a> {
@@ -57,16 +40,28 @@ pub struct Sheet<'a> {
     /// Why resuming it failed, in opsi's words.
     pub resume_error: Option<String>,
     pub open: Option<&'a str>,
+    /// Whether the sheet is narrow enough to show list and detail one at a time.
+    pub one_column: bool,
     /// In one-column mode, show the open lesson detail instead of the lesson list.
     pub showing_detail: bool,
+    /// Scroll the active subject tab and selected lesson into view on this frame.
+    pub reveal_open: bool,
     pub detail: Option<LessonDetail>,
     pub reading: &'a [Source],
     /// What the records say while there are none to list: still being read, could not
     /// be read, or none yet.
     pub no_records: String,
-    pub room: SheetRoom,
+    pub tabs_scroll: ScrollHandle,
+    pub list_scroll: ScrollHandle,
+    pub detail_scroll: ScrollHandle,
+    pub back_focus: FocusHandle,
+    pub detail_focus: FocusHandle,
+    pub tab_handles: &'a HashMap<String, FocusHandle>,
+    pub lesson_handles: &'a HashMap<String, FocusHandle>,
     pub on_topic: OnKey,
+    pub on_step_topic: OnStep,
     pub on_lesson: OnKey,
+    pub on_step_lesson: OnStep,
     pub on_back: OnClick,
     pub on_link: OnKey,
     pub on_close: OnClick,
@@ -85,33 +80,46 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         resuming,
         resume_error,
         open,
+        one_column,
         showing_detail,
+        reveal_open,
         detail,
         reading,
         no_records,
-        room,
+        tabs_scroll,
+        list_scroll,
+        detail_scroll,
+        back_focus,
+        detail_focus,
+        tab_handles,
+        lesson_handles,
         on_topic,
+        on_step_topic,
         on_lesson,
+        on_step_lesson,
         on_back,
         on_link,
         on_close,
         hold,
     } = sheet;
-    let tabs = h_flex()
+    let tabs_row = h_flex()
         .id("subject-tabs")
         .role(Role::TabList)
         .flex_1()
         .min_w_0()
+        .overflow_x_scroll()
         .gap(px(4.))
         .children(topics.iter().map(|t| {
             let on = t.name == topic;
             let name = t.name.clone();
             let on_topic = on_topic.clone();
+            let on_step_topic = on_step_topic.clone();
             let tab = div()
                 .id(SharedString::from(format!("subject-{}", t.name)))
                 .role(Role::Tab)
                 .aria_selected(on)
-                .min_w_0()
+                .flex_none()
+                .max_w(px(240.))
                 .truncate()
                 .px(px(12.))
                 .py(px(8.))
@@ -130,11 +138,35 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                         .hover(|el| el.bg(p.hover).text_color(p.ink))
                         .active(|el| el.bg(p.selected).text_color(p.ink))
                 })
-                .child(t.title.clone());
-            controls::focusable(tab, false, p.accent).when(!on, |el| {
+                .child(t.title.clone())
+                .when(on && reveal_open, |el| {
+                    el.child(controls::reveal_in_scroll())
+                });
+            let tab = match tab_handles.get(&t.name) {
+                Some(handle) => controls::focusable_roving(tab, handle, on, p.accent),
+                None => controls::focusable(tab, false, p.accent),
+            };
+            tab.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "left" => {
+                        cx.stop_propagation();
+                        on_step_topic(-1, window, cx);
+                    }
+                    "right" => {
+                        cx.stop_propagation();
+                        on_step_topic(1, window, cx);
+                    }
+                    _ => {}
+                }
+            })
+            .when(!on, |el| {
                 el.on_click(move |_, window, cx| on_topic(&name, window, cx))
             })
         }));
+    let tabs = controls::scroll_x_with(tabs_scroll, tabs_row);
     let close = controls::with_shortcut(
         controls::quiet_button("close-subjects", "Close", p),
         "Close",
@@ -152,6 +184,11 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         .border_color(p.rule)
         .child(tabs)
         .child(head_actions);
+    let sheet_scroll = if one_column && showing_detail {
+        detail_scroll.clone()
+    } else {
+        list_scroll.clone()
+    };
     let sheet = v_flex()
         .size_full()
         .rounded_t(px(14.))
@@ -165,6 +202,11 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
             spread_radius: px(0.),
             inset: false,
         }])
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if controls::scroll_by_key(&sheet_scroll, event, window) {
+                cx.stop_propagation();
+            }
+        })
         .child(head)
         .child(crate::hold::head_bar(hold, p));
     if let Some(empty) = no_lessons {
@@ -177,91 +219,69 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         };
         return sheet.child(empty_pane(pane, frame));
     }
-    sheet.child(SubjectsBody {
-        parts,
-        open: open.map(str::to_string),
-        showing_detail,
-        detail,
-        reading: reading.to_vec(),
-        no_records,
-        room,
-        on_lesson,
-        on_back,
-        on_link,
-        palette: p,
-    })
-}
-
-#[derive(IntoElement)]
-struct SubjectsBody {
-    parts: Vec<Part>,
-    open: Option<String>,
-    showing_detail: bool,
-    detail: Option<LessonDetail>,
-    reading: Vec<Source>,
-    no_records: String,
-    room: SheetRoom,
-    on_lesson: OnKey,
-    on_back: OnClick,
-    on_link: OnKey,
-    palette: Palette,
-}
-
-impl RenderOnce for SubjectsBody {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = self.palette;
-        let list_scroll = window
-            .use_keyed_state("subjects-list-scroll", cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
-        let detail_scroll = window
-            .use_keyed_state("subjects-detail-scroll", cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
-        let sheet_width = self
-            .room
-            .sheet_width(f32::from(window.viewport_size().width));
-        let one_column = Part::single_column(sheet_width);
-        let open = self.open.as_deref();
-        if one_column {
-            if self.showing_detail
-                && let Some(detail) = self.detail
-            {
-                let scroll_keys = detail_scroll.clone();
-                return v_flex()
-                    .id("lesson")
-                    .track_scroll(&detail_scroll)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if controls::scroll_by_key(&scroll_keys, event, window) {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .px(px(24.))
-                    .py(px(18.))
-                    .child(
-                        h_flex().mb(px(14.)).child(
-                            controls::quiet_button("subjects-back", "← All lessons", p)
-                                .on_click(self.on_back),
-                        ),
-                    )
-                    .child(lesson_detail(
-                        detail,
-                        &self.reading,
-                        &self.no_records,
-                        &self.on_link,
-                        p,
-                    ))
-                    .into_any_element();
-            }
-            let scroll_keys = list_scroll.clone();
-            return lesson_list(&self.parts, open, &self.on_lesson, p)
-                .track_scroll(&list_scroll)
+    let first_lesson_key = parts
+        .iter()
+        .flat_map(|part| part.lessons.iter())
+        .next()
+        .map(|lesson| lesson.key.as_str());
+    let tab_target = open
+        .filter(|key| {
+            parts
+                .iter()
+                .flat_map(|part| part.lessons.iter())
+                .any(|lesson| lesson.key == *key)
+        })
+        .or(first_lesson_key);
+    let body = if one_column {
+        if showing_detail && let Some(detail) = detail {
+            let detail_keys = detail_scroll.clone();
+            let content = v_flex()
+                .id("lesson")
+                .size_full()
+                .overflow_y_scroll()
+                .px(px(24.))
+                .py(px(18.))
+                .child(
+                    h_flex().mb(px(14.)).child(
+                        controls::with_focus(
+                            controls::quiet_button("subjects-back", "← All lessons", p),
+                            &back_focus,
+                            false,
+                        )
+                        .on_click(on_back),
+                    ),
+                )
+                .child(lesson_detail(detail, reading, &no_records, &on_link, p));
+            div()
+                .id("lesson-pane")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .track_focus(&detail_focus)
+                .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if controls::scroll_by_key(&scroll_keys, event, window) {
+                    if controls::scroll_area_by_key(&detail_keys, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(controls::scroll_y_with(detail_scroll, content))
+                .into_any_element()
+        } else {
+            let list_keys = list_scroll.clone();
+            controls::scroll_y_with(
+                list_scroll,
+                lesson_list(
+                    &parts,
+                    open,
+                    tab_target,
+                    reveal_open,
+                    lesson_handles,
+                    &on_lesson,
+                    &on_step_lesson,
+                    p,
+                )
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if controls::scroll_by_key(&list_keys, event, window) {
                         cx.stop_propagation();
                     }
                 })
@@ -270,12 +290,24 @@ impl RenderOnce for SubjectsBody {
                 .w_full()
                 .px(px(14.))
                 .pt(px(8.))
-                .pb(px(18.))
-                .into_any_element();
+                .pb(px(18.)),
+            )
+            .into_any_element()
         }
+    } else {
         let list_keys = list_scroll.clone();
-        let list = lesson_list(&self.parts, open, &self.on_lesson, p)
-            .track_scroll(&list_scroll)
+        let list = controls::scroll_y_with(
+            list_scroll,
+            lesson_list(
+                &parts,
+                open,
+                tab_target,
+                reveal_open,
+                lesson_handles,
+                &on_lesson,
+                &on_step_lesson,
+                p,
+            )
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if controls::scroll_by_key(&list_keys, event, window) {
                     cx.stop_propagation();
@@ -291,26 +323,18 @@ impl RenderOnce for SubjectsBody {
             .pt(px(8.))
             .pb(px(16.))
             .border_r_1()
-            .border_color(p.rule);
+            .border_color(p.rule),
+        );
         let detail_keys = detail_scroll.clone();
-        let right = v_flex()
+        let right_content = v_flex()
             .id("lesson")
-            .track_scroll(&detail_scroll)
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&detail_keys, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .px(px(28.))
             .py(px(22.))
-            .child(match self.detail {
+            .child(match detail {
                 Some(detail) => {
-                    lesson_detail(detail, &self.reading, &self.no_records, &self.on_link, p)
-                        .into_any_element()
+                    lesson_detail(detail, reading, &no_records, &on_link, p).into_any_element()
                 }
                 None => div()
                     .text_size(px(14.))
@@ -318,6 +342,19 @@ impl RenderOnce for SubjectsBody {
                     .child("Open a lesson to see its level and what it rests on.")
                     .into_any_element(),
             });
+        let right = div()
+            .id("lesson-pane")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .track_focus(&detail_focus)
+            .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_area_by_key(&detail_keys, event, window) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(controls::scroll_y_with(detail_scroll, right_content));
         h_flex()
             .flex_1()
             .min_h_0()
@@ -325,10 +362,21 @@ impl RenderOnce for SubjectsBody {
             .child(list)
             .child(right)
             .into_any_element()
-    }
+    };
+    sheet.child(body)
 }
 
-fn lesson_list(parts: &[Part], open: Option<&str>, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
+#[allow(clippy::too_many_arguments)]
+fn lesson_list(
+    parts: &[Part],
+    open: Option<&str>,
+    tab_target: Option<&str>,
+    reveal_open: bool,
+    lesson_handles: &HashMap<String, FocusHandle>,
+    on_lesson: &OnKey,
+    on_step_lesson: &OnStep,
+    p: Palette,
+) -> Stateful<Div> {
     v_flex()
         .id("lessons")
         .overflow_y_scroll()
@@ -344,11 +392,20 @@ fn lesson_list(parts: &[Part], open: Option<&str>, on_lesson: &OnKey, p: Palette
                         .text_color(p.muted)
                         .child(part.title.clone()),
                 )
-                .children(
-                    part.lessons
-                        .iter()
-                        .map(|lesson| row(lesson, open == Some(lesson.key.as_str()), on_lesson, p)),
-                )
+                .children(part.lessons.iter().map(|lesson| {
+                    let is_open = open == Some(lesson.key.as_str());
+                    let is_tab_stop = tab_target == Some(lesson.key.as_str());
+                    row(
+                        lesson,
+                        is_open,
+                        is_tab_stop,
+                        is_open && reveal_open,
+                        lesson_handles.get(&lesson.key),
+                        on_lesson,
+                        on_step_lesson,
+                        p,
+                    )
+                }))
         }))
 }
 
@@ -486,9 +543,20 @@ fn pips(level: u8, fading: bool, open: bool, group: SharedString, p: Palette) ->
         }))
 }
 
-fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
+#[allow(clippy::too_many_arguments)]
+fn row(
+    lesson: &Lesson,
+    open: bool,
+    tab_stop: bool,
+    reveal: bool,
+    handle: Option<&FocusHandle>,
+    on_lesson: &OnKey,
+    on_step_lesson: &OnStep,
+    p: Palette,
+) -> Stateful<Div> {
     let key = lesson.key.clone();
     let on_lesson = on_lesson.clone();
+    let on_step_lesson = on_step_lesson.clone();
     let row_id = SharedString::from(format!("lesson-{}", lesson.key));
     let inline_waits = lesson.waits_inline();
     let waits_below = !lesson.waits.is_empty() && !inline_waits;
@@ -567,9 +635,29 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                     })
                     .child(lesson.waits.clone()),
             )
-        });
-    controls::focusable(el, false, p.accent)
-        .on_click(move |_, window, cx| on_lesson(&key, window, cx))
+        })
+        .when(reveal, |el| el.child(controls::reveal_in_scroll()));
+    let el = match handle {
+        Some(handle) => controls::focusable_roving(el, handle, tab_stop, p.accent),
+        None => controls::focusable(el, false, p.accent),
+    };
+    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "up" => {
+                cx.stop_propagation();
+                on_step_lesson(-1, window, cx);
+            }
+            "down" => {
+                cx.stop_propagation();
+                on_step_lesson(1, window, cx);
+            }
+            _ => {}
+        }
+    })
+    .on_click(move |_, window, cx| on_lesson(&key, window, cx))
 }
 
 fn lesson_detail(
@@ -722,4 +810,17 @@ fn lesson_detail(
                     )
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ONE_COLUMN_BELOW, single_column};
+
+    #[test]
+    fn single_column_switches_strictly_below_nine_hundred() {
+        assert!(single_column(ONE_COLUMN_BELOW - 1.));
+        assert!(!single_column(ONE_COLUMN_BELOW));
+        assert!(single_column(872.));
+        assert!(!single_column(1252.));
+    }
 }
