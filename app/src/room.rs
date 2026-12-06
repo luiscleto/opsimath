@@ -14,7 +14,7 @@ use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block, Part};
 use crate::model::{Blocked, Room, Terminal};
-use crate::theme::{Ground, SANS, SERIF};
+use crate::theme::{Ground, Palette, SANS, SERIF};
 #[allow(unused_imports)]
 use crate::thread::blocked_note as _;
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
@@ -367,27 +367,6 @@ struct Field<'a> {
     tray: Option<Tray>,
 }
 
-/// Outer focus ring for filled buttons, separated from the button fill by a thin gap
-/// against `card` so focus stays unmistakable on light and dark fills alike.
-fn outer_focus_ring(ring: Hsla, card: Hsla) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: ring,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(4.),
-            inset: false,
-        },
-        BoxShadow {
-            color: card,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        },
-    ]
-}
-
 /// Focused field border: crisp 2 px border with zero layout shift plus a soft outer halo.
 fn field_focus_shadow(border: Hsla, halo_alpha: f32) -> Vec<BoxShadow> {
     vec![
@@ -647,34 +626,23 @@ fn card(
     if open {
         let disabled = !room.can_send(empty, sending_any);
         let attach_disabled = !room.can_attach(sending_any);
-        let send = div()
-            .id("send-answer")
-            .role(Role::Button)
-            .flex_none()
-            .px(px(13.))
-            .py(px(9.))
-            .rounded(px(7.))
-            .border_1()
-            .text_size(px(13.))
-            .line_height(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .map(|el| {
-                if disabled {
-                    el.border_color(x.rule).text_color(x.muted).opacity(0.65)
-                } else {
-                    el.border_color(x.action)
-                        .bg(x.action)
-                        .text_color(x.action_ink)
-                        .cursor_pointer()
-                        .hover(|el| el.opacity(0.88))
-                        .active(|el| el.opacity(0.76))
-                }
-            })
-            .child(room.send_answer_label(sending_this));
-        let send = controls::focusable(send, disabled, p.accent).when(!disabled, |el| {
-            el.focus(move |style| style.shadow(outer_focus_ring(p.accent, x.card)))
-                .on_click(on_answer)
-        });
+        let send_palette = Palette {
+            ink: x.action,
+            paper: x.action_ink,
+            rule: x.rule,
+            sunk: x.soft,
+            muted: x.muted,
+            ..p
+        };
+        let send = controls::primary_button(
+            "send-answer",
+            room.send_answer_label(sending_this),
+            disabled,
+            send_palette,
+        )
+        .px(px(13.))
+        .py(px(9.))
+        .when(!disabled, |el| el.on_click(on_answer));
 
         let focused = hint.is_some();
         let accent_focus = room.answer_takes_accent();

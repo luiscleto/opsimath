@@ -456,8 +456,7 @@ impl Workspace {
         .items_center()
         .pt(px(files::LABEL_DROP))
         .when(!send_disabled, |el| {
-            thread::filled_focus_ring(el, p.accent)
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+            el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         });
         let focused = self.reply_focused && !disabled;
         let field = h_flex()

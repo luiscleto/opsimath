@@ -22,15 +22,15 @@ pub fn exam_card(
     frame: &Frame,
 ) -> AnyElement {
     let p = frame.palette;
-    let button = super::filled_focus_ring(
+    let button = controls::with_focus(
         controls::primary_button("enter-exam-card", "Go to the exam", false, p)
             .px(px(16.))
             .py(px(10.))
             .text_size(px(14.))
             .line_height(px(16.)),
-        p.accent,
+        focus,
+        false,
     )
-    .track_focus(focus)
     .on_click(on_enter);
     let content = v_flex()
         .flex_1()
@@ -114,9 +114,7 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
     .py(px(10.))
     .text_size(px(14.))
     .line_height(px(16.))
-    .when(!starting, |el| {
-        super::filled_focus_ring(el, p.accent).on_click(on_start)
-    });
+    .when(!starting, |el| el.on_click(on_start));
     v_flex()
         .w(frame.measure)
         .mt(px(12.))

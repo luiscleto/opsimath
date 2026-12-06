@@ -177,20 +177,6 @@ pub fn drop_exam_focus(window: &Window, cx: &mut App) -> bool {
         .is_some_and(|handle| handle.is_focused(window))
 }
 
-/// An outer 2 px accent focus ring for opaque filled buttons so keyboard and programmatic
-/// focus stand out clearly against the dark fill in light mode too.
-pub fn filled_focus_ring(el: Stateful<Div>, accent: Hsla) -> Stateful<Div> {
-    el.focus(move |style| {
-        style.shadow(vec![BoxShadow {
-            color: accent,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        }])
-    })
-}
-
 /// What a row needs besides itself.
 #[derive(Clone)]
 pub struct Frame {
