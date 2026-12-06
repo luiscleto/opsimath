@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Graded, GradedResult, MapNode, NextExam, Time, find_node};
+use crate::views::{Graded, GradedResult, MapNode, NextExam, Role, Time, find_node};
 
 use super::Views;
 use super::chapters::{lesson_title, subject_title};
@@ -24,6 +24,21 @@ impl Results {
     /// card's in the thread.
     pub fn reason_id(&self, index: usize) -> String {
         format!("result-{}-{index}", self.at.to_rfc3339())
+    }
+
+    /// What the box says once the learner starts one or more appeals there.
+    pub fn appeal_drafted(count: usize, role: Role) -> Option<String> {
+        match count {
+            0 => None,
+            1 => Some(format!(
+                "Appeal drafted to the {}. Add your reason and press Enter to send.",
+                role.name()
+            )),
+            n => Some(format!(
+                "{n} appeals drafted to the {}. Add your reasons and press Enter to send.",
+                role.name()
+            )),
+        }
     }
 }
 
@@ -803,5 +818,22 @@ mod tests {
             .position(|row| matches!(row, Row::Results(_)))
             .unwrap_or_else(|| panic!("folded: {:?}", labels(&rows)));
         assert_eq!(landing(&rows, Some(&key)), Landing::Row(card));
+    }
+
+    #[test]
+    fn appeal_drafted_says_who_receives_the_appeal() {
+        assert_eq!(Results::appeal_drafted(0, Role::Examiner), None);
+        assert_eq!(
+            Results::appeal_drafted(1, Role::Examiner).as_deref(),
+            Some("Appeal drafted to the examiner. Add your reason and press Enter to send.")
+        );
+        assert_eq!(
+            Results::appeal_drafted(1, Role::Dean).as_deref(),
+            Some("Appeal drafted to the dean. Add your reason and press Enter to send.")
+        );
+        assert_eq!(
+            Results::appeal_drafted(2, Role::Dean).as_deref(),
+            Some("2 appeals drafted to the dean. Add your reasons and press Enter to send.")
+        );
     }
 }

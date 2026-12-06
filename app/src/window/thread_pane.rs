@@ -459,12 +459,32 @@ impl Workspace {
             None => field,
         };
         let notices = self.notice_text(&[Which::Thread], true);
+        let appeal_note = notices
+            .is_empty()
+            .then(|| model::Results::appeal_drafted(self.appealing.len(), recipient.role()))
+            .flatten();
         v_flex()
             .w(measure)
             .font_family(SANS)
             .child(to)
             .children(chips)
             .child(field)
+            .when_some(appeal_note, |el, note| {
+                el.child(
+                    div()
+                        .mt(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.rule2)
+                        .bg(p.sunk)
+                        .text_size(px(13.))
+                        .line_height(relative(1.4))
+                        .text_color(p.ink)
+                        .child(note),
+                )
+            })
             .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
             .children(notices.into_iter().map(|notice| {
                 div()
