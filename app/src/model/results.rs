@@ -148,7 +148,7 @@ pub(super) fn counts_as(result: &GradedResult) -> (bool, bool) {
 /// The dean's ruling on an appeal, in words.
 pub(super) fn ruling_words(ruling: &str) -> &'static str {
     match ruling {
-        "upheld" => "Appeal upheld: the grade stands.",
+        "upheld" => "Appeal decided: the grade stands.",
         "regraded" => "Regraded: it counts as passed.",
         "set-aside" => "Set aside: it counts for nothing.",
         _ => "The dean has ruled.",
@@ -223,11 +223,11 @@ fn next_words(next: &NextExam, result: &GradedResult, now: DateTime<Local>) -> O
             let level = level_words(next.level?);
             Some(if again {
                 format!(
-                    "The {} opens again once it is back at '{level}'.",
+                    "The {} opens again once it is back at “{level}”.",
                     kind.name()
                 )
             } else {
-                format!("The {} opens once it is at '{level}'.", kind.name())
+                format!("The {} opens once it is at “{level}”.", kind.name())
             })
         }
         _ => None,
@@ -618,7 +618,7 @@ mod tests {
             then,
             [
                 Some("The next review opens Tue 12 Jan."),
-                Some("The exam opens again once it is back at 'can do with help'."),
+                Some("The exam opens again once it is back at “can do with help”."),
                 Some("It waits for the dean's ruling on the appeal."),
                 None,
             ]
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(
             card.outcomes[1].appeal,
             Appeal::Filed {
-                status: "Appeal upheld: the grade stands.".into(),
+                status: "Appeal decided: the grade stands.".into(),
                 reason: Some("The transfer answer missed From.".into())
             }
         );

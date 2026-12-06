@@ -56,7 +56,7 @@ impl Role {
             Role::Dean => "dean",
             Role::Tutor => "tutor",
             Role::Examiner => "examiner",
-            Role::Other => "session",
+            Role::Other => "conversation",
         }
     }
 
@@ -65,7 +65,7 @@ impl Role {
             Role::Dean => "Dean",
             Role::Tutor => "Tutor",
             Role::Examiner => "Examiner",
-            Role::Other => "Session",
+            Role::Other => "Conversation",
         }
     }
 }

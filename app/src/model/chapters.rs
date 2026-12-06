@@ -261,7 +261,7 @@ pub(super) fn what_it_was(
             .filter(|r| !r.title.is_empty())
             .map_or_else(|| "Exam".to_string(), |r| r.title.clone()),
         Role::Dean => "Planning".to_string(),
-        Role::Other => "Session".to_string(),
+        Role::Other => "Conversation".to_string(),
     }
 }
 

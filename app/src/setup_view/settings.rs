@@ -266,7 +266,7 @@ impl Settings {
                 this.busy = false;
                 if let Err(error) = result {
                     eprintln!("turning in-app messages on failed: {error:#}");
-                    this.error = Some(setup::save_failure_message(&format!("{error:#}")));
+                    this.error = Some(setup::channel_failure_message(&format!("{error:#}")));
                 }
                 this.read(false, window, cx);
             });
@@ -317,7 +317,7 @@ impl Settings {
                     Some(Err(error)) => {
                         eprintln!("opening study folder failed: {error:#}");
                         this.folder_error =
-                            Some(setup::save_failure_message(&format!("{error:#}")));
+                            Some(setup::open_folder_failure_message(&format!("{error:#}")));
                     }
                     None => cx.emit(SettingsEvent::OpenAnother(dir, false)),
                 }
@@ -378,7 +378,7 @@ impl Render for Settings {
                             p,
                         )))
                         .child(
-                            controls::quiet_button("channel-on", "Turn it on", p).on_click(
+                            controls::quiet_button("channel-on", "Turn them on", p).on_click(
                                 cx.listener(|this, _, window, cx| this.turn_channel_on(window, cx)),
                             ),
                         ),
@@ -518,7 +518,7 @@ pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div
                 .text_size(px(13.))
                 .text_color(p.ink2)
                 .child(
-                    "When a lesson, exam, or the dean waits for your answer or needs you in its \
+                    "When a lesson, exam or the dean waits for your answer or needs you in its \
                      terminal, and this window is not the one you are using.",
                 ),
         )
@@ -549,7 +549,7 @@ pub fn shortcuts_section(p: Palette) -> Div {
         .mt(px(8.))
         .child(section("Keyboard shortcuts", p))
         .child(div().mb(px(10.)).child(hint(
-            "Global shortcuts are inactive inside the exam room and while a confirmation is open.",
+            "Navigation and theme shortcuts are inactive inside the exam room and while a confirmation is open.",
             p,
         )))
         .child(

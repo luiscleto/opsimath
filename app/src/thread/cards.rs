@@ -104,7 +104,13 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
     let p = frame.palette;
     let button = controls::primary_button(
         "start-next",
-        if starting { "Starting…" } else { "Start" },
+        if starting {
+            "Starting…"
+        } else if next.step.state == crate::model::StepState::Now {
+            "Continue"
+        } else {
+            "Start"
+        },
         starting,
         p,
     )

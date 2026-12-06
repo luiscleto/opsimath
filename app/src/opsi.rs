@@ -30,7 +30,7 @@ const AFTER_EXIT: Duration = Duration::from_millis(500);
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Why a message was not sent through an opsi that cannot name the run it is for.
-pub const TOO_OLD: &str = "your installed opsimath command (opsi) is too old to send this \
+pub const TOO_OLD: &str = "the opsimath command (opsi) is too old to send this \
 message safely; update it, then send it again";
 
 /// What a send is: an answer to a question, or words for one run of a session.
@@ -45,7 +45,7 @@ pub enum To<'a> {
     },
 }
 
-const INSTALL: &str = "opsi is not installed. Install it with: cargo install --locked --git https://github.com/luiscleto/opsimath";
+const INSTALL: &str = "The opsimath command (opsi) is not installed. Install it with: cargo install --locked --git https://github.com/luiscleto/opsimath";
 
 /// Ends a running check. The window asks, and the check ends in the background, its
 /// checker asked to stop first; a window or an app going away ends it at once.

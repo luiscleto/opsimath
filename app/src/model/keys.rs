@@ -49,7 +49,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: KEY_CLOSE,
         action: "Close what is on top, or go back from Settings",
-        scope: "When a sheet, viewer, or Settings is open",
+        scope: "When a sheet, picture, confirmation or Settings is open",
     },
     Shortcut {
         keys: KEY_SCROLL,
@@ -59,7 +59,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: KEY_PASTE,
         action: "Paste files into the focused message box",
-        scope: "Home, thread, and exam room",
+        scope: "Home, thread and exam room",
     },
 ];
 

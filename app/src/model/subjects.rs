@@ -309,7 +309,7 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
     };
     if entry.assisted && passed && matches!(entry.kind, Evidence::Practice | Evidence::Lab) {
         how = format!(
-            "{how}. Counts toward '{}', not '{}'",
+            "{how}. Counts toward “{}”, not “{}”.",
             level_words(2),
             level_words(3)
         );
@@ -496,7 +496,7 @@ mod tests {
                 (
                     "Mon 2 Nov",
                     "Practice passed, with help",
-                    "graded by the tutor. Counts toward 'can follow along', not 'can do with help'"
+                    "graded by the tutor. Counts toward “can follow along”, not “can do with help”."
                 ),
                 ("Sun 1 Nov", "Placement check", "graded by the dean"),
             ]
@@ -573,7 +573,7 @@ mod tests {
             said(&lab),
             (
                 "Lab passed, with help".into(),
-                "the checker's tests passed. Counts toward 'can follow along', not 'can do with help'".into(),
+                "the checker's tests passed. Counts toward “can follow along”, not “can do with help”.".into(),
                 true
             )
         );

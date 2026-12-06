@@ -179,13 +179,14 @@ impl Workspace {
             }
             _ => None,
         };
+        let stepped_out = model::stepped_out(exam.as_ref(), self.place.exam.as_ref());
         Some(model::handoff(
             stay,
             &next,
             self.messages(),
             step,
             self.today.value.as_ref(),
-            exam.is_some(),
+            exam.is_some().then_some(stepped_out),
         ))
     }
 

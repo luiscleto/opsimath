@@ -1,8 +1,8 @@
 //! The opsimath app: a desktop window over the `opsi` binary.
 //!
-//!     opsimath [vault]
+//!     opsimath [study-folder]
 //!
-//! Without a vault it opens the one it opened last, or first open.
+//! Without a study folder it opens the one it opened last, or first open.
 
 mod alert;
 mod confine;
@@ -144,7 +144,7 @@ impl Root {
                     None => Err(anyhow::anyhow!("{} is not UTF-8", kept.display())),
                 };
                 if let Err(error) = written {
-                    eprintln!("the vault will not be remembered: {error:#}");
+                    eprintln!("the study folder will not be remembered: {error:#}");
                 }
             })
             .detach();

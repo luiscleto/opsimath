@@ -585,7 +585,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                                         .text_color(p.accent)
                                         .group_hover(group.clone(), |el| el.text_color(p.ink))
                                         .group_active(group.clone(), |el| el.text_color(p.ink))
-                                        .child("now · waits for your answer ·"),
+                                        .child("now · waiting for your answer ·"),
                                 )
                         })
                         .child(div().min_w_0().truncate().child(c.who.clone())),

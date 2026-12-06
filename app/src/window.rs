@@ -741,7 +741,8 @@ impl Workspace {
         }
         match &self.today.value {
             Some(today) if !today.channel => Some(
-                "In-app messages are turned off for this study folder. Turn them on in Settings, or set `channel = true` under `[learner]` in opsimath.toml.".into(),
+                "In-app messages are turned off for this study folder. Turn them on in Settings."
+                    .into(),
             ),
             _ => None,
         }

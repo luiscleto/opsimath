@@ -180,7 +180,7 @@ pub fn placeholder(recipient: &Recipient, working: bool, question: bool) -> &'st
         (Role::Examiner, true, _) => "Write a message. The examiner gets it when it stops working.",
         (Role::Dean, true, _) => "Write a message. The dean gets it when it stops working.",
         (Role::Dean, false, _) => {
-            "Write to the dean: change the plan, add a subject, or ask anything"
+            "Write to the dean: change the plan, add a subject or ask anything"
         }
         (Role::Tutor, false, _) => "Write to the tutor",
         (Role::Examiner, false, _) => "Write to the examiner",

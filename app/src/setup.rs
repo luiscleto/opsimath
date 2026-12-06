@@ -382,7 +382,7 @@ pub fn missing_host_message(missing: Option<&str>) -> String {
         Some(other) => format!("herdr-core ({other})"),
     };
     format!(
-        "{name} is not installed. Lessons and exams cannot start until you install it; you can still finish setting up."
+        "{name}, which runs the agents, is not installed. Lessons and exams cannot start until you install it; you can still finish setting up."
     )
 }
 
@@ -424,16 +424,37 @@ pub fn init_failure_message(error: &str) -> String {
 
 /// Plain error message when saving settings fails.
 pub fn save_failure_message(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("permission denied")
-        || lower.contains("read-only")
-        || lower.contains("os error")
-        || lower.contains(".tmp")
-    {
+    if is_write_failure(error) {
         "Could not save your settings because the study folder cannot be written to. Check its permissions and try again.".to_string()
     } else {
         format!("Could not save your settings: {error}")
     }
+}
+
+/// Plain error message when opening an existing study folder fails.
+pub fn open_folder_failure_message(error: &str) -> String {
+    if is_write_failure(error) {
+        "Could not open that study folder because it cannot be written to. Check its permissions and try again.".to_string()
+    } else {
+        format!("Could not open that study folder: {error}")
+    }
+}
+
+/// Plain error message when turning in-app messages on fails.
+pub fn channel_failure_message(error: &str) -> String {
+    if is_write_failure(error) {
+        "Could not turn in-app messages on because the study folder cannot be written to. Check its permissions and try again.".to_string()
+    } else {
+        format!("Could not turn in-app messages on: {error}")
+    }
+}
+
+fn is_write_failure(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("read-only")
+        || lower.contains("os error")
+        || lower.contains(".tmp")
 }
 
 /// What the Settings form starts showing for `saved`: `saved` as-is when a shared agent
@@ -478,10 +499,11 @@ pub fn has_unsaved_changes(now: &Choices, form: Result<&Choices, &str>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::{
-        Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
-        first_choice, folder_kind, has_unsaved_changes, init_args, init_failure_message,
-        initial_baseline, launch, missing_host_message, role_args, save_failure_message, shown,
-        step_enabled, typed_folder, validate_choices, warnings,
+        Agent, Choices, Folder, Launch, Pick, after_init, changes, channel_failure_message,
+        current, finish_steps, first_choice, folder_kind, has_unsaved_changes, init_args,
+        init_failure_message, initial_baseline, launch, missing_host_message,
+        open_folder_failure_message, role_args, save_failure_message, shown, step_enabled,
+        typed_folder, validate_choices, warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -964,11 +986,17 @@ mod tests {
 
     #[test]
     fn missing_host_names_herdr_core() {
-        assert!(missing_host_message(Some("hc")).starts_with("herdr-core (hc) is not installed."));
-        assert!(missing_host_message(None).starts_with("herdr-core (hc) is not installed."));
+        assert!(
+            missing_host_message(Some("hc"))
+                .starts_with("herdr-core (hc), which runs the agents, is not installed.")
+        );
+        assert!(
+            missing_host_message(None)
+                .starts_with("herdr-core (hc), which runs the agents, is not installed.")
+        );
         assert!(
             missing_host_message(Some("hc-dev"))
-                .starts_with("herdr-core (hc-dev) is not installed.")
+                .starts_with("herdr-core (hc-dev), which runs the agents, is not installed.")
         );
     }
 
@@ -1001,5 +1029,23 @@ mod tests {
         let msg = init_failure_message("creating /ro/study: Permission denied (os error 13)");
         assert!(msg.contains("Go back and choose another folder"));
         assert!(!msg.contains("os error 13"));
+    }
+
+    #[test]
+    fn open_folder_and_channel_failure_messages_name_their_own_action() {
+        let open_perm = open_folder_failure_message("Permission denied (os error 13)");
+        assert!(open_perm.starts_with("Could not open that study folder because"));
+        assert!(!open_perm.contains("save your settings"));
+        assert_eq!(
+            open_folder_failure_message("corrupt toml"),
+            "Could not open that study folder: corrupt toml"
+        );
+        let chan_perm = channel_failure_message("Permission denied (os error 13)");
+        assert!(chan_perm.starts_with("Could not turn in-app messages on because"));
+        assert!(!chan_perm.contains("save your settings"));
+        assert_eq!(
+            channel_failure_message("opsi failed"),
+            "Could not turn in-app messages on: opsi failed"
+        );
     }
 }

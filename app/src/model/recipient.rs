@@ -394,7 +394,7 @@ pub fn handoff(
     messages: &[Message],
     step: Option<(String, Vec<String>)>,
     today: Option<&Today>,
-    exam: bool,
+    exam: Option<bool>,
 ) -> Handoff {
     let title = |topic: &str| {
         today
@@ -458,10 +458,9 @@ pub fn handoff(
     };
     Handoff {
         words: format!("{gone} has closed. {coming} {state}."),
-        label: if exam {
-            "Go to the exam".to_string()
-        } else {
-            format!("Go to {there}")
+        label: match exam {
+            Some(stepped_out) => super::exam_label(stepped_out).to_string(),
+            None => format!("Go to {there}"),
         },
         go: Go::To(session.clone()),
     }
@@ -547,7 +546,7 @@ pub fn to_line(
     };
     let note = match (recipient, question, fresh) {
         (Recipient::Closed(_), _, _) => {
-            Some("closed. Your message stays here: clear the box, or ask the dean.")
+            Some("closed; your message stays here: clear the box, or ask the dean")
         }
         (Recipient::NewDean, _, _) => Some("the dean starts when you send"),
         (Recipient::Session(session), _, _) if session.blocked() => {
@@ -891,11 +890,11 @@ mod tests {
         let reading = Pin::from(&Recipient::Session(examiner));
         let stay = stay_after(None, &look(reading.as_ref(), &[], &messages)).unwrap();
         let next = Recipient::Session(dean.clone());
-        let quiet = handoff(&stay, &next, &messages, None, None, false);
+        let quiet = handoff(&stay, &next, &messages, None, None, None);
         assert_eq!(quiet.words, "The examiner has closed. The dean is open.");
         assert_eq!(quiet.label, "Go to the dean");
         messages.push(message("m3", &dean, Kind::Say, "2026-11-24T17:25:00Z"));
-        let wrote = handoff(&stay, &next, &messages, None, None, false);
+        let wrote = handoff(&stay, &next, &messages, None, None, None);
         assert_eq!(
             wrote.words,
             "The examiner has closed. The dean is open and has written."
@@ -908,20 +907,20 @@ mod tests {
             &messages,
             None,
             None,
-            false,
+            None,
         );
         assert_eq!(
             tutor_next.words,
             "The examiner has closed. The tutor is opening."
         );
         assert_eq!(tutor_next.label, "Go to the tutor");
-        let none = handoff(&stay, &Recipient::NewDean, &messages, None, None, false);
+        let none = handoff(&stay, &Recipient::NewDean, &messages, None, None, None);
         assert_eq!(
             (none.words.as_str(), none.label.as_str(), none.go),
             ("The examiner has closed.", "Write to the dean", Go::Dean)
         );
         let step = Some(("Placement check".to_string(), vec!["go".to_string()]));
-        let start = handoff(&stay, &Recipient::NewDean, &messages, step, None, false);
+        let start = handoff(&stay, &Recipient::NewDean, &messages, step, None, None);
         assert_eq!(
             (start.label.as_str(), start.go),
             ("Start: Placement check", Go::Start(vec!["go".into()]))
@@ -948,7 +947,7 @@ mod tests {
             &messages,
             None,
             Some(&plan),
-            false,
+            None,
         );
         assert_eq!(
             (shown.words.as_str(), shown.label.as_str()),
@@ -968,7 +967,7 @@ mod tests {
             &said,
             None,
             Some(&plan),
-            false,
+            None,
         );
         assert_eq!(
             (shown.words.as_str(), shown.label.as_str()),
@@ -1156,7 +1155,7 @@ mod tests {
                 messages,
                 None,
                 None,
-                false,
+                None,
             )
             .words
         };
@@ -1211,16 +1210,25 @@ mod tests {
             &messages,
             None,
             None,
-            true,
+            Some(false),
         );
         assert_eq!(
             (shown.words.as_str(), shown.label.as_str(), shown.go),
             (
                 "The tutor has closed. The examiner is open and has written.",
                 "Go to the exam",
-                Go::To(examiner)
+                Go::To(examiner.clone())
             )
         );
+        let returned = handoff(
+            &stay,
+            &Recipient::Session(examiner),
+            &messages,
+            None,
+            None,
+            Some(true),
+        );
+        assert_eq!(returned.label, "Back to the exam");
     }
 
     #[test]
@@ -1269,7 +1277,7 @@ mod tests {
         let (who, note) = to_line(&now, false, false, None);
         assert_eq!(who, "the examiner");
         assert!(
-            note.is_some_and(|note| note.starts_with("closed.")),
+            note.is_some_and(|note| note.starts_with("closed;")),
             "{note:?}"
         );
     }
@@ -1592,7 +1600,7 @@ mod tests {
         );
         assert_eq!(
             words(&Recipient::Closed(Role::Tutor), true, true),
-            Some("closed. Your message stays here: clear the box, or ask the dean."),
+            Some("closed; your message stays here: clear the box, or ask the dean"),
             "a closed session is never open now"
         );
         assert_eq!(

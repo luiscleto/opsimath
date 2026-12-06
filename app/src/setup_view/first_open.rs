@@ -258,7 +258,9 @@ impl Setup {
                         ))
                     }
                     (_, Some(Ok(()))) => cx.emit(SetupEvent::Open(dir)),
-                    (_, Some(Err(error))) => this.error = Some(format!("{error:#}")),
+                    (_, Some(Err(error))) => {
+                        this.error = Some(setup::open_folder_failure_message(&format!("{error:#}")))
+                    }
                     (_, None) => {
                         this.step = Step::Agents;
                         this.focus_first_agent(window, cx);
@@ -362,11 +364,11 @@ impl Setup {
             }
             (Ok(_), Some(Folder::File)) => None,
             (Ok(dir), Some(Folder::Files)) => Some(format!(
-                "{} already holds other files. opsimath adds opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore, and a folder for each subject beside them.",
+                "{} already holds other files. opsimath adds opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore and a folder for each subject beside them.",
                 setup::shown(dir, &home)
             )),
             (Ok(dir), _) => Some(format!(
-                "A new study folder is made in {} with opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore, and a folder for each subject.",
+                "A new study folder is made in {} with opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore and a folder for each subject.",
                 setup::shown(dir, &home)
             )),
         };
@@ -451,7 +453,7 @@ impl Setup {
                     .line_height(relative(1.5))
                     .text_color(p.ink2)
                     .child(format!(
-                        "An agent is an AI coding assistant installed on this computer, run from its command. It runs the dean (plans your studies), the tutor (teaches lessons), and the examiner (grades reviews and exams). Your study folder goes in {where_}."
+                        "An agent is an AI coding assistant installed on this computer, run from its command. It runs the dean (plans your studies), the tutor (teaches lessons) and the examiner (grades reviews and exams). Your study folder goes in {where_}."
                     )),
             )
             .child(div().mt(px(20.)).child(body))
