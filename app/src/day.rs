@@ -12,18 +12,10 @@ use gpui_kit::*;
 
 use crate::controls;
 use crate::lesson_sheet;
-use crate::model::{self, Coming, Day, DayStep, StepState, Subject};
+use crate::model::{self, Coming, Day, DayStep, HomeLead, StepState, Subject};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, OnClick};
-
-pub fn minutes_label(minutes: u32) -> String {
-    match minutes {
-        m if m >= 60 && m % 60 == 0 => format!("{} h", m / 60),
-        m if m >= 60 => format!("{} h {} min", m / 60, m % 60),
-        m => format!("{m} min"),
-    }
-}
 
 pub type OnMinutes = Rc<dyn Fn(u32, &mut Window, &mut App) + 'static>;
 /// Starts a step by its `opsi start` arguments.
@@ -45,6 +37,8 @@ pub struct Actions {
     pub terminals: thread::Terminals,
     /// The links to the lessons' reading, on Home.
     pub reading: Option<lesson_sheet::Links>,
+    /// An exam is open now, so Home promotes no later step to the filled lead card.
+    pub exam_open: bool,
 }
 
 /// A vertically scrollable container that draws a persistent scrollbar whenever its
@@ -146,6 +140,7 @@ pub fn column(
     width: f32,
     p: Palette,
     actions: Actions,
+    first_focus: Option<&FocusHandle>,
     on_theme: OnClick,
     theme_label: &'static str,
 ) -> Stateful<Div> {
@@ -174,7 +169,9 @@ pub fn column(
                     .text_color(p.muted)
                     .child(now.format("%A %-d %B").to_string()),
             )
-            .child(time_today(day, &actions.on_minutes, p, false).mt(px(12.))),
+            .child(
+                time_today_with_focus(day, &actions.on_minutes, first_focus, p, false).mt(px(12.)),
+            ),
     );
 
     if let Some(error) = error {
@@ -275,6 +272,16 @@ pub fn label(text: &str, p: Palette) -> Div {
 
 /// "Time today" with the day-length chips; `inline` places the label beside the chips.
 pub fn time_today(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette, inline: bool) -> Div {
+    time_today_with_focus(day, on_minutes, None, p, inline)
+}
+
+fn time_today_with_focus(
+    day: Option<&Day>,
+    on_minutes: &OnMinutes,
+    first_focus: Option<&FocusHandle>,
+    p: Palette,
+    inline: bool,
+) -> Div {
     let caption = div()
         .flex_none()
         .text_size(px(12.))
@@ -282,7 +289,7 @@ pub fn time_today(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette, inline:
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.muted)
         .child("Time today");
-    let row = chips(day, on_minutes, p);
+    let row = chips(day, on_minutes, first_focus, p);
     if inline {
         h_flex()
             .flex_wrap()
@@ -298,17 +305,22 @@ pub fn time_today(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette, inline:
 
 /// The day lengths to pick from, including the day's own minutes when they are none of
 /// the four standard lengths.
-pub fn chips(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette) -> Div {
+fn chips(
+    day: Option<&Day>,
+    on_minutes: &OnMinutes,
+    first_focus: Option<&FocusHandle>,
+    p: Palette,
+) -> Div {
     let choices = Day::minute_choices(day.map(|d| d.budget_minutes));
     h_flex()
         .flex_wrap()
         .gap(px(4.))
-        .children(choices.into_iter().map(|minutes| {
+        .children(choices.into_iter().enumerate().map(|(i, minutes)| {
             let on = day.is_some_and(|d| d.budget_minutes == minutes);
             let handler = on_minutes.clone();
-            controls::choice_chip(
+            let chip = controls::choice_chip(
                 ("minutes", minutes as usize),
-                &minutes_label(minutes),
+                &model::minutes_label(minutes),
                 on,
                 false,
                 p,
@@ -318,7 +330,11 @@ pub fn chips(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette) -> Div {
             .line_height(px(14.))
             .when(!on, |el| {
                 el.on_click(move |_, window, cx| handler(minutes, window, cx))
-            })
+            });
+            match first_focus.filter(|_| i == 0) {
+                Some(handle) => controls::with_focus(chip, handle, false),
+                None => chip,
+            }
         }))
 }
 
@@ -331,15 +347,15 @@ pub fn steps(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
             .text_color(p.muted)
             .child("Nothing to do today.");
     }
-    let next = day
-        .steps
-        .iter()
-        .position(|s| s.state != StepState::Done && s.start.is_some() && !s.live);
+    let next = match day.home_lead(actions.exam_open) {
+        Some(HomeLead::Today(i)) if wide => Some(i),
+        _ => None,
+    };
     let gutter = Some(gutter(day.steps.len()));
     v_flex()
         .gap(px(if wide { 4. } else { 10. }))
         .children(day.steps.iter().enumerate().map(|(i, s)| {
-            let lead = wide && Some(i) == next;
+            let lead = Some(i) == next;
             let mark = if s.state == StepState::Done {
                 "✓".to_string()
             } else {
@@ -366,15 +382,14 @@ fn gutter(count: usize) -> f32 {
 /// The steps beyond today's time, and those the daily limit holds back. `wide` sets them
 /// at the home page's size, where the first is the next step once today's are done.
 pub fn more(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
-    let lead = wide
-        && day
-            .steps
-            .iter()
-            .all(|s| s.state == StepState::Done || s.start.is_none());
+    let lead = match day.home_lead(actions.exam_open) {
+        Some(HomeLead::More(i)) if wide => Some(i),
+        _ => None,
+    };
     v_flex()
         .gap(px(if wide { 4. } else { 10. }))
         .children(day.more.iter().enumerate().map(|(i, s)| {
-            let first = lead && i == 0 && s.start.is_some();
+            let first = Some(i) == lead;
             step(("more", i), None, s, actions, p, wide, first)
         }))
 }

@@ -43,6 +43,32 @@ pub fn give_focus(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
     window.focus(handle, cx);
 }
 
+/// Focuses `handle`, showing its focus ring only when the learner used the keyboard.
+pub fn focus_for_input(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        give_focus(handle, window, cx);
+    } else {
+        clear_app_focus(cx);
+        window.focus(handle, cx);
+    }
+}
+
+/// Moves focus into a newly opened layer: onto its first control with a ring when opened
+/// by keyboard, or onto its focus trap with no ring when opened by pointer.
+pub fn focus_layer(
+    first: Option<&FocusHandle>,
+    trap: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.last_input_was_keyboard() {
+        give_focus(first.unwrap_or(trap), window, cx);
+    } else {
+        clear_app_focus(cx);
+        window.focus(trap, cx);
+    }
+}
+
 /// Clears any remembered app-given focus ring, called on pointer presses at the window
 /// root.
 pub fn clear_app_focus(cx: &mut App) {

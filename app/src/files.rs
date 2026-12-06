@@ -870,13 +870,19 @@ impl RenderOnce for SessionFile {
 pub struct Viewer {
     path: PathBuf,
     file: Attachment,
+    close_focus: FocusHandle,
     on_close: OnNothing,
 }
 
-pub fn viewer((path, file): &(PathBuf, Attachment), on_close: OnNothing) -> Viewer {
+pub fn viewer(
+    (path, file): &(PathBuf, Attachment),
+    close_focus: FocusHandle,
+    on_close: OnNothing,
+) -> Viewer {
     Viewer {
         path: path.clone(),
         file: file.clone(),
+        close_focus,
         on_close,
     }
 }
@@ -899,10 +905,14 @@ impl RenderOnce for Viewer {
         };
         let on_close = self.on_close;
         let on_button = on_close.clone();
-        let close = controls::with_shortcut(
-            controls::quiet_button("viewer-close", "Close", p),
-            "Close",
-            model::KEY_CLOSE,
+        let close = controls::with_focus(
+            controls::with_shortcut(
+                controls::quiet_button("viewer-close", "Close", p),
+                "Close",
+                model::KEY_CLOSE,
+            ),
+            &self.close_focus,
+            false,
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();

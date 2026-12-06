@@ -126,7 +126,8 @@ impl Workspace {
     /// Whether focus is on a managed handle owned by the lab drawer, including one about
     /// to mount when Run the check and Stop swap places.
     pub(super) fn lab_control_focused(&self, window: &Window) -> bool {
-        self.lab_check_focus.is_focused(window)
+        self.lab_close_focus.is_focused(window)
+            || self.lab_check_focus.is_focused(window)
             || self.lab_stop_focus.is_focused(window)
             || self.lab_output_focus.is_focused(window)
     }
@@ -255,7 +256,7 @@ impl Workspace {
             stop: stop.clone(),
         });
         self.check_said = None;
-        controls::give_focus(&self.lab_stop_focus, window, cx);
+        controls::focus_for_input(&self.lab_stop_focus, window, cx);
         cx.notify();
         let opsi = self.opsi.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -280,7 +281,7 @@ impl Workspace {
                         || this.lab_focus.is_focused(window)
                         || !this.page_focus.contains_focused(window, cx))
                 {
-                    controls::give_focus(&this.lab_check_focus, window, cx);
+                    controls::focus_for_input(&this.lab_check_focus, window, cx);
                 }
                 this.read_lab(cx);
                 cx.notify();
@@ -322,6 +323,7 @@ impl Workspace {
         if let Some(checking) = &self.checking {
             checking.stop.ask();
         }
+        self.focus_check = true;
         cx.notify();
     }
 
@@ -443,6 +445,7 @@ impl Workspace {
                 sheet,
                 drawer_scroll: state.scroll.clone(),
                 output_scroll: self.output_scroll.clone(),
+                close_focus: self.lab_close_focus.clone(),
                 check_focus: self.lab_check_focus.clone(),
                 stop_focus: self.lab_stop_focus.clone(),
                 output_focus: self.lab_output_focus.clone(),

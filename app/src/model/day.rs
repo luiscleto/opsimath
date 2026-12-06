@@ -77,6 +77,22 @@ pub struct DayStep {
 /// The day lengths offered by default, in minutes.
 const STANDARD_MINUTES: [u32; 4] = [30, 45, 60, 120];
 
+/// A day's length in words: minutes under an hour, hours and minutes above.
+pub fn minutes_label(minutes: u32) -> String {
+    match minutes {
+        m if m >= 60 && m % 60 == 0 => format!("{} h", m / 60),
+        m if m >= 60 => format!("{} h {} min", m / 60, m % 60),
+        m => format!("{m} min"),
+    }
+}
+
+/// Which step, if any, Home promotes to the filled primary lead card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeLead {
+    Today(usize),
+    More(usize),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Day {
     pub budget_minutes: u32,
@@ -105,6 +121,34 @@ impl Day {
     pub fn target_summary(&self) -> Option<String> {
         let level = self.target_level?;
         Some(format!("target: level {level}, {}", level_words(level)))
+    }
+
+    /// Which step Home promotes to the filled lead card. While an exam is open, Home
+    /// promotes no later step so the exam button in the bar stays the sole primary action.
+    pub fn home_lead(&self, exam_open: bool) -> Option<HomeLead> {
+        if exam_open {
+            return None;
+        }
+        if let Some(i) = self
+            .steps
+            .iter()
+            .position(|s| s.state != StepState::Done && s.start.is_some() && !s.live)
+        {
+            return Some(HomeLead::Today(i));
+        }
+        let today_clear = self
+            .steps
+            .iter()
+            .all(|s| s.state == StepState::Done || (s.start.is_none() && !s.live));
+        if today_clear
+            && self
+                .more
+                .first()
+                .is_some_and(|s| s.state != StepState::Done && s.start.is_some() && !s.live)
+        {
+            return Some(HomeLead::More(0));
+        }
+        None
     }
 
     /// The month or months shown in the four-week hold calendar.
@@ -1176,5 +1220,61 @@ mod tests {
         assert_eq!(Day::hold_move(&days, last, 1), last, "clamps at end");
         assert_eq!(Day::hold_move(&days, last, 7), last, "no jump past end");
         assert_eq!(Day::hold_move(&days, days[20], 7), days[27]);
+    }
+
+    #[test]
+    fn day_lengths_read_as_minutes_or_hours() {
+        assert_eq!(minutes_label(30), "30 min");
+        assert_eq!(minutes_label(45), "45 min");
+        assert_eq!(minutes_label(60), "1 h");
+        assert_eq!(minutes_label(90), "1 h 30 min");
+        assert_eq!(minutes_label(120), "2 h");
+    }
+
+    #[test]
+    fn home_promotes_no_later_step_while_an_exam_is_open() {
+        let plan = today(vec![
+            step(
+                StepKind::Gate,
+                StepStatus::Today,
+                &["rust/r9.1"],
+                Some(&["examiner"]),
+            ),
+            step(
+                StepKind::Diagnostic,
+                StepStatus::Today,
+                &["go"],
+                Some(&["diagnostic", "go"]),
+            ),
+        ]);
+        let examiner = session("e1", Role::Examiner, "2026-11-24T12:00:00Z");
+        let day_with_exam = super::day(
+            &plan,
+            &views(&[], std::slice::from_ref(&examiner), Some(&plan)),
+            now(),
+        );
+        assert_eq!(day_with_exam.steps[0].state, StepState::Now);
+        assert!(day_with_exam.steps[0].live);
+        assert_eq!(
+            day_with_exam.home_lead(true),
+            None,
+            "an open exam suppresses promoting the placement check beneath it"
+        );
+
+        let day_without_exam = super::day(&plan, &views(&[], &[], Some(&plan)), now());
+        assert_eq!(day_without_exam.home_lead(false), Some(HomeLead::Today(0)));
+
+        let all_done = today(vec![
+            step(StepKind::Gate, StepStatus::Done, &["rust/r9.1"], None),
+            step(
+                StepKind::Lesson,
+                StepStatus::Beyond,
+                &["go/g3.1"],
+                Some(&["tutor", "go", "g3.1"]),
+            ),
+        ]);
+        let beyond = super::day(&all_done, &views(&[], &[], Some(&all_done)), now());
+        assert_eq!(beyond.home_lead(false), Some(HomeLead::More(0)));
+        assert_eq!(beyond.home_lead(true), None);
     }
 }

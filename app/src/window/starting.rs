@@ -2,13 +2,13 @@
 //! off or resuming it in the Subjects sheet.
 
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
 use gpui_kit::*;
 
 use crate::confine;
+use crate::controls;
 use crate::day;
 use crate::hold;
 use crate::model::{self, Event, StartedRun};
@@ -16,18 +16,13 @@ use crate::send;
 
 use super::Workspace;
 
-static HOLD_FOCUS_GEN: AtomicU64 = AtomicU64::new(1);
-
-/// A subject whose putting-off choices are open in the Subjects sheet, or whose hold
-/// toggle button should receive focus once its change finishes.
+/// A subject whose putting-off choices or calendar are open in the Subjects sheet.
 pub(super) struct Holding {
     topic: String,
     /// The putting-off choices are open.
-    open: bool,
+    pub(super) open: bool,
     /// The days to pick from are showing.
     picking: bool,
-    /// Non-zero once a hold or resume finishes: focuses the toggle button once.
-    focus_toggle: u64,
 }
 
 impl Workspace {
@@ -114,11 +109,22 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether the hold choices or calendar are open for the subject currently shown.
+    pub(super) fn hold_open(&self) -> bool {
+        let Some(sheet) = &self.subjects else {
+            return false;
+        };
+        self.holding
+            .as_ref()
+            .is_some_and(|h| h.open && h.topic == sheet.topic)
+    }
+
     /// Puts a subject off with `opsi topic hold`, or resumes it.
     pub(super) fn hold(
         &mut self,
         topic: String,
         until: Option<Vec<String>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.hold_busy.is_some() {
@@ -128,7 +134,7 @@ impl Workspace {
         self.hold_error = None;
         cx.notify();
         let opsi = self.opsi.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let asked = topic.clone();
             let result = cx
                 .background_executor()
@@ -139,20 +145,19 @@ impl Workspace {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.hold_busy = None;
                 match result {
                     Ok(()) => {
-                        let on_sheet = this
+                        this.holding = None;
+                        if let Some(handle) = this
                             .subjects
                             .as_ref()
-                            .is_some_and(|sheet| sheet.topic == topic);
-                        this.holding = on_sheet.then(|| Holding {
-                            topic,
-                            open: false,
-                            picking: false,
-                            focus_toggle: HOLD_FOCUS_GEN.fetch_add(1, Ordering::Relaxed),
-                        });
+                            .filter(|sheet| sheet.topic == topic)
+                            .map(|sheet| sheet.hold_toggle_focus.clone())
+                        {
+                            controls::focus_for_input(&handle, window, cx);
+                        }
                     }
                     Err(error) => this.hold_error = Some((topic, format!("{error:#}"))),
                 }
@@ -172,6 +177,7 @@ impl Workspace {
     pub(super) fn subject_hold(
         &self,
         topic: &str,
+        toggle_focus: FocusHandle,
         now: DateTime<Local>,
         cx: &mut Context<Self>,
     ) -> hold::Control {
@@ -195,17 +201,13 @@ impl Workspace {
                 .as_ref()
                 .filter(|h| h.topic == topic && h.open)
                 .map(|h| h.picking),
-            busy: self.hold_busy.as_deref() == Some(topic),
+            busy: self.hold_busy.is_some(),
             error: self
                 .hold_error
                 .as_ref()
                 .filter(|(t, _)| t == topic)
                 .map(|(_, error)| error.clone()),
-            focus_toggle: self
-                .holding
-                .as_ref()
-                .filter(|h| h.topic == topic)
-                .map_or(0, |h| h.focus_toggle),
+            toggle_focus,
             now,
             on_choices: Rc::new(move |topic, _, cx| {
                 choices.update(cx, |this, cx| {
@@ -217,7 +219,6 @@ impl Workspace {
                         topic: topic.to_string(),
                         open: true,
                         picking: false,
-                        focus_toggle: 0,
                     });
                     this.hold_error = None;
                     cx.notify();
@@ -233,9 +234,9 @@ impl Workspace {
                     cx.notify();
                 })
             }),
-            on_hold: Rc::new(move |topic, until, _, cx| {
+            on_hold: Rc::new(move |topic, until, window, cx| {
                 let topic = topic.to_string();
-                hold.update(cx, |this, cx| this.hold(topic, until, cx))
+                hold.update(cx, |this, cx| this.hold(topic, until, window, cx))
             }),
         }
     }
@@ -258,12 +259,15 @@ impl Workspace {
             on_chapter: Rc::new(move |key, _, cx| {
                 chapter.update(cx, |this, cx| this.open_chapter(key, cx))
             }),
-            on_subject: Rc::new(move |topic, _, cx| {
-                subject.update(cx, |this, cx| this.open_subjects(topic, cx))
+            on_subject: Rc::new(move |topic, window, cx| {
+                subject.update(cx, |this, cx| {
+                    this.open_subjects_layer(Some(topic), window, cx)
+                })
             }),
             open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
             terminals: self.terminals_view(cx),
             reading: None,
+            exam_open: model::room(self.views()).is_some(),
         }
     }
 }

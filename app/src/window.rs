@@ -16,6 +16,7 @@ mod subjects_sheet;
 mod terminals;
 mod thread_pane;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -182,20 +183,29 @@ pub struct Workspace {
     /// Persistent focus handles for the page's top bar and Settings' own top bar.
     bar_focus: BarFocus,
     settings_bar_focus: BarFocus,
-    /// Per-layer focus handles and saved pre-layer focus targets so no handle is shared.
+    /// Per-layer focus handles and saved pre-layer focus targets.
     viewer_focus: FocusHandle,
+    viewer_close_focus: FocusHandle,
     viewer_before: Option<FocusHandle>,
     subjects_focus: FocusHandle,
     subjects_before: Option<FocusHandle>,
     settings_focus: FocusHandle,
     settings_before: Option<FocusHandle>,
     lab_focus: FocusHandle,
+    lab_close_focus: FocusHandle,
     lab_before: Option<FocusHandle>,
     lab_check_focus: FocusHandle,
     lab_stop_focus: FocusHandle,
     lab_output_focus: FocusHandle,
     day_focus: FocusHandle,
+    day_first_focus: FocusHandle,
     day_before: Option<FocusHandle>,
+    /// Whether the exam room was active on the previous frame, to clear overlays once on entry.
+    in_exam_room: bool,
+    /// Exact on-screen visibility of the thread's "Exam in progress" card.
+    list_bounds: Rc<Cell<Bounds<Pixels>>>,
+    exam_card_seen: Rc<Cell<bool>>,
+    exam_card_visible: Rc<Cell<Option<bool>>>,
     /// Re-checks focus on the next frame after restoring a handle or crossing narrow width.
     focus_check: bool,
     last_narrow: Option<bool>,
@@ -358,7 +368,7 @@ impl Workspace {
             limits: None,
             readings: HashMap::new(),
             reading_asked: HashSet::new(),
-            home_reading: HomeReading::new(cx.focus_handle()),
+            home_reading: HomeReading::new(cx.focus_handle(), controls::tab_handle(cx)),
             attachment_files: Rc::new(HashMap::new()),
             watch_root: None,
             watcher: None,
@@ -405,18 +415,25 @@ impl Workspace {
             bar_focus: BarFocus::new(cx),
             settings_bar_focus: BarFocus::new(cx),
             viewer_focus: cx.focus_handle(),
+            viewer_close_focus: controls::tab_handle(cx),
             viewer_before: None,
             subjects_focus: cx.focus_handle(),
             subjects_before: None,
             settings_focus: cx.focus_handle(),
             settings_before: None,
             lab_focus: cx.focus_handle(),
+            lab_close_focus: controls::tab_handle(cx),
             lab_before: None,
             lab_check_focus: controls::tab_handle(cx),
             lab_stop_focus: controls::tab_handle(cx),
             lab_output_focus: controls::tab_handle(cx),
             day_focus: cx.focus_handle(),
+            day_first_focus: controls::tab_handle(cx),
             day_before: None,
+            in_exam_room: false,
+            list_bounds: Rc::new(Cell::new(Bounds::default())),
+            exam_card_seen: Rc::new(Cell::new(false)),
+            exam_card_visible: Rc::new(Cell::new(None)),
             focus_check: false,
             last_narrow: None,
             minutes_busy: false,
@@ -634,7 +651,7 @@ impl Workspace {
             self.map.value.is_some() && !self.map().iter().any(|t| t.name == sheet.topic)
         });
         if gone {
-            self.subjects = None;
+            self.clear_subjects_state();
         }
         // Once the exam is over, what waited in its boxes belongs to no question.
         let exam_files = [Which::Answer, Which::Ask]

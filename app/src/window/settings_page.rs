@@ -48,8 +48,11 @@ impl Workspace {
         };
         let before = settings.update(cx, |s, cx| s.cancel_leave(cx));
         match before {
-            Some(handle) => controls::give_focus(&handle, window, cx),
-            None => window.focus(&self.settings_focus, cx),
+            Some(handle) => controls::focus_for_input(&handle, window, cx),
+            None => {
+                controls::clear_app_focus(cx);
+                window.focus(&self.settings_focus, cx);
+            }
         }
         cx.notify();
     }
@@ -80,12 +83,19 @@ impl Workspace {
             },
         )
         .detach();
+        let first_focus = settings.read(cx).first_focus().clone();
         self.settings = Some(settings);
-        self.subjects = None;
+        self.clear_subjects_state();
         self.day_open = false;
         self.viewing = None;
+        if self.lab_sheet_covers(window) {
+            self.drawer_run = None;
+        }
+        if self.reading_covers(window) {
+            self.home_reading.open = None;
+        }
         self.go(Event::Settings, cx);
-        window.focus(&self.settings_focus, cx);
+        controls::focus_layer(Some(&first_focus), &self.settings_focus, window, cx);
     }
 
     /// Closes Settings and returns focus to where the learner came from, asking first
@@ -136,7 +146,14 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            LeaveTo::Home => self.go_home(cx),
+            LeaveTo::Home => {
+                if self.room().is_some() {
+                    self.notices.sent = None;
+                    self.room_blocked_auto = None;
+                    self.go(Event::StepOut, cx);
+                }
+                self.go_home(cx);
+            }
             LeaveTo::Thread => {
                 self.leave_home();
                 self.rebuild(cx);
@@ -151,6 +168,14 @@ impl Workspace {
             LeaveTo::AskDean => {
                 self.settings = None;
                 self.settings_before = None;
+                self.clear_subjects_state();
+                self.day_open = false;
+                self.viewing = None;
+                self.home_reading.open = None;
+                self.home_reading.focus_before = None;
+                if self.lab_sheet_covers(window) {
+                    self.drawer_run = None;
+                }
                 if self.home == Some(true) {
                     self.dean_box
                         .update(cx, |state, cx| state.focus(window, cx));
@@ -198,7 +223,6 @@ impl Workspace {
         );
         let shortcuts = setup_view::shortcuts_section(p);
         let scroll = settings.read(cx).scroll();
-        let scroll_for_keys = scroll.clone();
         let leave_overlay = settings.read(cx).pending_leave().is_some().then(|| {
             let prompt_trap_focus = settings.read(cx).prompt_trap_focus().clone();
             let stay_focus = settings.read(cx).stay_focus().clone();
@@ -273,11 +297,6 @@ impl Workspace {
         v_flex()
             .relative()
             .size_full()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&scroll_for_keys, event, window) {
-                    cx.stop_propagation();
-                }
-            })
             .bg(p.paper)
             .text_color(p.ink)
             .font_family(SANS)

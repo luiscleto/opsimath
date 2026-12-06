@@ -9,14 +9,14 @@ use chrono::Local;
 use gpui_kit::*;
 
 use crate::controls;
-use crate::model::{self, Event, Placement};
+use crate::model::{self, Event};
 use crate::setup_view::LeaveTo;
 use crate::subjects;
 use crate::theme::Palette;
 use crate::thread;
 use crate::views::{Loaded, LogEntry};
 
-use super::layout::{LEAST_THREAD, NARROW, over_page};
+use super::layout::over_page;
 use super::{Workspace, page_frame};
 
 /// How many of a subject's records the Subjects sheet reads.
@@ -35,9 +35,16 @@ pub(super) struct SubjectsSheet {
     detail_scroll: ScrollHandle,
     back_focus: FocusHandle,
     detail_focus: FocusHandle,
+    pub(super) hold_toggle_focus: FocusHandle,
     tab_handles: HashMap<String, FocusHandle>,
     lesson_handles: HashMap<String, FocusHandle>,
     reveal_open: bool,
+}
+
+impl SubjectsSheet {
+    pub(super) fn selected_tab_focus(&self) -> Option<FocusHandle> {
+        self.tab_handles.get(&self.topic).cloned()
+    }
 }
 
 impl Workspace {
@@ -49,6 +56,7 @@ impl Workspace {
         };
         sheet.back_focus.is_focused(window)
             || sheet.detail_focus.is_focused(window)
+            || sheet.hold_toggle_focus.is_focused(window)
             || sheet.tab_handles.values().any(|h| h.is_focused(window))
             || sheet.lesson_handles.values().any(|h| h.is_focused(window))
     }
@@ -57,9 +65,7 @@ impl Workspace {
     /// PageUp work immediately after opening the sheet.
     pub(super) fn subjects_active_scroll(&self, window: &Window) -> Option<ScrollHandle> {
         let sheet = self.subjects.as_ref()?;
-        let one_column = subjects::single_column(
-            self.subjects_sheet_width(f32::from(window.viewport_size().width)),
-        );
+        let one_column = model::single_column(self.subjects_sheet_width(window));
         Some(if one_column && sheet.showing_detail {
             sheet.detail_scroll.clone()
         } else {
@@ -106,20 +112,23 @@ impl Workspace {
             .find(|lesson| lesson.now)
             .or_else(|| parts.iter().flat_map(|part| part.lessons.iter()).next())
             .map(|lesson| lesson.key.clone());
-        let (tabs_scroll, mut tab_handles, back_focus, detail_focus) = match self.subjects.take() {
-            Some(existing) => (
-                existing.tabs_scroll,
-                existing.tab_handles,
-                existing.back_focus,
-                existing.detail_focus,
-            ),
-            None => (
-                ScrollHandle::new(),
-                HashMap::new(),
-                controls::tab_handle(cx),
-                controls::tab_handle(cx),
-            ),
-        };
+        let (tabs_scroll, mut tab_handles, back_focus, detail_focus, hold_toggle_focus) =
+            match self.subjects.take() {
+                Some(existing) => (
+                    existing.tabs_scroll,
+                    existing.tab_handles,
+                    existing.back_focus,
+                    existing.detail_focus,
+                    existing.hold_toggle_focus,
+                ),
+                None => (
+                    ScrollHandle::new(),
+                    HashMap::new(),
+                    controls::tab_handle(cx),
+                    controls::tab_handle(cx),
+                    controls::tab_handle(cx),
+                ),
+            };
         let topic_names: Vec<String> = self.map().iter().map(|t| t.name.clone()).collect();
         for name in topic_names {
             tab_handles
@@ -142,6 +151,7 @@ impl Workspace {
             detail_scroll: ScrollHandle::new(),
             back_focus,
             detail_focus,
+            hold_toggle_focus,
             tab_handles,
             lesson_handles,
             reveal_open: true,
@@ -149,7 +159,7 @@ impl Workspace {
         self.holding = None;
         self.hold_error = None;
         if let (Some(handle), Some(window)) = (tab_focus, window) {
-            controls::give_focus(&handle, window, cx);
+            controls::focus_for_input(&handle, window, cx);
         }
         if let Some(key) = open {
             self.want_reading(key, cx);
@@ -170,27 +180,13 @@ impl Workspace {
         self.select_subject(&next_name, true, Some(window), cx);
     }
 
-    fn subjects_sheet_width(&self, viewport: f32) -> f32 {
-        let mut pane = viewport;
-        let on_thread = self.home != Some(true) && self.settings.is_none();
-        if on_thread {
-            let narrow = viewport < NARROW;
-            let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
-            if layout.day_column {
-                pane -= self.day_width;
-            }
-            if layout.drawer == Placement::Beside {
-                pane -= self.lab_width.min(viewport - LEAST_THREAD).max(0.);
-            }
-        }
-        (pane - 2. * SHEET_INSET).max(0.)
+    fn subjects_sheet_width(&self, window: &Window) -> f32 {
+        model::sheet_width(f32::from(window.viewport_size().width), SHEET_INSET)
     }
 
     /// Shows one of the subject's lessons, with its reading.
     fn open_lesson(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let one_column = subjects::single_column(
-            self.subjects_sheet_width(f32::from(window.viewport_size().width)),
-        );
+        let one_column = model::single_column(self.subjects_sheet_width(window));
         let back_focus = if let Some(sheet) = &mut self.subjects {
             if sheet.open.as_deref() != Some(key) {
                 sheet.detail_scroll = ScrollHandle::new();
@@ -203,7 +199,7 @@ impl Workspace {
         };
         self.want_reading(key.to_string(), cx);
         if let Some(handle) = back_focus {
-            controls::give_focus(&handle, window, cx);
+            controls::focus_for_input(&handle, window, cx);
         }
         cx.notify();
     }
@@ -258,7 +254,7 @@ impl Workspace {
             None
         };
         match target {
-            Some(handle) => controls::give_focus(&handle, window, cx),
+            Some(handle) => controls::focus_for_input(&handle, window, cx),
             None => window.focus(&self.subjects_focus, cx),
         }
         cx.notify();
@@ -327,9 +323,7 @@ impl Workspace {
         let lesson_entity = cx.entity();
         let step_lesson_entity = cx.entity();
         let frame = page_frame(now, None, cx);
-        let one_column = subjects::single_column(
-            self.subjects_sheet_width(f32::from(window.viewport_size().width)),
-        );
+        let one_column = model::single_column(self.subjects_sheet_width(window));
         if sheet.reveal_open {
             cx.on_next_frame(window, |this, _, _| {
                 if let Some(sheet) = &mut this.subjects {
@@ -348,7 +342,7 @@ impl Workspace {
                         this.try_leave_settings(LeaveTo::AskDean, window, cx);
                         return;
                     }
-                    this.subjects = None;
+                    this.clear_subjects_state();
                     if this.home == Some(true) {
                         this.dean_box
                             .update(cx, |state, cx| state.focus(window, cx));
@@ -396,7 +390,7 @@ impl Workspace {
                 on_close: Box::new(
                     cx.listener(|this, _, window, cx| this.close_subjects(window, cx)),
                 ),
-                hold: self.subject_hold(&sheet.topic, now, cx),
+                hold: self.subject_hold(&sheet.topic, sheet.hold_toggle_focus.clone(), now, cx),
             },
             &frame,
         ))

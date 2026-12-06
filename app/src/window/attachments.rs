@@ -8,10 +8,9 @@ use gpui_kit::*;
 
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{Shelf, Tray};
-use crate::model::{self, FilesGo, Pin};
+use crate::model::{FilesGo, Pin};
 
 use super::Workspace;
-use super::layout::NARROW;
 
 impl Workspace {
     /// Where the thread finds a message's files, and how it opens them.
@@ -53,7 +52,7 @@ impl Workspace {
             }),
             on_drop: Rc::new(move |paths, window, cx| {
                 drop.update(cx, |this, cx| {
-                    if this.can_attach(which, window) {
+                    if this.can_attach(which, window, cx) {
                         this.add_files(which, paths, cx)
                     }
                 })
@@ -195,7 +194,7 @@ impl Workspace {
     }
 
     fn pick_files(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_attach(which, window) {
+        if !self.can_attach(which, window, cx) {
             return;
         }
         let to = self.files_for(which);
@@ -226,26 +225,10 @@ impl Workspace {
     /// The box that has the keyboard's focus and shows; none while a sheet, the picture
     /// viewer or the folded day column covers the boxes.
     fn focused_box(&self, window: &Window, cx: &App) -> Option<Which> {
-        if self.overlaid(window) {
+        if self.layers(window, cx).any_covering() {
             return None;
         }
         self.box_with_focus(window, cx)
-    }
-
-    /// Something covers the boxes of the view: Subjects, Settings, the picture viewer, on
-    /// the thread's page the day column or the lab drawer open over the thread, or on Home
-    /// a lesson's reading open over the page.
-    pub(super) fn overlaid(&self, window: &Window) -> bool {
-        let narrow = window.viewport_size().width < px(NARROW);
-        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
-        let settings = self.settings.is_some();
-        let thread_page = self.home != Some(true) && !settings && self.room().is_none();
-        let over_thread = thread_page && model::covered(layout, false, self.day_open);
-        self.subjects.is_some()
-            || settings
-            || self.viewing.is_some()
-            || over_thread
-            || self.reading_covers(window)
     }
 
     /// The box that has the keyboard's focus, whether it shows or not.
@@ -269,7 +252,7 @@ impl Workspace {
         let Some(which) = self.focused_box(window, cx) else {
             return false;
         };
-        if !self.can_attach(which, window) {
+        if !self.can_attach(which, window, cx) {
             return false;
         }
         let Some(item) = cx.read_from_clipboard() else {

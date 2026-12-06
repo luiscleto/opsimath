@@ -89,6 +89,7 @@ pub struct Sheet<'a> {
     /// Fixed width when covering the page as an overlay sheet; none when standing in the
     /// flow as Home's right column.
     pub width: Option<f32>,
+    pub close_focus: FocusHandle,
     pub on_link: OnLink,
     pub on_close: OnClick,
 }
@@ -97,10 +98,14 @@ pub struct Sheet<'a> {
 /// site, and a quiet line when part of it could not be read.
 pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
-    let close = controls::with_shortcut(
-        controls::quiet_button("reading-close", "Close", p),
-        "Close",
-        model::KEY_CLOSE,
+    let close = controls::with_focus(
+        controls::with_shortcut(
+            controls::quiet_button("reading-close", "Close", p),
+            "Close",
+            model::KEY_CLOSE,
+        ),
+        &sheet.close_focus,
+        false,
     )
     .on_click(sheet.on_close);
     let head = h_flex()

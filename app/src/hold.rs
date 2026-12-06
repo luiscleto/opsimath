@@ -28,8 +28,7 @@ pub struct Control {
     pub choosing: Option<bool>,
     pub busy: bool,
     pub error: Option<String>,
-    /// Non-zero after a hold or resume finishes: focuses the toggle button once.
-    pub focus_toggle: u64,
+    pub toggle_focus: FocusHandle,
     pub now: DateTime<Local>,
     pub on_choices: OnKey,
     pub on_pick: OnPick,
@@ -46,22 +45,36 @@ pub fn head_bar(control: Control, p: Palette) -> Div {
         choosing,
         busy,
         error,
-        focus_toggle,
+        toggle_focus,
         now,
         on_choices,
         on_pick,
         on_hold,
     } = control;
-    let action = ToggleButton {
-        topic: topic.clone(),
-        held,
-        choosing: choosing.is_some(),
-        busy,
-        focus_toggle,
-        on_choices,
-        on_hold: on_hold.clone(),
-        p,
+    let id = SharedString::from(format!("hold-toggle-{topic}"));
+    let label = if held {
+        if busy { "Resuming…" } else { "Resume" }
+    } else {
+        "Not today…"
     };
+    let active = !held && choosing.is_some();
+    let toggle_topic = topic.clone();
+    let toggle_hold = on_hold.clone();
+    let action = controls::with_focus(
+        controls::quiet_button_state(id, label, active, busy, p)
+            .when(!held, |el| el.aria_expanded(choosing.is_some())),
+        &toggle_focus,
+        busy,
+    )
+    .when(!busy, |el| {
+        el.on_click(move |_, window, cx| {
+            if held {
+                toggle_hold(&toggle_topic, None, window, cx)
+            } else {
+                on_choices(&toggle_topic, window, cx)
+            }
+        })
+    });
     v_flex()
         .px(px(26.))
         .py(px(10.))
@@ -94,68 +107,6 @@ pub fn head_bar(control: Control, p: Palette) -> Div {
                     .child(format!("Could not change it: {error}")),
             )
         })
-}
-
-/// One stable button for "Not today…" and "Resume" so keyboard focus lands back on it
-/// when a hold or resume finishes.
-#[derive(IntoElement)]
-struct ToggleButton {
-    topic: String,
-    held: bool,
-    choosing: bool,
-    busy: bool,
-    focus_toggle: u64,
-    on_choices: OnKey,
-    on_hold: OnHold,
-    p: Palette,
-}
-
-impl RenderOnce for ToggleButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = SharedString::from(format!("hold-toggle-{}", self.topic));
-        let focus = window
-            .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
-                controls::tab_handle(cx)
-            })
-            .read(cx)
-            .clone();
-        if self.focus_toggle > 0 && !self.busy {
-            let seen = window.use_keyed_state(
-                SharedString::from(format!("{id}-focus-gen")),
-                cx,
-                |_, _| 0u64,
-            );
-            if *seen.read(cx) != self.focus_toggle {
-                seen.update(cx, |last, _| *last = self.focus_toggle);
-                controls::give_focus(&focus, window, cx);
-            }
-        }
-        let label = if self.held {
-            if self.busy { "Resuming…" } else { "Resume" }
-        } else {
-            "Not today…"
-        };
-        let active = !self.held && self.choosing;
-        let topic = self.topic;
-        let on_hold = self.on_hold;
-        let on_choices = self.on_choices;
-        let held = self.held;
-        controls::with_focus(
-            controls::quiet_button_state(id, label, active, self.busy, self.p)
-                .when(!held, |el| el.aria_expanded(self.choosing)),
-            &focus,
-            self.busy,
-        )
-        .when(!self.busy, |el| {
-            el.on_click(move |_, window, cx| {
-                if held {
-                    on_hold(&topic, None, window, cx)
-                } else {
-                    on_choices(&topic, window, cx)
-                }
-            })
-        })
-    }
 }
 
 /// How long to put a subject off: today, a week, until resumed, or a picked day.
@@ -305,6 +256,7 @@ impl RenderOnce for CalendarGrid {
             .read(cx)
             .clone();
         let grid_focused = !busy && grid_focus.is_focused(window);
+        let keyboard_focus = grid_focused && window.last_input_was_keyboard();
 
         let caption = Day::hold_caption(now);
         let week_rows = Day::hold_weeks(now);
@@ -339,6 +291,9 @@ impl RenderOnce for CalendarGrid {
             .when(!busy, |el| {
                 el.track_focus(&grid_focus)
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
                         let current_day = key_state.read(cx).active;
                         let moved = match event.keystroke.key.as_str() {
                             "left" => Some(Day::hold_move(&key_days, current_day, -1)),
@@ -442,7 +397,9 @@ impl RenderOnce for CalendarGrid {
                                     .when(selected, |el| {
                                         el.bg(p.selected)
                                             .font_weight(FontWeight::MEDIUM)
-                                            .shadow(controls::focus_ring(p.accent))
+                                            .when(keyboard_focus, |el| {
+                                                el.shadow(controls::focus_ring(p.accent))
+                                            })
                                     })
                                     .when(!busy, |el| {
                                         el.cursor_pointer()

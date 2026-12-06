@@ -63,13 +63,19 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
 ];
 
-/// What stands on top of the page when Escape is pressed.
+/// What stands on top of the page. One description decides Escape, global shortcuts,
+/// which layer keeps Tab focus, and whether page boxes and scrolling are blocked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Layers {
     pub in_room: bool,
     pub viewer: bool,
     pub leave_prompt: bool,
+    /// Hold choices or the hold date calendar open inside Subjects.
+    pub holding: bool,
+    /// The reading sheet is open on Home (in flow or covering).
     pub reading: bool,
+    /// The reading sheet covers Home as an overlay (narrow width).
+    pub reading_covers: bool,
     /// The lab drawer covers the thread as a sheet, not beside it.
     pub lab_sheet: bool,
     /// The day column covers the thread as a sheet, not beside it.
@@ -78,11 +84,84 @@ pub struct Layers {
     pub settings: bool,
 }
 
+/// Each covering focus-trapped layer, in exact paint order from top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusLayer {
+    Viewer,
+    LeavePrompt,
+    Subjects,
+    Settings,
+    LabSheet,
+    DaySheet,
+    ReadingSheet,
+}
+
+impl FocusLayer {
+    pub const ALL: [FocusLayer; 7] = [
+        FocusLayer::Viewer,
+        FocusLayer::LeavePrompt,
+        FocusLayer::Subjects,
+        FocusLayer::Settings,
+        FocusLayer::LabSheet,
+        FocusLayer::DaySheet,
+        FocusLayer::ReadingSheet,
+    ];
+}
+
+impl Layers {
+    /// Whether `layer` is currently covering the page.
+    pub fn covers(self, layer: FocusLayer) -> bool {
+        if self.in_room && !self.settings {
+            return layer == FocusLayer::Viewer && self.viewer;
+        }
+        match layer {
+            FocusLayer::Viewer => self.viewer,
+            FocusLayer::LeavePrompt => self.leave_prompt,
+            FocusLayer::Subjects => self.subjects,
+            FocusLayer::Settings => self.settings,
+            FocusLayer::LabSheet => self.lab_sheet,
+            FocusLayer::DaySheet => self.day_sheet,
+            FocusLayer::ReadingSheet => self.reading_covers,
+        }
+    }
+
+    /// The topmost covering layer that owns Tab focus, if any.
+    pub fn top_focus_layer(self) -> Option<FocusLayer> {
+        FocusLayer::ALL.into_iter().find(|&l| self.covers(l))
+    }
+
+    /// Whether any covering overlay sits above the page's message boxes.
+    pub fn any_covering(self) -> bool {
+        self.top_focus_layer().is_some()
+    }
+
+    /// Whether a modal sits on top that blocks PageUp/PageDown on everything beneath it.
+    pub fn blocks_page_scroll(self) -> bool {
+        self.viewer || self.leave_prompt
+    }
+
+    /// Which page sits under the current layers (`home` is None before the first read).
+    pub fn place(self, home: Option<bool>) -> Where {
+        if home.is_none() {
+            Where::Loading
+        } else if self.settings {
+            Where::Settings
+        } else if self.in_room {
+            Where::ExamRoom
+        } else if home == Some(true) {
+            Where::Home
+        } else {
+            Where::Thread
+        }
+    }
+}
+
 /// The one topmost layer Escape closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Close {
     Viewer,
     LeavePrompt,
+    Hold,
     LabSheet,
     DaySheet,
     Subjects,
@@ -95,10 +174,12 @@ pub enum Close {
 pub fn on_escape(layers: Layers) -> Option<Close> {
     if layers.viewer {
         Some(Close::Viewer)
-    } else if layers.in_room {
+    } else if layers.in_room && !layers.settings {
         None
     } else if layers.leave_prompt {
         Some(Close::LeavePrompt)
+    } else if layers.holding && layers.subjects {
+        Some(Close::Hold)
     } else if layers.subjects {
         Some(Close::Subjects)
     } else if layers.settings {
@@ -128,10 +209,20 @@ pub enum Where {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortcutContext {
     pub place: Where,
-    pub leave_prompt: bool,
-    pub subjects: bool,
+    pub layers: Layers,
     pub has_lab: bool,
     pub lab_open: bool,
+}
+
+impl ShortcutContext {
+    pub fn from_layers(home: Option<bool>, layers: Layers, has_lab: bool, lab_open: bool) -> Self {
+        Self {
+            place: layers.place(home),
+            layers,
+            has_lab,
+            lab_open,
+        }
+    }
 }
 
 /// A global shortcut the learner pressed.
@@ -148,6 +239,7 @@ pub enum KeyAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     GoHome,
+    CloseReading,
     OpenSubjects,
     CloseSubjects,
     OpenLab,
@@ -158,27 +250,42 @@ pub enum Effect {
 }
 
 /// What a global shortcut does in `ctx`: nothing before the first read, inside the exam
-/// room, or while a leave confirmation is open; Ctrl+3 only when a lesson with a lab is
-/// in view.
+/// room, or while a picture viewer or leave confirmation is open; Ctrl+3 only when a
+/// lesson with a lab is in view.
 pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
-    if matches!(ctx.place, Where::Loading | Where::ExamRoom) || ctx.leave_prompt {
+    if matches!(ctx.place, Where::Loading | Where::ExamRoom)
+        || ctx.layers.viewer
+        || ctx.layers.leave_prompt
+    {
         return None;
     }
     match action {
-        KeyAction::Home => (ctx.place != Where::Home || ctx.subjects).then_some(Effect::GoHome),
-        KeyAction::Subjects => Some(if ctx.subjects {
-            Effect::CloseSubjects
-        } else {
-            Effect::OpenSubjects
-        }),
-        KeyAction::Lab => (ctx.place == Where::Thread && !ctx.subjects && ctx.has_lab).then_some(
-            if ctx.lab_open {
+        KeyAction::Home => {
+            if ctx.place == Where::Home && !ctx.layers.subjects && ctx.layers.reading {
+                Some(Effect::CloseReading)
+            } else if ctx.place != Where::Home || ctx.layers.subjects {
+                Some(Effect::GoHome)
+            } else {
+                None
+            }
+        }
+        KeyAction::Subjects => {
+            if ctx.layers.settings && ctx.layers.in_room {
+                return None;
+            }
+            Some(if ctx.layers.subjects {
+                Effect::CloseSubjects
+            } else {
+                Effect::OpenSubjects
+            })
+        }
+        KeyAction::Lab => (ctx.place == Where::Thread && !ctx.layers.subjects && ctx.has_lab)
+            .then_some(if ctx.lab_open {
                 Effect::CloseLab
             } else {
                 Effect::OpenLab
-            },
-        ),
-        KeyAction::Settings => Some(if ctx.place == Where::Settings && !ctx.subjects {
+            }),
+        KeyAction::Settings => Some(if ctx.place == Where::Settings && !ctx.layers.subjects {
             Effect::CloseSettings
         } else {
             Effect::OpenSettings
@@ -220,6 +327,15 @@ pub struct BackAction {
     pub enters_exam: bool,
 }
 
+/// The one label for the button into an open exam, everywhere it shows.
+pub fn exam_label(stepped_out: bool) -> &'static str {
+    if stepped_out {
+        "Back to the exam"
+    } else {
+        "Go to the exam"
+    }
+}
+
 /// The return button on Home or Settings: the exam when one is open, else the open
 /// conversation, and nothing when no session is open.
 pub fn back_action(
@@ -229,11 +345,7 @@ pub fn back_action(
 ) -> Option<BackAction> {
     if exam_open {
         Some(BackAction {
-            label: if stepped_out {
-                "Back to the exam".to_string()
-            } else {
-                "Go to the exam".to_string()
-            },
+            label: exam_label(stepped_out).to_string(),
             enters_exam: true,
         })
     } else {
@@ -301,38 +413,67 @@ mod tests {
             in_room: false,
             viewer: true,
             leave_prompt: true,
+            holding: true,
             subjects: true,
             settings: true,
             lab_sheet: true,
             day_sheet: true,
             reading: true,
+            reading_covers: true,
         };
         assert_eq!(on_escape(layers), Some(Close::Viewer));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::Viewer));
+        assert!(layers.blocks_page_scroll());
+
         layers.viewer = false;
         assert_eq!(on_escape(layers), Some(Close::LeavePrompt));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::LeavePrompt));
+        assert!(layers.blocks_page_scroll());
+
         layers.leave_prompt = false;
+        assert_eq!(on_escape(layers), Some(Close::Hold));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::Subjects));
+        assert!(!layers.blocks_page_scroll());
+
+        layers.holding = false;
         assert_eq!(on_escape(layers), Some(Close::Subjects));
         layers.subjects = false;
         assert_eq!(on_escape(layers), Some(Close::Settings));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::Settings));
+
         layers.settings = false;
         assert_eq!(on_escape(layers), Some(Close::LabSheet));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::LabSheet));
+
         layers.lab_sheet = false;
         assert_eq!(on_escape(layers), Some(Close::DaySheet));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::DaySheet));
+
         layers.day_sheet = false;
         assert_eq!(on_escape(layers), Some(Close::Reading));
+        assert_eq!(layers.top_focus_layer(), Some(FocusLayer::ReadingSheet));
+        assert!(layers.any_covering());
+
+        layers.reading_covers = false;
+        assert_eq!(
+            layers.top_focus_layer(),
+            None,
+            "in-flow reading sheet is not a covering focus trap"
+        );
+        assert!(!layers.any_covering());
+        assert_eq!(
+            on_escape(layers),
+            Some(Close::Reading),
+            "Escape still closes an in-flow reading sheet"
+        );
+
         layers.reading = false;
         assert_eq!(on_escape(layers), None);
     }
 
     #[test]
     fn no_global_shortcut_acts_before_the_first_read() {
-        let ctx = ShortcutContext {
-            place: Where::Loading,
-            leave_prompt: false,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
-        };
+        let ctx = ShortcutContext::from_layers(None, Layers::default(), true, false);
         for action in [
             KeyAction::Home,
             KeyAction::Subjects,
@@ -345,35 +486,81 @@ mod tests {
     }
 
     #[test]
-    fn escape_in_the_exam_room_closes_only_the_picture_viewer() {
+    fn escape_in_the_exam_room_closes_only_the_picture_viewer_unless_settings_is_over_it() {
         let with_viewer = Layers {
             in_room: true,
             viewer: true,
             leave_prompt: true,
+            holding: true,
             subjects: true,
-            settings: true,
+            settings: false,
             lab_sheet: true,
             day_sheet: true,
             reading: true,
+            reading_covers: true,
         };
         assert_eq!(on_escape(with_viewer), Some(Close::Viewer));
+        assert_eq!(with_viewer.top_focus_layer(), Some(FocusLayer::Viewer));
+
         let without_viewer = Layers {
             viewer: false,
             ..with_viewer
         };
         assert_eq!(on_escape(without_viewer), None);
+        assert_eq!(without_viewer.top_focus_layer(), None);
+
+        let dirty_settings_over_exam = Layers {
+            in_room: true,
+            settings: true,
+            leave_prompt: true,
+            ..Layers::default()
+        };
+        assert_eq!(
+            on_escape(dirty_settings_over_exam),
+            Some(Close::LeavePrompt)
+        );
+        assert_eq!(
+            on_escape(Layers {
+                leave_prompt: false,
+                ..dirty_settings_over_exam
+            }),
+            Some(Close::Settings)
+        );
     }
 
     #[test]
-    fn no_global_shortcut_acts_inside_the_exam_room() {
-        for (subjects, lab_open) in [(false, false), (true, true)] {
-            let ctx = ShortcutContext {
-                place: Where::ExamRoom,
-                leave_prompt: false,
-                subjects,
-                has_lab: true,
-                lab_open,
-            };
+    fn no_global_shortcut_acts_inside_the_exam_room_viewer_or_leave_prompt() {
+        let locked = [
+            ShortcutContext::from_layers(
+                Some(false),
+                Layers {
+                    in_room: true,
+                    ..Layers::default()
+                },
+                true,
+                false,
+            ),
+            ShortcutContext::from_layers(
+                Some(false),
+                Layers {
+                    viewer: true,
+                    ..Layers::default()
+                },
+                true,
+                false,
+            ),
+            ShortcutContext::from_layers(
+                Some(false),
+                Layers {
+                    settings: true,
+                    leave_prompt: true,
+                    ..Layers::default()
+                },
+                true,
+                false,
+            ),
+        ];
+        for ctx in locked {
             for action in [
                 KeyAction::Home,
                 KeyAction::Subjects,
@@ -381,40 +568,14 @@ mod tests {
                 KeyAction::Settings,
                 KeyAction::SwitchTheme,
             ] {
-                assert_eq!(on_shortcut(action, ctx), None);
+                assert_eq!(on_shortcut(action, ctx), None, "{ctx:?} {action:?}");
             }
         }
     }
 
     #[test]
-    fn no_global_shortcut_acts_while_leave_prompt_is_open() {
-        let ctx = ShortcutContext {
-            place: Where::Settings,
-            leave_prompt: true,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
-        };
-        for action in [
-            KeyAction::Home,
-            KeyAction::Subjects,
-            KeyAction::Lab,
-            KeyAction::Settings,
-            KeyAction::SwitchTheme,
-        ] {
-            assert_eq!(on_shortcut(action, ctx), None);
-        }
-    }
-
-    #[test]
     fn global_shortcuts_open_and_toggle_places_outside_the_exam_room() {
-        let home = ShortcutContext {
-            place: Where::Home,
-            leave_prompt: false,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
-        };
+        let home = ShortcutContext::from_layers(Some(true), Layers::default(), true, false);
         assert_eq!(on_shortcut(KeyAction::Home, home), None);
         assert_eq!(
             on_shortcut(KeyAction::Subjects, home),
@@ -434,10 +595,30 @@ mod tests {
             Some(Effect::SwitchTheme)
         );
 
-        let home_subjects = ShortcutContext {
-            subjects: true,
-            ..home
-        };
+        let home_reading = ShortcutContext::from_layers(
+            Some(true),
+            Layers {
+                reading: true,
+                ..Layers::default()
+            },
+            true,
+            false,
+        );
+        assert_eq!(
+            on_shortcut(KeyAction::Home, home_reading),
+            Some(Effect::CloseReading),
+            "Ctrl+1 on Home closes an open reading sheet"
+        );
+
+        let home_subjects = ShortcutContext::from_layers(
+            Some(true),
+            Layers {
+                subjects: true,
+                ..Layers::default()
+            },
+            true,
+            false,
+        );
         assert_eq!(
             on_shortcut(KeyAction::Home, home_subjects),
             Some(Effect::GoHome)
@@ -447,13 +628,7 @@ mod tests {
             Some(Effect::CloseSubjects)
         );
 
-        let thread_lab = ShortcutContext {
-            place: Where::Thread,
-            leave_prompt: false,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
-        };
+        let thread_lab = ShortcutContext::from_layers(Some(false), Layers::default(), true, false);
         assert_eq!(
             on_shortcut(KeyAction::Home, thread_lab),
             Some(Effect::GoHome)
@@ -485,22 +660,29 @@ mod tests {
         assert_eq!(
             on_shortcut(
                 KeyAction::Lab,
-                ShortcutContext {
-                    subjects: true,
-                    ..thread_lab
-                }
+                ShortcutContext::from_layers(
+                    Some(false),
+                    Layers {
+                        subjects: true,
+                        ..Layers::default()
+                    },
+                    true,
+                    false,
+                )
             ),
             None,
             "Subjects covers the lesson"
         );
 
-        let settings = ShortcutContext {
-            place: Where::Settings,
-            leave_prompt: false,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
-        };
+        let settings = ShortcutContext::from_layers(
+            Some(false),
+            Layers {
+                settings: true,
+                ..Layers::default()
+            },
+            true,
+            false,
+        );
         assert_eq!(
             on_shortcut(KeyAction::Settings, settings),
             Some(Effect::CloseSettings)
@@ -514,13 +696,39 @@ mod tests {
         assert_eq!(
             on_shortcut(
                 KeyAction::Settings,
-                ShortcutContext {
-                    subjects: true,
-                    ..settings
-                }
+                ShortcutContext::from_layers(
+                    Some(false),
+                    Layers {
+                        settings: true,
+                        subjects: true,
+                        ..Layers::default()
+                    },
+                    true,
+                    false,
+                )
             ),
             Some(Effect::OpenSettings),
             "closes Subjects to show Settings"
+        );
+
+        let settings_over_exam = ShortcutContext::from_layers(
+            Some(false),
+            Layers {
+                settings: true,
+                in_room: true,
+                ..Layers::default()
+            },
+            true,
+            false,
+        );
+        assert_eq!(
+            on_shortcut(KeyAction::Subjects, settings_over_exam),
+            None,
+            "Subjects is disabled while Settings sits over an active exam"
+        );
+        assert_eq!(
+            on_shortcut(KeyAction::Home, settings_over_exam),
+            Some(Effect::GoHome)
         );
     }
 

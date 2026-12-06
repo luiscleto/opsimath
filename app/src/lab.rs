@@ -94,6 +94,7 @@ pub struct Drawer<'a> {
     pub drawer_scroll: ScrollHandle,
     /// The output's scroll, which opens at its end, where test runners sum up.
     pub output_scroll: ScrollHandle,
+    pub close_focus: FocusHandle,
     pub check_focus: FocusHandle,
     pub stop_focus: FocusHandle,
     pub output_focus: FocusHandle,
@@ -113,10 +114,14 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
         .child(day::label("Lab", p).mb_0())
         .when(d.sheet, |el| {
             el.child(
-                controls::with_shortcut(
-                    controls::quiet_button("lab-close", "Close", p),
-                    "Close",
-                    model::KEY_CLOSE,
+                controls::with_focus(
+                    controls::with_shortcut(
+                        controls::quiet_button("lab-close", "Close", p),
+                        "Close",
+                        model::KEY_CLOSE,
+                    ),
+                    &d.close_focus,
+                    false,
                 )
                 .on_click(d.on_close),
             )

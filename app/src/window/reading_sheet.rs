@@ -8,6 +8,7 @@ use chrono::Local;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::lesson_sheet::{self, Links};
 use crate::model;
 use crate::theme::Palette;
@@ -25,19 +26,21 @@ pub(super) struct HomeReading {
     /// that press lands on the lesson's own link, its click leaves the sheet closed.
     closed_at: Option<(model::Press, String)>,
     reads: model::SheetReads,
-    /// The sheet's own focus, and where keyboard focus was before the sheet opened.
-    focus: FocusHandle,
-    focus_before: Option<FocusHandle>,
+    /// The sheet's own focus, its Close button, and where keyboard focus was before it opened.
+    pub(super) focus: FocusHandle,
+    pub(super) close_focus: FocusHandle,
+    pub(super) focus_before: Option<FocusHandle>,
 }
 
 impl HomeReading {
-    pub(super) fn new(focus: FocusHandle) -> HomeReading {
+    pub(super) fn new(focus: FocusHandle, close_focus: FocusHandle) -> HomeReading {
         HomeReading {
             open: None,
             opened: 0,
             closed_at: None,
             reads: model::SheetReads::default(),
             focus,
+            close_focus,
             focus_before: None,
         }
     }
@@ -81,11 +84,19 @@ impl Workspace {
             at.map(press),
         );
         if open.is_some() {
-            if !self.home_reading.focus.contains_focused(window, cx) {
+            if !self.home_reading.focus.contains_focused(window, cx)
+                && !self.home_reading.close_focus.is_focused(window)
+            {
                 self.home_reading.focus_before = window.focused(cx);
             }
             if home::is_two_columns(f32::from(window.viewport_size().width)) {
                 self.home_reading.opened += 1;
+                controls::focus_layer(
+                    Some(&self.home_reading.close_focus),
+                    &self.home_reading.focus,
+                    window,
+                    cx,
+                );
             }
             self.read_sheet(key, cx);
         }
@@ -93,6 +104,8 @@ impl Workspace {
         self.home_reading.open = open;
         if closed {
             self.move_reading_focus(false, false, window, cx);
+        } else {
+            self.keep_layers_focus(window, cx);
         }
         cx.notify();
     }
@@ -155,8 +168,7 @@ impl Workspace {
     pub(super) fn shown_sheet(&self, width: f32) -> Option<(&str, bool)> {
         let key = self.home_reading.open.as_deref()?;
         let today = self.today.value.as_ref()?;
-        // Subjects covers the page, and stands alone.
-        if self.subjects.is_some() || !model::plan_links(today).iter().any(|(k, _)| k == key) {
+        if !model::plan_links(today).iter().any(|(k, _)| k == key) {
             return None;
         }
         Some((key, home::is_two_columns(width)))
@@ -167,22 +179,13 @@ impl Workspace {
         let width = f32::from(window.viewport_size().width);
         self.home == Some(true)
             && self.settings.is_none()
+            && self.subjects.is_none()
             && matches!(self.shown_sheet(width), Some((_, false)))
-    }
-
-    /// While the sheet covers Home the keyboard's focus is on it, so no key reaches a box
-    /// it covers; once it closes, focus goes back to where it was.
-    pub(super) fn keep_reading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = f32::from(window.viewport_size().width);
-        let open =
-            self.home == Some(true) && self.settings.is_none() && self.shown_sheet(width).is_some();
-        let covers = self.reading_covers(window);
-        self.move_reading_focus(open, covers, window, cx);
     }
 
     /// Moves the focus as `model::sheet_focus` says. While an in-flow sheet stays open,
     /// focus stays wherever the learner puts it and `focus_before` is kept for close.
-    fn move_reading_focus(
+    pub(super) fn move_reading_focus(
         &mut self,
         open: bool,
         covers: bool,
@@ -192,23 +195,27 @@ impl Workspace {
         if open && !covers {
             return;
         }
-        let reading = &mut self.home_reading;
-        let inside = reading.focus.contains_focused(window, cx);
-        let nowhere = window.focused(cx).is_none();
-        let before = reading.focus_before.is_some();
+        let inside = self.home_reading.focus.contains_focused(window, cx)
+            || self.home_reading.close_focus.is_focused(window);
+        let nowhere = !self.page_focus.contains_focused(window, cx);
+        let before = self.home_reading.focus_before.is_some();
         match model::sheet_focus(covers, inside, nowhere, before) {
             model::SheetFocus::Take => {
-                // Tab can reach past the sheet; where focus was before it opened stays.
                 if !before {
-                    reading.focus_before = window.focused(cx);
+                    self.home_reading.focus_before = window.focused(cx);
                 }
-                window.focus(&reading.focus, cx);
+                controls::focus_layer(
+                    Some(&self.home_reading.close_focus),
+                    &self.home_reading.focus,
+                    window,
+                    cx,
+                );
             }
             model::SheetFocus::Return => {
-                let before = reading.focus_before.take();
+                let before = self.home_reading.focus_before.take();
                 self.restore_focus(before, window, cx);
             }
-            model::SheetFocus::Stay if !covers => reading.focus_before = None,
+            model::SheetFocus::Stay if !covers => self.home_reading.focus_before = None,
             model::SheetFocus::Stay => {}
         }
     }
@@ -290,6 +297,7 @@ impl Workspace {
                     .unwrap_or_default(),
                 unread: read.is_some_and(|read| read.failed),
                 width,
+                close_focus: self.home_reading.close_focus.clone(),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(
                     cx.listener(|this, _, window, cx| this.close_reading(None, window, cx)),

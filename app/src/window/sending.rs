@@ -104,7 +104,7 @@ impl Workspace {
     }
 
     /// Whether `which` can currently send or attach files.
-    pub(super) fn box_gate(&self, which: Which, window: &Window) -> model::BoxGate {
+    pub(super) fn box_gate(&self, which: Which, window: &Window, cx: &App) -> model::BoxGate {
         let blocked = match which {
             Which::Thread => self
                 .recipient()
@@ -124,17 +124,17 @@ impl Workspace {
             blocked,
             sending: self.sending.is_some(),
             starting,
-            covered: self.overlaid(window),
+            covered: self.layers(window, cx).any_covering(),
         }
     }
 
     pub(super) fn can_send(&self, which: Which, window: &Window, cx: &App) -> bool {
-        self.box_gate(which, window)
+        self.box_gate(which, window, cx)
             .can_send(!self.has_draft(which, cx))
     }
 
-    pub(super) fn can_attach(&self, which: Which, window: &Window) -> bool {
-        self.box_gate(which, window).can_attach()
+    pub(super) fn can_attach(&self, which: Which, window: &Window, cx: &App) -> bool {
+        self.box_gate(which, window, cx).can_attach()
     }
 
     /// Answers the open question the box names, or tells its session. With no dean open,
@@ -306,7 +306,7 @@ impl Workspace {
                             if this.settings.is_some() {
                                 this.home = Some(false);
                                 this.home_reading.open = None;
-                                this.subjects = None;
+                                this.clear_subjects_state();
                                 this.day_open = false;
                                 this.viewing = None;
                                 this.go(Event::SentHome, cx);

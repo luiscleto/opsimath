@@ -112,13 +112,12 @@ impl Workspace {
         self.with_reading_sheet(page, f32::from(width), cx)
     }
 
-    /// Shows the home page, with Settings, Subjects and the day column closed.
+    /// Shows the home page, with Settings, Subjects, the day column and any reading sheet closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
+        self.home_reading.open = None;
         self.settings = None;
-        self.subjects = None;
-        self.holding = None;
-        self.hold_error = None;
+        self.clear_subjects_state();
         self.day_open = false;
         self.viewing = None;
         self.clear_overlay_focus();
@@ -131,9 +130,7 @@ impl Workspace {
         self.home = Some(false);
         self.home_reading.open = None;
         self.settings = None;
-        self.subjects = None;
-        self.holding = None;
-        self.hold_error = None;
+        self.clear_subjects_state();
         self.day_open = false;
         self.viewing = None;
         self.clear_overlay_focus();

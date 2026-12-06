@@ -29,17 +29,21 @@ mod walk;
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
 pub use self::aside::{Boxed, same};
 pub use self::chapters::{Head, NO_REASON, Row};
-pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
+pub use self::day::{
+    Coming, Day, DayStep, HomeLead, Next, StepState, Subject, day, hold_days, minutes_label,
+    next_step,
+};
 pub use self::home::{
     Conversation, Conversations, ENDED_AT_ONCE, LeftOff, Note, conversation_session, conversations,
     left_off, past_covers, unsaid,
 };
 pub use self::keys::{
-    Close, Effect, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KEY_THEME, KeyAction,
-    Layers, SHORTCUTS, SettingsBack, ShortcutContext, StandOut, Where, back_action, bar_shows_exam,
-    bar_stand_out, on_escape, on_shortcut, scroll_into_view, settings_back,
+    Close, Effect, FocusLayer, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KEY_THEME,
+    KeyAction, Layers, SHORTCUTS, SettingsBack, ShortcutContext, StandOut, back_action,
+    bar_shows_exam, bar_stand_out, exam_label, on_escape, on_shortcut, scroll_into_view,
+    settings_back,
 };
-pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
+pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;
 pub use self::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
@@ -58,7 +62,8 @@ pub use self::rows::{
     thread, with_on_the_way,
 };
 pub use self::subjects::{
-    Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts, step_list,
+    Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts, sheet_width, single_column,
+    step_list,
 };
 pub use self::words::{capitalise_keep_article, clock_words, level_words, site, web_link};
 

@@ -64,6 +64,7 @@ pub struct Settings {
     prompt_trap_focus: FocusHandle,
     stay_focus: FocusHandle,
     discard_focus: FocusHandle,
+    first_focus: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -84,6 +85,7 @@ impl Settings {
             prompt_trap_focus: cx.focus_handle(),
             stay_focus: controls::tab_handle(cx),
             discard_focus: controls::tab_handle(cx),
+            first_focus: controls::tab_handle(cx),
             scroll: ScrollHandle::new(),
         };
         cx.observe(&settings.form, |_, _, cx| cx.notify()).detach();
@@ -122,7 +124,7 @@ impl Settings {
             });
         }
         self.pending_leave = Some(to);
-        controls::give_focus(&self.stay_focus, window, cx);
+        controls::focus_layer(Some(&self.stay_focus), &self.prompt_trap_focus, window, cx);
         cx.notify();
     }
 
@@ -153,6 +155,10 @@ impl Settings {
 
     pub fn discard_focus(&self) -> &FocusHandle {
         &self.discard_focus
+    }
+
+    pub fn first_focus(&self) -> &FocusHandle {
+        &self.first_focus
     }
 
     /// Reads the vault's settings; with `form`, shows them in the form too, which
@@ -450,10 +456,12 @@ impl Render for Settings {
                             .child(folder),
                     )
                     .child(
-                        controls::quiet_button("open-another", "Open another study folder…", p)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_another(window, cx)),
-                            ),
+                        controls::with_focus(
+                            controls::quiet_button("open-another", "Open another study folder…", p),
+                            &self.first_focus,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.open_another(window, cx))),
                     ),
             )
             .children(

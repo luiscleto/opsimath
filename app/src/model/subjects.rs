@@ -9,6 +9,18 @@ use super::home::{Note, note};
 use super::results::ruling_words;
 use super::words::{join_and, level_words, on_day};
 
+/// Below this sheet width, Subjects shows one column at a time (list or lesson).
+pub const ONE_COLUMN_BELOW: f32 = 900.;
+
+/// The Subjects sheet covers the full window, inset on left and right.
+pub fn sheet_width(viewport: f32, inset: f32) -> f32 {
+    (viewport - 2. * inset).max(0.)
+}
+
+pub fn single_column(sheet_width: f32) -> bool {
+    sheet_width < ONE_COLUMN_BELOW
+}
+
 /// The Subjects sheet for a subject with no lessons: the note from its last session, when
 /// it has one.
 #[derive(Debug, Clone, PartialEq)]
@@ -698,5 +710,14 @@ mod tests {
         assert_eq!(step_list(Some(0), 3, -1), Some(2));
         assert_eq!(step_list(Some(2), 3, 1), Some(0));
         assert_eq!(step_list(Some(1), 3, 1), Some(2));
+    }
+
+    #[test]
+    fn subjects_sheet_width_comes_from_the_window_alone() {
+        assert_eq!(sheet_width(1280., 14.), 1252.);
+        assert!(!single_column(sheet_width(1280., 14.)));
+        assert_eq!(sheet_width(900., 14.), 872.);
+        assert!(single_column(sheet_width(900., 14.)));
+        assert_eq!(sheet_width(20., 14.), 0.);
     }
 }

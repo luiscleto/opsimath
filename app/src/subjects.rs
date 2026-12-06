@@ -21,13 +21,6 @@ pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 /// Steps backward (`-1`) or forward (`1`) through tabs or lessons.
 pub type OnStep = Rc<dyn Fn(isize, &mut Window, &mut App) + 'static>;
 
-/// Below this sheet width, Subjects shows one column at a time (list or lesson).
-pub const ONE_COLUMN_BELOW: f32 = 900.;
-
-pub fn single_column(sheet_width: f32) -> bool {
-    sheet_width < ONE_COLUMN_BELOW
-}
-
 pub struct Sheet<'a> {
     pub topics: &'a [MapTopic],
     pub topic: &'a str,
@@ -766,17 +759,4 @@ fn lesson_detail(
                     )
                 }),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ONE_COLUMN_BELOW, single_column};
-
-    #[test]
-    fn single_column_switches_strictly_below_nine_hundred() {
-        assert!(single_column(ONE_COLUMN_BELOW - 1.));
-        assert!(!single_column(ONE_COLUMN_BELOW));
-        assert!(single_column(872.));
-        assert!(!single_column(1252.));
-    }
 }

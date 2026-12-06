@@ -1,6 +1,7 @@
 //! The thread's pane: its top bar, its rows, its reply box, and where the thread lands when
 //! it opens.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::Local;
@@ -18,9 +19,8 @@ use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal, RowLook};
 use crate::topbar;
 use crate::views::{Kind, Role, Session};
-use crate::{day, send, subjects};
+use crate::{send, subjects};
 
-use super::layout::NARROW;
 use super::{ENTER_SENDS, Workspace, scrolled_up};
 
 /// What the empty reply box says while its session is blocked on its own terminal.
@@ -74,8 +74,12 @@ impl Workspace {
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         let handoff_to_exam = self.place.stay.is_some() && open_room.is_some();
-        let exam_card_in_view = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }))
-            && !scrolled_up(self.scroller.read(cx));
+        let has_exam_row = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }));
+        let exam_card_in_view = has_exam_row
+            && self
+                .exam_card_visible
+                .get()
+                .unwrap_or_else(|| !scrolled_up(self.scroller.read(cx)));
         let show_exam =
             model::bar_shows_exam(open_room.is_some(), handoff_to_exam, exam_card_in_view);
         let current = if self.subjects.is_some() {
@@ -97,11 +101,7 @@ impl Workspace {
                 ),
                 heading: Some(topbar::Heading { place, detail }),
                 exam: show_exam.then(|| topbar::Action {
-                    label: if stepped_out {
-                        "Back to the exam".into()
-                    } else {
-                        "Go to the exam".into()
-                    },
+                    label: model::exam_label(stepped_out).into(),
                     active: false,
                     on_click: Box::new(cx.listener(|this, _, _, cx| {
                         this.notices.sent = None;
@@ -114,6 +114,7 @@ impl Workspace {
                         this.viewing = None;
                         if drawer_open {
                             this.drawer_run = None;
+                            this.focus_check = true;
                         } else {
                             this.day_open = false;
                             this.drawer_run = run.clone();
@@ -127,7 +128,7 @@ impl Workspace {
                     url: source.url.unwrap_or_default(),
                 }),
                 today: today.then(|| topbar::Action {
-                    label: format!("Today · {}", day::minutes_label(minutes)),
+                    label: format!("Today · {}", model::minutes_label(minutes)),
                     active: self.day_open,
                     on_click: Box::new(cx.listener(|this, _, window, cx| {
                         this.day_open = !this.day_open;
@@ -142,7 +143,7 @@ impl Workspace {
                     || matches!(recipient, Recipient::Closed(_)))
                 .then(|| {
                     Box::new(cx.listener(|this, _, window, cx| {
-                        let takes = this.takes_along(window);
+                        let takes = this.takes_along(window, cx);
                         this.ask_the_dean(takes, window, cx)
                     })) as thread::OnClick
                 }),
@@ -191,7 +192,7 @@ impl Workspace {
     /// Goes on from a run that closed, where the hand-off's button points, with what the
     /// box holds. An examiner that examines is gone to in its room.
     fn go_on(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
-        let takes = self.takes_along(window);
+        let takes = self.takes_along(window, cx);
         match go {
             Go::To(session) => {
                 self.taking = takes;
@@ -209,17 +210,8 @@ impl Workspace {
 
     /// A control of the thread pressed now takes the box's draft along: the window is the one
     /// in use, and nothing stands over the thread.
-    fn takes_along(&self, window: &Window) -> bool {
-        self.window_active && !self.covered(window)
-    }
-
-    /// Something stands over the thread: Subjects, Settings, a picture opened larger, the
-    /// day column opened over it, or the lab drawer as a sheet.
-    fn covered(&self, window: &Window) -> bool {
-        let narrow = window.viewport_size().width < px(NARROW);
-        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
-        let sheet = self.subjects.is_some() || self.settings.is_some() || self.viewing.is_some();
-        model::covered(layout, sheet, self.day_open)
+    fn takes_along(&self, window: &Window, cx: &App) -> bool {
+        self.window_active && !self.layers(window, cx).any_covering()
     }
 
     /// The hand-off in the box's area: what happened, and its button, which takes the
@@ -232,7 +224,7 @@ impl Workspace {
                 .focused(cx)
                 .is_some_and(|focused| focused != reply && focused != self.handoff_focus);
         let typing = self.has_draft(Which::Thread, cx);
-        if model::handoff_takes_keys(self.covered(window), typing, elsewhere)
+        if model::handoff_takes_keys(self.layers(window, cx).any_covering(), typing, elsewhere)
             && !self.handoff_focus.is_focused(window)
         {
             controls::give_focus(&self.handoff_focus, window, cx);
@@ -354,13 +346,18 @@ impl Workspace {
             let typing = self.has_draft(Which::Thread, cx);
             let in_view = !scrolled_up(self.scroller.read(cx));
             if first
-                && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
+                && Row::takes_keys(
+                    self.layers(window, cx).any_covering(),
+                    typing,
+                    elsewhere,
+                    in_view,
+                )
                 && !focus.is_focused(window)
             {
                 self.exam_card_auto = Some(key);
                 controls::give_focus(&focus, window, cx);
             }
-        } else if self.drop_exam_focus(window) && !self.covered(window) {
+        } else if self.drop_exam_focus(window) && !self.layers(window, cx).any_covering() {
             self.focus_reply_box(window, cx);
         }
         let inner = self.reply_box_inner(recipient, measure, window, cx);
@@ -422,13 +419,18 @@ impl Workspace {
             let typing = self.has_draft(Which::Thread, cx);
             let in_view = !scrolled_up(self.scroller.read(cx));
             if first
-                && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
+                && Row::takes_keys(
+                    self.layers(window, cx).any_covering(),
+                    typing,
+                    elsewhere,
+                    in_view,
+                )
                 && !focus.is_focused(window)
             {
                 self.blocked_auto = Some(run);
                 controls::give_focus(&focus, window, cx);
             }
-        } else if !blocked && lost_blocked && !self.covered(window) {
+        } else if !blocked && lost_blocked && !self.layers(window, cx).any_covering() {
             self.focus_reply_box(window, cx);
         }
         let starting = self.place.starting;
@@ -618,7 +620,7 @@ impl Workspace {
         measure: Pixels,
         wide: Pixels,
         cx: &mut Context<Self>,
-    ) -> MessageScroller {
+    ) -> impl IntoElement + use<> {
         let rows = self.rows.clone();
         let entity = cx.entity();
         let now = Local::now();
@@ -637,12 +639,13 @@ impl Workspace {
         let blocked_focus = self.blocked_focus.clone();
         let exam_focus = self.exam_card_focus.clone();
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
-        let exam_label = if model::stepped_out(open_room.as_ref(), self.place.exam.as_ref()) {
-            "Back to the exam"
-        } else {
-            "Go to the exam"
-        };
-        MessageScroller::new(
+        let exam_label = model::exam_label(model::stepped_out(
+            open_room.as_ref(),
+            self.place.exam.as_ref(),
+        ));
+        let list_bounds = self.list_bounds.clone();
+        let exam_card_seen = self.exam_card_seen.clone();
+        let scroller = MessageScroller::new(
             "thread",
             self.scroller.clone(),
             move |index, _window, cx| {
@@ -679,7 +682,7 @@ impl Workspace {
                         on_start: Box::new(move |_, window, cx| {
                             if let Some(args) = args.clone() {
                                 entity.update(cx, |this, cx| {
-                                    let takes = this.takes_along(window);
+                                    let takes = this.takes_along(window, cx);
                                     this.start(args, takes, cx)
                                 });
                             }
@@ -707,14 +710,19 @@ impl Workspace {
                                 this.go(Event::EnterRoom, cx);
                             });
                         });
-                    return thread::exam_card(
-                        status,
-                        exam_label,
-                        *blocked,
-                        exam_focus.as_ref(),
-                        on_enter,
-                        &frame,
-                    );
+                    return TrackExamCard {
+                        list_bounds: list_bounds.clone(),
+                        seen: exam_card_seen.clone(),
+                        inner: thread::exam_card(
+                            status,
+                            exam_label,
+                            *blocked,
+                            exam_focus.as_ref(),
+                            on_enter,
+                            &frame,
+                        ),
+                    }
+                    .into_any_element();
                 }
                 let look = RowLook {
                     quiet_note: matches!(
@@ -732,7 +740,13 @@ impl Workspace {
         .jump_button(false)
         .with_list_style(StyleRefinement::default().pt(px(4.)).pb(px(22.)))
         .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(0.)))
-        .size_full()
+        .size_full();
+        TrackListBounds {
+            list_bounds: self.list_bounds.clone(),
+            seen: self.exam_card_seen.clone(),
+            visible: self.exam_card_visible.clone(),
+            inner: scroller.into_any_element(),
+        }
     }
 
     /// Opens or folds a chapter, or shows the next earlier day.
@@ -826,5 +840,127 @@ impl Workspace {
             self.toggle(key, cx);
         }
         self.land(Some(key), cx);
+    }
+}
+
+/// Measures the thread list viewport and updates whether `Row::Exam` intersected it this frame.
+struct TrackListBounds {
+    list_bounds: Rc<Cell<Bounds<Pixels>>>,
+    seen: Rc<Cell<bool>>,
+    visible: Rc<Cell<Option<bool>>>,
+    inner: AnyElement,
+}
+
+impl Element for TrackListBounds {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.list_bounds.set(bounds);
+        self.seen.set(false);
+        self.inner.prepaint(window, cx);
+        let now_visible = Some(self.seen.get());
+        if self.visible.get() != now_visible {
+            self.visible.set(now_visible);
+            window.refresh();
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
+}
+
+/// Marks `seen` when the rendered exam card intersects the thread list viewport.
+struct TrackExamCard {
+    list_bounds: Rc<Cell<Bounds<Pixels>>>,
+    seen: Rc<Cell<bool>>,
+    inner: AnyElement,
+}
+
+impl Element for TrackExamCard {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.prepaint(window, cx);
+        let view = self.list_bounds.get();
+        if bounds.bottom() > view.top() && bounds.top() < view.bottom() {
+            self.seen.set(true);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
     }
 }

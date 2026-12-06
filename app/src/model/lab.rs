@@ -38,12 +38,6 @@ pub fn layout(narrow: bool, drawer_open: bool) -> Layout {
     }
 }
 
-/// Something stands over the thread: a `sheet` (Subjects, Settings or a picture opened
-/// larger), the day column opened over it while folded, or the lab drawer as a sheet.
-pub fn covered(layout: Layout, sheet: bool, day_open: bool) -> bool {
-    sheet || (day_open && !layout.day_column) || layout.drawer == Placement::Sheet
-}
-
 /// What the lab drawer shows of `opsi lab`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabCard {
@@ -210,31 +204,6 @@ mod tests {
             (false, Placement::Sheet)
         );
         assert!(!layout(true, false).day_column);
-    }
-
-    #[test]
-    fn the_thread_is_covered_by_a_sheet_the_day_column_or_the_lab_over_it() {
-        assert!(!covered(layout(false, false), false, false));
-        assert!(
-            covered(layout(false, false), true, false),
-            "Subjects, Settings or a picture"
-        );
-        assert!(
-            !covered(layout(false, false), false, true),
-            "the day column beside it"
-        );
-        assert!(
-            covered(layout(true, false), false, true),
-            "the day column over it"
-        );
-        assert!(
-            covered(layout(true, true), false, false),
-            "the lab sheet over it"
-        );
-        assert!(
-            !covered(layout(false, true), false, false),
-            "the lab beside it"
-        );
     }
 
     #[test]

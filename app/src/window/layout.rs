@@ -16,8 +16,8 @@ use crate::controls;
 use crate::drafts::Which;
 use crate::files;
 use crate::model::{
-    self, Close, Effect, Event, KeyAction, Layers, Placement, Room, RoomFocus, RoomFocusState,
-    SettingsBack, ShortcutContext, Terminal, Where,
+    self, Close, Effect, Event, FocusLayer, KeyAction, Layers, Placement, Room, RoomFocus,
+    RoomFocusState, SettingsBack, ShortcutContext, Terminal,
 };
 use crate::settings;
 use crate::setup_view::LeaveTo;
@@ -51,6 +51,30 @@ impl Render for Workspace {
         {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        let room = self.room();
+        if room.is_some() {
+            if !self.in_exam_room {
+                self.in_exam_room = true;
+                // The exam ends on the thread, at its results, whatever page it began over.
+                self.home = Some(false);
+                self.drawer_run = None;
+                self.day_open = false;
+                self.home_reading.open = None;
+                self.home_reading.focus_before = None;
+                self.clear_subjects_state();
+                self.viewing = None;
+                self.viewer_before = None;
+                self.subjects_before = None;
+                self.lab_before = None;
+                self.day_before = None;
+            }
+            if !self.settings_has_unsaved_changes(cx) {
+                self.settings = None;
+                self.settings_before = None;
+            }
+        } else {
+            self.in_exam_room = false;
+        }
         let viewer = self.viewing.as_ref().map(|viewing| {
             let entity = cx.entity();
             div()
@@ -60,6 +84,7 @@ impl Render for Workspace {
                 .size_full()
                 .child(files::viewer(
                     viewing,
+                    self.viewer_close_focus.clone(),
                     Rc::new(move |window, cx| {
                         entity.update(cx, |this, cx| {
                             this.viewing = None;
@@ -72,16 +97,8 @@ impl Render for Workspace {
         });
         self.show_box_text(window, cx);
         self.keep_layers_focus(window, cx);
-        if let Some(room) = self.room() {
-            // The exam ends on the thread, at its results, whatever page it began over.
-            self.home = Some(false);
-            self.subjects = None;
-            self.subjects_before = None;
-            self.lab_before = None;
-            self.day_before = None;
-            if !self.settings_has_unsaved_changes(cx) {
-                self.settings = None;
-                self.settings_before = None;
+        if let Some(room) = room {
+            if self.settings.is_none() {
                 self.focus_room(&room, window, cx);
                 return page_root(div(), cx)
                     .track_focus(&self.page_focus)
@@ -94,7 +111,7 @@ impl Render for Workspace {
                     .children(viewer)
                     .into_any_element();
             }
-            let settings_layer = self.settings_layer(width, cx);
+            let settings_layer = self.settings_layer(window, width, cx);
             return page_root(div(), cx)
                 .track_focus(&self.page_focus)
                 .child(
@@ -120,7 +137,7 @@ impl Render for Workspace {
         } else {
             self.thread_page(window, cx).into_any_element()
         };
-        let settings_layer = self.settings_layer(width, cx);
+        let settings_layer = self.settings_layer(window, width, cx);
         let subjects_layer = self.overlay_subjects(window, cx);
         page_root(div(), cx)
             .track_focus(&self.page_focus)
@@ -189,7 +206,7 @@ impl Workspace {
     /// Focus goes to the box to the dean from a box of another view, from the room's or
     /// Settings' own focus, or from an unmounted handle.
     fn focus_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay_covers(window) || self.reading_covers(window) {
+        if self.layers(window, cx).any_covering() {
             return;
         }
         let elsewhere = matches!(
@@ -210,19 +227,23 @@ impl Workspace {
     /// The room's or Settings' own focus, a box of another view, or an unmounted handle
     /// would take or drop keys meant for the thread: focus goes to the reply box.
     fn focus_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay_covers(window) {
+        if self.layers(window, cx).any_covering() {
             return;
         }
         if self.drawer_open(&self.recipient()) && self.lab_control_focused(window) {
             return;
         }
         let unmounted = !self.page_focus.contains_focused(window, cx);
+        if unmounted && self.place.stay.is_some() && !self.has_draft(Which::Thread, cx) {
+            controls::give_focus(&self.handoff_focus, window, cx);
+            return;
+        }
         if matches!(
             self.box_with_focus(window, cx),
             Some(Which::Dean | Which::Answer | Which::Ask)
         ) || self.room_focus.is_focused(window)
             || self.settings_focus.is_focused(window)
-            || (unmounted && self.place.stay.is_none())
+            || unmounted
         {
             self.focus_reply_box(window, cx);
         }
@@ -256,13 +277,11 @@ impl Workspace {
         !layout.day_column && self.day_open
     }
 
-    /// Any covering layer above the base page is open.
-    fn overlay_covers(&self, window: &Window) -> bool {
-        self.viewing.is_some()
-            || self.subjects_shown()
-            || self.settings.is_some()
-            || self.lab_sheet_covers(window)
-            || self.day_sheet_covers(window)
+    /// Clears Subjects and any open hold choices or error beneath it.
+    pub(super) fn clear_subjects_state(&mut self) {
+        self.subjects = None;
+        self.holding = None;
+        self.hold_error = None;
     }
 
     /// Clears saved pre-overlay focus targets when navigating to a different page, and
@@ -273,100 +292,156 @@ impl Workspace {
         self.settings_before = None;
         self.lab_before = None;
         self.day_before = None;
+        self.home_reading.focus_before = None;
         self.focus_check = true;
     }
 
-    /// Takes any saved focus handle from a temporary sheet (viewer, Subjects, day) that is
-    /// being closed as Settings opens.
+    /// Takes any saved focus handle from a temporary sheet (viewer, Subjects, lab, day,
+    /// reading) that is being closed as Settings opens.
     pub(super) fn take_sheet_focus_before(&mut self) -> Option<FocusHandle> {
         self.viewer_before
             .take()
             .or_else(|| self.subjects_before.take())
+            .or_else(|| self.lab_before.take())
             .or_else(|| self.day_before.take())
+            .or_else(|| self.home_reading.focus_before.take())
     }
 
-    /// Moves focus onto the topmost active covering layer in paint order and restores it
-    /// once that layer closes, leaving lower stacked layers' saved focus untouched.
+    /// Moves focus onto the topmost active covering layer in the order `model::FocusLayer`
+    /// defines and restores it once that layer closes, leaving lower stacked layers' saved
+    /// focus untouched.
     pub(super) fn keep_layers_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewer = self.viewing.is_some();
-        if !viewer
-            && let Some(settings) = &self.settings
-            && settings.read(cx).pending_leave().is_some()
-        {
-            let s = settings.read(cx);
-            let trap = s.prompt_trap_focus().clone();
-            let stay = s.stay_focus().clone();
-            let discard = s.discard_focus().clone();
-            if !trap.contains_focused(window, cx)
-                && !stay.is_focused(window)
-                && !discard.is_focused(window)
-            {
-                controls::give_focus(&stay, window, cx);
-            }
-            return;
-        }
-        let subjects = self.subjects_shown();
-        let settings = self.settings.is_some();
-        let lab = self.lab_sheet_covers(window);
-        let day = self.day_sheet_covers(window);
-
-        let closed_before = |this: &mut Self| {
-            (!viewer)
-                .then(|| this.viewer_before.take())
-                .flatten()
-                .or_else(|| (!subjects).then(|| this.subjects_before.take()).flatten())
-                .or_else(|| (!lab).then(|| this.lab_before.take()).flatten())
-                .or_else(|| (!day).then(|| this.day_before.take()).flatten())
-        };
-
-        let layers: [(bool, FocusHandle); 5] = [
-            (viewer, self.viewer_focus.clone()),
-            (subjects, self.subjects_focus.clone()),
-            (settings, self.settings_focus.clone()),
-            (lab, self.lab_focus.clone()),
-            (day, self.day_focus.clone()),
-        ];
-
-        for (slot, (covers, focus)) in layers.into_iter().enumerate() {
-            let inside = focus.contains_focused(window, cx)
-                || (slot == 1 && self.subjects_control_focused(window))
-                || (slot == 3 && self.lab_control_focused(window));
-            let nowhere = !self.page_focus.contains_focused(window, cx);
-            let has_before = self.layer_before_mut(slot).is_some();
-            match model::sheet_focus(covers, inside, nowhere, has_before) {
-                model::SheetFocus::Take => {
-                    if !has_before {
-                        let before = closed_before(self).or_else(|| window.focused(cx));
-                        *self.layer_before_mut(slot) = before;
+        let layers = self.layers(window, cx);
+        for layer in FocusLayer::ALL {
+            let covers = layers.covers(layer);
+            match layer {
+                FocusLayer::LeavePrompt => {
+                    if covers && let Some(settings) = &self.settings {
+                        let s = settings.read(cx);
+                        let trap = s.prompt_trap_focus().clone();
+                        let stay = s.stay_focus().clone();
+                        let discard = s.discard_focus().clone();
+                        if !trap.contains_focused(window, cx)
+                            && !stay.is_focused(window)
+                            && !discard.is_focused(window)
+                        {
+                            controls::focus_layer(Some(&stay), &trap, window, cx);
+                        }
+                        return;
                     }
-                    window.focus(&focus, cx);
                 }
-                model::SheetFocus::Return => {
-                    let before = self.layer_before_mut(slot).take();
-                    self.restore_focus(before, window, cx);
+                FocusLayer::ReadingSheet => {
+                    self.move_reading_focus(layers.reading, covers, window, cx);
+                    if covers {
+                        return;
+                    }
                 }
-                model::SheetFocus::Stay if !covers => *self.layer_before_mut(slot) = None,
-                model::SheetFocus::Stay => {}
-            }
-            if covers {
-                return;
+                FocusLayer::Viewer
+                | FocusLayer::Subjects
+                | FocusLayer::Settings
+                | FocusLayer::LabSheet
+                | FocusLayer::DaySheet => {
+                    let (trap, first, extra_inside) = match layer {
+                        FocusLayer::Viewer => (
+                            self.viewer_focus.clone(),
+                            Some(self.viewer_close_focus.clone()),
+                            false,
+                        ),
+                        FocusLayer::Subjects => (
+                            self.subjects_focus.clone(),
+                            self.subjects
+                                .as_ref()
+                                .and_then(super::subjects_sheet::SubjectsSheet::selected_tab_focus),
+                            self.subjects_control_focused(window),
+                        ),
+                        FocusLayer::Settings => (
+                            self.settings_focus.clone(),
+                            self.settings
+                                .as_ref()
+                                .map(|s| s.read(cx).first_focus().clone()),
+                            false,
+                        ),
+                        FocusLayer::LabSheet => (
+                            self.lab_focus.clone(),
+                            Some(self.lab_close_focus.clone()),
+                            self.lab_control_focused(window),
+                        ),
+                        FocusLayer::DaySheet => (
+                            self.day_focus.clone(),
+                            Some(self.day_first_focus.clone()),
+                            false,
+                        ),
+                        FocusLayer::LeavePrompt | FocusLayer::ReadingSheet => continue,
+                    };
+                    let inside = trap.contains_focused(window, cx)
+                        || first.as_ref().is_some_and(|h| h.is_focused(window))
+                        || extra_inside;
+                    let nowhere = !self.page_focus.contains_focused(window, cx);
+                    let has_before = self.layer_before_mut(layer).is_some();
+                    match model::sheet_focus(covers, inside, nowhere, has_before) {
+                        model::SheetFocus::Take => {
+                            if !has_before {
+                                let before = self
+                                    .closed_layer_before(layers)
+                                    .or_else(|| window.focused(cx));
+                                *self.layer_before_mut(layer) = before;
+                            }
+                            controls::focus_layer(first.as_ref(), &trap, window, cx);
+                        }
+                        model::SheetFocus::Return => {
+                            let before = self.layer_before_mut(layer).take();
+                            self.restore_focus(before, window, cx);
+                        }
+                        model::SheetFocus::Stay if !covers => *self.layer_before_mut(layer) = None,
+                        model::SheetFocus::Stay => {}
+                    }
+                    if covers {
+                        return;
+                    }
+                }
             }
         }
-        self.keep_reading_focus(window, cx);
     }
 
-    fn layer_before_mut(&mut self, slot: usize) -> &mut Option<FocusHandle> {
-        match slot {
-            0 => &mut self.viewer_before,
-            1 => &mut self.subjects_before,
-            2 => &mut self.settings_before,
-            3 => &mut self.lab_before,
-            _ => &mut self.day_before,
+    fn closed_layer_before(&mut self, layers: Layers) -> Option<FocusHandle> {
+        (!layers.viewer)
+            .then(|| self.viewer_before.take())
+            .flatten()
+            .or_else(|| {
+                (!layers.subjects)
+                    .then(|| self.subjects_before.take())
+                    .flatten()
+            })
+            .or_else(|| {
+                (!layers.lab_sheet)
+                    .then(|| self.lab_before.take())
+                    .flatten()
+            })
+            .or_else(|| {
+                (!layers.day_sheet)
+                    .then(|| self.day_before.take())
+                    .flatten()
+            })
+            .or_else(|| {
+                (!layers.reading_covers)
+                    .then(|| self.home_reading.focus_before.take())
+                    .flatten()
+            })
+    }
+
+    fn layer_before_mut(&mut self, layer: FocusLayer) -> &mut Option<FocusHandle> {
+        match layer {
+            FocusLayer::Viewer => &mut self.viewer_before,
+            FocusLayer::Subjects => &mut self.subjects_before,
+            FocusLayer::Settings => &mut self.settings_before,
+            FocusLayer::LabSheet => &mut self.lab_before,
+            FocusLayer::DaySheet => &mut self.day_before,
+            FocusLayer::LeavePrompt | FocusLayer::ReadingSheet => &mut self.day_before,
         }
     }
 
-    /// Gives keyboard focus back to `before`, handling text fields and regular handles alike,
-    /// and schedules a next-frame check so an unmounted handle is recovered automatically.
+    /// Gives focus back to `before`, showing a ring only when returning by keyboard, and
+    /// schedules a next-frame check so an unmounted handle is recovered automatically.
     pub(super) fn restore_focus(
         &mut self,
         before: Option<FocusHandle>,
@@ -387,7 +462,7 @@ impl Workspace {
         .find(|field| field.read(cx).focus_handle(cx) == before);
         match field {
             Some(field) => field.update(cx, |state, cx| state.focus(window, cx)),
-            None => window.focus(&before, cx),
+            None => controls::focus_for_input(&before, window, cx),
         }
     }
 
@@ -397,27 +472,40 @@ impl Workspace {
         if self.subjects.is_some() {
             self.close_subjects(window, cx);
         } else {
-            self.open_subjects_layer(window, cx);
+            self.open_subjects_layer(None, window, cx);
         }
     }
 
-    /// Opens Subjects as the sole covering sheet, clearing the viewer, day sheet, and narrow
-    /// lab sheet.
-    fn open_subjects_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens Subjects as the sole covering sheet, clearing the viewer, day sheet, narrow
+    /// lab sheet and narrow reading sheet.
+    pub(super) fn open_subjects_layer(
+        &mut self,
+        topic: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.room().is_some() {
+            return;
+        }
         self.viewing = None;
         self.day_open = false;
         if self.lab_sheet_covers(window) {
             self.drawer_run = None;
         }
-        self.open_any_subject(cx);
+        if self.reading_covers(window) {
+            self.home_reading.open = None;
+        }
+        match topic {
+            Some(topic) => self.open_subjects(topic, cx),
+            None => self.open_any_subject(cx),
+        }
         self.keep_layers_focus(window, cx);
     }
 
     /// Closes the Subjects sheet and gives focus back immediately.
     pub(super) fn close_subjects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.subjects.take().is_some() {
-            self.holding = None;
-            self.hold_error = None;
+        if self.subjects.is_some() {
+            self.clear_subjects_state();
             self.keep_layers_focus(window, cx);
             cx.notify();
         }
@@ -425,10 +513,15 @@ impl Workspace {
 
     /// The Settings page overlay wrapped in its own focus trap and PageUp/PageDown
     /// scroll handler.
-    fn settings_layer(&self, width: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn settings_layer(
+        &self,
+        window: &Window,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let settings = self.settings.clone()?;
         let scroll = settings.read(cx).scroll();
-        let blocked = settings.read(cx).pending_leave().is_some();
+        let blocked = self.layers(window, cx).blocks_page_scroll();
         Some(
             div()
                 .absolute()
@@ -594,8 +687,10 @@ impl Workspace {
         )
     }
 
-    fn layers(&self, window: &Window, cx: &App) -> Layers {
-        if self.room().is_some() && self.settings.is_none() {
+    pub(super) fn layers(&self, window: &Window, cx: &App) -> Layers {
+        let in_room = self.room().is_some();
+        let settings = self.settings.is_some();
+        if in_room && !settings {
             return Layers {
                 in_room: true,
                 viewer: self.viewing.is_some(),
@@ -603,40 +698,30 @@ impl Workspace {
             };
         }
         let width = f32::from(window.viewport_size().width);
-        let reading =
-            self.home == Some(true) && self.settings.is_none() && self.shown_sheet(width).is_some();
+        let reading = self.home == Some(true) && !settings && self.shown_sheet(width).is_some();
+        let subjects = self.subjects_shown();
         Layers {
-            in_room: false,
+            in_room,
             viewer: self.viewing.is_some(),
             leave_prompt: self.settings_leave_open(cx),
+            holding: subjects && self.hold_open(),
             reading,
+            reading_covers: self.reading_covers(window),
             lab_sheet: self.lab_sheet_covers(window),
             day_sheet: self.day_sheet_covers(window),
-            subjects: self.subjects_shown(),
-            settings: self.settings.is_some(),
+            subjects,
+            settings,
         }
     }
 
-    fn shortcut_context(&self, cx: &App) -> ShortcutContext {
-        let place = if self.home.is_none() {
-            Where::Loading
-        } else if self.settings.is_some() {
-            Where::Settings
-        } else if self.room().is_some() {
-            Where::ExamRoom
-        } else if self.home == Some(true) {
-            Where::Home
-        } else {
-            Where::Thread
-        };
+    fn shortcut_context(&self, window: &Window, cx: &App) -> ShortcutContext {
         let recipient = self.recipient();
-        ShortcutContext {
-            place,
-            leave_prompt: self.settings_leave_open(cx),
-            subjects: self.subjects_shown(),
-            has_lab: self.current_lab().is_some(),
-            lab_open: self.drawer_open(&recipient),
-        }
+        ShortcutContext::from_layers(
+            self.home,
+            self.layers(window, cx),
+            self.current_lab().is_some(),
+            self.drawer_open(&recipient),
+        )
     }
 
     /// Closes the topmost open layer on Escape, returning true when something closed.
@@ -651,6 +736,18 @@ impl Workspace {
                 cx.notify();
             }
             Close::LeavePrompt => self.cancel_settings_leave(window, cx),
+            Close::Hold => {
+                self.holding = None;
+                self.hold_error = None;
+                if let Some(handle) = self
+                    .subjects
+                    .as_ref()
+                    .map(|sheet| sheet.hold_toggle_focus.clone())
+                {
+                    controls::focus_for_input(&handle, window, cx);
+                }
+                cx.notify();
+            }
             Close::LabSheet => {
                 self.drawer_run = None;
                 self.keep_layers_focus(window, cx);
@@ -669,7 +766,7 @@ impl Workspace {
     }
 
     fn handle_shortcut(&mut self, action: KeyAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(effect) = model::on_shortcut(action, self.shortcut_context(cx)) else {
+        let Some(effect) = model::on_shortcut(action, self.shortcut_context(window, cx)) else {
             return;
         };
         match effect {
@@ -680,7 +777,8 @@ impl Workspace {
                     self.go_home(cx);
                 }
             }
-            Effect::OpenSubjects => self.open_subjects_layer(window, cx),
+            Effect::CloseReading => self.close_reading(None, window, cx),
+            Effect::OpenSubjects => self.open_subjects_layer(None, window, cx),
             Effect::CloseSubjects => self.close_subjects(window, cx),
             Effect::OpenLab => {
                 let recipient = self.recipient();
@@ -693,6 +791,7 @@ impl Workspace {
             Effect::CloseLab => {
                 self.viewing = None;
                 self.drawer_run = None;
+                self.focus_check = true;
                 self.keep_layers_focus(window, cx);
                 cx.notify();
             }
@@ -882,6 +981,7 @@ impl Workspace {
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.notices.sent = None;
                     this.room_blocked_auto = None;
+                    this.focus_check = true;
                     this.go(Event::StepOut, cx);
                 })),
                 on_answer: Box::new(
@@ -910,6 +1010,7 @@ impl Workspace {
             self.day_width,
             p,
             actions,
+            Some(&self.day_first_focus),
             Box::new(move |_, window, cx| {
                 theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
             }),
