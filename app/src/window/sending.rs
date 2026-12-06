@@ -228,7 +228,7 @@ impl Workspace {
         let mark = self.messages().last().map(|m| m.id.clone());
         self.sending = Some(role);
         self.sending_box = Some(which);
-        if model::focus_box_on_send(field.read(cx).focus_handle(cx).is_focused(window)) {
+        if !field.read(cx).focus_handle(cx).is_focused(window) {
             controls::clear_app_focus(cx);
             field.update(cx, |state, cx| state.focus(window, cx));
         }

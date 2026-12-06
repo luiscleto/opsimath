@@ -81,13 +81,6 @@ pub fn focus_after_remove(removed: usize, remaining: usize) -> Option<usize> {
     (remaining > 0).then(|| removed.min(remaining - 1))
 }
 
-/// Whether starting a send should move focus onto the owning box's text field so disabling
-/// the send button never strands focus on nothing (or lets a failed Ask fall back onto the
-/// Answer box).
-pub fn focus_box_on_send(field_focused: bool) -> bool {
-    !field_focused
-}
-
 /// What the window keeps for the thread's box, apart from its text field.
 pub struct ReplyBox<'a> {
     pub pin: &'a mut Option<Pin>,
@@ -203,9 +196,7 @@ impl ReplyBox<'_> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{
-        Appealed, Back, BoxGate, BoxMode, ReplyBox, Settled, focus_after_remove, focus_box_on_send,
-    };
+    use super::{Appealed, Back, BoxGate, BoxMode, ReplyBox, Settled, focus_after_remove};
     use crate::drafts::{Attached, Draft, Which};
     use crate::model::fixtures::{session, tutor};
     use crate::model::recipient::{Pin, Recipient};
@@ -465,11 +456,5 @@ mod tests {
         assert_eq!(focus_after_remove(1, 2), Some(1));
         assert_eq!(focus_after_remove(2, 2), Some(1));
         assert_eq!(focus_after_remove(0, 0), None);
-    }
-
-    #[test]
-    fn sending_from_a_button_moves_focus_to_the_owning_box() {
-        assert!(focus_box_on_send(false));
-        assert!(!focus_box_on_send(true));
     }
 }
