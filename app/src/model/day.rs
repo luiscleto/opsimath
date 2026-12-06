@@ -74,6 +74,9 @@ pub struct DayStep {
     pub lesson: Option<String>,
 }
 
+/// The day lengths offered by default, in minutes.
+const STANDARD_MINUTES: [u32; 4] = [30, 45, 60, 120];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Day {
     pub budget_minutes: u32,
@@ -82,6 +85,27 @@ pub struct Day {
     pub more: Vec<DayStep>,
     pub coming: Vec<Coming>,
     pub subjects: Vec<Subject>,
+    /// The target level shared across subjects, when one is set.
+    pub target_level: Option<u8>,
+}
+
+impl Day {
+    /// The day lengths to offer as chips: the four standard ones plus `budget` in order
+    /// when it is none of them.
+    pub fn minute_choices(budget: Option<u32>) -> Vec<u32> {
+        let mut choices = STANDARD_MINUTES.to_vec();
+        if let Some(minutes) = budget.filter(|&m| m > 0 && !choices.contains(&m)) {
+            choices.push(minutes);
+            choices.sort_unstable();
+        }
+        choices
+    }
+
+    /// The shared target level in words, such as "target: level 4, can do alone".
+    pub fn target_summary(&self) -> Option<String> {
+        let level = self.target_level?;
+        Some(format!("target: level {level}, {}", level_words(level)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +126,36 @@ pub struct Subject {
     pub reached: Option<usize>,
     pub lessons: usize,
     pub held: bool,
+}
+
+impl Subject {
+    /// How many lessons are at the target for Home's one-line row. When `shared_target`
+    /// is true, the Subjects heading already states the target level.
+    pub fn home_count(&self, shared_target: bool) -> String {
+        if self.lessons == 0 {
+            return "no lessons yet".to_string();
+        }
+        match self.reached {
+            Some(reached) if shared_target => format!("{reached} of {}", self.lessons),
+            _ => self.progress.clone(),
+        }
+    }
+
+    /// The hold status when the subject is put off, else none.
+    pub fn hold_line(&self) -> Option<&str> {
+        self.held.then_some(self.next.as_str())
+    }
+
+    /// The summary line for the subject's head in the Subjects sheet.
+    pub fn sheet_status(&self) -> String {
+        if self.held {
+            return self.next.clone();
+        }
+        if self.lessons == 0 {
+            return "No lessons yet".to_string();
+        }
+        self.progress.clone()
+    }
 }
 
 /// The day column's contents, worked out from today's view.
@@ -145,7 +199,16 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
         more,
         coming: coming(today, &today.upcoming),
         subjects: subjects(today, views.map, now),
+        target_level: shared_target_level(views.map),
     }
+}
+
+/// The target level shared by every topic in `map` that names one, or none if they
+/// disagree or none sets one.
+fn shared_target_level(map: &[MapTopic]) -> Option<u8> {
+    let mut levels = map.iter().filter_map(|t| t.target_level);
+    let first = levels.next()?;
+    levels.all(|level| level == first).then_some(first)
 }
 
 /// Today's grades as done steps, one per examiner run that gave them: by the run each
@@ -889,5 +952,70 @@ mod tests {
         assert_eq!((go.reached, go.lessons), (None, 0));
         assert_eq!(go.progress, "");
         assert_eq!(go.next, "no lessons yet", "not 'nothing open'");
+    }
+
+    #[test]
+    fn day_minutes_includes_a_custom_budget_in_order() {
+        assert_eq!(Day::minute_choices(None), [30, 45, 60, 120]);
+        assert_eq!(Day::minute_choices(Some(45)), [30, 45, 60, 120]);
+        assert_eq!(Day::minute_choices(Some(20)), [20, 30, 45, 60, 120]);
+        assert_eq!(Day::minute_choices(Some(90)), [30, 45, 60, 90, 120]);
+        assert_eq!(Day::minute_choices(Some(180)), [30, 45, 60, 120, 180]);
+        assert_eq!(Day::minute_choices(Some(0)), [30, 45, 60, 120]);
+    }
+
+    #[test]
+    fn the_day_names_the_shared_target_level_once_and_summarises_subjects_for_home() {
+        let mut map = rust_map(vec![
+            map_node("r9.1", "Recoverable errors with Result", 4),
+            map_node("r9.2", "Result and the ? operator", 2),
+        ]);
+        map.push(crate::views::MapTopic {
+            name: "chem".into(),
+            title: "Chemistry".into(),
+            modules: vec![],
+            target_level: Some(4),
+        });
+        let mut plan = today(vec![]);
+        plan.topic_titles.insert("chem".into(), "Chemistry".into());
+        plan.held.push(Held {
+            topic: "chem".into(),
+            until: None,
+        });
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], Some(&plan))
+        };
+        let day = day(&plan, &seen, now());
+        assert_eq!(day.target_level, Some(4));
+        assert_eq!(
+            day.target_summary().as_deref(),
+            Some("target: level 4, can do alone")
+        );
+        let rust = day.subjects.iter().find(|s| s.topic == "rust").unwrap();
+        assert_eq!(rust.home_count(true), "1 of 2");
+        assert_eq!(rust.home_count(false), "1 of 2 lessons at your target");
+        assert_eq!(rust.hold_line(), None);
+        assert_eq!(rust.sheet_status(), "1 of 2 lessons at your target");
+
+        let chem = day.subjects.iter().find(|s| s.topic == "chem").unwrap();
+        assert_eq!(chem.lessons, 0);
+        assert!(chem.held);
+        assert_eq!(chem.home_count(true), "no lessons yet");
+        assert_eq!(chem.hold_line(), Some("On hold until you resume it"));
+        assert_eq!(chem.sheet_status(), "On hold until you resume it");
+
+        let mut differing = map.clone();
+        differing[1].target_level = Some(5);
+        let mixed = super::day(
+            &plan,
+            &Views {
+                map: &differing,
+                ..views(&[], &[], Some(&plan))
+            },
+            now(),
+        );
+        assert_eq!(mixed.target_level, None);
+        assert_eq!(mixed.target_summary(), None);
     }
 }
