@@ -106,6 +106,12 @@ impl Workspace {
         }
         self.show_box_text(window, cx);
         let recipient = self.recipient();
+        if recipient
+            .session()
+            .is_some_and(crate::views::Session::blocked)
+        {
+            return;
+        }
         if let Recipient::Closed(role) = recipient {
             self.notices.wrote();
             let refused = Notice::Refused {

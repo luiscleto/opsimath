@@ -518,7 +518,9 @@ impl Workspace {
                     ),
             )
             .child(files::beside_line(send, 1.));
-        let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
+        let chips = tray
+            .as_ref()
+            .and_then(|tray| files::thread_chips(tray, disabled, p));
         let field = match &tray {
             Some(tray) if !disabled => files::takes_drops(field, tray, p),
             _ => field,

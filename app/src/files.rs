@@ -41,8 +41,18 @@ pub struct Tray {
 /// The files waiting in a box, each with its name, size and a remove button, a picture
 /// shown small; and why the last one was refused. None for a box with neither.
 pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
+    chips_with(tray, false, true, p)
+}
+
+/// The files waiting in the thread box, disabling remove buttons when the box is disabled.
+pub fn thread_chips(tray: &Tray, disabled: bool, p: Palette) -> Option<Div> {
+    chips_with(tray, disabled, true, p)
+}
+
+fn chips_with(tray: &Tray, disabled: bool, show_refused: bool, p: Palette) -> Option<Div> {
     let draft = &tray.draft;
-    if draft.files.is_empty() && draft.refused.is_none() {
+    let refused = show_refused.then(|| draft.refused.clone()).flatten();
+    if draft.files.is_empty() && refused.is_none() {
         return None;
     }
     let chips = draft
@@ -54,6 +64,7 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
             index,
             file: file.clone(),
             sending: draft.sending(index),
+            disabled,
             on_remove: tray.on_remove.clone(),
             p,
         });
@@ -61,8 +72,10 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
         v_flex()
             .mb(px(8.))
             .gap(px(6.))
-            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
-            .when_some(draft.refused.clone(), |el, why| {
+            .when(!draft.files.is_empty(), |el| {
+                el.child(h_flex().flex_wrap().gap(px(6.)).children(chips))
+            })
+            .when_some(refused, |el, why| {
                 el.child(
                     div()
                         .text_size(px(12.5))
@@ -82,6 +95,7 @@ struct DraftChip {
     index: usize,
     file: Attached,
     sending: bool,
+    disabled: bool,
     on_remove: OnIndex,
     p: Palette,
 }
@@ -93,6 +107,7 @@ impl RenderOnce for DraftChip {
             index,
             file,
             sending,
+            disabled,
             on_remove,
             p,
         } = self;
@@ -143,12 +158,14 @@ impl RenderOnce for DraftChip {
             // A file on its way to opsi stays until the send is done.
             .when(!sending, |el| {
                 el.child(
-                    controls::icon_button(id, "×", &format!("Remove {}", file.name), false, p)
+                    controls::icon_button(id, "×", &format!("Remove {}", file.name), disabled, p)
                         .size(px(22.))
                         .rounded(px(5.))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_remove(index, window, cx)
+                        .when(!disabled, |el| {
+                            el.on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                on_remove(index, window, cx)
+                            })
                         }),
                 )
             })

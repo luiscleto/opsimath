@@ -177,7 +177,13 @@ impl Workspace {
 
     /// Takes a file off, which changes the draft as typing does.
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
-        if which == Which::Thread && self.place.starting {
+        if which == Which::Thread
+            && (self.place.starting
+                || self
+                    .recipient()
+                    .session()
+                    .is_some_and(crate::views::Session::blocked))
+        {
             return;
         }
         if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
@@ -195,7 +201,13 @@ impl Workspace {
     }
 
     fn pick_files(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        if which == Which::Thread && self.place.starting {
+        if which == Which::Thread
+            && (self.place.starting
+                || self
+                    .recipient()
+                    .session()
+                    .is_some_and(crate::views::Session::blocked))
+        {
             return;
         }
         let to = self.files_for(which);
