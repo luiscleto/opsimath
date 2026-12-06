@@ -193,7 +193,7 @@ impl Workspace {
             Go::To(session) => {
                 self.taking = takes;
                 self.go(Event::GoTo(session), cx);
-                self.land(None, cx);
+                self.land_at(Landing::End, cx);
                 self.focus_reply_box(window, cx);
             }
             Go::Start(args) => {
@@ -280,16 +280,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if !self.rows.is_empty() {
-            let landed = window.use_keyed_state("initial-thread-landed", cx, |_, _| false);
-            if !*landed.read(cx) {
-                landed.update(cx, |done, _| *done = true);
-                let landing = model::landing(&self.rows, None);
-                if landing != Landing::End {
-                    self.land_at(landing, cx);
-                }
-            }
-        }
         if let Some(handoff) = self.handoff() {
             let _ = thread::drop_exam_focus(window, cx);
             let _ = thread::prune_blocked_focus(window, None, cx);

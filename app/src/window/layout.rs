@@ -442,7 +442,7 @@ impl Workspace {
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.leave_home();
                             this.rebuild(cx);
-                            this.land(None, cx);
+                            this.land_at(model::Landing::End, cx);
                             this.focus_reply_box(window, cx);
                         })),
                     }),
@@ -481,7 +481,7 @@ impl Workspace {
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.leave_home();
                             this.rebuild(cx);
-                            this.land(None, cx);
+                            this.land_at(model::Landing::End, cx);
                             this.focus_reply_box(window, cx);
                         })),
                     }),

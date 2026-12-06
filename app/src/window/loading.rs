@@ -238,13 +238,22 @@ impl Workspace {
                 this.keep_messages(began, messages);
                 this.map.set_read(began, map);
                 this.past.keep(began, runs, past);
-                if this.home.is_none() && this.sessions.value.is_some() {
+                let first_thread = if this.home.is_none() && this.sessions.value.is_some() {
                     let open = this.sessions().iter().any(|s| s.role.speaks());
                     this.home = Some(!open);
-                }
+                    open
+                } else {
+                    false
+                };
                 this.loading = false;
                 this.last_read = Instant::now();
                 this.rebuild(cx);
+                if first_thread {
+                    let landing = model::landing(&this.rows, None);
+                    if landing != model::Landing::End {
+                        this.land_at(landing, cx);
+                    }
+                }
                 if this.subjects.is_some() {
                     this.load_subject_log(cx);
                 }

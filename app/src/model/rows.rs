@@ -760,7 +760,7 @@ pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
     ended_results(rows).map_or(Landing::End, Landing::Row)
 }
 
-/// The results card of an open ended exam chapter when nothing has spoken after it.
+/// The results card of an open ended exam chapter of today when nothing has spoken after it.
 fn ended_results(rows: &[Row]) -> Option<usize> {
     let card = rows
         .iter()
@@ -769,18 +769,26 @@ fn ended_results(rows: &[Row]) -> Option<usize> {
     let Row::Chapter(head_row) = &rows[head] else {
         return None;
     };
-    if !head_row.open || head_row.live || head_row.current {
+    if !head_row.open || head_row.live || head_row.current || head_row.day.is_some() {
         return None;
     }
     let after = rows[card + 1..]
         .iter()
         .position(starts_part)
         .map_or(rows.len(), |offset| card + 1 + offset);
-    let spoke_after = rows[after..].iter().any(|row| {
-        matches!(
-            row,
-            Row::Message(_) | Row::OnTheWay { .. } | Row::Writing(_) | Row::Exam { .. }
-        )
+    let exam_last = rows[head + 1..after]
+        .iter()
+        .filter_map(|row| match row {
+            Row::Message(m) => Some(m.ts),
+            _ => None,
+        })
+        .chain(head_row.until)
+        .chain(head_row.at)
+        .max();
+    let spoke_after = rows[after..].iter().any(|row| match row {
+        Row::Message(m) => exam_last.is_none_or(|t| m.ts > t),
+        Row::OnTheWay { .. } | Row::Writing(_) | Row::Exam { .. } => true,
+        _ => false,
     });
     (!spoke_after).then_some(card)
 }
@@ -2228,6 +2236,88 @@ mod tests {
             !stayed.iter().any(|r| matches!(r, Row::Exam { .. })),
             "exam card does not double up with a hand-off stay: {:?}",
             labels(&stayed)
+        );
+    }
+
+    #[test]
+    fn ended_exam_landing_ignores_earlier_dean_messages_and_past_day_exams() {
+        let dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        let examiner = session("t2", Role::Examiner, "2026-11-24T16:20:00Z");
+        let mut messages = vec![
+            message("d1", &dean, Kind::Say, "2026-11-24T09:05:00Z"),
+            message("e1", &examiner, Kind::Say, "2026-11-24T16:40:00Z"),
+        ];
+        let mut plan = today(vec![lesson_step()]);
+        plan.results.push(graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-24T16:38:00Z",
+            &examiner.id,
+        ));
+        let sessions = [dean.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        let card = rows
+            .iter()
+            .position(|r| matches!(r, Row::Results(_)))
+            .expect("results card in ended exam");
+        assert_eq!(
+            landing(&rows, None),
+            Landing::Row(card),
+            "a morning dean message spoken before the exam does not chop off the results card"
+        );
+
+        // Once someone speaks after the exam ended, land at the end again.
+        messages.push(message("d2", &dean, Kind::Say, "2026-11-24T16:45:00Z"));
+        let after_rows = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            landing(&after_rows, None),
+            Landing::End,
+            "a message after the exam ended moves landing to the end"
+        );
+
+        // Unfolding a yesterday's graded exam above an empty dean does not hijack landing.
+        let yesterday_exam = session("t2", Role::Examiner, "2026-11-23T16:20:00Z");
+        let past_messages = vec![message(
+            "y1",
+            &yesterday_exam,
+            Kind::Say,
+            "2026-11-23T16:40:00Z",
+        )];
+        let mut past_plan = today(vec![lesson_step()]);
+        past_plan.results.push(graded(
+            "rust/r9.1",
+            Graded::Gate,
+            true,
+            "2026-11-23T16:38:00Z",
+            &yesterday_exam.id,
+        ));
+        let mut toggled = HashSet::new();
+        toggled.insert(chapter_key(&yesterday_exam.id, yesterday_exam.run, false));
+        let past_rows = rows_of(
+            views(&past_messages, &sessions, Some(&past_plan)),
+            &Recipient::Session(dean),
+            &toggled,
+            1,
+        );
+        assert!(
+            past_rows.iter().any(|r| matches!(r, Row::Results(_))),
+            "yesterday's unfolded exam shows its results card"
+        );
+        assert_eq!(
+            landing(&past_rows, None),
+            Landing::End,
+            "an unfolded past-day exam does not hijack default thread landing"
         );
     }
 }

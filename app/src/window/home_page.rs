@@ -138,7 +138,7 @@ impl Workspace {
             Some(session) => self.go(Event::GoTo(session), cx),
             None => self.rebuild(cx),
         }
-        self.land(None, cx);
+        self.land_at(model::Landing::End, cx);
         self.focus_reply_box(window, cx);
     }
 

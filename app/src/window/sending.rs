@@ -92,7 +92,7 @@ impl Workspace {
             state.set_selected_range(end..end, cx);
         });
         self.go(Event::Appeal { first }, cx);
-        self.land(None, cx);
+        self.land_at(model::Landing::End, cx);
         self.focus_reply_box(window, cx);
     }
 
@@ -275,11 +275,11 @@ impl Workspace {
                                 this.day_open = false;
                                 this.viewing = None;
                                 this.go(Event::SentHome, cx);
-                                this.land(None, cx);
+                                this.land_at(model::Landing::End, cx);
                             } else {
                                 this.leave_home();
                                 this.go(Event::SentHome, cx);
-                                this.land(None, cx);
+                                this.land_at(model::Landing::End, cx);
                                 this.focus_reply_box(window, cx);
                             }
                         }

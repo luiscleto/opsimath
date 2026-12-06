@@ -43,7 +43,7 @@ impl Workspace {
         self.leave_home();
         self.taking = takes;
         self.go(Event::Start, cx);
-        self.land(None, cx);
+        self.land_at(model::Landing::End, cx);
         let opsi = self.opsi.clone();
         cx.spawn(async move |this, cx| {
             // The sessions are read with a start that worked, so the box is never shown held
@@ -81,7 +81,7 @@ impl Workspace {
                 };
                 this.notices.start_ended(&result);
                 this.go(Event::Started(run), cx);
-                this.land(None, cx);
+                this.land_at(model::Landing::End, cx);
                 this.refresh(cx);
             });
         })
