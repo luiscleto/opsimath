@@ -479,7 +479,8 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
     let key = c.key.clone();
     let on_open = on_open.clone();
     let count = c.said(ended);
-    row(SharedString::from(format!("conversation-{}", c.key)), p)
+    let group = SharedString::from(format!("conversation-{}", c.key));
+    row(group.clone(), p)
         .on_click(move |_, window, cx| on_open(&key, window, cx))
         .child(
             v_flex()
@@ -502,8 +503,11 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                             el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent))
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("waiting-{}", c.key)))
                                         .flex_none()
                                         .text_color(p.accent)
+                                        .group_hover(group.clone(), |el| el.text_color(p.ink))
+                                        .group_active(group, |el| el.text_color(p.ink))
                                         .child("now · waits for your answer ·"),
                                 )
                         })
@@ -526,7 +530,8 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
 /// A row that opens something: the whole of it is the click, with the hover fill.
 fn row(id: SharedString, p: Palette) -> Stateful<Div> {
     h_flex()
-        .id(id)
+        .id(id.clone())
+        .group(id)
         .gap(px(10.))
         .items_center()
         .px(px(10.))
