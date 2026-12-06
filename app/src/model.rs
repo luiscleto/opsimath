@@ -54,7 +54,9 @@ pub use self::recipient::{
     Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
     says_closed, start_outcome, to_line, twin_subject,
 };
-pub use self::reply::{Appealed, Back, BoxGate, ReplyBox, focus_after_remove, focus_box_on_send};
+pub use self::reply::{
+    Appealed, Back, BoxGate, BoxMode, ReplyBox, focus_after_remove, focus_box_on_send,
+};
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, RoomBox, RoomFocus, RoomFocusState, RoomScroll, room, stepped_out};
 pub use self::rows::{

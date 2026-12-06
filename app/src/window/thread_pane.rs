@@ -480,7 +480,7 @@ impl Workspace {
         }
         let gate = self.box_gate(Which::Thread, window, cx);
         let starting = gate.starting;
-        let locked = gate.is_locked();
+        let locked = gate.mode() == model::BoxMode::Locked;
         let question_active = question && !blocked && !starting && !locked;
         let wanted = if starting {
             send::STARTING

@@ -227,6 +227,23 @@ fn room_button_palette(p: Palette, bg: Hsla, ink: Hsla) -> Palette {
     }
 }
 
+struct ThemeSwap<'a> {
+    cx: &'a mut App,
+    saved: (Hsla, Hsla, Hsla, Hsla),
+}
+
+impl Drop for ThemeSwap<'_> {
+    fn drop(&mut self) {
+        let theme = Theme::global_mut(self.cx);
+        (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.selection,
+            theme.caret,
+        ) = self.saved;
+    }
+}
+
 /// `gpui-kit`'s `Textarea` reads placeholder, selection and caret colours from the global
 /// `Theme` during `request_layout`; swap those four fields around layout so the Ask box
 /// stays readable on the exam room's dark ground in the light theme.
@@ -273,20 +290,8 @@ impl Element for DarkGroundTextarea {
             theme.caret = self.ink;
             prev
         };
-        let layout = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.inner.request_layout(window, cx)
-        }));
-        let theme = Theme::global_mut(cx);
-        (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.selection,
-            theme.caret,
-        ) = saved;
-        match layout {
-            Ok(layout_id) => (layout_id, ()),
-            Err(payload) => std::panic::resume_unwind(payload),
-        }
+        let guard = ThemeSwap { cx, saved };
+        (self.inner.request_layout(window, guard.cx), ())
     }
 
     fn prepaint(

@@ -1061,6 +1061,7 @@ mod tests {
             let msg = init_failure_message(raw);
             assert!(msg.contains("Go back and choose another folder"), "{raw}");
             assert!(!msg.contains("os error 13"), "{raw}");
+            assert!(!msg.contains("Read-only"), "{raw}");
         }
     }
 
