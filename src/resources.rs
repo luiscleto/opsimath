@@ -326,4 +326,29 @@ module = "r1"
         );
         assert_eq!(super::text(&[]), "No resources listed.\n");
     }
+
+    #[test]
+    fn a_section_above_the_template_comment_keeps_its_own_lines() {
+        const TEMPLATE: &str = include_str!("../templates/topic/resources.md");
+        assert!(parse(TEMPLATE).is_empty());
+        assert!(unknown_headings("rust", &graph(), TEMPLATE).is_empty());
+
+        let with_section_above = format!(
+            "## r1.1 Ownership and moves\n- Book 4.1. https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html. Free.\n\n{TEMPLATE}"
+        );
+        let parsed = sections("rust", &graph(), &with_section_above, None);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].node, "rust/r1.1");
+        assert_eq!(
+            parsed[0].items,
+            vec![Item {
+                text: "Book 4.1".to_string(),
+                url: Some(
+                    "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html".to_string()
+                ),
+                note: Some("Free.".to_string()),
+            }]
+        );
+        assert!(unknown_headings("rust", &graph(), &with_section_above).is_empty());
+    }
 }
