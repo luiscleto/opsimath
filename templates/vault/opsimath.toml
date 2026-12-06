@@ -10,7 +10,7 @@
 
 # [learner]
 # channel = false              # sessions talk to the learner only through `opsi say` and `opsi ask`
-# max_attachments = 8          # files one reply or tell may carry, up to 100
+# max_attachments = 8          # files one message may carry, up to 100
 # max_attachment_mb = 20       # the largest file it may carry, in MB, up to 10000
 
 # [schedule]
