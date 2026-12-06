@@ -64,8 +64,7 @@ fn heading(text: &str, p: Palette) -> Div {
 }
 
 /// A problem or warning, set apart from plain instructions.
-fn failure(text: &str, p: Palette) -> Div {
-    let dark = p.paper.l < 0.5;
+fn failure(text: &str, dark: bool, p: Palette) -> Div {
     let mark = p.callouts.warning;
     h_flex()
         .mt(px(12.))
@@ -89,12 +88,13 @@ fn failure(text: &str, p: Palette) -> Div {
 }
 
 /// What the app says about the session host when opsi finds it missing.
-fn host_line(host: &Host, p: Palette) -> Option<Div> {
+fn host_line(host: &Host, dark: bool, p: Palette) -> Option<Div> {
     if host.present {
         return None;
     }
     Some(failure(
         &setup::missing_host_message(host.missing.as_deref()),
+        dark,
         p,
     ))
 }

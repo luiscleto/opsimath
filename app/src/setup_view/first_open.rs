@@ -370,6 +370,7 @@ impl Setup {
                 setup::shown(dir, &home)
             )),
         };
+        let dark = Palette::is_dark(cx);
         let banner = self.error.as_deref().or(file_warning.as_deref());
         v_flex()
             .children(self.gone.as_ref().map(|gone| {
@@ -378,6 +379,7 @@ impl Setup {
                         "The study folder you opened last, in {}, is not there any more. Choose where it is now, or make a new one.",
                         setup::shown(gone, &home)
                     ),
+                    dark,
                     p,
                 )
                 .mt(px(0.))
@@ -409,7 +411,7 @@ impl Setup {
                     ),
             )
             .children(note.map(|note| div().mt(px(8.)).child(hint(&note, p))))
-            .children(banner.map(|error| failure(error, p)))
+            .children(banner.map(|error| failure(error, dark, p)))
             .child(
                 h_flex().mt(px(26.)).child(div().flex_1()).child(
                     controls::primary_button(
@@ -426,13 +428,14 @@ impl Setup {
     }
 
     fn agents_step(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let dark = Palette::is_dark(cx);
         let ready = !self.busy && matches!(self.config, Some(Ok(_)));
         let body = match &self.config {
             None => v_flex().child(hint("Checking which agents are installed…", p)),
-            Some(Err(error)) => v_flex().child(failure(error, p)),
+            Some(Err(error)) => v_flex().child(failure(error, dark, p)),
             Some(Ok(config)) => v_flex()
                 .child(self.form.clone())
-                .children(host_line(&config.host, p))
+                .children(host_line(&config.host, dark, p))
                 .child(div().mt(px(18.)).child(hint(CHANNEL_LINE, p))),
         };
         let where_ = self
@@ -452,7 +455,7 @@ impl Setup {
                     )),
             )
             .child(div().mt(px(20.)).child(body))
-            .children(self.error.as_deref().map(|error| failure(error, p)))
+            .children(self.error.as_deref().map(|error| failure(error, dark, p)))
             .child(
                 h_flex()
                     .mt(px(26.))

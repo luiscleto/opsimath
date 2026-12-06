@@ -351,7 +351,7 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
-        let dark = p.paper.l < 0.5;
+        let dark = Palette::is_dark(cx);
         let folder = self
             .opsi
             .vault()
@@ -360,7 +360,7 @@ impl Render for Settings {
         let dirty = !self.busy && self.has_unsaved_changes(cx);
         let agents = match &self.config {
             None => v_flex().child(hint("Reading settings…", p)),
-            Some(Err(error)) => v_flex().child(failure(error, p)),
+            Some(Err(error)) => v_flex().child(failure(error, dark, p)),
             Some(Ok(config)) => {
                 let channel = match config.channel {
                     Some(false) => h_flex()
@@ -383,14 +383,14 @@ impl Render for Settings {
                 };
                 v_flex()
                     .child(self.form.clone())
-                    .children(host_line(&config.host, p))
+                    .children(host_line(&config.host, dark, p))
                     .children(
                         setup::warnings(config)
                             .into_iter()
-                            .map(|line| failure(&line, p)),
+                            .map(|line| failure(&line, dark, p)),
                     )
                     .child(channel)
-                    .children(self.error.as_deref().map(|error| failure(error, p)))
+                    .children(self.error.as_deref().map(|error| failure(error, dark, p)))
                     .child(
                         h_flex()
                             .mt(px(18.))
@@ -456,7 +456,11 @@ impl Render for Settings {
                             ),
                     ),
             )
-            .children(self.folder_error.as_deref().map(|error| failure(error, p)))
+            .children(
+                self.folder_error
+                    .as_deref()
+                    .map(|error| failure(error, dark, p)),
+            )
             .child(section("Agents", p))
             .child(agents)
     }
