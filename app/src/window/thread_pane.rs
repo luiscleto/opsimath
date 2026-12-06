@@ -360,12 +360,17 @@ impl Workspace {
             Option::<(String, Time)>::None
         });
         if let Some(session) = blocked_session {
+            let asking = self.terminals.get(&session.id) == Some(&model::Terminal::Asking);
             let focus = thread::blocked_focus(&session.id, window, cx);
             let run = (session.id.clone(), session.run);
             let first = blocked_auto.read(cx).as_ref() != Some(&run);
             let reply = self.reply_box.read(cx).focus_handle(cx);
             let on_reply_or_none = window.focused(cx).is_none_or(|focused| focused == reply);
-            if !self.covered(window) && (first || on_reply_or_none) && !focus.is_focused(window) {
+            if !asking
+                && !self.covered(window)
+                && (first || on_reply_or_none)
+                && !focus.is_focused(window)
+            {
                 blocked_auto.update(cx, |state, _| *state = Some(run));
                 window.focus(&focus, cx);
             }

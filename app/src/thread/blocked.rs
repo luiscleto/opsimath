@@ -106,7 +106,7 @@ fn blocked_note_with_focus(
     .px(px(14.))
     .py(px(8.))
     .when(!asking, |el| super::filled_focus_ring(el, look.accent))
-    .when_some(focus, |el, focus| el.track_focus(focus))
+    .when_some(focus.filter(|_| !asking), |el, focus| el.track_focus(focus))
     .when(!asking, |el| {
         el.on_click(move |_, window, cx| {
             cx.stop_propagation();

@@ -85,18 +85,10 @@ struct HintBox {
 }
 
 impl RenderOnce for HintBox {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = cx
             .try_global::<OpenHints>()
             .is_some_and(|hints| hints.0.contains(&(self.id.clone(), self.hint.text.clone())));
-        let focus = window
-            .use_keyed_state(
-                SharedString::from(format!("{}-focus", self.id)),
-                cx,
-                |_, cx| controls::tab_handle(cx),
-            )
-            .read(cx)
-            .clone();
         let look = self.look;
         let ring = if look.ink.l > 0.5 && !self.frame.dark {
             self.frame.palette.room.accent
@@ -152,7 +144,6 @@ impl RenderOnce for HintBox {
                 )
         };
         let head = controls::focusable(head, false, ring)
-            .track_focus(&focus)
             .on_click(move |_, window, cx| toggle_hint(key.clone(), window, cx));
         v_flex()
             .w_full()
