@@ -44,6 +44,30 @@ pub enum Row {
     Results(Results),
 }
 
+impl Row {
+    /// The id of the learner's latest message whose undelivered note is already shown by
+    /// `notice` under the reply box, so the thread says it once.
+    pub fn covered_by_notice(rows: &[Row], notice: Option<&crate::send::Notice>) -> Option<String> {
+        let notice = notice?;
+        let last = rows.iter().rev().find_map(|row| match row {
+            Row::Message(m) if m.kind.by_learner() => Some(m),
+            _ => None,
+        })?;
+        let same = match notice {
+            crate::send::Notice::Refused { role, reason } => {
+                last.role == *role
+                    && last.delivered == Some(false)
+                    && last.reason.as_deref() == Some(reason.as_str())
+            }
+            crate::send::Notice::Unconfirmed(role) => {
+                last.role == *role && last.delivered.is_none()
+            }
+            _ => false,
+        };
+        same.then(|| last.id.clone())
+    }
+}
+
 /// The head of one session's run in the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Head {
@@ -483,6 +507,40 @@ mod tests {
             head.who().contains("Mon 23 Nov"),
             "begun the evening before, in any zone: {}",
             head.who()
+        );
+    }
+
+    #[test]
+    fn a_refusal_notice_under_the_box_covers_only_the_matching_latest_send() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let mut refused = message("m2", &lesson, Kind::Reply, "2026-11-24T10:06:00Z");
+        refused.delivered = Some(false);
+        refused.reason = Some("the tutor could not be reached".into());
+        let rows = vec![
+            Row::Message(message("m1", &lesson, Kind::Ask, "2026-11-24T10:05:00Z")),
+            Row::Message(refused),
+        ];
+        let notice = crate::send::Notice::Refused {
+            role: Role::Tutor,
+            reason: "the tutor could not be reached".into(),
+        };
+        assert_eq!(
+            Row::covered_by_notice(&rows, Some(&notice)).as_deref(),
+            Some("m2")
+        );
+        assert_eq!(Row::covered_by_notice(&rows, None), None);
+        let other = crate::send::Notice::Refused {
+            role: Role::Tutor,
+            reason: "another reason".into(),
+        };
+        assert_eq!(Row::covered_by_notice(&rows, Some(&other)), None);
+        let mut unconfirmed = message("m3", &lesson, Kind::Reply, "2026-11-24T10:07:00Z");
+        unconfirmed.delivered = None;
+        let rows = vec![Row::Message(unconfirmed)];
+        let unsure = crate::send::Notice::Unconfirmed(Role::Tutor);
+        assert_eq!(
+            Row::covered_by_notice(&rows, Some(&unsure)).as_deref(),
+            Some("m3")
         );
     }
 }

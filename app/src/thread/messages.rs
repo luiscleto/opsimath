@@ -119,15 +119,19 @@ pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
     column.into_any_element()
 }
 
-pub(super) fn learner(message: &Message, frame: &Frame) -> AnyElement {
+pub(super) fn learner(message: &Message, quiet_note: bool, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let note = match message.delivered {
-        Some(false) => Some(format!(
-            "Not delivered: {}",
-            message.reason.as_deref().unwrap_or("opsi gave no reason")
-        )),
-        None => Some("Could not confirm that it arrived.".to_string()),
-        Some(true) => None,
+    let note = if quiet_note {
+        None
+    } else {
+        match message.delivered {
+            Some(false) => Some(format!(
+                "Not delivered: {}",
+                message.reason.as_deref().unwrap_or("opsi gave no reason")
+            )),
+            None => Some("Could not confirm that it arrived.".to_string()),
+            Some(true) => None,
+        }
     };
     v_flex()
         .w(frame.measure)

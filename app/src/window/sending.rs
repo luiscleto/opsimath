@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Event, Landed, Landing, Recipient, ReplyBox, Row};
+use crate::model::{self, Appealed, Back, Event, Landed, Landing, Recipient, ReplyBox};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -357,20 +357,24 @@ impl Workspace {
         )
     }
 
-    /// The notices under the box on screen, `boxes`, in words. In the thread, a refusal the
-    /// thread already shows under the message leaves its reason out; elsewhere the notice is
-    /// all the learner sees.
+    /// The notices under the box on screen, `boxes`, in words.
     pub(super) fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Vec<String> {
         let recipient = self.recipient();
-        let thread = in_thread.then(|| (&recipient, self.last_reason()));
+        let thread = in_thread.then_some((&recipient, None));
         self.notices.under(boxes, thread)
     }
 
-    /// The reason the thread shows under the last thing the learner sent.
-    fn last_reason(&self) -> Option<&str> {
-        self.rows.iter().rev().find_map(|row| match row {
-            Row::Message(m) if m.kind.by_learner() => Some(m.reason.as_deref()),
+    /// The thread's active send notice when it is shown under the reply box, so the matching
+    /// failed message row does not repeat it.
+    pub(super) fn shown_thread_send_notice(&self) -> Option<&Notice> {
+        let (notice, which) = self.notices.sent.as_ref()?;
+        if *which != Which::Thread {
+            return None;
+        }
+        let closed_above = match self.recipient() {
+            Recipient::Closed(role) => Some(role),
             _ => None,
-        })?
+        };
+        send::shown(notice, closed_above).then_some(notice)
     }
 }

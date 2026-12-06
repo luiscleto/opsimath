@@ -15,7 +15,7 @@ use crate::drafts::Which;
 use crate::files;
 use crate::model::{self, Event, Go, Handoff, Landing, Recipient, Row};
 use crate::theme::{Palette, SANS};
-use crate::thread::{self, Card, Frame, OnAppeal};
+use crate::thread::{self, Card, Frame, OnAppeal, RowLook};
 use crate::topbar;
 use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
@@ -469,6 +469,30 @@ impl Workspace {
             .child(to)
             .children(chips)
             .child(field)
+            .children(notices.into_iter().map(|notice| {
+                h_flex()
+                    .mt(px(8.))
+                    .gap(px(8.))
+                    .items_start()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.accent.opacity(0.4))
+                    .bg(p.accent_soft)
+                    .text_size(px(13.))
+                    .line_height(relative(1.4))
+                    .text_color(p.ink)
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(6.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(p.accent),
+                    )
+                    .child(div().flex_1().min_w_0().child(notice))
+            }))
             .when_some(appeal_note, |el, note| {
                 el.child(
                     div()
@@ -486,14 +510,6 @@ impl Workspace {
                 )
             })
             .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
-            .children(notices.into_iter().map(|notice| {
-                div()
-                    .mt(px(8.))
-                    .text_size(px(12.5))
-                    .line_height(relative(1.4))
-                    .text_color(p.ink2)
-                    .child(notice)
-            }))
     }
 
     /// The thread's rows, with the cards' buttons and the chapters' toggles.
@@ -516,6 +532,7 @@ impl Workspace {
             Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
         let shelf = self.shelf(cx);
         let terminals = self.terminals_view(cx);
+        let covered_send = Row::covered_by_notice(&self.rows, self.shown_thread_send_notice());
         MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
@@ -565,7 +582,13 @@ impl Workspace {
             {
                 return thread::blocked_row(blocked, &terminals, &frame);
             }
-            thread::row(row, &frame, card, &on_toggle)
+            let look = RowLook {
+                quiet_note: matches!(
+                    row,
+                    Row::Message(m) if covered_send.as_deref() == Some(m.id.as_str())
+                ),
+            };
+            thread::row(row, &frame, look, card, &on_toggle)
         })
         .jump_button(false)
         .with_list_style(StyleRefinement::default().pt(px(4.)).pb(px(22.)))

@@ -70,11 +70,26 @@ pub struct Card {
     pub on_appeal: OnAppeal,
 }
 
+/// Per-row context that changes how a row draws without changing `Frame`.
+#[derive(Clone, Copy, Default)]
+pub struct RowLook {
+    /// Hide the duplicate delivery note under a failed send while the box notice shows it.
+    pub quiet_note: bool,
+}
+
 /// Draws one row. `on_toggle` opens or folds a chapter by its key.
-pub fn row(row: &Row, frame: &Frame, card: Option<Card>, on_toggle: &OnKey) -> AnyElement {
+pub fn row(
+    row: &Row,
+    frame: &Frame,
+    look: RowLook,
+    card: Option<Card>,
+    on_toggle: &OnKey,
+) -> AnyElement {
     let body = match (row, card) {
         (Row::Message(message), _) if message.kind == Kind::Poke => poke(message, frame),
-        (Row::Message(message), _) if message.kind.by_learner() => learner(message, frame),
+        (Row::Message(message), _) if message.kind.by_learner() => {
+            learner(message, look.quiet_note, frame)
+        }
         (Row::Message(message), _) => session(message, frame),
         (Row::Date(day), _) => date_line(*day, frame),
         (Row::Earlier(day), _) => earlier(*day, frame, on_toggle),
