@@ -318,10 +318,10 @@ fn pips(level: u8, fading: bool, p: Palette) -> Div {
                 .flex_1()
                 .h(px(6.))
                 .rounded(px(2.))
-                .bg(match (filled, fading) {
-                    (true, true) => p.faint,
-                    (true, false) => p.ink2,
-                    (false, _) => p.rule2,
+                .map(|el| match (filled, fading) {
+                    (true, true) => el.border(px(1.5)).border_color(p.ink2),
+                    (true, false) => el.bg(p.ink2),
+                    (false, _) => el.bg(p.rule2),
                 })
         }))
 }
