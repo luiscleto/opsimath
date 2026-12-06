@@ -7,10 +7,11 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
-use crate::theme::{Ground, MONO, Palette, SANS};
+use crate::theme::{Ground, MONO, SANS};
 use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
 
@@ -85,6 +86,8 @@ pub struct Drawer<'a> {
     pub sheet: bool,
     /// The output's scroll, which opens at its end, where test runners sum up.
     pub output_scroll: ScrollHandle,
+    pub check_focus: Option<FocusHandle>,
+    pub stop_focus: Option<FocusHandle>,
     pub on_folder: OnClick,
     pub on_check: OnClick,
     pub on_stop: OnClick,
@@ -100,7 +103,14 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         .items_center()
         .child(day::label("Lab", p).mb_0())
         .when(d.sheet, |el| {
-            el.child(thread::quiet_button("lab-close", "Close", p).on_click(d.on_close))
+            el.child(
+                controls::with_shortcut(
+                    controls::quiet_button("lab-close", "Close", p),
+                    "Close",
+                    model::KEY_CLOSE,
+                )
+                .on_click(d.on_close),
+            )
         });
     let mut col = v_flex()
         .id("lab-drawer")
@@ -140,17 +150,29 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         .gap(px(6.))
         .when(card.folder, |el| {
             el.child(
-                thread::quiet_button("lab-folder", "Open the lab folder", p).on_click(d.on_folder),
+                controls::quiet_button("lab-folder", "Open the lab folder", p)
+                    .on_click(d.on_folder),
             )
         })
         .when(
             card.can_check && !d.checking && d.elsewhere.is_none(),
             |el| {
-                el.child(thread::quiet_button("lab-check", "Run the check", p).on_click(d.on_check))
+                let button = controls::quiet_button("lab-check", "Run the check", p);
+                let button = match d.check_focus.as_ref() {
+                    Some(handle) => button.track_focus(handle),
+                    None => button,
+                };
+                el.child(button.on_click(d.on_check))
             },
         )
         .when_some(d.elsewhere.filter(|_| card.can_check), |el, title| {
-            el.child(busy(format!("Checking “{title}”…"), p))
+            el.child(controls::quiet_button_state(
+                "lab-busy",
+                &format!("Checking “{title}”…"),
+                false,
+                true,
+                p,
+            ))
         })
         .when(d.checking, |el| {
             let label = if d.stopping {
@@ -158,10 +180,17 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
             } else {
                 "Running the check…"
             };
-            el.child(busy(label.to_string(), p))
-                .when(!d.stopping, |el| {
-                    el.child(thread::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
-                })
+            el.child(controls::quiet_button_state(
+                "lab-busy", label, false, true, p,
+            ))
+            .when(!d.stopping, |el| {
+                let button = controls::quiet_button("lab-stop", "Stop", p);
+                let button = match d.stop_focus.as_ref() {
+                    Some(handle) => button.track_focus(handle),
+                    None => button,
+                };
+                el.child(button.on_click(d.on_stop))
+            })
         });
     let task = task_box(card, true, frame)
         .child(buttons)
@@ -230,22 +259,6 @@ pub fn task_box(card: &LabCard, titled: bool, frame: &Frame) -> Div {
         })
 }
 
-/// A button's place while what it started runs: its words, and no click.
-fn busy(label: String, p: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(p.rule)
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.muted)
-        .child(label)
-}
-
 /// The last check: passed or not, when, how it was recorded, and what the checker
 /// printed.
 fn last_check(
@@ -304,19 +317,40 @@ fn last_check(
         })
 }
 
-/// What the checker printed, in a figure that scrolls both ways and keeps its Copy
-/// button in the corner.
+/// What the checker printed, under a dedicated header bar so output lines never collide
+/// with Copy.
 fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div {
     let p = frame.palette;
-    div()
+    let header = h_flex()
+        .justify_between()
+        .items_center()
+        .px(px(12.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(p.rule)
+        .font_family(SANS)
+        .text_size(px(11.5))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.muted)
+        .child("Output")
+        .child(CopyButton {
+            id: "lab-output-copy".into(),
+            text: output.copied.clone(),
+            ground: p.output,
+            ink: p.ink,
+            hover: p.hover,
+            on: Ground::Page,
+        });
+    v_flex()
         .group(FIGURE)
-        .relative()
         .w(inner)
         .rounded(px(9.))
         .border_1()
         .border_color(p.rule)
         .bg(p.output)
         .overflow_hidden()
+        .child(header)
         .child(
             div()
                 .id("lab-output")
@@ -346,33 +380,14 @@ fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &F
                         )),
                 ),
         )
-        .child(
-            div()
-                .absolute()
-                .top(px(6.))
-                .right(px(8.))
-                .font_family(SANS)
-                .text_size(px(11.5))
-                .line_height(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.muted)
-                .child(CopyButton {
-                    id: "lab-output-copy".into(),
-                    text: output.copied.clone(),
-                    ground: p.output,
-                    ink: p.ink,
-                    hover: p.rule,
-                    on: Ground::Page,
-                }),
-        )
 }
 
 /// One reading: its words, its site, and an arrow for a link, which opens on a click.
 pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
     let site = source.url.as_deref().and_then(model::site);
-    let url = source.url.clone();
-    h_flex()
+    let url = source.url.clone().filter(|url| model::web_link(url));
+    let el = h_flex()
         .id(("lab-reading", index))
         .px(px(14.))
         .py(px(10.))
@@ -396,15 +411,24 @@ pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) ->
                 .when_some(site, |el, site| {
                     el.child(div().text_size(px(12.5)).child(site.to_string()))
                 }),
-        )
-        .when_some(url.filter(|url| model::web_link(url)), |el, url| {
+        );
+    match url {
+        Some(url) => {
             let tip = url.clone();
-            el.cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink2))
-                .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
-                .on_click(move |_, window, cx| on_link(&url, window, cx))
-                .child(div().flex_none().child("↗"))
-        })
+            controls::focusable(
+                el.role(Role::Link)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
+                    .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
+                    .child(div().flex_none().child("↗")),
+                false,
+                p.accent,
+            )
+            .on_click(move |_, window, cx| on_link(&url, window, cx))
+        }
+        None => el,
+    }
 }
 
 /// The worked example: its prose and its code, set to the drawer's width.

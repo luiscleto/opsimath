@@ -110,7 +110,9 @@ fn recorded_words(check: &LastCheck) -> &'static str {
             "Not recorded: your tutor records your practice and labs, since only it knows \
              whether it helped. Tell it what you did."
         }
-        (false, _, Some(Unrecorded::NoRecord)) => "Not recorded: run with --no-record.",
+        (false, _, Some(Unrecorded::NoRecord)) => {
+            "Not recorded: this check was run without recording."
+        }
         (false, _, Some(Unrecorded::Refused)) => "Not recorded: the record was refused.",
         (false, _, Some(Unrecorded::Failed)) => "Not recorded: the record could not be written.",
         (false, _, Some(Unrecorded::CouldNotRun)) => "Not recorded: the checker did not run.",
@@ -369,7 +371,7 @@ mod tests {
         );
         assert_eq!(
             why(Some(Unrecorded::NoRecord)),
-            "Not recorded: run with --no-record."
+            "Not recorded: this check was run without recording."
         );
         assert_eq!(why(Some(Unrecorded::Other)), "Not recorded");
         assert_eq!(
