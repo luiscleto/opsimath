@@ -718,6 +718,8 @@ mod tests {
         assert!(!single_column(sheet_width(1280., 14.)));
         assert_eq!(sheet_width(900., 14.), 872.);
         assert!(single_column(sheet_width(900., 14.)));
+        assert!(single_column(899.));
+        assert!(!single_column(900.));
         assert_eq!(sheet_width(20., 14.), 0.);
     }
 }

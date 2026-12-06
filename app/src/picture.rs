@@ -24,14 +24,15 @@ pub enum Verdict {
 }
 
 /// Why a picture shows as a file row, in words, by what the window found in its bytes and
-/// the media type opsi logged it as.
+/// the media type opsi logged it as; none when the verdict allows drawing it.
 pub fn not_shown(verdict: Verdict, media: &str) -> Option<&'static str> {
     match verdict {
+        Verdict::Draw => None,
         Verdict::TooLarge => Some("too large to show here"),
         Verdict::Unreadable if media == "image/svg+xml" => {
             Some("pictures of this kind are not shown here")
         }
-        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
+        Verdict::Unreadable => Some("cannot be shown here"),
     }
 }
 
@@ -888,8 +889,13 @@ mod tests {
 
     #[test]
     fn not_shown_names_why_a_picture_falls_back_to_a_file_row() {
+        assert_eq!(not_shown(Verdict::Draw, "image/png"), None);
         assert_eq!(
             not_shown(Verdict::TooLarge, "image/png"),
+            Some("too large to show here")
+        );
+        assert_eq!(
+            not_shown(Verdict::TooLarge, "image/svg+xml"),
             Some("too large to show here")
         );
         assert_eq!(
@@ -898,10 +904,6 @@ mod tests {
         );
         assert_eq!(
             not_shown(Verdict::Unreadable, "image/png"),
-            Some("cannot be shown here")
-        );
-        assert_eq!(
-            not_shown(Verdict::Draw, "image/png"),
             Some("cannot be shown here")
         );
     }

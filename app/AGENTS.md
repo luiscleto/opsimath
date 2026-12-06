@@ -30,8 +30,9 @@ reads `opsi ... --json` views and sends the learner's words with `opsi reply`,
                          the box is held to; changed only by `step`, one event at a time
       recipient.rs       who the reply box writes to, and what stays after a send
       reply.rs           what typing, a file, an appeal and a finished send do to
-                         the reply box's pin, appeals, files and notice, and `BoxGate`
-                         for all four boxes' send/attach rules
+                         the reply box's pin, appeals, files and notice, `BoxGate` /
+                         `BoxMode` for all four boxes' send/attach/lock rules, and
+                         `focus_after_remove` for chip removal
       aside.rs           the thread box's drafts, one to a conversation, those put
                          aside while it writes elsewhere, and the send on its way
       chapters.rs        what each session's run said, as the thread's chapters,
@@ -46,8 +47,9 @@ reads `opsi ... --json` views and sends the learner's words with `opsi reply`,
       room.rs            the exam room, its focus policy and its scroll state
       subjects.rs        the Subjects sheet: lessons, evidence, sheet width and columns
       home.rs            where the learner left off, and the open conversations
-      keys.rs            unified layer stack (`Layers`), keyboard shortcuts, Escape
-                         order, focus-trap priority and top-bar prominence
+      keys.rs            unified layer stack (`Layers`, `LayerInput`), keyboard
+                         shortcuts, Escape order, focus-trap priority, top-bar
+                         prominence, `box_takes_page_key` and `exam_card_in_view`
       alerts.rs          blocked sessions, notifications, showing a terminal
       lab.rs             the lab drawer's words, and where the drawer stands
       words.rs           numbers, lists, levels, days, headings and links in words
@@ -80,11 +82,12 @@ reads `opsi ... --json` views and sends the learner's words with `opsi reply`,
     src/send.rs          what a send does through opsi, and what the boxes show when a
                          send did not arrive or a start did not simply work
     src/watch.rs         what the app watches in the vault, and which writes matter
-    src/controls.rs      the app's controls: buttons (filled, quiet, icon, room, subtle),
-                         links, choices, input frames, disclosure marks, focusable
-                         regions, `OnKey`, scroll wrappers (`scroll_y`, `scroll_x`,
-                         `reveal_in_scroll`, `scroll_to_bottom`, `scroll_by_key`,
-                         `scroll_area_by_key`), focus helpers (`give_focus`,
+    src/controls.rs      the app's controls: buttons (filled, quiet, icon), links,
+                         choices, input frames, disclosure marks, focusable regions
+                         and roving items, `OnKey`, scroll wrappers (`scroll_y`,
+                         `scroll_x`, `reveal_in_scroll`, `scroll_to_bottom`,
+                         `on_page_scroll`, `on_page_scroll_boxes`, `on_page_scroll_with`,
+                         `scroll_area_by_key`, `PAGE_STEP`), focus helpers (`give_focus`,
                          `focus_for_input`, `focus_layer`, `clear_app_focus`,
                          `begin_frame`), tooltips (`with_shortcut`, `tooltip`) and
                          the shared focus ring

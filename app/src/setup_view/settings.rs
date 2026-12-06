@@ -549,7 +549,7 @@ pub fn shortcuts_section(p: Palette) -> Div {
         .mt(px(8.))
         .child(section("Keyboard shortcuts", p))
         .child(div().mb(px(10.)).child(hint(
-            "Navigation and theme shortcuts are inactive inside the exam room and while a confirmation is open.",
+            "Navigation and theme shortcuts are inactive inside the exam room and while a picture or a confirmation is open.",
             p,
         )))
         .child(

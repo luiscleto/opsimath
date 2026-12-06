@@ -18,15 +18,17 @@
 # next: as ended, with the dean open since the morning, so the thread shows the lesson
 #   just ended and the next step under it, above the dean's chapter.
 # asking: as home, with the dean open and its question waiting.
-# dean-blocked: as asking, and the dean waits on a prompt in its own terminal.
+# dean-blocked: as asking, and the dean waits on a prompt in its own terminal (lands on
+#   the thread because the dean is open; press Ctrl+1 to see the blocked dean on Home).
 # chapters: as home, with two dean conversations earlier today, both closed, and the
 #   dean open now.
 # struck: the dean struck today's lesson and says so; the dean is open.
 # exam: an examiner has graded a review and asked its second question, which the learner
 #   asked about.
-# exam-long: as exam, with a long multi-paragraph question and code block that overflows
-#   the 800 px window height.
-# ten-subjects: as home, with ten subjects in the map so Subjects' tab strip overflows.
+# exam-long: as exam, with yesterday's lesson behind it and a long multi-paragraph
+#   question and code block that overflows the 800 px window height.
+# ten-subjects: as home (lands on Home), with ten subjects in the map so Subjects' tab
+#   strip overflows.
 # results: the examiner has graded the exam too, given its feedback and asked what next.
 # subjects: as results; the shot opens Rust on the Subjects sheet.
 # graded: as results, but the examiner has closed, so the card ends with the next step.
@@ -297,7 +299,7 @@ esac
 
 # The lesson ran yesterday on the home scenes and the examiner's, and runs now on the others.
 back=0
-case $scene in home | earlier | hold | placements | empty | empty-held | asking | chapters | exam | exam-math | results | subjects | graded | beyond) back=1440 ;; esac
+case $scene in home | earlier | hold | placements | empty | empty-held | asking | dean-blocked | chapters | exam | exam-long | exam-math | results | subjects | graded | beyond | ten-subjects) back=1440 ;; esac
 mkdir -p "$dir/.opsimath"
 dean=$(entry t5 opsi-dean dean "" 40)
 tutor=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust","node":"r9.2"' $((back + 25)))

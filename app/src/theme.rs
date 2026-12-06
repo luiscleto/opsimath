@@ -695,9 +695,10 @@ mod tests {
                 room.action_ink,
                 room.action,
             );
-            assert_ne!(
-                room.field, room.card,
-                "{theme}: exam room answer box fill must differ from its card"
+            let apart = (lightness(room.field) - lightness(room.card)).abs();
+            assert!(
+                apart >= 3.5,
+                "{theme}: exam room answer box fill is only {apart:.1} L* from its card"
             );
 
             let dark_callouts = [

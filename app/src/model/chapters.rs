@@ -111,6 +111,7 @@ impl Row {
             (Some(Row::Message(before)), Row::Message(message)) => {
                 before.session == message.session
                     && matches!(before.kind, Kind::Say | Kind::Ask)
+                    && matches!(message.kind, Kind::Say | Kind::Ask)
                     && (message.ts - before.ts).num_minutes() < 10
             }
             _ => false,
@@ -208,13 +209,15 @@ impl Head {
 
     /// "A lesson today at 14:15 was struck from the record."
     pub fn struck_line(&self) -> String {
-        let clock = self
-            .at
-            .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
-            .unwrap_or_default();
-        let when = match self.day {
-            Some(day) => format!("on {} at {clock}", day.format("%a %-d %b")),
-            None => format!("today at {clock}"),
+        let when = match (self.day, self.at) {
+            (Some(day), Some(at)) => format!(
+                "on {} at {}",
+                day.format("%a %-d %b"),
+                at.with_timezone(&Local).format("%H:%M")
+            ),
+            (Some(day), None) => format!("on {}", day.format("%a %-d %b")),
+            (None, Some(at)) => format!("today at {}", at.with_timezone(&Local).format("%H:%M")),
+            (None, None) => "today".to_string(),
         };
         let what = match self.role {
             Role::Tutor => "A lesson",
@@ -710,8 +713,9 @@ mod tests {
         let m1 = Row::Message(message("m1", &lesson, Kind::Say, "2026-11-24T10:00:00Z"));
         let m2 = Row::Message(message("m2", &lesson, Kind::Ask, "2026-11-24T10:09:00Z"));
         let m3 = Row::Message(message("m3", &lesson, Kind::Say, "2026-11-24T10:19:00Z"));
-        let reply = Row::Message(message("m4", &lesson, Kind::Reply, "2026-11-24T10:20:00Z"));
-        let after_reply = Row::Message(message("m5", &lesson, Kind::Say, "2026-11-24T10:21:00Z"));
+        let reply = Row::Message(message("m4", &lesson, Kind::Reply, "2026-11-24T10:02:00Z"));
+        let poke = Row::Message(message("m7", &lesson, Kind::Poke, "2026-11-24T10:03:00Z"));
+        let after_reply = Row::Message(message("m5", &lesson, Kind::Say, "2026-11-24T10:04:00Z"));
         let other = Row::Message(message("m6", &dean, Kind::Say, "2026-11-24T10:01:00Z"));
 
         assert!(!Row::continues(None, &m1));
@@ -719,6 +723,14 @@ mod tests {
         assert!(
             !Row::continues(Some(&m2), &m3),
             "ten minutes starts a new speaker block"
+        );
+        assert!(
+            !Row::continues(Some(&m1), &reply),
+            "a learner reply never continues the session's block"
+        );
+        assert!(
+            !Row::continues(Some(&m1), &poke),
+            "a poke never continues the session's block"
         );
         assert!(
             !Row::continues(Some(&reply), &after_reply),
@@ -734,11 +746,11 @@ mod tests {
     fn struck_line_names_the_role_and_time() {
         let at: Time = "2026-11-24T14:15:00Z".parse().unwrap();
         let clock = at.with_timezone(&chrono::Local).format("%H:%M").to_string();
-        let head = |role, day| Head {
+        let head = |role, at, day| Head {
             key: "k".into(),
             what: "Lesson".into(),
             role,
-            at: Some(at),
+            at,
             day,
             count: 1,
             open: false,
@@ -748,21 +760,29 @@ mod tests {
             follows: None,
         };
         assert_eq!(
-            head(Role::Tutor, None).struck_line(),
+            head(Role::Tutor, Some(at), None).struck_line(),
             format!("A lesson today at {clock} was struck from the record.")
         );
         assert_eq!(
-            head(Role::Examiner, None).struck_line(),
+            head(Role::Examiner, Some(at), None).struck_line(),
             format!("An exam today at {clock} was struck from the record.")
         );
         assert_eq!(
-            head(Role::Dean, None).struck_line(),
+            head(Role::Dean, Some(at), None).struck_line(),
             format!("A conversation with the dean today at {clock} was struck from the record.")
         );
         let earlier = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
         assert_eq!(
-            head(Role::Other, Some(earlier)).struck_line(),
+            head(Role::Other, Some(at), Some(earlier)).struck_line(),
             format!("A conversation on Sun 22 Nov at {clock} was struck from the record.")
+        );
+        assert_eq!(
+            head(Role::Tutor, None, None).struck_line(),
+            "A lesson today was struck from the record."
+        );
+        assert_eq!(
+            head(Role::Other, None, Some(earlier)).struck_line(),
+            "A conversation on Sun 22 Nov was struck from the record."
         );
     }
 }

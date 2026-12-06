@@ -1054,23 +1054,40 @@ mod tests {
 
     #[test]
     fn init_failure_message_hides_raw_os_permission_errors() {
-        let msg = init_failure_message("creating /ro/study: Permission denied (os error 13)");
-        assert!(msg.contains("Go back and choose another folder"));
-        assert!(!msg.contains("os error 13"));
+        for raw in [
+            "creating /ro/study: Permission denied (os error 13)",
+            "Read-only file system",
+        ] {
+            let msg = init_failure_message(raw);
+            assert!(msg.contains("Go back and choose another folder"), "{raw}");
+            assert!(!msg.contains("os error 13"), "{raw}");
+        }
     }
 
     #[test]
     fn open_folder_and_channel_failure_messages_name_their_own_action() {
-        let open_perm = open_folder_failure_message("Permission denied (os error 13)");
-        assert!(open_perm.starts_with("Could not open that study folder because"));
-        assert!(!open_perm.contains("save your settings"));
+        for raw in [
+            "Permission denied (os error 13)",
+            "Read-only file system",
+            "writing /vault/.opsimath/agents.toml.tmp failed",
+        ] {
+            let open = open_folder_failure_message(raw);
+            assert!(
+                open.starts_with("Could not open that study folder because"),
+                "{raw}"
+            );
+            assert!(!open.contains("save your settings"), "{raw}");
+            let chan = channel_failure_message(raw);
+            assert!(
+                chan.starts_with("Could not turn in-app messages on because"),
+                "{raw}"
+            );
+            assert!(!chan.contains("save your settings"), "{raw}");
+        }
         assert_eq!(
             open_folder_failure_message("corrupt toml"),
             "Could not open that study folder: corrupt toml"
         );
-        let chan_perm = channel_failure_message("Permission denied (os error 13)");
-        assert!(chan_perm.starts_with("Could not turn in-app messages on because"));
-        assert!(!chan_perm.contains("save your settings"));
         assert_eq!(
             channel_failure_message("opsi failed"),
             "Could not turn in-app messages on: opsi failed"
