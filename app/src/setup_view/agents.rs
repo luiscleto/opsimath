@@ -377,12 +377,11 @@ impl Render for AgentsForm {
                 .cursor_pointer()
                 .hover(|el| el.bg(p.hover).text_color(p.ink2))
                 .active(|el| el.bg(p.selected).text_color(p.ink2))
-                .child(
-                    div()
-                        .w(px(12.))
-                        .text_size(px(12.))
-                        .child(if self.open { "▾" } else { "▸" }),
-                )
+                .child(div().w(px(12.)).text_size(px(12.)).child(if self.open {
+                    "▾"
+                } else {
+                    "▸"
+                }))
                 .child(
                     div()
                         .text_size(px(14.))

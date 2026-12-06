@@ -11,12 +11,8 @@ use crate::controls;
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
-<<<<<<< HEAD
-use crate::theme::{Ground, MONO, SANS};
-=======
 use crate::setup_view;
-use crate::theme::{MONO, SANS};
->>>>>>> 8f2c522 (Keep shared controls free of custom track_focus, improve row contrast, and add PageDown/PageUp scroll)
+use crate::theme::{Ground, MONO, SANS};
 use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
 

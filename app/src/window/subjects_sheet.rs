@@ -87,7 +87,7 @@ impl Workspace {
             .subjects_room()
             .sheet_width(f32::from(window.viewport_size().width));
         if model::Part::single_column(sheet_width) {
-            window.focus(&self.overlay_focus, cx);
+            window.focus(&self.subjects_focus, cx);
         }
         cx.notify();
     }
@@ -96,7 +96,7 @@ impl Workspace {
     fn back_to_lessons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sheet) = &mut self.subjects {
             sheet.showing_detail = false;
-            window.focus(&self.overlay_focus, cx);
+            window.focus(&self.subjects_focus, cx);
             cx.notify();
         }
     }

@@ -421,7 +421,7 @@ impl Workspace {
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, window, cx| {
                     this.drawer_run = None;
-                    this.keep_overlay_focus(window, cx);
+                    this.keep_layers_focus(window, cx);
                     cx.notify();
                 })),
             },
