@@ -1,19 +1,33 @@
 //! Draws the exam room: the band, the question on its card with the answer field, and
 //! under the card the learner's questions about it to the examiner.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
+use crate::drafts::{self, Attached};
 use crate::files::{self, Tray};
-use crate::markdown::{self, Block};
-use crate::model::{Blocked, Room};
-use crate::theme::{Ground, SANS, SERIF};
-use crate::thread::{self, Figure, Frame, OnClick, Voice};
+use crate::markdown::{self, Block, Part};
+use crate::model::{Blocked, Room, Terminal};
+use crate::picture::{self, Kept, Kind as PictureKind, Stamp, Verdict};
+use crate::theme::{Ground, Palette, SANS, SERIF};
+#[allow(unused_imports)]
+use crate::thread::blocked_note as _;
+use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
 use crate::views::{Kind, Message};
 
 const COLUMN: f32 = 780.;
+const NOTE_INSET: f32 = 16.;
+const ARM: f32 = 12.;
+const STROKE: f32 = 2.;
 
 /// The room's state beside the room itself.
 pub struct Parts<'a> {
@@ -58,34 +72,45 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_ask,
         terminals,
     } = parts;
-    let side = |el: Div| {
-        el.w(px(220.))
+
+    let stop = controls::focusable(
+        div()
+            .id("stop-for-now")
+            .role(Role::Button)
             .flex_none()
+            .px(px(12.))
+            .py(px(7.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(x.ground_rule)
+            .bg(x.ground_field)
             .text_size(px(13.))
-            .text_color(x.band_muted)
-    };
+            .line_height(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(x.band_ink)
+            .cursor_pointer()
+            .hover(|el| el.bg(x.ground_rule))
+            .active(|el| el.bg(x.ground_muted.opacity(0.35)))
+            .child("Stop for now"),
+        false,
+        x.accent,
+    )
+    .on_click(on_stop);
+
     let band = h_flex()
         .h(px(48.))
         .flex_none()
         .px(px(22.))
+        .gap(px(12.))
         .items_center()
         .bg(x.band)
         .border_b_1()
         .border_color(x.ground_rule)
         .font_family(SANS)
-        .child(
-            side(div()).child(
-                div()
-                    .id("stop-for-now")
-                    .cursor_pointer()
-                    .hover(|el| el.text_color(x.band_ink))
-                    .on_click(on_stop)
-                    .child("Stop for now"),
-            ),
-        )
+        .child(h_flex().flex_1().min_w_0().items_center().child(stop))
         .child(
             h_flex()
-                .flex_1()
+                .flex_none()
                 .justify_center()
                 .gap(px(8.))
                 .text_size(px(14.))
@@ -97,7 +122,16 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 .child(div().text_color(x.band_muted).child("·"))
                 .child("feedback at the end"),
         )
-        .child(side(div().text_right()).child("The examiner"));
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_end()
+                .items_center()
+                .text_size(px(13.))
+                .text_color(x.band_muted)
+                .child("The examiner"),
+        );
 
     let answer = Field {
         state: answer,
@@ -116,7 +150,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         tray: ask_tray,
     };
     let blocked = Blocked::of(&room.examiner).map(|blocked| {
-        let look = thread::NoteLook {
+        let look = NoteLook {
             ink: x.ground_ink,
             muted: x.ground_ink,
             accent: x.accent,
@@ -129,13 +163,13 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 rule: x.ground_rule,
                 label: x.ground_muted,
                 ground: Ground::Room,
-                narrowest: column,
-                widest: column,
+                narrowest: column - px(NOTE_INSET),
+                widest: column - px(NOTE_INSET),
             },
         };
         div()
             .mb(px(18.))
-            .child(thread::blocked_note(&blocked, &terminals, look, frame))
+            .child(room_blocked_note(&blocked, &terminals, look, frame))
     });
     let card = card(room, answer, notices, frame, column);
     let aside = aside(room, ask, frame, column);
@@ -144,6 +178,13 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .bg(x.ground)
         .text_color(x.ground_ink)
         .font_family(SANS)
+        // Escape closes a picture viewer on top, handled at page_root, and never leaves
+        // the room or discards what the learner wrote.
+        .capture_key_down(|event, _, cx| {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                cx.stop_propagation();
+            }
+        })
         .child(band)
         .child(
             div()
@@ -174,8 +215,431 @@ struct Field<'a> {
     tray: Option<Tray>,
 }
 
+/// Focused field border: crisp 2 px border with zero layout shift plus a soft outer halo.
+fn field_focus_shadow(border: Hsla, halo_alpha: f32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: border,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: true,
+        },
+        BoxShadow {
+            color: border.opacity(halo_alpha),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(3.),
+            inset: false,
+        },
+    ]
+}
+
+/// A dark-ground copy of `frame` so syntax highlighting and selection inside code figures
+/// on the room's dark ground stay legible in the light theme too.
+fn dark_ground_frame(frame: &Frame) -> Frame {
+    let dark = Palette::for_ground(true);
+    let mut out = frame.clone();
+    out.dark = true;
+    out.palette.syntax = dark.syntax;
+    out.palette.selection = dark.selection;
+    out
+}
+
+/// Blocked-session notice on the room's dark ground, with keyboard-focusable action.
+fn room_blocked_note(
+    blocked: &Blocked,
+    terminals: &thread::Terminals,
+    look: NoteLook,
+    frame: &Frame,
+) -> Div {
+    let id = blocked.id.clone();
+    let state = terminals.states.get(&blocked.id);
+    let asking = state == Some(&Terminal::Asking);
+    let on_show = terminals.on_show.clone();
+    let button = div()
+        .id(SharedString::from(format!("show-terminal-{}", blocked.id)))
+        .role(Role::Button)
+        .flex_none()
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(look.accent)
+        .text_size(px(13.))
+        .line_height(px(15.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(look.accent)
+        .map(|el| match asking {
+            true => el.opacity(0.6).child("Showing its terminal…"),
+            false => el
+                .cursor_pointer()
+                .hover(|el| el.bg(look.accent_soft))
+                .active(|el| el.bg(look.accent_soft))
+                .child("Show its terminal"),
+        });
+    let button = controls::focusable(button, asking, look.accent).when(!asking, |el| {
+        el.on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_show(&id, window, cx)
+        })
+    });
+    let said = |text: String| {
+        div()
+            .text_size(px(13.5))
+            .line_height(relative(1.45))
+            .text_color(look.ink)
+            .child(text)
+    };
+    let dark_frame = dark_ground_frame(frame);
+    let outcome = match state {
+        None | Some(Terminal::Asking) | Some(Terminal::Open(_)) => None,
+        Some(Terminal::Shown) => Some(said(
+            "Its terminal is in front now. Answer the prompt there.".into(),
+        )),
+        Some(Terminal::Opened) => Some(said(
+            "A terminal opened on it. Answer the prompt there.".into(),
+        )),
+        Some(Terminal::Failed(reason)) => {
+            Some(said(format!("Its terminal could not be shown: {reason}.")))
+        }
+        Some(Terminal::Command(command)) => Some(
+            v_flex()
+                .gap(px(8.))
+                .child(said(
+                    "The app cannot open a terminal here. Run this in one, then answer the \
+                     prompt there:"
+                        .into(),
+                ))
+                .child(thread::code_figure(
+                    &format!("attach-{}", blocked.id),
+                    &[Part {
+                        label: "bash".into(),
+                        code: command.clone(),
+                    }],
+                    look.figure,
+                    &dark_frame,
+                )),
+        ),
+    };
+    v_flex()
+        .w_full()
+        .gap(px(8.))
+        .pl(px(NOTE_INSET - 2.))
+        .border_l_2()
+        .border_color(look.accent)
+        .font_family(SANS)
+        .child(
+            h_flex()
+                .gap(px(7.))
+                .items_center()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(look.accent)
+                .child(div().size(px(7.)).rounded_full().bg(look.accent))
+                .child("Needs you in its terminal"),
+        )
+        .child(
+            div()
+                .text_size(px(14.5))
+                .line_height(relative(1.5))
+                .text_color(look.muted)
+                .child(blocked.words()),
+        )
+        .child(h_flex().child(button))
+        .children(outcome)
+}
+
+fn attach_button(tray: &Tray, look: files::Look) -> Stateful<Div> {
+    let arm = |wide: f32, high: f32| {
+        div()
+            .absolute()
+            .left(px((files::CONTROL - wide) / 2.))
+            .top(px((files::CONTROL - high) / 2.))
+            .w(px(wide))
+            .h(px(high))
+            .rounded(px(1.))
+            .bg(look.ink)
+    };
+    let on_pick = tray.on_pick.clone();
+    let el = div()
+        .id(SharedString::from(format!("{}-attach", tray.id)))
+        .role(Role::Button)
+        .aria_label("Attach files")
+        .relative()
+        .flex_none()
+        .size(px(files::CONTROL))
+        .rounded_full()
+        .bg(look.fill)
+        .cursor_pointer()
+        .hover(move |el| el.bg(look.hover))
+        .active(move |el| el.bg(look.hover))
+        .child(arm(ARM, STROKE))
+        .child(arm(STROKE, ARM));
+    let el = controls::focusable(el, false, look.ring);
+    controls::tooltip(el, "Attach files").on_click(move |_, window, cx| {
+        cx.stop_propagation();
+        on_pick(window, cx)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ChipLook {
+    bg: Hsla,
+    border: Hsla,
+    ink: Hsla,
+    muted: Hsla,
+    hover: Hsla,
+    ring: Hsla,
+}
+
+fn room_chips(tray: &Tray, look: ChipLook) -> Option<Div> {
+    let draft = &tray.draft;
+    if draft.files.is_empty() && draft.refused.is_none() {
+        return None;
+    }
+    let chips = draft
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| RoomChip {
+            id: SharedString::from(format!("{}-remove-{index}", tray.id)),
+            index,
+            file: file.clone(),
+            sending: draft.sending(index),
+            on_remove: tray.on_remove.clone(),
+            look,
+        });
+    Some(
+        v_flex()
+            .mb(px(8.))
+            .gap(px(6.))
+            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
+            .when_some(draft.refused.clone(), |el, why| {
+                el.child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(relative(1.4))
+                        .text_color(look.ink)
+                        .child(format!("Not attached: {why}")),
+                )
+            }),
+    )
+}
+
+#[derive(IntoElement)]
+struct RoomChip {
+    id: SharedString,
+    index: usize,
+    file: Attached,
+    sending: bool,
+    on_remove: files::OnIndex,
+    look: ChipLook,
+}
+
+impl RenderOnce for RoomChip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let RoomChip {
+            id,
+            index,
+            file,
+            sending,
+            on_remove,
+            look,
+        } = self;
+        let picture = chip_picture(&file.path, window, cx);
+        let remove = if sending {
+            None
+        } else {
+            let label = format!("Remove {}", file.name);
+            let el = div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_none()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .text_size(px(14.))
+                .text_color(look.muted)
+                .cursor_pointer()
+                .hover(move |el| el.bg(look.hover).text_color(look.ink))
+                .active(move |el| el.bg(look.hover).text_color(look.ink))
+                .child("×");
+            let el = controls::focusable(el, false, look.ring);
+            Some(
+                controls::tooltip(el, "Remove file").on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_remove(index, window, cx)
+                }),
+            )
+        };
+        h_flex()
+            .max_w(px(260.))
+            .gap(px(8.))
+            .items_center()
+            .pl(px(if picture.is_some() { 4. } else { 10. }))
+            .pr(px(4.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(look.border)
+            .bg(look.bg)
+            .when_some(picture, |el, image| {
+                el.child(
+                    img(image)
+                        .flex_none()
+                        .size(px(32.))
+                        .rounded(px(5.))
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .text_color(look.ink)
+                            .child(file.name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(14.))
+                            .text_color(look.muted)
+                            .child(drafts::size_words(file.size)),
+                    ),
+            )
+            .children(remove)
+    }
+}
+
+type ChipRead = Result<Arc<RenderImage>, Verdict>;
+
+const KEPT_CHIP_PICTURES: usize = 16;
+const KEPT_CHIP_BYTES: u64 = 64 * 1024 * 1024;
+const CHIP_LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+thread_local! {
+    static CHIP_PICTURES: RefCell<Kept<PathBuf, (ChipRead, Option<Stamp>)>> =
+        RefCell::new(Kept::new(KEPT_CHIP_PICTURES, KEPT_CHIP_BYTES));
+    static CHIP_READING: RefCell<HashSet<PathBuf>> = RefCell::default();
+    static CHIP_LOOKED: RefCell<HashMap<PathBuf, Instant>> = RefCell::default();
+}
+
+fn chip_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    if CHIP_PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {
+        window.defer(cx, |window, cx| {
+            let gone = CHIP_PICTURES.with(|all| all.borrow_mut().end_frame());
+            for image in gone.into_iter().filter_map(|(read, _)| read.ok()) {
+                cx.drop_image(image, Some(window));
+            }
+        });
+    }
+    let key = path.to_path_buf();
+    let cached = CHIP_PICTURES.with(|all| all.borrow_mut().get(&key));
+    let image = match cached {
+        Some((Ok(image), _)) => Some(image),
+        Some((Err(_), _)) => None,
+        None => {
+            if CHIP_READING.with(|reading| reading.borrow_mut().insert(key.clone())) {
+                let renderer = cx.svg_renderer();
+                let path = key.clone();
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { decode_chip(&path, renderer) });
+                window
+                    .spawn(cx, async move |cx| {
+                        let read = read.await;
+                        let weight = read.0.as_ref().map_or(0, |image| {
+                            (0..image.frame_count())
+                                .filter_map(|f| image.as_bytes(f))
+                                .map(|b| b.len() as u64)
+                                .sum()
+                        });
+                        CHIP_READING.with(|reading| reading.borrow_mut().remove(&key));
+                        CHIP_PICTURES.with(|all| all.borrow_mut().keep(key, read, weight));
+                        let _ = cx.update(|window, _| window.refresh());
+                    })
+                    .detach();
+            }
+            return None;
+        }
+    };
+    let now = Instant::now();
+    let due = CHIP_LOOKED.with(|looked| {
+        let mut looked = looked.borrow_mut();
+        if looked
+            .get(path)
+            .is_some_and(|at| now.duration_since(*at) < CHIP_LOOK_AGAIN)
+        {
+            return false;
+        }
+        looked.retain(|_, at| now.duration_since(*at) < CHIP_LOOK_AGAIN);
+        looked.insert(key.clone(), now);
+        true
+    });
+    if due {
+        let path = key.clone();
+        let stamp = cx
+            .background_executor()
+            .spawn(async move { picture::stamp(&path) });
+        window
+            .spawn(cx, async move |cx| {
+                let stamp = stamp.await;
+                let _ = cx.update(|window, cx| {
+                    let stale = CHIP_PICTURES.with(|all| {
+                        let mut all = all.borrow_mut();
+                        match all.get(&key) {
+                            Some((_, kept)) if kept != stamp => all.forget(&key),
+                            _ => None,
+                        }
+                    });
+                    if let Some((read, _)) = stale {
+                        if let Ok(image) = read {
+                            cx.drop_image(image, Some(window));
+                        }
+                        window.refresh();
+                    }
+                });
+            })
+            .detach();
+    }
+    image
+}
+
+fn decode_chip(path: &Path, renderer: SvgRenderer) -> (ChipRead, Option<Stamp>) {
+    let checked = picture::read(path);
+    let stamp = checked.stamp;
+    let read = (|| {
+        let (kind, bytes) = checked.picture.ok_or(checked.verdict)?;
+        let format = match kind {
+            PictureKind::Png => ImageFormat::Png,
+            PictureKind::Jpeg => ImageFormat::Jpeg,
+            PictureKind::Gif => ImageFormat::Gif,
+            PictureKind::Webp => ImageFormat::Webp,
+        };
+        let image = Image::from_bytes(format, bytes)
+            .to_image_data(renderer)
+            .map_err(|_| Verdict::Unreadable)?;
+        let size = image.size(0);
+        if size.width.0 <= 0 || size.height.0 <= 0 {
+            return Err(Verdict::Unreadable);
+        }
+        Ok(image)
+    })();
+    (read, stamp)
+}
+
 fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: Pixels) -> Div {
-    let x = frame.palette.room;
+    let p = frame.palette;
+    let x = p.room;
     let Field {
         state: answer,
         empty,
@@ -194,7 +658,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
             0 => "The exam is starting".to_string(),
             n => format!("Question {n}"),
         });
-    let mut body = v_flex().child(heading);
+    let mut body = v_flex().w_full().min_w_0().child(heading);
     match &room.question {
         Some(question) => {
             let voice = Voice {
@@ -229,70 +693,90 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
             );
         }
     }
-    let open = room
-        .question
-        .as_ref()
-        .is_some_and(Message::is_open_question);
+    let open = room.open_question();
     if open {
+        let disabled = empty || sending;
         let send = div()
             .id("send-answer")
+            .role(Role::Button)
             .flex_none()
             .px(px(13.))
             .py(px(9.))
             .rounded(px(7.))
+            .border_1()
             .text_size(px(13.))
             .line_height(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .map(|el| {
-                if empty || sending {
-                    el.border_1().border_color(x.rule).text_color(x.muted)
+                if disabled {
+                    el.border_color(x.rule).text_color(x.muted).opacity(0.65)
                 } else {
-                    el.bg(x.action)
+                    el.border_color(x.action)
+                        .bg(x.action)
                         .text_color(x.action_ink)
                         .cursor_pointer()
-                        .on_click(on_answer)
+                        .hover(|el| el.opacity(0.88))
+                        .active(|el| el.opacity(0.76))
                 }
             })
             .child(if sending { "Sending…" } else { "Send answer" });
-        let p = frame.palette;
-        let field = h_flex()
+        let send = controls::focusable(send, disabled, x.accent)
+            .when(!disabled, |el| el.on_click(on_answer));
+
+        let focused = hint.is_some();
+        let field = v_flex()
+            .w_full()
             .mt(px(16.))
-            .items_start()
-            .gap(px(10.))
-            .pl(px(if tray.is_some() { 12. } else { 16. }))
-            .pr(px(16.))
-            .py(px(14.))
-            .min_h(px(132.))
             .rounded(px(12.))
             .border_1()
-            .border_color(x.rule)
+            .border_color(if focused { p.accent } else { x.rule })
+            .when(focused, |el| el.shadow(field_focus_shadow(p.accent, 0.16)))
             .bg(x.card)
-            .text_size(px(16.))
-            .line_height(relative(1.6))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(if tray.is_some() { 108. } else { 132. }))
+                    .px(px(4.))
+                    .pt(px(8.))
+                    .pb(px(6.))
+                    .text_size(px(16.))
+                    .line_height(relative(1.6))
+                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
+            )
             .children(tray.as_ref().map(|tray| {
                 let look = files::Look {
                     fill: x.soft,
                     hover: x.rule,
                     ink: x.ink,
-                    ring: x.action,
+                    ring: p.accent,
                 };
-                files::beside_line(files::attach_button(tray, look), 0.).self_end()
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
-            );
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(x.rule)
+                    .child(attach_button(tray, look))
+            }));
         let field = match &tray {
             Some(tray) => files::takes_drops(field, tray, p),
             None => field,
+        };
+        let chip_look = ChipLook {
+            bg: x.soft,
+            border: x.rule,
+            ink: x.ink,
+            muted: x.muted,
+            hover: x.rule,
+            ring: p.accent,
         };
         body =
             body.child(field)
                 .children(
                     tray.as_ref()
-                        .and_then(|tray| files::chips(tray, p))
+                        .and_then(|tray| room_chips(tray, chip_look))
                         .map(|chips| chips.mt(px(10.))),
                 )
                 .child(
@@ -357,15 +841,16 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                 })),
         );
     }
-    if room.examiner.working() {
-        body = body.child(writing(
-            match (open, room.question.is_some()) {
-                (true, _) => "The examiner is writing",
-                (false, true) => "The examiner is writing the next question",
-                (false, false) => "The examiner is preparing",
-            },
-            x.muted,
-        ));
+    if let Some(line) = room.working_line() {
+        body = body.child(writing(line, x.muted));
+    } else if let Some(line) = room.waiting_line() {
+        body = body.child(
+            div()
+                .mt(px(14.))
+                .text_size(px(13.))
+                .text_color(x.muted)
+                .child(line),
+        );
     }
     for notice in notices {
         body = body.child(
@@ -469,7 +954,9 @@ fn said(
 /// Under the card: what the learner asked about the question and the examiner's answers,
 /// and, while the question is open, the box to ask. Otherwise only what was said.
 fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
-    let x = frame.palette.room;
+    let p = frame.palette;
+    let x = p.room;
+    let dark_frame = dark_ground_frame(frame);
     let Field {
         state: ask,
         empty,
@@ -515,7 +1002,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     &message.id,
                     message.text.clone(),
                     voice,
-                    frame,
+                    &dark_frame,
                 ));
             }
             words.extend(files.map(IntoElement::into_any_element));
@@ -532,7 +1019,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                 narrowest: column - px(92.),
                 widest: column - px(92.),
             };
-            said(message, voice, look, x.ground_muted, frame)
+            said(message, voice, look, x.ground_muted, &dark_frame)
         };
         let refused = message.delivered == Some(false);
         h_flex()
@@ -569,16 +1056,31 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     }),
             )
     });
-    let open = room
-        .question
-        .as_ref()
-        .is_some_and(Message::is_open_question);
+    let open = room.open_question();
     if !open {
-        return v_flex().mt(px(20.)).children(exchange);
+        if room.aside.is_empty() {
+            return div();
+        }
+        return v_flex()
+            .mt(px(20.))
+            .when_some(room.aside_heading(), |el, heading| {
+                el.child(
+                    div()
+                        .mb(px(10.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(x.ground_muted)
+                        .child(heading),
+                )
+            })
+            .children(exchange)
+            .font_family(SANS)
+            .text_color(x.ground_ink);
     }
-    let p = frame.palette;
+    let disabled = empty || sending;
     let button = h_flex()
         .id("ask-examiner")
+        .role(Role::Button)
         .flex_none()
         .h(px(files::CONTROL))
         .px(px(12.))
@@ -590,15 +1092,20 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
         .line_height(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .map(|el| {
-            if empty || sending {
-                el.text_color(x.ground_muted)
+            if disabled {
+                el.text_color(x.ground_muted).opacity(0.65)
             } else {
-                el.text_color(x.ground_ink)
+                el.bg(x.ground)
+                    .text_color(x.ground_ink)
                     .cursor_pointer()
-                    .on_click(on_ask)
+                    .hover(|el| el.bg(x.ground_rule))
+                    .active(|el| el.bg(x.ground_muted.opacity(0.35)))
             }
         })
         .child("Ask");
+    let button =
+        controls::focusable(button, disabled, x.accent).when(!disabled, |el| el.on_click(on_ask));
+    let focused = hint.is_some();
     let asking = h_flex()
         .mt(px(2.))
         .gap(px(10.))
@@ -608,16 +1115,19 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
         .py(px(8.))
         .rounded(px(10.))
         .border_1()
-        .border_color(x.ground_rule)
+        .border_color(if focused { x.ground_ink } else { x.ground_rule })
+        .when(focused, |el| {
+            el.shadow(field_focus_shadow(x.ground_ink, 0.14))
+        })
         .bg(x.ground_field)
         .children(tray.as_ref().map(|tray| {
             let look = files::Look {
                 fill: x.ground_rule,
                 hover: x.ground_muted.opacity(0.45),
                 ink: x.ground_ink,
-                ring: x.ground_ink,
+                ring: x.accent,
             };
-            files::beside_line(files::attach_button(tray, look), 2.)
+            files::beside_line(attach_button(tray, look), 2.)
         }))
         .child(
             div()
@@ -636,6 +1146,14 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
         Some(tray) => files::takes_drops(asking, tray, p),
         None => asking,
     };
+    let chip_look = ChipLook {
+        bg: x.ground_field,
+        border: x.ground_rule,
+        ink: x.ground_ink,
+        muted: x.ground_muted,
+        hover: x.ground_rule,
+        ring: x.accent,
+    };
     v_flex()
         .mt(px(20.))
         .child(
@@ -643,12 +1161,17 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                 .mb(px(10.))
                 .justify_between()
                 .items_baseline()
+                .gap(px(12.))
+                .flex_wrap()
                 .child(
                     div()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(x.ground_ink)
-                        .child("Ask the examiner about this question"),
+                        .child(
+                            room.aside_heading()
+                                .unwrap_or("Ask the examiner about this question"),
+                        ),
                 )
                 .child(
                     div()
@@ -658,10 +1181,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                 ),
         )
         .children(exchange)
-        .children(
-            tray.as_ref()
-                .and_then(|tray| files::chips(tray, frame.palette)),
-        )
+        .children(tray.as_ref().and_then(|tray| room_chips(tray, chip_look)))
         .child(asking)
         .when_some(hint, |el, hint| {
             el.child(
