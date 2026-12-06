@@ -1,7 +1,7 @@
 //! Draws the exam room: the band, the question on its card with the answer field, and
 //! under the card the learner's questions about it to the examiner.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -12,16 +12,13 @@ use gpui_kit::*;
 use crate::controls;
 use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
-use crate::markdown::{self, Block, Part};
-use crate::model::{Blocked, Room, Terminal};
+use crate::markdown::{self, Block};
+use crate::model::{Blocked, Room};
 use crate::theme::{Ground, Palette, SANS, SERIF};
-#[allow(unused_imports)]
-use crate::thread::blocked_note as _;
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
-use crate::views::{Kind, Message, Time};
+use crate::views::{Kind, Message};
 
 const COLUMN: f32 = 780.;
-const NOTE_INSET: f32 = 16.;
 
 /// The room's state beside the room itself.
 pub struct Parts<'a> {
@@ -47,6 +44,7 @@ pub struct Parts<'a> {
     pub on_ask: OnClick,
     /// For an examiner waiting on a prompt in its own terminal.
     pub terminals: thread::Terminals,
+    pub terminal_focus: &'a FocusHandle,
 }
 
 pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
@@ -69,6 +67,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_answer,
         on_ask,
         terminals,
+        terminal_focus,
     } = parts;
 
     let stop = controls::focusable(
@@ -93,10 +92,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         false,
         x.accent,
     )
-    .on_click(move |event, window, cx| {
-        clear_blocked_focus();
-        on_stop(event, window, cx);
-    });
+    .on_click(on_stop);
 
     let band = h_flex()
         .h(px(48.))
@@ -153,11 +149,6 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_send: on_ask,
         tray: ask_tray,
     };
-    let focus_terminal = room.focus_terminal_on_entry();
-    if !focus_terminal {
-        clear_blocked_focus();
-    }
-    let examiner_run = room.examiner.run;
     let blocked = Blocked::of(&room.examiner).map(|blocked| {
         let look = NoteLook {
             ink: x.ground_ink,
@@ -172,15 +163,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 rule: x.ground_rule,
                 label: x.ground_muted,
                 ground: Ground::Room,
-                narrowest: column - px(NOTE_INSET),
-                widest: column - px(NOTE_INSET),
+                narrowest: column,
+                widest: column,
             },
         };
-        div().mb(px(18.)).child(room_blocked_note(
+        div().mb(px(18.)).child(thread::blocked_note(
             &blocked,
-            examiner_run,
-            focus_terminal,
             &terminals,
+            Some(terminal_focus),
             look,
             frame,
         ))
@@ -385,177 +375,6 @@ fn field_focus_shadow(border: Hsla, halo_alpha: f32) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
-}
-
-thread_local! {
-    static BLOCKED_FOCUSED: RefCell<Option<(String, Time)>> = const { RefCell::new(None) };
-}
-
-fn clear_blocked_focus() {
-    BLOCKED_FOCUSED.with(|slot| *slot.borrow_mut() = None);
-}
-
-#[derive(IntoElement)]
-struct ShowTerminalButton {
-    id: String,
-    run: Time,
-    asking: bool,
-    focus_on_entry: bool,
-    accent: Hsla,
-    accent_soft: Hsla,
-    on_show: crate::subjects::OnKey,
-}
-
-impl RenderOnce for ShowTerminalButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            id,
-            run,
-            asking,
-            focus_on_entry,
-            accent,
-            accent_soft,
-            on_show,
-        } = self;
-        let button_id = SharedString::from(format!("show-terminal-{id}"));
-        let button = div()
-            .id(button_id.clone())
-            .role(Role::Button)
-            .flex_none()
-            .px(px(12.))
-            .py(px(7.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(accent)
-            .text_size(px(13.))
-            .line_height(px(15.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(accent)
-            .map(|el| match asking {
-                true => el.opacity(0.6).child("Showing its terminal…"),
-                false => el
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(accent_soft))
-                    .active(move |el| el.bg(accent_soft))
-                    .child("Show its terminal"),
-            });
-        let button = controls::focusable(button, asking, accent);
-        if asking {
-            return button;
-        }
-        let handle = window
-            .use_keyed_state(
-                SharedString::from(format!("{button_id}-handle")),
-                cx,
-                |_, cx| controls::tab_handle(cx),
-            )
-            .read(cx)
-            .clone();
-        if focus_on_entry {
-            let key = (id.clone(), run);
-            let should_focus = BLOCKED_FOCUSED.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if slot.as_ref() != Some(&key) {
-                    *slot = Some(key);
-                    true
-                } else {
-                    false
-                }
-            });
-            if should_focus {
-                window.focus(&handle, cx);
-            }
-        }
-        button.track_focus(&handle).on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_show(&id, window, cx)
-        })
-    }
-}
-
-/// Blocked-session notice on the room's dark ground, with keyboard-focusable action.
-fn room_blocked_note(
-    blocked: &Blocked,
-    run: Time,
-    focus_on_entry: bool,
-    terminals: &thread::Terminals,
-    look: NoteLook,
-    frame: &Frame,
-) -> Div {
-    let state = terminals.states.get(&blocked.id);
-    let asking = state == Some(&Terminal::Asking);
-    let button = ShowTerminalButton {
-        id: blocked.id.clone(),
-        run,
-        asking,
-        focus_on_entry,
-        accent: look.accent,
-        accent_soft: look.accent_soft,
-        on_show: terminals.on_show.clone(),
-    };
-    let said = |text: String| {
-        div()
-            .text_size(px(13.5))
-            .line_height(relative(1.45))
-            .text_color(look.ink)
-            .child(text)
-    };
-    let outcome = match state {
-        None | Some(Terminal::Asking) | Some(Terminal::Open(_)) => None,
-        Some(Terminal::Shown) => Some(said(
-            "Its terminal is in front now. Answer the prompt there.".into(),
-        )),
-        Some(Terminal::Opened) => Some(said(
-            "A terminal opened on it. Answer the prompt there.".into(),
-        )),
-        Some(Terminal::Failed(reason)) => {
-            Some(said(format!("Its terminal could not be shown: {reason}.")))
-        }
-        Some(Terminal::Command(command)) => Some(
-            v_flex()
-                .gap(px(8.))
-                .child(said(
-                    "The app cannot open a terminal here. Run this in one, then answer the \
-                     prompt there:"
-                        .into(),
-                ))
-                .child(thread::code_figure(
-                    &format!("attach-{}", blocked.id),
-                    &[Part {
-                        label: "bash".into(),
-                        code: command.clone(),
-                    }],
-                    look.figure,
-                    frame,
-                )),
-        ),
-    };
-    v_flex()
-        .w_full()
-        .gap(px(8.))
-        .pl(px(NOTE_INSET - 2.))
-        .border_l_2()
-        .border_color(look.accent)
-        .font_family(SANS)
-        .child(
-            h_flex()
-                .gap(px(7.))
-                .items_center()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(look.accent)
-                .child(div().size(px(7.)).rounded_full().bg(look.accent))
-                .child("Needs you in its terminal"),
-        )
-        .child(
-            div()
-                .text_size(px(14.5))
-                .line_height(relative(1.5))
-                .text_color(look.muted)
-                .child(blocked.words()),
-        )
-        .child(h_flex().child(button))
-        .children(outcome)
 }
 
 fn card(

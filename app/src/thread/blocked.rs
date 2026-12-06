@@ -40,7 +40,7 @@ impl Terminals {
             continues: false,
             files: None,
         };
-        blocked_note(blocked, self, NoteLook::paper(&frame), &frame)
+        blocked_note(blocked, self, None, NoteLook::paper(&frame), &frame)
     }
 }
 
@@ -72,15 +72,6 @@ impl NoteLook {
 /// "Show its terminal", and what came of it. It takes the accent, as a question waiting
 /// for the learner does.
 pub fn blocked_note(
-    blocked: &Blocked,
-    terminals: &Terminals,
-    look: NoteLook,
-    frame: &Frame,
-) -> Div {
-    blocked_note_with_focus(blocked, terminals, None, look, frame)
-}
-
-fn blocked_note_with_focus(
     blocked: &Blocked,
     terminals: &Terminals,
     focus: Option<&FocusHandle>,
@@ -228,17 +219,12 @@ pub fn blocked_row(
     h_flex()
         .w_full()
         .justify_center()
-        .child(
-            div()
-                .w(frame.measure)
-                .mt(px(18.))
-                .child(blocked_note_with_focus(
-                    blocked,
-                    terminals,
-                    Some(focus),
-                    NoteLook::paper(frame),
-                    frame,
-                )),
-        )
+        .child(div().w(frame.measure).mt(px(18.)).child(blocked_note(
+            blocked,
+            terminals,
+            Some(focus),
+            NoteLook::paper(frame),
+            frame,
+        )))
         .into_any_element()
 }

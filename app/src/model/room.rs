@@ -188,6 +188,45 @@ impl Room {
         if sending_this { "Sending…" } else { "Ask" }
     }
 
+    /// Decides where keyboard focus should move in the exam room on a render frame.
+    /// Focus never rests outside the room (for example, on a top-bar button after
+    /// stepping out and returning), and moves to "Show its terminal" once per blocked
+    /// run without interrupting an active draft.
+    pub fn focus_target(&self, state: RoomFocusState) -> RoomFocus {
+        let default = if self.open_question() {
+            RoomFocus::Answer
+        } else {
+            RoomFocus::Room
+        };
+        let can_focus_terminal = self.focus_terminal_on_entry()
+            && !state.terminal_asking
+            && !state.terminal_already_focused;
+        if !self.examiner.blocked() && state.terminal_was_focused {
+            return default;
+        }
+        if state.new_question {
+            return if can_focus_terminal {
+                RoomFocus::Terminal
+            } else {
+                RoomFocus::Answer
+            };
+        }
+        if !state.in_room {
+            return if can_focus_terminal {
+                RoomFocus::Terminal
+            } else {
+                default
+            };
+        }
+        if self.open_question() && state.room_shell_focused {
+            return RoomFocus::Answer;
+        }
+        if can_focus_terminal && !state.has_draft {
+            return RoomFocus::Terminal;
+        }
+        RoomFocus::Stay
+    }
+
     /// Vertical scroll offset (`<= 0`) that keeps `[target_top, target_bottom]` within
     /// `[viewport_top + margin, viewport_bottom - margin]`, clamped to `[-max_y, 0]`.
     pub fn scroll_into_view(
@@ -210,6 +249,27 @@ impl Room {
         };
         next.clamp(-max_y.max(0.), 0.)
     }
+}
+
+/// Where keyboard focus should move in the exam room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomFocus {
+    Stay,
+    Terminal,
+    Answer,
+    Room,
+}
+
+/// The window's focus and draft state when deciding focus in the exam room.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoomFocusState {
+    pub in_room: bool,
+    pub room_shell_focused: bool,
+    pub new_question: bool,
+    pub terminal_asking: bool,
+    pub terminal_already_focused: bool,
+    pub terminal_was_focused: bool,
+    pub has_draft: bool,
 }
 
 /// The room, while an examiner is open and today's plan still holds examined work. Its
@@ -787,6 +847,115 @@ mod tests {
         assert_eq!(
             Room::scroll_into_view(48., 800., -200., 40., -50., 600., 16.),
             0.
+        );
+    }
+
+    #[test]
+    fn room_focus_returns_to_answer_or_terminal_after_stepping_out() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let messages = exam_run(&examiner);
+        let open = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+
+        // First entry with a new open question focuses the answer box.
+        assert_eq!(
+            open.focus_target(RoomFocusState {
+                new_question: true,
+                ..Default::default()
+            }),
+            RoomFocus::Answer
+        );
+        // Stepping out ("Stop for now") and returning ("Back to the exam") to the same
+        // question still moves focus into the answer box, never leaving it off screen.
+        assert_eq!(
+            open.focus_target(RoomFocusState::default()),
+            RoomFocus::Answer
+        );
+        // While already inside the room on the same question, focus stays where the learner put it.
+        assert_eq!(
+            open.focus_target(RoomFocusState {
+                in_room: true,
+                ..Default::default()
+            }),
+            RoomFocus::Stay
+        );
+        // When the room shell held focus and a question opens, focus moves to the answer box.
+        assert_eq!(
+            open.focus_target(RoomFocusState {
+                in_room: true,
+                room_shell_focused: true,
+                ..Default::default()
+            }),
+            RoomFocus::Answer
+        );
+
+        // Before the first question arrives, focus lands on the room shell.
+        let starting = room(views(&[], &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(
+            starting.focus_target(RoomFocusState::default()),
+            RoomFocus::Room
+        );
+
+        // Entering while blocked focuses "Show its terminal", unless it is already asking.
+        examiner.status = Some(crate::views::Status::Blocked);
+        let blocked = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(
+            blocked.focus_target(RoomFocusState::default()),
+            RoomFocus::Terminal
+        );
+        assert_eq!(
+            blocked.focus_target(RoomFocusState {
+                terminal_asking: true,
+                ..Default::default()
+            }),
+            RoomFocus::Answer
+        );
+        // Becoming blocked while already in the room takes focus only when no draft is active.
+        assert_eq!(
+            blocked.focus_target(RoomFocusState {
+                in_room: true,
+                ..Default::default()
+            }),
+            RoomFocus::Terminal
+        );
+        assert_eq!(
+            blocked.focus_target(RoomFocusState {
+                in_room: true,
+                has_draft: true,
+                ..Default::default()
+            }),
+            RoomFocus::Stay
+        );
+        // Once the terminal button was already auto-focused for this run, focus stays.
+        assert_eq!(
+            blocked.focus_target(RoomFocusState {
+                in_room: true,
+                terminal_already_focused: true,
+                ..Default::default()
+            }),
+            RoomFocus::Stay
+        );
+        // When the block clears while the terminal button held focus, focus returns to the answer box.
+        assert_eq!(
+            open.focus_target(RoomFocusState {
+                in_room: true,
+                terminal_was_focused: true,
+                ..Default::default()
+            }),
+            RoomFocus::Answer
+        );
+        assert_eq!(
+            starting.focus_target(RoomFocusState {
+                in_room: true,
+                terminal_was_focused: true,
+                ..Default::default()
+            }),
+            RoomFocus::Room
         );
     }
 }

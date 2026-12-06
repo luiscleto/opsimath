@@ -168,6 +168,9 @@ pub struct Workspace {
     page_focus: FocusHandle,
     /// Holds focus in the room when no field does, so its shortcuts still work.
     room_focus: FocusHandle,
+    /// The exam room's "Show its terminal" button, and which blocked run it auto-focused.
+    room_terminal_focus: FocusHandle,
+    room_blocked_auto: Option<(String, Time)>,
     /// The hand-off's button, which has focus while it shows, so Enter goes on.
     handoff_focus: FocusHandle,
     /// Persistent focus handles for the page's top bar and Settings' own top bar.
@@ -383,6 +386,8 @@ impl Workspace {
             focused_question: None,
             page_focus: cx.focus_handle(),
             room_focus: cx.focus_handle(),
+            room_terminal_focus: controls::tab_handle(cx),
+            room_blocked_auto: None,
             handoff_focus: controls::tab_handle(cx),
             bar_focus: BarFocus::new(cx),
             settings_bar_focus: BarFocus::new(cx),

@@ -54,7 +54,7 @@ pub use self::recipient::{
 };
 pub use self::reply::{Appealed, Back, ReplyBox};
 pub use self::results::{Appeal, Outcome, Results};
-pub use self::room::{Room, room, stepped_out};
+pub use self::room::{Room, RoomFocus, RoomFocusState, room, stepped_out};
 pub use self::rows::{
     Landing, Show, at_thread_end, days_to, heading, landing, last_said, new_message, same_place,
     thread, with_on_the_way,

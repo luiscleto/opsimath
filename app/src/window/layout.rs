@@ -12,11 +12,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::drafts::Which;
 use crate::files;
 use crate::model::{
-    self, Close, Effect, Event, KeyAction, Layers, Placement, Room, SettingsBack, ShortcutContext,
-    Where,
+    self, Close, Effect, Event, KeyAction, Layers, Placement, Room, RoomFocus, RoomFocusState,
+    SettingsBack, ShortcutContext, Terminal, Where,
 };
 use crate::settings;
 use crate::theme::{Palette, SANS};
@@ -92,6 +93,7 @@ impl Render for Workspace {
                 .into_any_element();
         }
         if self.settings.is_none() {
+            self.room_blocked_auto = None;
             if self.home == Some(true) {
                 self.focus_home(window, cx);
             } else {
@@ -125,8 +127,8 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    /// Focus goes to the answer field when a new question opens, and back to the room from
-    /// a box of the thread or the home page, which would take keys meant for the room.
+    /// Focus goes to the answer field (or "Show its terminal" when blocked) when entering
+    /// the room or when a new question opens, never resting on a control outside the room.
     fn focus_room(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) {
         let _ = crate::thread::drop_exam_focus(window, cx);
         if self.viewing.is_some() {
@@ -137,8 +139,8 @@ impl Workspace {
             .as_ref()
             .filter(|q| q.is_open_question())
             .map(|q| q.id.clone());
-        let unmounted = !self.page_focus.contains_focused(window, cx);
-        if open.is_some() && open != self.focused_question {
+        let new_question = open.is_some() && open != self.focused_question;
+        if new_question {
             if self.focused_question.is_some() {
                 for field in [&self.answer_box, &self.ask_box] {
                     field.update(cx, |state, cx| state.set_value("", window, cx));
@@ -147,20 +149,34 @@ impl Workspace {
                 self.clear_drafts(&[Which::Answer, Which::Ask], cx);
             }
             self.focused_question = open;
-            self.answer_box
-                .update(cx, |state, cx| state.focus(window, cx));
-        } else if matches!(
-            self.box_with_focus(window, cx),
-            Some(Which::Thread | Which::Dean)
-        ) || unmounted
-            || (open.is_some() && self.room_focus.is_focused(window))
-        {
-            match open {
-                Some(_) => self
-                    .answer_box
-                    .update(cx, |state, cx| state.focus(window, cx)),
-                None => self.room_focus.focus(window, cx),
+        }
+        let blocked_key = (room.examiner.id.clone(), room.examiner.run);
+        let terminal_asking = self.terminals.get(&room.examiner.id) == Some(&Terminal::Asking);
+        let terminal_already_focused = self.room_blocked_auto.as_ref() == Some(&blocked_key);
+        let terminal_was_focused = self.room_terminal_focus.is_focused(window);
+        if !room.examiner.blocked() {
+            self.room_blocked_auto = None;
+        }
+        let target = room.focus_target(RoomFocusState {
+            in_room: self.room_focus.contains_focused(window, cx),
+            room_shell_focused: self.room_focus.is_focused(window),
+            new_question,
+            terminal_asking,
+            terminal_already_focused,
+            terminal_was_focused,
+            has_draft: self.has_draft(Which::Answer, cx) || self.has_draft(Which::Ask, cx),
+        });
+        match target {
+            RoomFocus::Stay => {}
+            RoomFocus::Terminal => {
+                self.room_blocked_auto = Some(blocked_key);
+                controls::give_focus(&self.room_terminal_focus, window, cx);
             }
+            RoomFocus::Answer => {
+                self.answer_box
+                    .update(cx, |state, cx| state.focus(window, cx));
+            }
+            RoomFocus::Room => self.room_focus.focus(window, cx),
         }
     }
 
@@ -784,6 +800,7 @@ impl Workspace {
                     .collect(),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.notices.sent = None;
+                    this.room_blocked_auto = None;
                     this.go(Event::StepOut, cx);
                 })),
                 on_answer: Box::new(
@@ -791,6 +808,7 @@ impl Workspace {
                 ),
                 on_ask: Box::new(cx.listener(|this, _, window, cx| this.ask_examiner(window, cx))),
                 terminals: self.terminals_view(cx),
+                terminal_focus: &self.room_terminal_focus,
             },
             &frame,
             width,
