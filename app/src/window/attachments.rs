@@ -210,10 +210,11 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match picked {
                 Ok(Ok(Some(paths))) => this.attach(which, paths, Vec::new(), to, cx),
                 Ok(Err(error)) => {
-                    this.drafts.entry(which).or_default().refused = Some(format!(
-                        "the file picker could not open: {}; drop the files on the box or paste them instead",
-                        format!("{error:#}").trim_end_matches('.')
-                    ));
+                    eprintln!("file picker failed: {error:#}");
+                    this.drafts.entry(which).or_default().refused = Some(
+                        "Could not open the file picker on this system. Drop files onto the box or paste them with Ctrl+V instead."
+                            .to_string(),
+                    );
                     cx.notify();
                 }
                 _ => {}
