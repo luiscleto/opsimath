@@ -5,18 +5,15 @@ use chrono::{DateTime, Local};
 
 use crate::views::{Evidence, LogEntry, MapNode, MapTopic, Today, find_node};
 
-use super::day::hold_words;
 use super::home::{Note, note};
 use super::results::ruling_words;
 use super::words::{join_and, level_words, on_day};
 
-/// The Subjects sheet for a subject with no lessons: the note from its last session, and
-/// how long it is put off, when it is.
+/// The Subjects sheet for a subject with no lessons: the note from its last session, when
+/// it has one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoLessons {
     pub note: Option<Note>,
-    /// "On hold until you resume it".
-    pub held: Option<String>,
 }
 
 /// What the sheet shows in place of the lesson list for a subject that has no lessons;
@@ -33,10 +30,7 @@ pub fn no_lessons(
         .and_then(|t| t.resumes.iter().find(|r| r.topic == topic.name))
         .map(|resume| note(resume, now))
         .filter(|note| !note.lines.is_empty());
-    let held = today
-        .and_then(|t| t.held.iter().find(|h| h.topic == topic.name))
-        .map(|held| hold_words(held.until, now));
-    Some(NoLessons { note, held })
+    Some(NoLessons { note })
 }
 
 /// One part of a subject on the Subjects sheet, with its lessons.
@@ -327,7 +321,7 @@ mod tests {
     use super::*;
     use crate::model::fixtures::{at, map_node, now, resume, rust_map, today, views};
     use crate::model::{Views, day};
-    use crate::views::{Held, Role};
+    use crate::views::Role;
     use chrono::NaiveDate;
 
     fn entry(node: &str, kind: Evidence, grade: Option<&str>, ts: &str, by: &str) -> LogEntry {
@@ -349,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subject_with_no_lessons_shows_its_note_and_hold_instead_of_a_list() {
+    fn a_subject_with_no_lessons_shows_its_note_instead_of_a_list() {
         let empty = MapTopic {
             name: "chem".into(),
             title: "Chemistry".into(),
@@ -359,10 +353,7 @@ mod tests {
         let mut plan = today(vec![]);
         assert_eq!(
             no_lessons(&empty, Some(&plan), now()),
-            Some(NoLessons {
-                note: None,
-                held: None
-            })
+            Some(NoLessons { note: None })
         );
         plan.resumes = vec![resume(
             "chem",
@@ -370,10 +361,6 @@ mod tests {
             "2026-11-24T09:00:00Z",
             Role::Dean,
         )];
-        plan.held = vec![Held {
-            topic: "chem".into(),
-            until: None,
-        }];
         let shown = no_lessons(&empty, Some(&plan), now()).unwrap();
         let note = shown.note.unwrap();
         assert_eq!(note.lines, ["Where Chemistry stands."]);
@@ -382,13 +369,9 @@ mod tests {
             "{:?}",
             note.from
         );
-        assert_eq!(shown.held.as_deref(), Some("On hold until you resume it"));
         assert_eq!(
             no_lessons(&empty, None, now()),
-            Some(NoLessons {
-                note: None,
-                held: None
-            }),
+            Some(NoLessons { note: None }),
             "before the plan is read"
         );
 

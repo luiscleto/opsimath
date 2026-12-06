@@ -35,10 +35,6 @@ pub struct Sheet<'a> {
     /// The subject has no lessons: one pane in place of the list and the lesson.
     pub no_lessons: Option<NoLessons>,
     pub on_ask_dean: OnClick,
-    pub on_resume: OnClick,
-    pub resuming: bool,
-    /// Why resuming it failed, in opsi's words.
-    pub resume_error: Option<String>,
     pub open: Option<&'a str>,
     /// Whether the sheet is narrow enough to show list and detail one at a time.
     pub one_column: bool,
@@ -76,9 +72,6 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         parts,
         no_lessons,
         on_ask_dean,
-        on_resume,
-        resuming,
-        resume_error,
         open,
         one_column,
         showing_detail,
@@ -210,14 +203,11 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         .child(head)
         .child(crate::hold::head_bar(hold, p));
     if let Some(empty) = no_lessons {
-        let pane = Empty {
-            empty,
-            on_ask_dean,
-            on_resume,
-            resuming,
-            resume_error,
-        };
-        return sheet.child(empty_pane(pane, frame));
+        let pane = Empty { empty, on_ask_dean };
+        return sheet.child(controls::scroll_y_with(
+            list_scroll,
+            empty_pane(pane, frame),
+        ));
     }
     let first_lesson_key = parts
         .iter()
@@ -413,22 +403,13 @@ fn lesson_list(
 struct Empty {
     empty: NoLessons,
     on_ask_dean: OnClick,
-    on_resume: OnClick,
-    resuming: bool,
-    resume_error: Option<String>,
 }
 
 /// The one pane of a subject with no lessons: that it has none, the note from its last
-/// session, asking the dean to plan it, and its hold with Resume when it is put off.
+/// session, and asking the dean to plan it. Hold controls live in the sheet head bar.
 fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
-    let Empty {
-        empty,
-        on_ask_dean,
-        on_resume,
-        resuming,
-        resume_error,
-    } = pane;
+    let Empty { empty, on_ask_dean } = pane;
     let note = empty.note.map(|note| {
         let from = note.from.clone().map(|from| {
             let mut chars = from.chars();
@@ -496,29 +477,7 @@ fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
                     "The dean plans a subject's lessons. Ask the dean to plan this one.",
                     controls::quiet_button("ask-dean-to-plan", "Ask the dean", p)
                         .on_click(on_ask_dean),
-                ))
-                .when_some(empty.held, |el, held| {
-                    el.child(action(
-                        &held,
-                        controls::quiet_button_state(
-                            "resume-subject",
-                            if resuming { "Resuming…" } else { "Resume" },
-                            false,
-                            resuming,
-                            p,
-                        )
-                        .when(!resuming, |el| el.on_click(on_resume)),
-                    ))
-                })
-                .when_some(resume_error, |el, error| {
-                    el.child(
-                        div()
-                            .mt(px(8.))
-                            .text_size(px(13.))
-                            .text_color(p.ink2)
-                            .child(format!("Could not resume it: {error}")),
-                    )
-                }),
+                )),
         )
 }
 

@@ -327,7 +327,6 @@ impl Workspace {
         let lesson_entity = cx.entity();
         let step_lesson_entity = cx.entity();
         let frame = page_frame(now, None, cx);
-        let name = sheet.topic.clone();
         let one_column = subjects::single_column(
             self.subjects_sheet_width(f32::from(window.viewport_size().width)),
         );
@@ -358,15 +357,6 @@ impl Workspace {
                         this.ask_the_dean(false, window, cx);
                     }
                 })),
-                on_resume: Box::new(
-                    cx.listener(move |this, _, _, cx| this.hold(name.clone(), None, cx)),
-                ),
-                resuming: self.hold_busy.as_deref() == Some(sheet.topic.as_str()),
-                resume_error: self
-                    .hold_error
-                    .as_ref()
-                    .filter(|(topic, _)| *topic == sheet.topic)
-                    .map(|(_, error)| error.clone()),
                 open: sheet.open.as_deref(),
                 one_column,
                 showing_detail: sheet.showing_detail,
