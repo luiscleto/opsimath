@@ -114,7 +114,20 @@ impl Root {
             Launch::Open(dir) => root.open(dir, window, cx),
             Launch::FirstOpen(gone) => root.set_up(None, gone, window, cx),
         }
+        let root_entity = cx.entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            root_entity.update(cx, |root, cx| root.should_close_window(window, cx))
+        });
         root
+    }
+
+    fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match &self.screen {
+            Some(Screen::Vault(workspace)) => workspace.update(cx, |workspace, cx| {
+                workspace.should_close_window(window, cx)
+            }),
+            _ => true,
+        }
     }
 
     /// Opens the vault in `dir` and remembers it for the next start.

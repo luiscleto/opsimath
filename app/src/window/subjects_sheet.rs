@@ -8,6 +8,7 @@ use chrono::Local;
 use gpui_kit::*;
 
 use crate::model::{self, Event};
+use crate::setup_view::LeaveTo;
 use crate::subjects;
 use crate::theme::Palette;
 use crate::thread;
@@ -171,6 +172,10 @@ impl Workspace {
                 parts: model::parts(topic, topics, now),
                 no_lessons: model::no_lessons(topic, self.today.value.as_ref(), now),
                 on_ask_dean: Box::new(cx.listener(|this, _, window, cx| {
+                    if this.settings.is_some() {
+                        this.try_leave_settings(LeaveTo::AskDean, window, cx);
+                        return;
+                    }
                     this.subjects = None;
                     if this.home == Some(true) {
                         this.dean_box

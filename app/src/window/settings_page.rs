@@ -2,12 +2,12 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
-use crate::GoHome;
 use crate::controls;
-use crate::model::{self, Event};
+use crate::model::Event;
 use crate::settings;
 use crate::setup_view::{self, LeaveTo, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
@@ -17,6 +17,43 @@ use super::layout::NARROW;
 use super::{OpenVault, Workspace, remember};
 
 impl Workspace {
+    /// Whether Settings is open with unsaved edits to the agents form.
+    pub(super) fn settings_has_unsaved_changes(&self, cx: &App) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| s.read(cx).has_unsaved_changes(cx))
+    }
+
+    /// Whether the "Leave without saving?" confirmation over Settings is open.
+    pub(super) fn settings_leave_open(&self, cx: &App) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| s.read(cx).pending_leave().is_some())
+    }
+
+    /// Blocks closing the window when Settings has unsaved edits, asking the learner first.
+    pub fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_has_unsaved_changes(cx) {
+            self.try_leave_settings(LeaveTo::CloseWindow, window, cx);
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Dismisses "Leave without saving?" and puts focus back in Settings.
+    pub(super) fn cancel_settings_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.clone() else {
+            return;
+        };
+        let before = settings.update(cx, |s, cx| s.cancel_leave(cx));
+        match before {
+            Some(handle) => controls::give_focus(&handle, window, cx),
+            None => window.focus(&self.settings_focus, cx),
+        }
+        cx.notify();
+    }
+
     /// Opens Settings from Home or the thread, remembering where focus was so Escape
     /// returns there.
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -32,9 +69,16 @@ impl Workspace {
         let opsi = self.opsi.clone();
         let settings = cx.new(|cx| Settings::new(opsi, window, cx));
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&settings, |_, _, event: &SettingsEvent, cx| match event {
-            SettingsEvent::OpenAnother(dir, vault) => cx.emit(OpenVault(dir.clone(), *vault)),
-        })
+        cx.subscribe(
+            &settings,
+            |this, _, event: &SettingsEvent, cx| match event {
+                SettingsEvent::OpenAnother(dir, vault) => {
+                    this.settings = None;
+                    this.settings_before = None;
+                    cx.emit(OpenVault(dir.clone(), *vault));
+                }
+            },
+        )
         .detach();
         self.settings = Some(settings);
         self.subjects = None;
@@ -51,9 +95,7 @@ impl Workspace {
             return;
         };
         if settings.read(cx).pending_leave().is_some() {
-            settings.update(cx, |s, cx| s.cancel_leave(cx));
-            window.focus(&self.settings_focus, cx);
-            cx.notify();
+            self.cancel_settings_leave(window, cx);
             return;
         }
         if settings.read(cx).has_unsaved_changes(cx) {
@@ -65,7 +107,12 @@ impl Workspace {
     }
 
     /// Leaves Settings for `to`, asking first when agent changes are unsaved.
-    fn try_leave_settings(&mut self, to: LeaveTo, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn try_leave_settings(
+        &mut self,
+        to: LeaveTo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.subjects.is_some() {
             self.close_subjects(window, cx);
         }
@@ -93,7 +140,7 @@ impl Workspace {
             LeaveTo::Thread => {
                 self.leave_home();
                 self.rebuild(cx);
-                self.land(None, cx);
+                self.land_at(crate::model::Landing::End, cx);
                 self.focus_reply_box(window, cx);
             }
             LeaveTo::ExamRoom => {
@@ -101,75 +148,31 @@ impl Workspace {
                 self.leave_home();
                 self.go(Event::EnterRoom, cx);
             }
-            LeaveTo::AnotherVault(dir, vault) => {
+            LeaveTo::AskDean => {
                 self.settings = None;
                 self.settings_before = None;
-                cx.emit(OpenVault(dir, vault));
+                if self.home == Some(true) {
+                    self.dean_box
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                } else {
+                    self.ask_the_dean(false, window, cx);
+                }
+            }
+            LeaveTo::AnotherFolder(dir) => {
+                if let Some(settings) = self.settings.clone() {
+                    settings.update(cx, |s, cx| s.ready_and_open_folder(dir, window, cx));
+                }
+            }
+            LeaveTo::CloseWindow => {
+                self.settings = None;
+                self.settings_before = None;
+                window.remove_window();
             }
         }
     }
 
-    /// The shared top bar on Settings, routing exits through the unsaved-changes check.
-    fn settings_bar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
-        let p = Palette::get(cx);
-        let current = if self.subjects.is_some() {
-            topbar::Current::Subjects
-        } else {
-            topbar::Current::Settings
-        };
-        let open_role = self.recipient().session().map(|s| s.role);
-        let open_room = model::room(self.views()).filter(|_| self.room().is_none());
-        let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
-        let (exam, back) = match model::back_action(open_role, open_room.is_some(), stepped_out) {
-            Some(action) if action.enters_exam => (
-                Some(topbar::Action {
-                    label: action.label,
-                    active: false,
-                    on_click: Box::new(cx.listener(|this, _, window, cx| {
-                        this.try_leave_settings(LeaveTo::ExamRoom, window, cx);
-                    })),
-                }),
-                None,
-            ),
-            Some(action) => (
-                None,
-                Some(topbar::Action {
-                    label: action.label,
-                    active: false,
-                    on_click: Box::new(cx.listener(|this, _, window, cx| {
-                        this.try_leave_settings(LeaveTo::Thread, window, cx);
-                    })),
-                }),
-            ),
-            None => (None, None),
-        };
-        topbar::draw(
-            topbar::TopBar {
-                current,
-                narrow,
-                focus: &self.bar_focus,
-                on_home: Box::new(cx.listener(|this, _, window, cx| {
-                    this.try_leave_settings(LeaveTo::Home, window, cx);
-                })),
-                on_subjects: Box::new(
-                    cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)),
-                ),
-                on_settings: Box::new(
-                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                ),
-                heading: None,
-                exam,
-                lab: None,
-                reading: None,
-                today: None,
-                ask_dean: None,
-                back,
-            },
-            p,
-        )
-    }
-
-    /// The Settings page: the vault, its agents, the theme, notifications and shortcuts.
+    /// The Settings page: the study folder, its agents, the theme, notifications and shortcuts.
     pub(super) fn settings_view(
         &self,
         settings: &Entity<Settings>,
@@ -197,9 +200,11 @@ impl Workspace {
         let scroll = settings.read(cx).scroll();
         let scroll_for_keys = scroll.clone();
         let leave_overlay = settings.read(cx).pending_leave().is_some().then(|| {
-            let prompt_focus = settings.read(cx).prompt_focus().clone();
-            let stay_settings = settings.clone();
-            let stay_backdrop = settings.clone();
+            let prompt_trap_focus = settings.read(cx).prompt_trap_focus().clone();
+            let stay_focus = settings.read(cx).stay_focus().clone();
+            let discard_focus = settings.read(cx).discard_focus().clone();
+            let stay_for_keys = stay_focus.clone();
+            let discard_for_keys = discard_focus.clone();
             let discard_settings = settings.clone();
             div()
                 .id("settings-leave-backdrop")
@@ -213,38 +218,45 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .px(px(24.))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    stay_backdrop.update(cx, |s, cx| s.cancel_leave(cx));
-                    window.focus(&this.settings_focus, cx);
-                    cx.notify();
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cancel_settings_leave(window, cx);
                 }))
                 .child(
                     div()
                         .id("settings-leave-card")
-                        .track_focus(&prompt_focus)
                         .occlude()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .on_key_down(|event: &KeyDownEvent, window, cx| {
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
                             if event.keystroke.modifiers.modified() {
                                 return;
                             }
                             match event.keystroke.key.as_str() {
                                 "left" | "up" => {
                                     cx.stop_propagation();
-                                    window.focus_prev(cx);
+                                    let target = if stay_for_keys.is_focused(window) {
+                                        &discard_for_keys
+                                    } else {
+                                        &stay_for_keys
+                                    };
+                                    controls::give_focus(target, window, cx);
                                 }
                                 "right" | "down" => {
                                     cx.stop_propagation();
-                                    window.focus_next(cx);
+                                    let target = if discard_for_keys.is_focused(window) {
+                                        &stay_for_keys
+                                    } else {
+                                        &discard_for_keys
+                                    };
+                                    controls::give_focus(target, window, cx);
                                 }
                                 _ => {}
                             }
                         })
                         .child(setup_view::leave_prompt(
-                            Box::new(cx.listener(move |this, _, window, cx| {
-                                stay_settings.update(cx, |s, cx| s.cancel_leave(cx));
-                                window.focus(&this.settings_focus, cx);
-                                cx.notify();
+                            &discard_focus,
+                            &stay_focus,
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                this.cancel_settings_leave(window, cx);
                             })),
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 let target =
@@ -256,13 +268,11 @@ impl Workspace {
                             p,
                         )),
                 )
+                .focus_trap("settings-leave-trap", &prompt_trap_focus)
         });
         v_flex()
             .relative()
             .size_full()
-            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
-                this.try_leave_settings(LeaveTo::Home, window, cx);
-            }))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if controls::scroll_by_key(&scroll_for_keys, event, window) {
                     cx.stop_propagation();
@@ -271,7 +281,7 @@ impl Workspace {
             .bg(p.paper)
             .text_color(p.ink)
             .font_family(SANS)
-            .child(self.settings_bar(width < px(NARROW), cx))
+            .child(self.page_bar(topbar::Current::Settings, width < px(NARROW), cx))
             .child(controls::scroll_y_with(
                 scroll,
                 div()

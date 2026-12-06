@@ -20,6 +20,7 @@ use crate::model::{
     SettingsBack, ShortcutContext, Terminal, Where,
 };
 use crate::settings;
+use crate::setup_view::LeaveTo;
 use crate::theme::{Palette, SANS};
 use crate::thread::{MEASURE, OnClick, WIDE};
 use crate::topbar;
@@ -74,13 +75,35 @@ impl Render for Workspace {
         if let Some(room) = self.room() {
             // The exam ends on the thread, at its results, whatever page it began over.
             self.home = Some(false);
-            self.settings = None;
-            self.settings_before = None;
             self.subjects = None;
             self.subjects_before = None;
             self.lab_before = None;
             self.day_before = None;
-            self.focus_room(&room, window, cx);
+            if !self.settings_has_unsaved_changes(cx) {
+                self.settings = None;
+                self.settings_before = None;
+                self.focus_room(&room, window, cx);
+                return page_root(div(), cx)
+                    .track_focus(&self.page_focus)
+                    .child(
+                        div()
+                            .size_full()
+                            .track_focus(&self.room_focus)
+                            .child(self.room_view(&room, window, cx)),
+                    )
+                    .children(viewer)
+                    .into_any_element();
+            }
+            let settings_layer = self.settings.clone().map(|settings| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .child(self.settings_view(&settings, width, cx))
+                    .focus_trap("settings-trap", &self.settings_focus)
+            });
             return page_root(div(), cx)
                 .track_focus(&self.page_focus)
                 .child(
@@ -89,6 +112,7 @@ impl Render for Workspace {
                         .track_focus(&self.room_focus)
                         .child(self.room_view(&room, window, cx)),
                 )
+                .children(settings_layer)
                 .children(viewer)
                 .into_any_element();
         }
@@ -280,8 +304,24 @@ impl Workspace {
     /// once that layer closes, leaving lower stacked layers' saved focus untouched.
     pub(super) fn keep_layers_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewer = self.viewing.is_some();
+        if !viewer
+            && let Some(settings) = &self.settings
+            && settings.read(cx).pending_leave().is_some()
+        {
+            let s = settings.read(cx);
+            let trap = s.prompt_trap_focus().clone();
+            let stay = s.stay_focus().clone();
+            let discard = s.discard_focus().clone();
+            if !trap.contains_focused(window, cx)
+                && !stay.is_focused(window)
+                && !discard.is_focused(window)
+            {
+                controls::give_focus(&stay, window, cx);
+            }
+            return;
+        }
         let subjects = self.subjects_shown();
-        let settings = self.settings.is_some() && self.room().is_none();
+        let settings = self.settings.is_some();
         let lab = self.lab_sheet_covers(window);
         let day = self.day_sheet_covers(window);
 
@@ -431,7 +471,8 @@ impl Workspace {
             &self.bar_focus
         };
         let open_role = self.recipient().session().map(|s| s.role);
-        let open_room = model::room(self.views()).filter(|_| self.room().is_none());
+        let open_room = model::room(self.views())
+            .filter(|_| place == topbar::Current::Settings || self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         let (exam, back) = if place == topbar::Current::Settings {
             match model::settings_back(
@@ -444,10 +485,8 @@ impl Workspace {
                     Some(topbar::Action {
                         label,
                         active: false,
-                        on_click: Box::new(cx.listener(|this, _, _, cx| {
-                            this.notices.sent = None;
-                            this.leave_home();
-                            this.go(Event::EnterRoom, cx);
+                        on_click: Box::new(cx.listener(|this, _, window, cx| {
+                            this.try_leave_settings(LeaveTo::ExamRoom, window, cx);
                         })),
                     }),
                     None,
@@ -458,10 +497,7 @@ impl Workspace {
                         label,
                         active: false,
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
-                            this.leave_home();
-                            this.rebuild(cx);
-                            this.land_at(model::Landing::End, cx);
-                            this.focus_reply_box(window, cx);
+                            this.try_leave_settings(LeaveTo::Thread, window, cx);
                         })),
                     }),
                 ),
@@ -513,7 +549,9 @@ impl Workspace {
                 narrow,
                 focus,
                 on_home: Box::new(cx.listener(move |this, _, window, cx| {
-                    if place == topbar::Current::Home && this.subjects.is_none() {
+                    if place == topbar::Current::Settings {
+                        this.try_leave_settings(LeaveTo::Home, window, cx);
+                    } else if place == topbar::Current::Home && this.subjects.is_none() {
                         this.close_reading(None, window, cx);
                     } else {
                         this.go_home(cx);
@@ -537,8 +575,8 @@ impl Workspace {
         )
     }
 
-    fn layers(&self, window: &Window) -> Layers {
-        if self.room().is_some() {
+    fn layers(&self, window: &Window, cx: &App) -> Layers {
+        if self.room().is_some() && self.settings.is_none() {
             return Layers {
                 in_room: true,
                 viewer: self.viewing.is_some(),
@@ -551,6 +589,7 @@ impl Workspace {
         Layers {
             in_room: false,
             viewer: self.viewing.is_some(),
+            leave_prompt: self.settings_leave_open(cx),
             reading,
             lab_sheet: self.lab_sheet_covers(window),
             day_sheet: self.day_sheet_covers(window),
@@ -559,13 +598,13 @@ impl Workspace {
         }
     }
 
-    fn shortcut_context(&self) -> ShortcutContext {
+    fn shortcut_context(&self, cx: &App) -> ShortcutContext {
         let place = if self.home.is_none() {
             Where::Loading
-        } else if self.room().is_some() {
-            Where::ExamRoom
         } else if self.settings.is_some() {
             Where::Settings
+        } else if self.room().is_some() {
+            Where::ExamRoom
         } else if self.home == Some(true) {
             Where::Home
         } else {
@@ -574,6 +613,7 @@ impl Workspace {
         let recipient = self.recipient();
         ShortcutContext {
             place,
+            leave_prompt: self.settings_leave_open(cx),
             subjects: self.subjects_shown(),
             has_lab: self.current_lab().is_some(),
             lab_open: self.drawer_open(&recipient),
@@ -582,7 +622,7 @@ impl Workspace {
 
     /// Closes the topmost open layer on Escape, returning true when something closed.
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(close) = model::on_escape(self.layers(window)) else {
+        let Some(close) = model::on_escape(self.layers(window, cx)) else {
             return false;
         };
         match close {
@@ -591,6 +631,7 @@ impl Workspace {
                 self.keep_layers_focus(window, cx);
                 cx.notify();
             }
+            Close::LeavePrompt => self.cancel_settings_leave(window, cx),
             Close::LabSheet => {
                 self.drawer_run = None;
                 self.keep_layers_focus(window, cx);
@@ -609,11 +650,17 @@ impl Workspace {
     }
 
     fn handle_shortcut(&mut self, action: KeyAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(effect) = model::on_shortcut(action, self.shortcut_context()) else {
+        let Some(effect) = model::on_shortcut(action, self.shortcut_context(cx)) else {
             return;
         };
         match effect {
-            Effect::GoHome => self.go_home(cx),
+            Effect::GoHome => {
+                if self.settings.is_some() {
+                    self.try_leave_settings(LeaveTo::Home, window, cx);
+                } else {
+                    self.go_home(cx);
+                }
+            }
             Effect::OpenSubjects => self.open_subjects_layer(window, cx),
             Effect::CloseSubjects => self.close_subjects(window, cx),
             Effect::OpenLab => {

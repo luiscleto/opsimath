@@ -35,7 +35,9 @@ pub enum LeaveTo {
     Home,
     Thread,
     ExamRoom,
-    AnotherVault(PathBuf, bool),
+    AskDean,
+    AnotherFolder(PathBuf),
+    CloseWindow,
 }
 
 /// What the Settings page asks of the window around it.
@@ -45,8 +47,8 @@ pub enum SettingsEvent {
     OpenAnother(PathBuf, bool),
 }
 
-/// The open vault's settings: its folder, its agents through `opsi config`, and the
-/// learner channel. The theme is drawn by the window, which owns it.
+/// The open study folder's settings: its folder, its agents through `opsi config`, and
+/// in-app messages. The theme is drawn by the window, which owns it.
 pub struct Settings {
     opsi: Opsi,
     config: Option<Result<Config, String>>,
@@ -58,7 +60,10 @@ pub struct Settings {
     saved: Option<Choices>,
     /// The destination waiting for confirmation while agent edits are unsaved.
     pending_leave: Option<LeaveTo>,
-    prompt_focus: FocusHandle,
+    leave_before: Option<FocusHandle>,
+    prompt_trap_focus: FocusHandle,
+    stay_focus: FocusHandle,
+    discard_focus: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -75,7 +80,10 @@ impl Settings {
             folder_error: None,
             saved: None,
             pending_leave: None,
-            prompt_focus: cx.focus_handle(),
+            leave_before: None,
+            prompt_trap_focus: cx.focus_handle(),
+            stay_focus: controls::tab_handle(cx),
+            discard_focus: controls::tab_handle(cx),
             scroll: ScrollHandle::new(),
         };
         cx.observe(&settings.form, |_, _, cx| cx.notify()).detach();
@@ -87,7 +95,7 @@ impl Settings {
         self.scroll.clone()
     }
 
-    /// Whether the agents form currently holds unsaved changes against the vault's config.
+    /// Whether the agents form currently holds unsaved changes against what was loaded.
     pub fn has_unsaved_changes(&self, cx: &App) -> bool {
         let Some(Ok(config)) = &self.config else {
             return false;
@@ -95,8 +103,9 @@ impl Settings {
         let Some(now) = setup::current(config) else {
             return false;
         };
+        let baseline = setup::initial_baseline(config, &now);
         let form = self.form.read(cx).choices(cx);
-        setup::has_unsaved_changes(&now, form.as_ref().map_err(String::as_str))
+        setup::has_unsaved_changes(&baseline, form.as_ref().map_err(String::as_str))
     }
 
     pub fn pending_leave(&self) -> Option<&LeaveTo> {
@@ -104,25 +113,29 @@ impl Settings {
     }
 
     pub fn ask_to_leave(&mut self, to: LeaveTo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_leave.is_none() {
+            let focused = window.focused(cx);
+            self.leave_before = focused.filter(|handle| {
+                *handle != self.stay_focus
+                    && *handle != self.discard_focus
+                    && *handle != self.prompt_trap_focus
+            });
+        }
         self.pending_leave = Some(to);
-        window.focus(&self.prompt_focus, cx);
-        cx.on_next_frame(window, |this, window, cx| {
-            if this.pending_leave.is_some() {
-                window.focus(&this.prompt_focus, cx);
-                window.focus_next(cx);
-                window.focus_next(cx);
-            }
-        });
+        controls::give_focus(&self.stay_focus, window, cx);
         cx.notify();
     }
 
-    pub fn cancel_leave(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_leave(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        let before = self.leave_before.take();
         if self.pending_leave.take().is_some() {
             cx.notify();
         }
+        before
     }
 
     pub fn confirm_leave(&mut self, cx: &mut Context<Self>) -> Option<LeaveTo> {
+        self.leave_before = None;
         let target = self.pending_leave.take();
         if target.is_some() {
             cx.notify();
@@ -130,8 +143,16 @@ impl Settings {
         target
     }
 
-    pub fn prompt_focus(&self) -> &FocusHandle {
-        &self.prompt_focus
+    pub fn prompt_trap_focus(&self) -> &FocusHandle {
+        &self.prompt_trap_focus
+    }
+
+    pub fn stay_focus(&self) -> &FocusHandle {
+        &self.stay_focus
+    }
+
+    pub fn discard_focus(&self) -> &FocusHandle {
+        &self.discard_focus
     }
 
     /// Reads the vault's settings; with `form`, shows them in the form too, which
@@ -173,7 +194,7 @@ impl Settings {
         let Some(now) = setup::current(config) else {
             return;
         };
-        let wanted = match self.form.read(cx).choices(cx) {
+        let wanted = match self.form.update(cx, |form, cx| form.validate(cx)) {
             Ok(wanted) => wanted,
             Err(why) => {
                 self.error = Some(why);
@@ -192,7 +213,7 @@ impl Settings {
         self.saved = None;
         cx.notify();
         let opsi = self.opsi.clone();
-        let wanted = self.form.read(cx).choices(cx).ok();
+        let wanted = Some(wanted);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -211,9 +232,10 @@ impl Settings {
                         this.read(true, window, cx);
                     }
                     // Some changes may be written before the one that failed: read what
-                    // the vault holds now, and keep the learner's choices.
+                    // the study folder holds now, and keep the learner's choices.
                     Err(error) => {
-                        this.error = Some(format!("{error:#}"));
+                        eprintln!("saving settings failed: {error:#}");
+                        this.error = Some(setup::save_failure_message(&format!("{error:#}")));
                         this.read(false, window, cx);
                     }
                 }
@@ -237,7 +259,8 @@ impl Settings {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if let Err(error) = result {
-                    this.error = Some(format!("{error:#}"));
+                    eprintln!("turning in-app messages on failed: {error:#}");
+                    this.error = Some(setup::save_failure_message(&format!("{error:#}")));
                 }
                 this.read(false, window, cx);
             });
@@ -245,9 +268,27 @@ impl Settings {
         .detach();
     }
 
-    /// Readies the vault in `dir`, if it is one, away from the window, then asks for it
-    /// to open; another folder goes to first open.
+    /// Asks to confirm before touching `dir` when agent edits are unsaved; otherwise
+    /// readies and opens `dir` at once.
     fn open_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.has_unsaved_changes(cx) {
+            self.ask_to_leave(LeaveTo::AnotherFolder(dir), window, cx);
+            return;
+        }
+        self.ready_and_open_folder(dir, window, cx);
+    }
+
+    /// Readies the study folder in `dir`, if it is one, away from the window, then asks
+    /// for it to open; another folder goes to first open.
+    pub fn ready_and_open_folder(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A save that started while the picker was open finishes first.
         if self.busy {
             return;
@@ -263,24 +304,16 @@ impl Settings {
                     async move { setup::is_vault(&looked).then(|| setup::ready_to_open(&looked)) },
                 )
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 this.busy = false;
                 match ready {
-                    Some(Ok(())) => {
-                        if this.has_unsaved_changes(cx) {
-                            this.ask_to_leave(LeaveTo::AnotherVault(dir, true), window, cx);
-                        } else {
-                            cx.emit(SettingsEvent::OpenAnother(dir, true));
-                        }
+                    Some(Ok(())) => cx.emit(SettingsEvent::OpenAnother(dir, true)),
+                    Some(Err(error)) => {
+                        eprintln!("opening study folder failed: {error:#}");
+                        this.folder_error =
+                            Some(setup::save_failure_message(&format!("{error:#}")));
                     }
-                    Some(Err(error)) => this.folder_error = Some(format!("{error:#}")),
-                    None => {
-                        if this.has_unsaved_changes(cx) {
-                            this.ask_to_leave(LeaveTo::AnotherVault(dir, false), window, cx);
-                        } else {
-                            cx.emit(SettingsEvent::OpenAnother(dir, false));
-                        }
-                    }
+                    None => cx.emit(SettingsEvent::OpenAnother(dir, false)),
                 }
                 cx.notify();
             });
@@ -326,7 +359,7 @@ impl Render for Settings {
             .unwrap_or_default();
         let dirty = !self.busy && self.has_unsaved_changes(cx);
         let agents = match &self.config {
-            None => v_flex().child(hint("Reading the vault's settings…", p)),
+            None => v_flex().child(hint("Reading settings…", p)),
             Some(Err(error)) => v_flex().child(failure(error, p)),
             Some(Ok(config)) => {
                 let channel = match config.channel {
@@ -335,7 +368,7 @@ impl Render for Settings {
                         .gap(px(12.))
                         .items_center()
                         .child(div().flex_1().min_w_0().child(hint(
-                            "The learner channel is off, so the app cannot show what sessions say.",
+                            "In-app messages are off, so this app cannot show lessons or send your answers.",
                             p,
                         )))
                         .child(
@@ -344,7 +377,7 @@ impl Render for Settings {
                             ),
                         ),
                     _ => h_flex().mt(px(16.)).child(hint(
-                        "The learner channel is on: it is how the app shows what sessions say and sends your answers.",
+                        "In-app messages are on: lessons and exams show here without a terminal.",
                         p,
                     )),
                 };
@@ -402,7 +435,7 @@ impl Render for Settings {
         };
         v_flex()
             .child(heading("Settings", p))
-            .child(section("Your vault", p))
+            .child(section("Your study folder", p))
             .child(
                 h_flex()
                     .gap(px(12.))
@@ -417,9 +450,10 @@ impl Render for Settings {
                             .child(folder),
                     )
                     .child(
-                        controls::quiet_button("open-another", "Open another vault…", p).on_click(
-                            cx.listener(|this, _, window, cx| this.open_another(window, cx)),
-                        ),
+                        controls::quiet_button("open-another", "Open another study folder…", p)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_another(window, cx)),
+                            ),
                     ),
             )
             .children(self.folder_error.as_deref().map(|error| failure(error, p)))
@@ -472,8 +506,8 @@ pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div
                 .text_size(px(13.))
                 .text_color(p.ink2)
                 .child(
-                    "When a session waits for your answer or needs you in its terminal, and \
-                     this window is not the one you are using.",
+                    "When a lesson, exam, or the dean waits for your answer or needs you in its \
+                     terminal, and this window is not the one you are using.",
                 ),
         )
         .child(
@@ -497,11 +531,15 @@ pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div
         )
 }
 
-/// The global keyboard shortcuts the app binds, read from `model::SHORTCUTS`.
+/// The keyboard shortcuts the app binds, read from `model::SHORTCUTS`.
 pub fn shortcuts_section(p: Palette) -> Div {
     v_flex()
         .mt(px(8.))
         .child(section("Keyboard shortcuts", p))
+        .child(div().mb(px(10.)).child(hint(
+            "Global shortcuts are inactive inside the exam room and while a confirmation is open.",
+            p,
+        )))
         .child(
             v_flex()
                 .border_t_1()
@@ -515,12 +553,22 @@ pub fn shortcuts_section(p: Palette) -> Div {
                         .border_b_1()
                         .border_color(p.rule)
                         .child(
-                            div()
+                            v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(13.5))
-                                .text_color(p.ink2)
-                                .child(shortcut.action),
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .text_color(p.ink2)
+                                        .child(shortcut.action),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .child(shortcut.scope),
+                                ),
                         )
                         .child(
                             div()
@@ -542,7 +590,13 @@ pub fn shortcuts_section(p: Palette) -> Div {
 }
 
 /// The confirmation card shown when leaving Settings with unsaved agent edits.
-pub fn leave_prompt(on_stay: OnClick, on_discard: OnClick, p: Palette) -> Div {
+pub fn leave_prompt(
+    discard_focus: &FocusHandle,
+    stay_focus: &FocusHandle,
+    on_stay: OnClick,
+    on_discard: OnClick,
+    p: Palette,
+) -> Div {
     v_flex()
         .w(px(400.))
         .max_w_full()
@@ -580,12 +634,20 @@ pub fn leave_prompt(on_stay: OnClick, on_discard: OnClick, p: Palette) -> Div {
                 .gap(px(8.))
                 .justify_end()
                 .child(
-                    controls::quiet_button("discard-settings", "Discard changes", p)
-                        .on_click(on_discard),
+                    controls::with_focus(
+                        controls::quiet_button("discard-settings", "Discard changes", p),
+                        discard_focus,
+                        false,
+                    )
+                    .on_click(on_discard),
                 )
                 .child(
-                    controls::primary_button("stay-settings", "Keep editing", false, p)
-                        .on_click(on_stay),
+                    controls::with_focus(
+                        controls::primary_button("stay-settings", "Keep editing", false, p),
+                        stay_focus,
+                        false,
+                    )
+                    .on_click(on_stay),
                 ),
         )
 }

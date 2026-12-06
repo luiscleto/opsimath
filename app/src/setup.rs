@@ -422,6 +422,30 @@ pub fn init_failure_message(error: &str) -> String {
     }
 }
 
+/// Plain error message when saving settings fails.
+pub fn save_failure_message(error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("permission denied")
+        || lower.contains("read-only")
+        || lower.contains("os error")
+        || lower.contains(".tmp")
+    {
+        "Could not save your settings because the study folder cannot be written to. Check its permissions and try again.".to_string()
+    } else {
+        format!("Could not save your settings: {error}")
+    }
+}
+
+/// What the Settings form starts showing for `saved`: `saved` as-is when a shared agent
+/// is configured, or with `first_choice(config)` pre-selected when none is set yet so an
+/// untouched form does not report unsaved changes.
+pub fn initial_baseline(config: &Config, saved: &Choices) -> Choices {
+    Choices {
+        every: saved.every.clone().or_else(|| first_choice(config)),
+        own: saved.own.clone(),
+    }
+}
+
 /// Moves `delta` (-1 or +1) from `current` to the next enabled option, wrapping around.
 pub fn step_enabled(current: Option<usize>, enabled: &[bool], delta: isize) -> Option<usize> {
     let count = enabled.len();
@@ -455,9 +479,9 @@ pub fn has_unsaved_changes(now: &Choices, form: Result<&Choices, &str>) -> bool 
 mod tests {
     use super::{
         Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
-        first_choice, folder_kind, has_unsaved_changes, init_args, init_failure_message, launch,
-        missing_host_message, role_args, shown, step_enabled, typed_folder, validate_choices,
-        warnings,
+        first_choice, folder_kind, has_unsaved_changes, init_args, init_failure_message,
+        initial_baseline, launch, missing_host_message, role_args, save_failure_message, shown,
+        step_enabled, typed_folder, validate_choices, warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -905,6 +929,40 @@ mod tests {
             !has_unsaved_changes(&unset, Err("Write the command, or choose an agent.")),
             "an unset vault with an empty form has nothing unsaved yet"
         );
+
+        let unset_json = r#"{"vault":"v","channel":true,"host":{"present":true,"missing":null},
+          "agents":[{"name":"claude","label":"Claude Code","program":"claude","installed":true,"names_model":true,"model_flag":"--model"},
+                    {"name":"codex","label":"Codex","program":"codex","installed":true,"names_model":true,"model_flag":"--model"}],
+          "roles":[
+            {"role":"dean","command":"","agent":null,"model":null,"own":false}]}"#;
+        let unset_config: Config = parse("config show", unset_json).unwrap();
+        let baseline = initial_baseline(&unset_config, &unset);
+        let preselected = Choices {
+            every: first_choice(&unset_config),
+            own: BTreeMap::new(),
+        };
+        assert!(
+            !has_unsaved_changes(&baseline, Ok(&preselected)),
+            "an untouched unset study folder pre-selecting first_choice is not dirty"
+        );
+        let edited = Choices {
+            every: Some(known("codex", "")),
+            own: BTreeMap::new(),
+        };
+        assert!(
+            has_unsaved_changes(&baseline, Ok(&edited)),
+            "choosing another agent on an unset study folder is dirty"
+        );
+    }
+
+    #[test]
+    fn save_failure_message_hides_temp_file_and_os_errors() {
+        let msg = save_failure_message(
+            "writing /ro/opsimath.toml.991910.tmp: Permission denied (os error 13)",
+        );
+        assert!(msg.contains("cannot be written to"));
+        assert!(!msg.contains(".tmp"));
+        assert!(!msg.contains("os error 13"));
     }
 
     #[test]

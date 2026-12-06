@@ -8,41 +8,58 @@ pub const KEY_LAB: &str = "Ctrl+3";
 pub const KEY_SETTINGS: &str = "Ctrl+,";
 pub const KEY_THEME: &str = "Ctrl+Shift+T";
 pub const KEY_CLOSE: &str = "Esc";
+pub const KEY_SCROLL: &str = "PageUp / PageDown";
+pub const KEY_PASTE: &str = "Ctrl+V";
 
 /// One shortcut in the app's list, shown in Settings and tooltips.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shortcut {
     pub keys: &'static str,
     pub action: &'static str,
+    pub scope: &'static str,
 }
 
-/// Every global keyboard shortcut the app binds, in display order.
-#[allow(dead_code)]
+/// Every keyboard shortcut the app documents in Settings, in display order.
 pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: KEY_HOME,
         action: "Home",
+        scope: "Outside the exam room",
     },
     Shortcut {
         keys: KEY_SUBJECTS,
         action: "Subjects",
+        scope: "Outside the exam room",
     },
     Shortcut {
         keys: KEY_LAB,
         action: "Lab and reading",
+        scope: "In a lesson with a lab",
     },
     Shortcut {
         keys: KEY_SETTINGS,
         action: "Settings",
+        scope: "Outside the exam room",
     },
     Shortcut {
         keys: KEY_THEME,
         action: "Switch theme",
+        scope: "First open and outside the exam room",
     },
     Shortcut {
         keys: KEY_CLOSE,
         action: "Close what is on top, or go back from Settings",
+        scope: "When a sheet, viewer, or Settings is open",
+    },
+    Shortcut {
+        keys: KEY_SCROLL,
+        action: "Scroll the current page or sheet",
+        scope: "First open, Settings, Subjects, and the lab",
+    },
+    Shortcut {
+        keys: KEY_PASTE,
+        action: "Paste files into the focused message box",
+        scope: "Home, thread, and exam room",
     },
 ];
 
@@ -51,6 +68,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
 pub struct Layers {
     pub in_room: bool,
     pub viewer: bool,
+    pub leave_prompt: bool,
     pub reading: bool,
     /// The lab drawer covers the thread as a sheet, not beside it.
     pub lab_sheet: bool,
@@ -64,6 +82,7 @@ pub struct Layers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Close {
     Viewer,
+    LeavePrompt,
     LabSheet,
     DaySheet,
     Subjects,
@@ -78,6 +97,8 @@ pub fn on_escape(layers: Layers) -> Option<Close> {
         Some(Close::Viewer)
     } else if layers.in_room {
         None
+    } else if layers.leave_prompt {
+        Some(Close::LeavePrompt)
     } else if layers.subjects {
         Some(Close::Subjects)
     } else if layers.settings {
@@ -107,6 +128,7 @@ pub enum Where {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortcutContext {
     pub place: Where,
+    pub leave_prompt: bool,
     pub subjects: bool,
     pub has_lab: bool,
     pub lab_open: bool,
@@ -135,10 +157,11 @@ pub enum Effect {
     SwitchTheme,
 }
 
-/// What a global shortcut does in `ctx`: nothing before the first read or inside the exam
-/// room, and Ctrl+3 only when a lesson with a lab is in view.
+/// What a global shortcut does in `ctx`: nothing before the first read, inside the exam
+/// room, or while a leave confirmation is open; Ctrl+3 only when a lesson with a lab is
+/// in view.
 pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
-    if matches!(ctx.place, Where::Loading | Where::ExamRoom) {
+    if matches!(ctx.place, Where::Loading | Where::ExamRoom) || ctx.leave_prompt {
         return None;
     }
     match action {
@@ -277,6 +300,7 @@ mod tests {
         let mut layers = Layers {
             in_room: false,
             viewer: true,
+            leave_prompt: true,
             subjects: true,
             settings: true,
             lab_sheet: true,
@@ -285,6 +309,8 @@ mod tests {
         };
         assert_eq!(on_escape(layers), Some(Close::Viewer));
         layers.viewer = false;
+        assert_eq!(on_escape(layers), Some(Close::LeavePrompt));
+        layers.leave_prompt = false;
         assert_eq!(on_escape(layers), Some(Close::Subjects));
         layers.subjects = false;
         assert_eq!(on_escape(layers), Some(Close::Settings));
@@ -302,6 +328,7 @@ mod tests {
     fn no_global_shortcut_acts_before_the_first_read() {
         let ctx = ShortcutContext {
             place: Where::Loading,
+            leave_prompt: false,
             subjects: false,
             has_lab: true,
             lab_open: false,
@@ -322,6 +349,7 @@ mod tests {
         let with_viewer = Layers {
             in_room: true,
             viewer: true,
+            leave_prompt: true,
             subjects: true,
             settings: true,
             lab_sheet: true,
@@ -341,6 +369,7 @@ mod tests {
         for (subjects, lab_open) in [(false, false), (true, true)] {
             let ctx = ShortcutContext {
                 place: Where::ExamRoom,
+                leave_prompt: false,
                 subjects,
                 has_lab: true,
                 lab_open,
@@ -358,9 +387,30 @@ mod tests {
     }
 
     #[test]
+    fn no_global_shortcut_acts_while_leave_prompt_is_open() {
+        let ctx = ShortcutContext {
+            place: Where::Settings,
+            leave_prompt: true,
+            subjects: false,
+            has_lab: true,
+            lab_open: false,
+        };
+        for action in [
+            KeyAction::Home,
+            KeyAction::Subjects,
+            KeyAction::Lab,
+            KeyAction::Settings,
+            KeyAction::SwitchTheme,
+        ] {
+            assert_eq!(on_shortcut(action, ctx), None);
+        }
+    }
+
+    #[test]
     fn global_shortcuts_open_and_toggle_places_outside_the_exam_room() {
         let home = ShortcutContext {
             place: Where::Home,
+            leave_prompt: false,
             subjects: false,
             has_lab: true,
             lab_open: false,
@@ -399,6 +449,7 @@ mod tests {
 
         let thread_lab = ShortcutContext {
             place: Where::Thread,
+            leave_prompt: false,
             subjects: false,
             has_lab: true,
             lab_open: false,
@@ -445,6 +496,7 @@ mod tests {
 
         let settings = ShortcutContext {
             place: Where::Settings,
+            leave_prompt: false,
             subjects: false,
             has_lab: true,
             lab_open: false,
@@ -483,10 +535,16 @@ mod tests {
                 KEY_LAB,
                 KEY_SETTINGS,
                 KEY_THEME,
-                KEY_CLOSE
+                KEY_CLOSE,
+                KEY_SCROLL,
+                KEY_PASTE,
             ]
         );
-        assert!(SHORTCUTS.iter().all(|s| !s.action.is_empty()));
+        assert!(
+            SHORTCUTS
+                .iter()
+                .all(|s| !s.action.is_empty() && !s.scope.is_empty())
+        );
     }
 
     #[test]
