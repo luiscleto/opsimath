@@ -220,6 +220,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .children(blocked)
         .child(card)
         .child(aside);
+    let question_id = room.question.as_ref().map(|q| q.id.clone());
     v_flex()
         .size_full()
         .bg(x.ground)
@@ -228,6 +229,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .child(EndChipFrame)
         .child(band)
         .child(RoomScroll {
+            question_id,
             focused: focused_field,
             has_ask_notice,
             answer_bounds,
@@ -249,12 +251,16 @@ fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
 
 struct RoomScrollState {
     scroll: ScrollHandle,
+    question_id: Option<String>,
+    initialized: bool,
+    awaiting_entry_focus: bool,
     focused: Option<Which>,
     has_ask_notice: bool,
 }
 
 #[derive(IntoElement)]
 struct RoomScroll {
+    question_id: Option<String>,
     focused: Option<Which>,
     has_ask_notice: bool,
     answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -266,22 +272,54 @@ impl RenderOnce for RoomScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state("room-scroll", cx, |_, _| RoomScrollState {
             scroll: ScrollHandle::new(),
+            question_id: None,
+            initialized: false,
+            awaiting_entry_focus: false,
             focused: None,
             has_ask_notice: false,
         });
-        let (scroll, was_focused, had_ask_notice) = {
+        let (scroll, was_question, initialized, awaiting_entry, was_focused, had_ask_notice) = {
             let s = state.read(cx);
-            (s.scroll.clone(), s.focused, s.has_ask_notice)
+            (
+                s.scroll.clone(),
+                s.question_id.clone(),
+                s.initialized,
+                s.awaiting_entry_focus,
+                s.focused,
+                s.has_ask_notice,
+            )
         };
-        let target = if self.focused != was_focused {
+        let new_question = !initialized || self.question_id != was_question;
+        let next_awaiting = if new_question {
+            self.focused != Some(Which::Answer)
+        } else if self.focused.is_some() {
+            false
+        } else {
+            awaiting_entry
+        };
+        let target = if new_question {
+            if initialized {
+                scroll.set_offset(point(px(0.), px(0.)));
+            }
+            None
+        } else if awaiting_entry && self.focused == Some(Which::Answer) {
+            None
+        } else if self.focused != was_focused {
             self.focused
         } else if self.has_ask_notice && !had_ask_notice {
             Some(Which::Ask)
         } else {
             None
         };
-        if self.focused != was_focused || self.has_ask_notice != had_ask_notice {
+        if new_question
+            || next_awaiting != awaiting_entry
+            || self.focused != was_focused
+            || self.has_ask_notice != had_ask_notice
+        {
             state.update(cx, |s, _| {
+                s.question_id = self.question_id;
+                s.initialized = true;
+                s.awaiting_entry_focus = next_awaiting;
                 s.focused = self.focused;
                 s.has_ask_notice = self.has_ask_notice;
             });
