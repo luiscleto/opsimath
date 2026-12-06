@@ -368,6 +368,65 @@ fn output_figure(
             on: Ground::Page,
         },
     );
+    let clipped = output.width > f32::from(inner);
+    let pane = controls::focusable_region(
+        div().id("lab-output-pane").relative(),
+        &output_focus,
+        false,
+        p.accent,
+        px(0.),
+    )
+    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if controls::scroll_area_by_key(&scroll_keys, event, window) {
+            cx.stop_propagation();
+        }
+    })
+    .child(controls::scroll_to_bottom(
+        scroll.clone(),
+        scroll_bottom,
+        div()
+            .id("lab-output")
+            .track_scroll(&scroll)
+            .max_h(px(OUTPUT_HEIGHT))
+            .overflow_scroll()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(output.width - 2.))
+                    .min_w(relative(1.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .whitespace_nowrap()
+                    .font_family(MONO)
+                    .font_features(FontFeatures::disable_ligatures())
+                    .text_size(px(OUTPUT_SIZE))
+                    .line_height(relative(1.5))
+                    .text_color(p.ink2)
+                    .child(thread::fenced_view(
+                        "lab-output-code",
+                        output.fenced.clone(),
+                        "",
+                        p.ink2,
+                        OUTPUT_SIZE,
+                        frame,
+                    )),
+            ),
+    ))
+    .when(clipped, |el| {
+        el.child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(48.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(p.output.opacity(0.), 0.),
+                    linear_color_stop(p.output, 1.),
+                )),
+        )
+    });
     v_flex()
         .w(inner)
         .rounded(px(9.))
@@ -376,48 +435,7 @@ fn output_figure(
         .bg(p.output)
         .overflow_hidden()
         .child(header)
-        .child(
-            div()
-                .id("lab-output-pane")
-                .track_focus(&output_focus)
-                .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if controls::scroll_area_by_key(&scroll_keys, event, window) {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(controls::scroll_to_bottom(
-                    scroll.clone(),
-                    scroll_bottom,
-                    div()
-                        .id("lab-output")
-                        .track_scroll(&scroll)
-                        .max_h(px(OUTPUT_HEIGHT))
-                        .overflow_scroll()
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(output.width - 2.))
-                                .min_w(relative(1.))
-                                .px(px(14.))
-                                .py(px(10.))
-                                .whitespace_nowrap()
-                                .font_family(MONO)
-                                .font_features(FontFeatures::disable_ligatures())
-                                .text_size(px(OUTPUT_SIZE))
-                                .line_height(relative(1.5))
-                                .text_color(p.ink2)
-                                .child(thread::fenced_view(
-                                    "lab-output-code",
-                                    output.fenced.clone(),
-                                    "",
-                                    p.ink2,
-                                    OUTPUT_SIZE,
-                                    frame,
-                                )),
-                        ),
-                )),
-        )
+        .child(pane)
 }
 
 /// One reading: its words, its site, and an arrow for a link, which opens on a click.

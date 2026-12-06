@@ -27,7 +27,6 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Local};
 use gpui_kit::component::h_flex;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::files::Shelf;
@@ -88,22 +87,30 @@ pub fn row(
     card: Option<Card>,
     on_toggle: &OnKey,
 ) -> AnyElement {
+    let is_struck = matches!(row, Row::Message(message) if message.struck);
+    let struck_frame = is_struck.then(|| {
+        let mut muted = frame.clone();
+        muted.palette.ink = frame.palette.muted;
+        muted.palette.ink2 = frame.palette.muted;
+        muted
+    });
+    let row_frame = struck_frame.as_ref().unwrap_or(frame);
     let body = match (row, card) {
-        (Row::Message(message), _) if message.kind == Kind::Poke => poke(message, frame),
+        (Row::Message(message), _) if message.kind == Kind::Poke => poke(message, row_frame),
         (Row::Message(message), _) if message.kind.by_learner() => {
-            learner(message, look.quiet_note, frame)
+            learner(message, look.quiet_note, row_frame)
         }
-        (Row::Message(message), _) => session(message, look.quiet_question, frame),
-        (Row::Date(day), _) => date_line(*day, frame),
-        (Row::Earlier(day), _) => earlier(*day, frame, on_toggle),
-        (Row::Chapter(head), _) if head.current => divider(head, frame),
-        (Row::Chapter(head), _) => folded(head, frame, on_toggle),
-        (Row::Struck(head), _) => struck(head, frame, on_toggle),
-        (Row::Ended(text), _) => ended(text, frame),
-        (Row::Writing(role), _) => writing(*role, frame),
-        (Row::OnTheWay { text, files }, _) => on_the_way(text, files, frame),
-        (Row::Next(next), Some(card)) => next_row(next, card, frame),
-        (Row::Results(results), Some(card)) => results_card(results, &card.on_appeal, frame),
+        (Row::Message(message), _) => session(message, look.quiet_question, row_frame),
+        (Row::Date(day), _) => date_line(*day, row_frame),
+        (Row::Earlier(day), _) => earlier(*day, row_frame, on_toggle),
+        (Row::Chapter(head), _) if head.current => divider(head, row_frame),
+        (Row::Chapter(head), _) => folded(head, row_frame, on_toggle),
+        (Row::Struck(head), _) => struck(head, row_frame, on_toggle),
+        (Row::Ended(text), _) => ended(text, row_frame),
+        (Row::Writing(role), _) => writing(*role, row_frame),
+        (Row::OnTheWay { text, files }, _) => on_the_way(text, files, row_frame),
+        (Row::Next(next), Some(card)) => next_row(next, card, row_frame),
+        (Row::Results(results), Some(card)) => results_card(results, &card.on_appeal, row_frame),
         (Row::Next(_) | Row::Results(_), None) => div().into_any_element(),
         // The window draws it, with what showing its terminal came to.
         (
@@ -112,14 +119,12 @@ pub fn row(
                 full: false,
             },
             _,
-        ) => blocked_line(blocked, frame),
+        ) => blocked_line(blocked, row_frame),
         (Row::Blocked { full: true, .. } | Row::Exam { .. }, _) => div().into_any_element(),
     };
-    let dim = matches!(row, Row::Message(message) if message.struck);
     h_flex()
         .w_full()
         .justify_center()
-        .when(dim, |el| el.opacity(0.55))
         .child(body)
         .into_any_element()
 }

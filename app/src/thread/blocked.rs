@@ -89,10 +89,11 @@ pub fn blocked_note(
     } else {
         "Show its terminal"
     };
-    let button = controls::primary_button(
+    let button = controls::primary_button_on(
         SharedString::from(format!("show-terminal-{}", blocked.id)),
         label,
         asking,
+        look.accent_soft,
         button_palette,
     )
     .px(px(14.))

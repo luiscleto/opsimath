@@ -23,7 +23,7 @@ pub fn exam_card(
     frame: &Frame,
 ) -> AnyElement {
     let p = frame.palette;
-    let button = controls::primary_button("enter-exam-card", label, false, p)
+    let button = controls::primary_button_on("enter-exam-card", label, false, p.raised, p)
         .px(px(16.))
         .py(px(10.))
         .text_size(px(14.))

@@ -155,7 +155,21 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 el.on_click(move |_, window, cx| on_topic(&name, window, cx))
             })
         }));
-    let tabs = controls::scroll_x(tabs_scroll, tabs_row);
+    let tabs =
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(controls::scroll_x(tabs_scroll, tabs_row.pr(px(24.))))
+            .when(topics.len() > 1, |el| {
+                el.child(div().absolute().top_0().right_0().bottom_0().w(px(28.)).bg(
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(p.paper.opacity(0.), 0.),
+                        linear_color_stop(p.paper, 1.),
+                    ),
+                ))
+            });
     let close = controls::with_shortcut(
         controls::quiet_button("close-subjects", "Close", p),
         "Close",
@@ -211,7 +225,6 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         .or(first_lesson_key);
     let body = if one_column {
         if showing_detail && let Some(detail) = detail {
-            let detail_keys = detail_scroll.clone();
             let content = v_flex()
                 .w_full()
                 .px(px(24.))
@@ -227,19 +240,10 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                     ),
                 )
                 .child(lesson_detail(detail, reading, &no_records, &on_link, p));
-            div()
-                .id("lesson-pane")
+            lesson_pane(detail_focus, detail_scroll, content, p)
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .track_focus(&detail_focus)
-                .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if controls::scroll_area_by_key(&detail_keys, event, window) {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(controls::scroll_y("lesson", detail_scroll, content))
                 .into_any_element()
         } else {
             div()
@@ -294,7 +298,6 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 .pt(px(8.))
                 .pb(px(16.)),
             ));
-        let detail_keys = detail_scroll.clone();
         let right_content = v_flex()
             .w_full()
             .px(px(28.))
@@ -309,19 +312,10 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                     .child("Open a lesson to see its level and what it rests on.")
                     .into_any_element(),
             });
-        let right = div()
-            .id("lesson-pane")
+        let right = lesson_pane(detail_focus, detail_scroll, right_content, p)
             .flex_1()
             .min_w_0()
-            .h_full()
-            .track_focus(&detail_focus)
-            .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_area_by_key(&detail_keys, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(controls::scroll_y("lesson", detail_scroll, right_content));
+            .h_full();
         h_flex()
             .flex_1()
             .min_h_0()
@@ -331,6 +325,23 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
             .into_any_element()
     };
     sheet.child(body)
+}
+
+/// Focusable scrollable lesson detail pane shared by one-column and two-column modes.
+fn lesson_pane(
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    content: Div,
+    p: Palette,
+) -> Stateful<Div> {
+    let keys = scroll.clone();
+    controls::focusable_region(div().id("lesson-pane"), &focus, false, p.accent, px(0.))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if controls::scroll_area_by_key(&keys, event, window) {
+                cx.stop_propagation();
+            }
+        })
+        .child(controls::scroll_y("lesson", scroll, content))
 }
 
 #[allow(clippy::too_many_arguments)]

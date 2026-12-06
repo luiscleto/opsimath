@@ -150,13 +150,7 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
     if !sheet.readings.is_empty() {
         inner = inner.child(day::label("Reading", p).mt(px(8.)).mb_0());
         for (index, source) in sheet.readings.iter().enumerate() {
-            let card = lab::reading(index, source, sheet.on_link.clone(), frame);
-            let card = if source.url.as_deref().is_some_and(model::web_link) {
-                controls::focusable(card.role(Role::Link), false, p.accent)
-            } else {
-                card
-            };
-            inner = inner.child(card);
+            inner = inner.child(lab::reading(index, source, sheet.on_link.clone(), frame));
         }
     }
     match sheet.width {

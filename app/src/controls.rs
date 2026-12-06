@@ -18,7 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model;
-use crate::theme::{Ground, Palette};
+use crate::theme::{Ground, Palette, Room};
 
 /// The handle most recently given focus programmatically by the app, cleared on any
 /// pointer press so the focus ring shows for keyboard or app-given focus only.
@@ -96,16 +96,25 @@ pub fn focus_ring(accent: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
-/// The app's outset focus ring: 2 px solid in `accent`, drawn outside opaque filled
-/// buttons against the page ground.
-pub fn outer_focus_ring(accent: Hsla) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: accent,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: false,
-    }]
+/// The app's outset focus ring: a 2 px gap in `gap` separating a filled button from a
+/// 2 px solid ring in `accent`.
+pub fn outer_focus_ring(accent: Hsla, gap: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: accent,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(4.),
+            inset: false,
+        },
+        BoxShadow {
+            color: gap,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        },
+    ]
 }
 
 /// A `FocusHandle` that participates in Tab order. Attach it to a control with
@@ -121,7 +130,33 @@ pub fn tab_handle(cx: &mut App) -> FocusHandle {
 /// Do not chain `.track_focus` onto the returned element; use [`with_focus`] or
 /// [`focusable_roving`] instead.
 pub fn focusable(el: Stateful<Div>, disabled: bool, accent: Hsla) -> Stateful<Div> {
-    focusable_inner(el, disabled, accent, false, px(7.))
+    focusable_inner(el, disabled, accent, None, px(7.))
+}
+
+/// Makes a scrollable or keyboard-operated region (such as lab output, a lesson pane or
+/// the hold calendar grid) a Tab stop with the shared inset focus ring and Tab autoscroll.
+pub fn focusable_region(
+    mut el: Stateful<Div>,
+    handle: &FocusHandle,
+    disabled: bool,
+    accent: Hsla,
+    radius: Pixels,
+) -> Stateful<Div> {
+    if disabled {
+        return el;
+    }
+    if el.style().position.is_none() {
+        el.style().position = Some(Position::Relative);
+    }
+    let handle = handle.clone().tab_stop(true);
+    el.track_focus(&handle)
+        .focus_visible(move |style| style.shadow(focus_ring(accent)))
+        .child(FocusReveal {
+            parent: Some(handle),
+            accent,
+            outer_gap: None,
+            radius,
+        })
 }
 
 /// Attaches a persistent `handle` to a control returned by this module while keeping it a
@@ -153,7 +188,7 @@ pub fn focusable_roving(
         .child(FocusReveal {
             parent: Some(handle),
             accent,
-            outer: false,
+            outer_gap: None,
             radius: px(7.),
         })
 }
@@ -162,7 +197,7 @@ fn focusable_inner(
     mut el: Stateful<Div>,
     disabled: bool,
     accent: Hsla,
-    outer: bool,
+    outer_gap: Option<Hsla>,
     radius: Pixels,
 ) -> Stateful<Div> {
     if disabled {
@@ -175,17 +210,41 @@ fn focusable_inner(
     }
     el.tab_index(0)
         .focus_visible(move |style| {
-            style.shadow(if outer {
-                outer_focus_ring(accent)
-            } else {
-                focus_ring(accent)
+            style.shadow(match outer_gap {
+                Some(gap) => outer_focus_ring(accent, gap),
+                None => focus_ring(accent),
             })
         })
         .child(FocusReveal {
             parent: None,
             accent,
-            outer,
+            outer_gap,
             radius,
+        })
+}
+
+/// Shared border and focus treatment for all text input boxes: a 2 px crisp focused edge
+/// (with zero layout shift) and a subtle outer halo.
+pub fn input_frame(el: Div, focused: bool, border: Hsla, focus_border: Hsla, halo: Hsla) -> Div {
+    el.border_1()
+        .border_color(if focused { focus_border } else { border })
+        .when(focused, |el| {
+            el.shadow(vec![
+                BoxShadow {
+                    color: focus_border,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: halo,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                    inset: false,
+                },
+            ])
         })
 }
 
@@ -336,15 +395,112 @@ pub fn quiet_button_state(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, disabled, p.accent, false, px(7.))
+    focusable_inner(el, disabled, p.accent, None, px(7.))
+}
+
+/// A bordered button on the exam room's dark ground (such as "Stop for now" or "Ask").
+pub fn room_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    bg: Hsla,
+    ink: Hsla,
+    disabled: bool,
+    x: Room,
+) -> Stateful<Div> {
+    let el = h_flex()
+        .id(id)
+        .role(Role::Button)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(x.ground_rule)
+        .text_size(px(13.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .map(|el| {
+            if disabled {
+                el.text_color(x.ground_muted).opacity(0.65)
+            } else {
+                el.bg(bg)
+                    .text_color(ink)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(x.ground_rule))
+                    .active(move |el| el.bg(x.ground_muted.opacity(0.35)))
+            }
+        })
+        .child(label.to_string());
+    focusable_inner(el, disabled, x.accent, None, px(7.))
+}
+
+/// A small icon-only button (such as attach `+` or chip remove `×`) with an accessible
+/// name, Tab stop, and shared focus ring.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
+    disabled: bool,
+    ring: Hsla,
+    radius: Pixels,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(aria_label.into())
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius);
+    focusable_inner(el, disabled, ring, None, radius)
+}
+
+/// A compact borderless button on `ground`, such as a code figure's "Copy" button.
+pub fn subtle_button(
+    id: impl Into<ElementId>,
+    label: &str,
+    ground: Hsla,
+    ink: Hsla,
+    hover: Hsla,
+    ring: Hsla,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .role(Role::Button)
+        .flex_none()
+        .text_center()
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(4.))
+        .bg(ground)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover).text_color(ink))
+        .active(move |style| style.bg(hover))
+        .child(label.to_string());
+    focusable_inner(el, false, ring, None, px(4.))
 }
 
 /// A filled primary button, used for the one action that stands out in a bar or card.
-/// Its focus ring is drawn outside the fill against the page ground.
+/// Its focus ring is drawn outside the fill, separated by a 2 px gap in `p.paper`.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: &str,
     disabled: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    primary_button_on(id, label, disabled, p.paper, p)
+}
+
+/// Like [`primary_button`], separating the outer focus ring from the fill with a 2 px gap
+/// in `gap` (the colour of the ground behind the button).
+pub fn primary_button_on(
+    id: impl Into<ElementId>,
+    label: &str,
+    disabled: bool,
+    gap: Hsla,
     p: Palette,
 ) -> Stateful<Div> {
     let el = div()
@@ -374,7 +530,7 @@ pub fn primary_button(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, disabled, p.accent, true, px(7.))
+    focusable_inner(el, disabled, p.accent, Some(gap), px(7.))
 }
 
 /// A quiet link in text, underlined so it reads as clickable.
@@ -404,7 +560,7 @@ pub fn text_link(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, disabled, p.accent, false, px(5.))
+    focusable_inner(el, disabled, p.accent, None, px(5.))
 }
 
 /// An external link whose `↗` arrow sits in its own unshrinking slot so truncating a long
@@ -439,7 +595,7 @@ pub fn external_link(
         })
         .child(div().min_w_0().truncate().child(label.to_string()))
         .child(div().flex_none().child("↗"));
-    focusable_inner(el, disabled, p.accent, false, px(6.))
+    focusable_inner(el, disabled, p.accent, None, px(6.))
 }
 
 /// One choice in a horizontal group of chips (such as today's minutes or theme choice).
@@ -483,10 +639,10 @@ pub fn choice_chip(
             }
         })
         .child(label.to_string());
-    focusable_inner(el, disabled, p.accent, false, px(7.))
+    focusable_inner(el, disabled, p.accent, None, px(7.))
 }
 
-/// One choice in a vertical group of radio rows (such as an agent or a hold length).
+/// One choice in a vertical group of radio rows (such as an agent).
 pub fn radio_row(
     id: impl Into<ElementId>,
     label: &str,
@@ -558,7 +714,7 @@ pub fn radio_row(
                     .child(note.to_string()),
             )
         });
-    focusable_inner(el, disabled, p.accent, false, px(8.))
+    focusable_inner(el, disabled, p.accent, None, px(8.))
 }
 
 /// Invisible zero-layout child attached to every focusable control: requests autoscroll
@@ -567,7 +723,7 @@ pub fn radio_row(
 struct FocusReveal {
     parent: Option<FocusHandle>,
     accent: Hsla,
-    outer: bool,
+    outer_gap: Option<Hsla>,
     radius: Pixels,
 }
 
@@ -682,10 +838,18 @@ impl Element for FocusReveal {
         if !is_target {
             return;
         }
-        if self.outer {
+        if let Some(gap) = self.outer_gap {
             window.paint_quad(PaintQuad {
                 bounds: bounds.dilate(px(2.)),
                 corner_radii: Corners::all(self.radius + px(2.)),
+                background: Hsla::transparent_black().into(),
+                border_widths: Edges::all(px(2.)),
+                border_color: gap,
+                border_style: BorderStyle::Solid,
+            });
+            window.paint_quad(PaintQuad {
+                bounds: bounds.dilate(px(4.)),
+                corner_radii: Corners::all(self.radius + px(4.)),
                 background: Hsla::transparent_black().into(),
                 border_widths: Edges::all(px(2.)),
                 border_color: self.accent,

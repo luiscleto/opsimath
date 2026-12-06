@@ -655,7 +655,13 @@ pub fn leave_prompt(
                 )
                 .child(
                     controls::with_focus(
-                        controls::primary_button("stay-settings", "Keep editing", false, p),
+                        controls::primary_button_on(
+                            "stay-settings",
+                            "Keep editing",
+                            false,
+                            p.raised,
+                            p,
+                        ),
                         stay_focus,
                         false,
                     )

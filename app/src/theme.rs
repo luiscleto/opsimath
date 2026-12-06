@@ -217,6 +217,8 @@ pub struct Room {
     pub ground_field: Hsla,
     pub ground_rule: Hsla,
     pub card: Hsla,
+    /// Answer input fill on the card, visibly distinct from `card`.
+    pub field: Hsla,
     pub ink: Hsla,
     pub muted: Hsla,
     pub rule: Hsla,
@@ -318,6 +320,7 @@ impl Palette {
             ground_field: hex(0x26304C),
             ground_rule: hex(0x36415F),
             card: hex(0xFBF9F4),
+            field: hex(0xF1EDE5),
             ink: hex(0x18223A),
             muted: hex(0x5A6377),
             rule: hex(0xD8D3C8),
@@ -376,6 +379,7 @@ impl Palette {
             ground_field: hex(0x121A2E),
             ground_rule: hex(0x26304C),
             card: hex(0x162039),
+            field: hex(0x0F1629),
             ink: hex(0xE2E8F4),
             muted: hex(0x9AA5BF),
             rule: hex(0x2C3756),
@@ -680,11 +684,35 @@ mod tests {
             check(theme, "room.muted on room.soft", room.muted, room.soft);
             check(theme, "room.ink on room.code", room.ink, room.code);
             check(theme, "room.muted on room.code", room.muted, room.code);
+            check(theme, "room.ink on room.field", room.ink, room.field);
+            check(theme, "room.muted on room.field", room.muted, room.field);
+            check(
+                theme,
+                "room.ground_muted on room.ground_field",
+                room.ground_muted,
+                room.ground_field,
+            );
+            check(
+                theme,
+                "room.ground_ink on dark selection",
+                room.ground_ink,
+                Palette::DARK.selection,
+            );
+            check(
+                theme,
+                "room.ground_ink on room.accent_soft",
+                room.ground_ink,
+                room.accent_soft,
+            );
             check(
                 theme,
                 "room.action_ink on room.action",
                 room.action_ink,
                 room.action,
+            );
+            assert_ne!(
+                room.field, room.card,
+                "{theme}: exam room answer box fill must differ from its card"
             );
 
             let dark_callouts = [
@@ -713,6 +741,27 @@ mod tests {
                     room.accent,
                     on_ground,
                 );
+            }
+        }
+
+        drop(check);
+        for (theme, p) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
+            let room = p.room;
+            for (what, fg, bg) in [
+                ("scrollbar thumb on paper", p.muted, p.paper),
+                ("scrollbar thumb on column", p.muted, p.column),
+                (
+                    "room scrollbar thumb on ground",
+                    room.ground_muted,
+                    room.ground,
+                ),
+                ("opening chevron on paper", p.muted, p.paper),
+                ("opening chevron on column", p.muted, p.column),
+            ] {
+                let ratio = contrast(fg, bg);
+                if ratio < 3.0 {
+                    failures.push(format!("{theme}: {what} is {ratio:.2}:1 (need >= 3.0)"));
+                }
             }
         }
 
@@ -796,7 +845,7 @@ mod tests {
                 ("accent.foreground", p.ink),
                 ("popover.background", p.raised),
                 ("popover.foreground", p.ink),
-                ("scrollbar.thumb.background", p.rule2),
+                ("scrollbar.thumb.background", p.muted),
             ] {
                 assert_eq!(
                     colors.get(key).and_then(|v| v.as_str()),

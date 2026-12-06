@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::component::Theme;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -78,27 +79,13 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         reveal_ask,
     } = parts;
 
-    let stop = controls::focusable(
-        div()
-            .id("stop-for-now")
-            .role(Role::Button)
-            .flex_none()
-            .px(px(12.))
-            .py(px(7.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(x.ground_rule)
-            .bg(x.ground_field)
-            .text_size(px(13.))
-            .line_height(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(x.band_ink)
-            .cursor_pointer()
-            .hover(|el| el.bg(x.ground_rule))
-            .active(|el| el.bg(x.ground_muted.opacity(0.35)))
-            .child("Stop for now"),
+    let stop = controls::room_button(
+        "stop-for-now",
+        "Stop for now",
+        x.ground_field,
+        x.band_ink,
         false,
-        x.accent,
+        x,
     )
     .on_click(on_stop);
 
@@ -219,24 +206,86 @@ struct Field<'a> {
     tray: Option<Tray>,
 }
 
-/// Focused field border: crisp 2 px border with zero layout shift plus a soft outer halo.
-fn field_focus_shadow(border: Hsla, halo_alpha: f32) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: border,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: true,
-        },
-        BoxShadow {
-            color: border.opacity(halo_alpha),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(3.),
-            inset: false,
-        },
-    ]
+/// Renders a `Textarea` on the dark exam-room ground with readable placeholder, selection,
+/// and caret colours even when the window uses the light theme.
+struct DarkGroundTextarea {
+    inner: AnyElement,
+    ink: Hsla,
+    muted: Hsla,
+    selection: Hsla,
+}
+
+impl Element for DarkGroundTextarea {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        if Palette::is_dark(cx) {
+            return (self.inner.request_layout(window, cx), ());
+        }
+        let saved = {
+            let theme = Theme::global_mut(cx);
+            let prev = (
+                theme.foreground,
+                theme.muted_foreground,
+                theme.selection,
+                theme.caret,
+            );
+            theme.foreground = self.ink;
+            theme.muted_foreground = self.muted;
+            theme.selection = self.selection;
+            theme.caret = self.ink;
+            prev
+        };
+        let layout_id = self.inner.request_layout(window, cx);
+        let theme = Theme::global_mut(cx);
+        (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.selection,
+            theme.caret,
+        ) = saved;
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
+    }
 }
 
 fn card(
@@ -315,10 +364,11 @@ fn card(
             muted: x.muted,
             ..p
         };
-        let send = controls::primary_button(
+        let send = controls::primary_button_on(
             "send-answer",
             room.send_answer_label(sending_this),
             disabled,
+            x.card,
             send_palette,
         )
         .px(px(13.))
@@ -327,61 +377,52 @@ fn card(
 
         let focused = hint.is_some();
         let accent_focus = room.answer_takes_accent();
-        let border = if !focused {
-            x.rule
-        } else if accent_focus {
-            p.accent
-        } else {
-            x.muted
-        };
-        let field = v_flex()
-            .w_full()
-            .mt(px(16.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
-            .when(focused, |el| {
-                el.shadow(field_focus_shadow(
-                    border,
-                    if accent_focus { 0.16 } else { 0.12 },
-                ))
-            })
-            .bg(x.card)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(px(if tray.is_some() { 108. } else { 132. }))
-                    .px(px(4.))
-                    .pt(px(8.))
-                    .pb(px(6.))
-                    .text_size(px(16.))
-                    .line_height(relative(1.6))
-                    .child(
-                        Textarea::new(answer)
-                            .appearance(false)
-                            .text_color(x.ink)
-                            .disabled(sending_this),
-                    ),
-            )
-            .children(tray.as_ref().map(|tray| {
-                let look = files::Look {
-                    fill: x.soft,
-                    hover: x.rule,
-                    ink: x.ink,
-                    ring: p.accent,
-                };
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(x.rule)
-                    .child(files::attach_button(tray, look, attach_disabled))
-            }));
+        let focus_border = if accent_focus { p.accent } else { x.muted };
+        let halo = focus_border.opacity(if accent_focus { 0.16 } else { 0.12 });
+        let field = controls::input_frame(
+            v_flex().w_full().mt(px(16.)).rounded(px(12.)).bg(x.field),
+            focused,
+            x.rule,
+            focus_border,
+            halo,
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .min_h(px(if tray.is_some() { 108. } else { 132. }))
+                .px(px(4.))
+                .pt(px(8.))
+                .pb(px(6.))
+                .text_size(px(16.))
+                .line_height(relative(1.6))
+                .child(
+                    Textarea::new(answer)
+                        .appearance(false)
+                        .text_color(x.ink)
+                        .disabled(sending_this),
+                ),
+        )
+        .children(tray.as_ref().map(|tray| {
+            let look = files::Look {
+                fill: x.soft,
+                hover: x.rule,
+                ink: x.ink,
+                ring: p.accent,
+            };
+            h_flex()
+                .w_full()
+                .items_center()
+                .px(px(12.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(x.rule)
+                .child(files::attach_button(tray, look, attach_disabled))
+        }));
         let field = match &tray {
-            Some(tray) if !attach_disabled => files::takes_drops(field, tray, p),
+            Some(tray) if !attach_disabled => {
+                files::takes_drops(field, tray, p.accent, p.accent_soft)
+            }
             _ => field,
         };
         let chip_look = ChipLook {
@@ -599,7 +640,8 @@ fn aside(
         tray,
     } = field;
     let exchange = room.aside.iter().map(|message| {
-        let (who, voice) = if message.kind == Kind::Tell {
+        let refused = message.delivered == Some(false);
+        let (who, mut voice) = if message.kind == Kind::Tell {
             (
                 "You",
                 Voice {
@@ -624,10 +666,25 @@ fn aside(
                 },
             )
         };
+        if refused {
+            voice.ink = x.ground_muted;
+        }
         let words: Vec<AnyElement> = if message.kind == Kind::Tell {
             let shelf = frame.files.as_ref();
+            let room_files_palette = Palette {
+                raised: x.ground_field,
+                sunk: x.ground_field,
+                rule2: x.ground_rule,
+                hover: x.ground_rule,
+                selected: x.ground_rule,
+                ink: x.ground_ink,
+                ink2: x.ground_ink,
+                muted: x.ground_muted,
+                accent: x.accent,
+                ..Palette::for_ground(true)
+            };
             let files = shelf.and_then(|shelf| {
-                files::attachments(&message.id, &message.attachments, shelf, frame.palette)
+                files::attachments(&message.id, &message.attachments, shelf, room_files_palette)
             });
             let mut words = Vec::new();
             if message.has_words() {
@@ -654,7 +711,6 @@ fn aside(
             };
             said(message, voice, look, x.ground_muted, frame)
         };
-        let refused = message.delivered == Some(false);
         h_flex()
             .items_start()
             .gap(px(10.))
@@ -673,7 +729,6 @@ fn aside(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .when(refused, |el| el.opacity(0.7))
                     .children(words)
                     .when(refused, |el| {
                         el.child(
@@ -712,73 +767,62 @@ fn aside(
     }
     let disabled = !room.can_send(empty, sending_any);
     let attach_disabled = !room.can_attach(sending_any);
-    let button = h_flex()
-        .id("ask-examiner")
-        .role(Role::Button)
-        .flex_none()
-        .h(px(files::CONTROL))
-        .px(px(12.))
-        .pt(px(files::LABEL_DROP))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(x.ground_rule)
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .map(|el| {
-            if disabled {
-                el.text_color(x.ground_muted).opacity(0.65)
-            } else {
-                el.bg(x.ground)
-                    .text_color(x.ground_ink)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(x.ground_rule))
-                    .active(|el| el.bg(x.ground_muted.opacity(0.35)))
-            }
-        })
-        .child(room.ask_label(sending_this));
-    let button =
-        controls::focusable(button, disabled, x.accent).when(!disabled, |el| el.on_click(on_ask));
+    let button = controls::room_button(
+        "ask-examiner",
+        room.ask_label(sending_this),
+        x.ground,
+        x.ground_ink,
+        disabled,
+        x,
+    )
+    .h(px(files::CONTROL))
+    .pt(px(files::LABEL_DROP))
+    .when(!disabled, |el| el.on_click(on_ask));
     let focused = hint.is_some();
-    let asking = h_flex()
-        .mt(px(2.))
-        .gap(px(10.))
-        .items_end()
-        .pl(px(if tray.is_some() { 8. } else { 14. }))
-        .pr(px(8.))
-        .py(px(8.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(if focused { x.ground_ink } else { x.ground_rule })
-        .when(focused, |el| {
-            el.shadow(field_focus_shadow(x.ground_ink, 0.14))
-        })
-        .bg(x.ground_field)
-        .children(tray.as_ref().map(|tray| {
-            let look = files::Look {
-                fill: x.ground_rule,
-                hover: x.ground_muted.opacity(0.45),
+    let asking = controls::input_frame(
+        h_flex()
+            .mt(px(2.))
+            .gap(px(10.))
+            .items_end()
+            .pl(px(if tray.is_some() { 8. } else { 14. }))
+            .pr(px(8.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .bg(x.ground_field),
+        focused,
+        x.ground_rule,
+        x.ground_ink,
+        x.ground_ink.opacity(0.14),
+    )
+    .children(tray.as_ref().map(|tray| {
+        let look = files::Look {
+            fill: x.ground_rule,
+            hover: x.ground_muted.opacity(0.45),
+            ink: x.ground_ink,
+            ring: x.accent,
+        };
+        files::beside_line(files::attach_button(tray, look, attach_disabled), 2.)
+    }))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .pb(px(2.))
+            .text_size(px(14.5))
+            .child(DarkGroundTextarea {
+                inner: Textarea::new(ask)
+                    .appearance(false)
+                    .text_color(x.ground_ink)
+                    .disabled(sending_this)
+                    .into_any_element(),
                 ink: x.ground_ink,
-                ring: x.accent,
-            };
-            files::beside_line(files::attach_button(tray, look, attach_disabled), 2.)
-        }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pb(px(2.))
-                .text_size(px(14.5))
-                .child(
-                    Textarea::new(ask)
-                        .appearance(false)
-                        .text_color(x.ground_ink)
-                        .disabled(sending_this),
-                ),
-        )
-        .child(files::beside_line(button, 2.));
+                muted: x.ground_muted,
+                selection: p.selection_on(Ground::Room),
+            }),
+    )
+    .child(files::beside_line(button, 2.));
     let asking = match &tray {
-        Some(tray) if !attach_disabled => files::takes_drops(asking, tray, p),
+        Some(tray) if !attach_disabled => files::takes_drops(asking, tray, x.accent, x.accent_soft),
         _ => asking,
     };
     let chip_look = ChipLook {

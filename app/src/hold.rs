@@ -277,7 +277,7 @@ impl RenderOnce for CalendarGrid {
         let key_state = state.clone();
         let key_topic = topic.clone();
         let key_hold = on_hold.clone();
-        v_flex()
+        let grid = v_flex()
             .id(SharedString::from(format!("hold-calendar-{topic}")))
             .role(Role::Grid)
             .aria_label(format!("Pick a date, {caption}"))
@@ -285,45 +285,45 @@ impl RenderOnce for CalendarGrid {
             .p(px(8.))
             .rounded(px(8.))
             .border_1()
-            .border_color(if grid_focused { p.ink2 } else { p.rule })
+            .border_color(if keyboard_focus { p.ink2 } else { p.rule })
             .bg(p.raised)
-            .gap(px(4.))
+            .gap(px(4.));
+        controls::focusable_region(grid, &grid_focus, busy, p.accent, px(8.))
             .when(!busy, |el| {
-                el.track_focus(&grid_focus)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers.modified() {
+                el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let current_day = key_state.read(cx).active;
+                    let moved = match event.keystroke.key.as_str() {
+                        "left" => Some(Day::hold_move(&key_days, current_day, -1)),
+                        "right" => Some(Day::hold_move(&key_days, current_day, 1)),
+                        "up" => Some(Day::hold_move(&key_days, current_day, -7)),
+                        "down" => Some(Day::hold_move(&key_days, current_day, 7)),
+                        "home" => key_days.first().copied(),
+                        "end" => key_days.last().copied(),
+                        "enter" | "space" => {
+                            cx.stop_propagation();
+                            key_hold(
+                                &key_topic,
+                                Some(vec!["--until".into(), iso(current_day)]),
+                                window,
+                                cx,
+                            );
                             return;
                         }
-                        let current_day = key_state.read(cx).active;
-                        let moved = match event.keystroke.key.as_str() {
-                            "left" => Some(Day::hold_move(&key_days, current_day, -1)),
-                            "right" => Some(Day::hold_move(&key_days, current_day, 1)),
-                            "up" => Some(Day::hold_move(&key_days, current_day, -7)),
-                            "down" => Some(Day::hold_move(&key_days, current_day, 7)),
-                            "home" => key_days.first().copied(),
-                            "end" => key_days.last().copied(),
-                            "enter" | "space" => {
-                                cx.stop_propagation();
-                                key_hold(
-                                    &key_topic,
-                                    Some(vec!["--until".into(), iso(current_day)]),
-                                    window,
-                                    cx,
-                                );
-                                return;
-                            }
-                            _ => None,
-                        };
-                        if let Some(next) = moved {
-                            cx.stop_propagation();
-                            key_state.update(cx, |s, cx| {
-                                s.active = next;
-                                s.hovered = None;
-                                cx.notify();
-                            });
-                            window.refresh();
-                        }
-                    })
+                        _ => None,
+                    };
+                    if let Some(next) = moved {
+                        cx.stop_propagation();
+                        key_state.update(cx, |s, cx| {
+                            s.active = next;
+                            s.hovered = None;
+                            cx.notify();
+                        });
+                        window.refresh();
+                    }
+                })
             })
             .child(
                 div()

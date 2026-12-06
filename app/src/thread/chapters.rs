@@ -161,22 +161,15 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .text_color(p.muted)
         .child(format!("{what} {when} was struck from the record."))
         .child(
-            controls::focusable(
-                div()
-                    .id(SharedString::from(format!("struck-{}", head.key)))
-                    .role(gpui_kit::Role::Button)
-                    .aria_expanded(head.open)
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(5.))
-                    .text_color(p.ink2)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(p.hover).underline())
-                    .active(|el| el.bg(p.selected))
-                    .child(if head.open { "Hide" } else { "Show" }),
+            controls::text_link(
+                SharedString::from(format!("struck-{}", head.key)),
+                if head.open { "Hide" } else { "Show" },
                 false,
-                p.accent,
+                p,
             )
+            .role(gpui_kit::Role::Button)
+            .aria_expanded(head.open)
+            .text_size(px(12.5))
             .on_click(move |_, window, cx| on_toggle(&key, window, cx)),
         )
         .into_any_element()
@@ -210,23 +203,12 @@ pub(super) fn date_line(day: NaiveDate, frame: &Frame) -> AnyElement {
 pub(super) fn earlier(day: NaiveDate, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
     let p = frame.palette;
     let on_toggle = on_toggle.clone();
-    let button = controls::focusable(
-        div()
-            .id("earlier-day")
-            .role(gpui_kit::Role::Button)
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .text_size(px(12.5))
-            .text_color(p.muted)
-            .cursor_pointer()
-            .hover(|el| el.bg(p.hover).text_color(p.ink))
-            .active(|el| el.bg(p.selected).text_color(p.ink))
-            .child(earlier_label(day)),
-        false,
-        p.accent,
-    )
-    .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx));
+    let button = controls::text_link("earlier-day", &earlier_label(day), false, p)
+        .role(gpui_kit::Role::Button)
+        .px(px(10.))
+        .py(px(5.))
+        .text_size(px(12.5))
+        .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx));
     h_flex()
         .w(frame.measure)
         .justify_center()

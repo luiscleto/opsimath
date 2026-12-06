@@ -543,7 +543,7 @@ fn conversation_list(
                                 .child("Older conversations"),
                         )
                         .child(
-                            day::chevron(p.faint).group_hover(group, |el| el.text_color(p.ink2)),
+                            day::chevron(p.muted).group_hover(group, |el| el.text_color(p.ink2)),
                         ),
                 )
             }))
@@ -601,7 +601,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                 })
                 .child(count),
         )
-        .child(day::chevron(p.faint).group_hover(group, |el| el.text_color(p.ink2)))
+        .child(day::chevron(p.muted).group_hover(group, |el| el.text_color(p.ink2)))
 }
 
 /// A row that opens something: the whole of it is the click, with Tab focus and the
@@ -708,36 +708,39 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .and_then(|tray| files::chips(tray, sending, files::ChipLook::paper(p))),
                 )
                 .child({
-                    let row = h_flex()
-                        .items_end()
-                        .gap(px(10.))
-                        .min_h(px(48.))
-                        .pl(px(if tray.is_some() { 10. } else { 16. }))
-                        .pr(px(10.))
-                        .py(px(9.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(if focused && !sending { p.ink2 } else { p.rule2 })
-                        .bg(p.raised)
-                        .children(tray.as_ref().map(|tray| {
-                            let look = files::Look::reply(p);
-                            files::beside_line(
-                                files::attach_button(tray, look, attach_disabled),
-                                1.,
-                            )
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .pb(px(1.))
-                                .text_size(px(15.))
-                                .text_color(if sending { p.muted } else { p.ink })
-                                .child(Textarea::new(field).appearance(false).disabled(sending)),
-                        )
-                        .child(files::beside_line(send, 1.));
+                    let row = controls::input_frame(
+                        h_flex()
+                            .items_end()
+                            .gap(px(10.))
+                            .min_h(px(48.))
+                            .pl(px(if tray.is_some() { 10. } else { 16. }))
+                            .pr(px(10.))
+                            .py(px(9.))
+                            .rounded(px(12.))
+                            .bg(p.raised),
+                        focused && !sending,
+                        p.rule2,
+                        p.ink2,
+                        p.ink2.opacity(0.12),
+                    )
+                    .children(tray.as_ref().map(|tray| {
+                        let look = files::Look::reply(p);
+                        files::beside_line(files::attach_button(tray, look, attach_disabled), 1.)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pb(px(1.))
+                            .text_size(px(15.))
+                            .text_color(if sending { p.muted } else { p.ink })
+                            .child(Textarea::new(field).appearance(false).disabled(sending)),
+                    )
+                    .child(files::beside_line(send, 1.));
                     match &tray {
-                        Some(tray) if !attach_disabled => files::takes_drops(row, tray, p),
+                        Some(tray) if !attach_disabled => {
+                            files::takes_drops(row, tray, p.accent, p.accent_soft)
+                        }
                         _ => row,
                     }
                 })

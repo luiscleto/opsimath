@@ -14,7 +14,6 @@ pub use self::settings::{
 
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
@@ -34,16 +33,19 @@ fn field(placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputSt
 
 fn text_field(state: &Entity<InputState>, window: &Window, cx: &App, p: Palette) -> Div {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
-    div()
-        .px(px(2.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(if focused { p.ink2 } else { p.rule2 })
-        .when(focused, |el| el.shadow(controls::focus_ring(p.ink2)))
-        .bg(p.raised)
-        .text_size(px(13.5))
-        .text_color(p.ink)
-        .child(Input::new(state).appearance(false))
+    controls::input_frame(
+        div()
+            .px(px(2.))
+            .rounded(px(7.))
+            .bg(p.raised)
+            .text_size(px(13.5))
+            .text_color(p.ink)
+            .child(Input::new(state).appearance(false)),
+        focused,
+        p.rule2,
+        p.ink2,
+        p.ink2.opacity(0.12),
+    )
 }
 
 fn hint(text: &str, p: Palette) -> Div {

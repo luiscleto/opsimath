@@ -32,7 +32,7 @@
         "popover.background": "#FFFFFF",
         "popover.foreground": "#23201C",
         "scrollbar.background": "#F7F4EE00",
-        "scrollbar.thumb.background": "#CFC6B8"
+        "scrollbar.thumb.background": "#6B6459"
       }
     },
     {
@@ -66,7 +66,7 @@
         "popover.background": "#242320",
         "popover.foreground": "#ECE6DB",
         "scrollbar.background": "#1B1A1800",
-        "scrollbar.thumb.background": "#403D37"
+        "scrollbar.thumb.background": "#A0988B"
       }
     }
   ]

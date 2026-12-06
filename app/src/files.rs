@@ -182,30 +182,27 @@ impl RenderOnce for DraftChip {
             )
             // A file on its way to opsi stays until the send is done.
             .when(!sending, |el| {
-                let remove = div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(format!("Remove {}", file.name))
-                    .flex_none()
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .text_size(px(14.))
-                    .line_height(px(14.))
-                    .map(|el| {
-                        if disabled {
-                            el.text_color(look.muted).opacity(0.45)
-                        } else {
-                            el.text_color(look.muted)
-                                .cursor_pointer()
-                                .hover(move |el| el.bg(look.hover).text_color(look.ink))
-                                .active(move |el| el.bg(look.hover).text_color(look.ink))
-                        }
-                    })
-                    .child("×");
-                let remove = controls::focusable(remove, disabled, look.ring);
+                let remove = controls::icon_button(
+                    id,
+                    format!("Remove {}", file.name),
+                    disabled,
+                    look.ring,
+                    px(5.),
+                )
+                .size(px(22.))
+                .text_size(px(14.))
+                .line_height(px(14.))
+                .map(|el| {
+                    if disabled {
+                        el.text_color(look.muted).opacity(0.45)
+                    } else {
+                        el.text_color(look.muted)
+                            .cursor_pointer()
+                            .hover(move |el| el.bg(look.hover).text_color(look.ink))
+                            .active(move |el| el.bg(look.hover).text_color(look.ink))
+                    }
+                })
+                .child("×");
                 el.child(
                     controls::tooltip(remove, "Remove file").when(!disabled, |el| {
                         el.on_click(move |_, window, cx| {
@@ -462,27 +459,27 @@ impl RenderOnce for AttachButton {
                 .bg(look.ink)
         };
         let on_click = self.on_pick;
-        let el = div()
-            .id(self.id)
-            .role(Role::Button)
-            .aria_label("Attach files")
-            .relative()
-            .flex_none()
-            .size(px(CONTROL))
-            .rounded_full()
-            .bg(look.fill)
-            .map(|el| {
-                if disabled {
-                    el.opacity(0.45)
-                } else {
-                    el.cursor_pointer()
-                        .hover(move |el| el.bg(look.hover))
-                        .active(move |el| el.bg(look.hover))
-                }
-            })
-            .child(arm(ARM, STROKE))
-            .child(arm(STROKE, ARM));
-        let el = controls::focusable(el, disabled, look.ring);
+        let el = controls::icon_button(
+            self.id,
+            "Attach files",
+            disabled,
+            look.ring,
+            px(CONTROL / 2.),
+        )
+        .size(px(CONTROL))
+        .rounded_full()
+        .bg(look.fill)
+        .map(|el| {
+            if disabled {
+                el.opacity(0.45)
+            } else {
+                el.cursor_pointer()
+                    .hover(move |el| el.bg(look.hover))
+                    .active(move |el| el.bg(look.hover))
+            }
+        })
+        .child(arm(ARM, STROKE))
+        .child(arm(STROKE, ARM));
         controls::tooltip(el, "Attach files").when(!disabled, |el| {
             el.on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -492,13 +489,13 @@ impl RenderOnce for AttachButton {
     }
 }
 
-/// Lets files be dropped on `el`, which shows the accent while they are over it.
-pub fn takes_drops(el: Div, tray: &Tray, p: Palette) -> Div {
+/// Lets files be dropped on `el`, which shows `accent` and `accent_soft` while they are over it.
+pub fn takes_drops(el: Div, tray: &Tray, accent: Hsla, accent_soft: Hsla) -> Div {
     let on_drop = tray.on_drop.clone();
-    el.drag_over::<ExternalPaths>(move |style, _, _, _| {
-        style.border_color(p.accent).bg(p.accent_soft)
-    })
-    .on_drop(move |paths: &ExternalPaths, window, cx| on_drop(paths.paths().to_vec(), window, cx))
+    el.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(accent).bg(accent_soft))
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            on_drop(paths.paths().to_vec(), window, cx)
+        })
 }
 
 /// What the thread needs to show a message's files: the vault the paths start from, and

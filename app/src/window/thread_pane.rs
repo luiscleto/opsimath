@@ -231,7 +231,7 @@ impl Workspace {
         }
         let on_click = handoff.go.clone();
         let button = controls::with_focus(
-            controls::primary_button("go-on", &handoff.label, false, p)
+            controls::primary_button_on("go-on", &handoff.label, false, p.raised, p)
                 .px(px(14.))
                 .py(px(9.))
                 .text_size(px(13.5))
@@ -509,53 +509,50 @@ impl Workspace {
             el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         });
         let focused = self.reply_focused;
-        let field = h_flex()
-            .items_end()
-            .gap(px(10.))
-            .min_h(px(52.))
-            .pl(px(if tray.is_some() { 12. } else { 16. }))
-            .pr(px(12.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(if question_active {
-                p.accent
-            } else if focused {
-                p.ink2
-            } else {
-                p.rule2
-            })
-            .bg(p.raised)
-            .when(focused && question_active, |el| {
-                el.shadow(vec![BoxShadow {
-                    color: p.accent_soft,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(3.),
-                    inset: false,
-                }])
-            })
-            .children(tray.as_ref().map(|tray| {
-                files::beside_line(
-                    files::attach_button(tray, files::Look::reply(p), attach_disabled),
-                    1.,
-                )
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pb(px(1.))
-                    .text_size(px(15.5))
-                    .text_color(p.ink)
-                    .child(Textarea::new(&self.reply_box).appearance(false)),
+        let focus_border = if question_active { p.accent } else { p.ink2 };
+        let halo = if question_active {
+            p.accent_soft
+        } else {
+            p.ink2.opacity(0.12)
+        };
+        let field = controls::input_frame(
+            h_flex()
+                .items_end()
+                .gap(px(10.))
+                .min_h(px(52.))
+                .pl(px(if tray.is_some() { 12. } else { 16. }))
+                .pr(px(12.))
+                .py(px(10.))
+                .rounded(px(12.))
+                .bg(p.raised),
+            focused,
+            if question_active { p.accent } else { p.rule2 },
+            focus_border,
+            halo,
+        )
+        .children(tray.as_ref().map(|tray| {
+            files::beside_line(
+                files::attach_button(tray, files::Look::reply(p), attach_disabled),
+                1.,
             )
-            .child(files::beside_line(send, 1.));
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb(px(1.))
+                .text_size(px(15.5))
+                .text_color(p.ink)
+                .child(Textarea::new(&self.reply_box).appearance(false)),
+        )
+        .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| {
             files::chips(tray, sending, files::ChipLook::paper(p).without_refused())
         });
         let field = match &tray {
-            Some(tray) if !attach_disabled => files::takes_drops(field, tray, p),
+            Some(tray) if !attach_disabled => {
+                files::takes_drops(field, tray, p.accent, p.accent_soft)
+            }
             _ => field,
         };
         let mut notices = self.notice_text(&[Which::Thread], true);

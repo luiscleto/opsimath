@@ -333,9 +333,15 @@ fn step(
         let word = if now { "Continue" } else { "Start" };
         let start_id = SharedString::from(format!("{}-start-{}", id.0, id.1));
         let button = if lead {
-            controls::primary_button(start_id, word, actions.starting, p)
-                .px(px(14.))
-                .py(px(7.))
+            controls::primary_button_on(
+                start_id,
+                word,
+                actions.starting,
+                if big { p.raised } else { p.paper },
+                p,
+            )
+            .px(px(14.))
+            .py(px(7.))
         } else {
             controls::quiet_button_state(start_id, word, false, actions.starting, p)
                 .px(px(10.))
@@ -459,7 +465,6 @@ fn step(
                     .mt(px(2.))
                     .text_size(px(12.5))
                     .line_height(relative(1.4))
-                    .text_color(p.muted)
                     .child(why),
             )
         })
@@ -559,7 +564,7 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
                     .child(div().text_size(px(12.5)).child(s.next.clone())),
             )
             .child(
-                chevron(if on { p.ink2 } else { p.faint })
+                chevron(if on { p.ink2 } else { p.muted })
                     .group_hover(group, |el| el.text_color(p.ink2)),
             );
         controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
@@ -632,7 +637,7 @@ pub fn home_subjects(
                     .when_some(hold, |el, hold| el.child("·").child(hold)),
             )
             .child(
-                chevron(if on { p.ink2 } else { p.faint })
+                chevron(if on { p.ink2 } else { p.muted })
                     .group_hover(group, |el| el.text_color(p.ink2)),
             );
         controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
