@@ -119,23 +119,25 @@ pub fn thread(views: Views, show: Show) -> Thread {
         place.chapter(&mut rows, &all[index], None, how);
     }
     let open_exam = room(views);
+    let working = show.recipient.session().is_some_and(Session::working);
+    let recipient_blocked = show.recipient.session().is_some_and(Session::blocked);
     // A session the box held to that has closed has its own chapter, which ended; there
     // is no one new to write to. While an exam is open and the dean has said nothing, the
-    // exam card takes the thread instead of an empty dean divider.
+    // exam card takes the thread instead of an empty dean divider, unless the dean is
+    // actively sending, working, or blocked on its own terminal.
     if current.is_none()
         && !matches!(show.recipient, Recipient::Closed(_))
-        && (open_exam.is_none() || show.sending)
+        && (open_exam.is_none() || show.sending || working || recipient_blocked)
     {
         rows.push(Row::Chapter(empty_head(&views, show.recipient)));
+    }
+    if show.sending || working {
+        rows.push(Row::Writing(show.recipient.role()));
     }
     if let Some(exam) = &open_exam
         && show.stay.is_none()
     {
         rows.push(exam_row(exam));
-    }
-    let working = show.recipient.session().is_some_and(Session::working);
-    if show.sending || working {
-        rows.push(Row::Writing(show.recipient.role()));
     }
     for session in views.sessions.iter().filter(|s| s.role.speaks()) {
         if let Some(blocked) = Blocked::of(session) {
@@ -565,7 +567,7 @@ pub fn with_on_the_way(rows: &mut Vec<Row>, way: &OnTheWay, views: Views, shown:
         }
         None if shown.is_some_and(|pin| same(pin, &way.to, views.sessions)) => rows
             .iter()
-            .rposition(|row| !matches!(row, Row::Writing(_)))
+            .rposition(|row| !matches!(row, Row::Writing(_) | Row::Exam { .. }))
             .map_or(0, |last| last + 1),
         None => return,
     };
@@ -2064,6 +2066,168 @@ mod tests {
         assert_eq!(
             heading(&rows_with_dean, 0).map(|h| h.what.as_str()),
             Some("Planning")
+        );
+    }
+
+    #[test]
+    fn silent_blocked_dean_and_messages_on_the_way_stay_above_the_exam_card() {
+        let mut dean = session("t5", Role::Dean, "2026-11-24T16:45:00Z");
+        dean.status = Some(Status::Blocked);
+        let examiner = Session {
+            examining: Some(true),
+            ..session("t2", Role::Examiner, "2026-11-24T17:00:00Z")
+        };
+        let messages = exam_run(&examiner);
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [dean.clone(), examiner.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            ["> Exam", "== Planning", "blocked t5", "exam"],
+            "a silent blocked dean keeps its divider and full blocked notice above the exam card"
+        );
+        assert!(matches!(
+            rows[2],
+            Row::Blocked {
+                full: true,
+                ref blocked
+            } if blocked.id == "t5"
+        ));
+
+        // Sending to a new dean while an exam is open keeps OnTheWay and Writing above the card.
+        let sessions = [examiner.clone()];
+        let v = views(&messages, &sessions, Some(&plan));
+        let mut sending_rows = thread(
+            v,
+            Show {
+                recipient: &Recipient::NewDean,
+                toggled: &HashSet::new(),
+                stay: None,
+                sending: true,
+                days: 0,
+                now: now(),
+            },
+        )
+        .rows;
+        let way = OnTheWay {
+            to: Pin::NewDean,
+            new_dean: true,
+            sent: crate::model::Boxed {
+                text: "Can we reschedule?".into(),
+                draft: crate::drafts::Draft::default(),
+                appealing: Vec::new(),
+            },
+        };
+        with_on_the_way(&mut sending_rows, &way, v, Some(&Pin::NewDean));
+        assert_eq!(
+            labels(&sending_rows),
+            [
+                "> Exam",
+                "== Planning",
+                "on the way: Can we reschedule?",
+                "writing",
+                "exam"
+            ],
+            "sending to a silent dean stays above the exam card so nothing jumps across it"
+        );
+    }
+
+    #[test]
+    fn exam_card_status_stay_suppression_and_same_place() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:45:00Z");
+        let mut examiner = Session {
+            examining: Some(true),
+            status: Some(Status::Blocked),
+            ..session("t2", Role::Examiner, "2026-11-24T17:00:00Z")
+        };
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+
+        // Question 0 (before the first question is asked) and blocked examiner.
+        let no_q_messages = vec![message("e0", &examiner, Kind::Say, "2026-11-24T17:00:10Z")];
+        let sessions = [dean.clone(), examiner.clone()];
+        let rows_start = rows_of(
+            views(&no_q_messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert!(matches!(
+            rows_start.last(),
+            Some(Row::Exam { status, blocked: true, .. })
+                if status == "The examiner is starting the first question."
+        ));
+
+        // Answered question: examiner is moving on.
+        examiner.status = Some(Status::Working);
+        let mut answered = exam_run(&examiner);
+        answered[3].state = Some(AskState::Answered);
+        let mut reply = message("a2", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
+        reply.answers = Some("m3".into());
+        answered.push(reply);
+        let sessions_answered = [dean.clone(), examiner.clone()];
+        let rows_answered = rows_of(
+            views(&answered, &sessions_answered, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert!(matches!(
+            rows_answered.last(),
+            Some(Row::Exam { status, blocked: false, .. })
+                if status == "Question 2 answered. Waiting for the examiner."
+        ));
+
+        // same_place keeps the exam card when rows shift above it, and returns None when it ends.
+        let old = vec![rows_start.last().unwrap().clone()];
+        assert_eq!(
+            same_place(&old, &rows_answered, 0),
+            Some(Kept {
+                index: rows_answered.len() - 1,
+                same_row: true,
+            })
+        );
+        let ended_rows = vec![Row::Ended("The exam ended at 17:10.".into())];
+        assert_eq!(same_place(&old, &ended_rows, 0), None);
+
+        // Suppressed while staying on a closed session (hand-off panel owns the way on).
+        let stay = Stay {
+            id: "t1".into(),
+            run: dean.run,
+            role: Role::Tutor,
+            topic: Some("rust/r9.1".into()),
+            began: now(),
+        };
+        let stayed = thread(
+            views(&answered, &sessions_answered, Some(&plan)),
+            Show {
+                recipient: &Recipient::Closed(Role::Tutor),
+                toggled: &HashSet::new(),
+                stay: Some(&stay),
+                sending: false,
+                days: 0,
+                now: now(),
+            },
+        )
+        .rows;
+        assert!(
+            !stayed.iter().any(|r| matches!(r, Row::Exam { .. })),
+            "exam card does not double up with a hand-off stay: {:?}",
+            labels(&stayed)
         );
     }
 }
