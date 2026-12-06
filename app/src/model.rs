@@ -7,6 +7,7 @@ mod aside;
 mod chapters;
 mod day;
 mod home;
+mod keys;
 mod lab;
 mod motion;
 mod pictures;
@@ -32,6 +33,11 @@ pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_da
 pub use self::home::{
     Conversation, Conversations, ENDED_AT_ONCE, LeftOff, Note, conversation_session, conversations,
     left_off, past_covers, unsaid,
+};
+pub use self::keys::{
+    BackAction, Close, Effect, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KEY_THEME,
+    KeyAction, Layers, SHORTCUTS, Shortcut, ShortcutContext, StandOut, Where, back_action,
+    bar_shows_exam, bar_stand_out, on_escape, on_shortcut,
 };
 pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;

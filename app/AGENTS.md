@@ -44,6 +44,7 @@ code and holds no rules. Design: `../docs/APP.md`.
       room.rs            the exam room
       subjects.rs        the Subjects sheet: lessons, and the evidence behind a level
       home.rs            where the learner left off, and the open conversations
+      keys.rs            keyboard shortcuts, what Escape closes, and top-bar prominence
       alerts.rs          blocked sessions, notifications, showing a terminal
       lab.rs             the lab drawer's words, and where the drawer stands
       words.rs           numbers, lists, levels, days, headings and links in words
