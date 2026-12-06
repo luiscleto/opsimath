@@ -1,16 +1,16 @@
 # The opsimath app
 
-A desktop window over the `opsi` binary, written with GPUI and gpui-kit. It is a
-surface like the herdr-app panel: it reads `opsi ... --json` views and sends
-the learner's words with `opsi reply`, `tell` and `start`. It links no engine
-code and holds no rules. Design: `../docs/APP.md`.
+A desktop window over the `opsi` binary, written with GPUI and gpui-kit. It
+reads `opsi ... --json` views and sends the learner's words with `opsi reply`,
+`tell` and `start`. It links no engine code and holds no rules. Design:
+`../docs/APP.md`.
 
-    opsimath [vault]
+    opsimath [study-folder]
 
 ## Layout
 
-    src/main.rs          arguments, fonts, theme, and the window, which holds first
-                         open or the open vault
+    src/main.rs          arguments, fonts, theme, background setting writes, and the
+                         window, which holds first open or the open vault
     src/views.rs         the JSON views of opsi, as types, and the last good read of one
     src/views/           the types of one or a few views each:
       messages.rs        messages, and the answers to reply, tell and start
@@ -30,10 +30,12 @@ code and holds no rules. Design: `../docs/APP.md`.
                          the box is held to; changed only by `step`, one event at a time
       recipient.rs       who the reply box writes to, and what stays after a send
       reply.rs           what typing, a file, an appeal and a finished send do to
-                         the reply box's pin, appeals, files and notice
+                         the reply box's pin, appeals, files and notice, and `BoxGate`
+                         for all four boxes' send/attach rules
       aside.rs           the thread box's drafts, one to a conversation, those put
                          aside while it writes elsewhere, and the send on its way
-      chapters.rs        what each session's run said, as the thread's chapters
+      chapters.rs        what each session's run said, as the thread's chapters,
+                         speaker grouping, struck lines and row auto-focus rules
       rows.rs            which chapters fold, earlier days, where the thread lands
       day.rs             the day's steps, what is coming up, the step proposed next
       reading.rs         a lesson's reading from Home: a step's link, where the
@@ -41,10 +43,11 @@ code and holds no rules. Design: `../docs/APP.md`.
       motion.rs          how the dots beside "is writing" brighten in turn
       pictures.rs        how large a session's picture draws
       results.rs         the results card of an examiner's run
-      room.rs            the exam room
-      subjects.rs        the Subjects sheet: lessons, and the evidence behind a level
+      room.rs            the exam room, its focus policy and its scroll state
+      subjects.rs        the Subjects sheet: lessons, evidence, sheet width and columns
       home.rs            where the learner left off, and the open conversations
-      keys.rs            keyboard shortcuts, what Escape closes, and top-bar prominence
+      keys.rs            unified layer stack (`Layers`), keyboard shortcuts, Escape
+                         order, focus-trap priority and top-bar prominence
       alerts.rs          blocked sessions, notifications, showing a terminal
       lab.rs             the lab drawer's words, and where the drawer stands
       words.rs           numbers, lists, levels, days, headings and links in words
@@ -55,7 +58,7 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/terminal.rs      opens a terminal on a blocked session, through the system's
                          terminal emulator
     src/window.rs        the window's state, `Workspace`, where it is made, and what
-                         its modules share: key hints, a page's frame, writing a setting
+                         its modules share: key hints and a page's frame
     src/window/          what the window does, one concern to a file:
       loading.rs         reading opsi's views, and watching the vault
       sending.rs         what the boxes send, and the notice when a send did not arrive
@@ -66,8 +69,9 @@ code and holds no rules. Design: `../docs/APP.md`.
       subjects_sheet.rs  the Subjects sheet
       settings_page.rs   the Settings page, and switching the theme and notifications
       home_page.rs       the home page and the ways off it
-      reading_sheet.rs   the sheet a lesson step's link opens on Home, the reads it
-                         makes when it opens, and the focus while it covers Home
+      reading_sheet.rs   the reading panel a lesson step's link opens on Home (in-flow
+                         beside the plan at two columns, or a covering sheet below), the
+                         reads it makes when it opens, and its focus
       thread_pane.rs     the thread's top bar, rows and reply box, and reaching back
                          to earlier days
       layout.rs          what shows where as the width allows, Escape and global
@@ -76,7 +80,13 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/send.rs          what a send does through opsi, and what the boxes show when a
                          send did not arrive or a start did not simply work
     src/watch.rs         what the app watches in the vault, and which writes matter
-    src/controls.rs      the app's controls: buttons, links, icon buttons, choices, and
+    src/controls.rs      the app's controls: buttons (filled, quiet, icon, room, subtle),
+                         links, choices, input frames, disclosure marks, focusable
+                         regions, `OnKey`, scroll wrappers (`scroll_y`, `scroll_x`,
+                         `reveal_in_scroll`, `scroll_to_bottom`, `scroll_by_key`,
+                         `scroll_area_by_key`), focus helpers (`give_focus`,
+                         `focus_for_input`, `focus_layer`, `clear_app_focus`,
+                         `begin_frame`), tooltips (`with_shortcut`, `tooltip`) and
                          the shared focus ring
     src/topbar.rs        the one top bar shared by Home, the thread, and Settings
     src/thread.rs        draws the thread's rows: what every row needs, and which module
@@ -84,7 +94,8 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/thread/          one kind of row each:
       messages.rs        what sessions and the learner said
       chapters.rs        chapter heads, date lines, end lines, the writing row
-      cards.rs           the next step's row and the results card with its appeals
+      cards.rs           the "Exam in progress" card, the next step's row and the
+                         results card with its appeals
       blocked.rs         the notice of a session blocked on its own terminal
       prose.rs           Markdown in a voice, and links that open only web addresses
       figures.rs         code figures, with Copy and syntax colours
@@ -128,10 +139,13 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/setup_view/      one page or part each:
       first_open.rs      first open: the folder, then the agents
       agents.rs          the agents part of first open and Settings
-      settings.rs        Settings: the vault, its agents, theme and notifications
-    src/theme.rs         the palette and the bundled fonts
+      settings.rs        Settings: the study folder, its agents, theme, notifications,
+                         `shortcuts_section` and `leave_prompt` ("Leave without saving?")
+    src/theme.rs         the palette, `Ground::{Page, Room}` and the bundled fonts
     src/theme.json       the same colours for gpui-kit's components
-    tools/               a demo vault and a private headless session
+    tools/               demo vault (`demo-vault.sh`) and private headless sway
+                         (`session.sh`, `session-inner.sh`, `sway.conf`, `shot.sh`,
+                         `in.sh`)
 
 The fonts are embedded from `../third_party/`.
 
@@ -163,13 +177,18 @@ Plain Rust, written to be read by people new to Rust.
 - `use gpui_kit::*` brings in GPUI's `test` attribute, which hides the
   standard one. Test modules import what they need by name instead of
   `use super::*`.
+- Never chain `.track_focus(&handle)` by hand onto a control returned by
+  `controls.rs`: GPUI ignores `.tab_index` and disabled gating once
+  `tracked_focus_handle` is set. Use `controls::with_focus` or
+  `controls::focusable_roving` instead.
 - Ask before adding a dependency. GPUI is pinned through `gpui-kit = "=0.11.0"`,
   whose `gpui-base` requires `gpui-pre =0.3.14`. Upgrade both on purpose.
 
 ## Trying it
 
-`tools/session.sh` starts a private headless sway. Run it in the background,
-then photograph a scene:
+`tools/session.sh` starts a private headless sway (using `tools/session-inner.sh`
+and `tools/sway.conf`). Run it in the background, send keys with `tools/in.sh`,
+and photograph a scene with `tools/shot.sh`:
 
     tools/session.sh &
     tools/shot.sh lesson dark /tmp/lesson-dark.png

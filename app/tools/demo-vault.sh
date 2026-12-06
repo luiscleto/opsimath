@@ -18,11 +18,15 @@
 # next: as ended, with the dean open since the morning, so the thread shows the lesson
 #   just ended and the next step under it, above the dean's chapter.
 # asking: as home, with the dean open and its question waiting.
+# dean-blocked: as asking, and the dean waits on a prompt in its own terminal.
 # chapters: as home, with two dean conversations earlier today, both closed, and the
 #   dean open now.
 # struck: the dean struck today's lesson and says so; the dean is open.
 # exam: an examiner has graded a review and asked its second question, which the learner
 #   asked about.
+# exam-long: as exam, with a long multi-paragraph question and code block that overflows
+#   the 800 px window height.
+# ten-subjects: as home, with ten subjects in the map so Subjects' tab strip overflows.
 # results: the examiner has graded the exam too, given its feedback and asked what next.
 # subjects: as results; the shot opens Rust on the Subjects sheet.
 # graded: as results, but the examiner has closed, so the card ends with the next step.
@@ -261,6 +265,22 @@ if [ "$scene" = placements ]; then
       "$title" "$first" >"$dir/$topic/graph.toml"
   done
 fi
+if [ "$scene" = ten-subjects ]; then
+  for subject in \
+    "linalg:Linear algebra:Vector spaces" \
+    "os:Operating systems:Virtual memory" \
+    "networks:Computer networks:TCP congestion control" \
+    "databases:Database internals:B-tree indexes" \
+    "compilers:Compilers and interpreters:Recursive descent parsing" \
+    "discrete:Discrete mathematics:Induction and recurrence" \
+    "distributed:Distributed systems:Raft consensus" \
+    "crypto:Cryptography:Authenticated encryption"; do
+    IFS=: read -r topic title first <<<"$subject"
+    "$opsi" --vault "$dir" topic new "$topic" >/dev/null
+    printf 'title = "%s"\n\n[[module]]\nid = "m1"\ntitle = "Foundations"\n\n[[node]]\nid = "m1.1"\ntitle = "%s"\nmodule = "m1"\n' \
+      "$title" "$first" >"$dir/$topic/graph.toml"
+  done
+fi
 OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
 OPSI_NOW=$(ago 43200) "$opsi" --vault "$dir" override rust r4.1 4 --note "placed by hand" >/dev/null
 cat >>"$dir/rust/resources.md" <<'EOF'
@@ -376,7 +396,7 @@ go_note() {
 }
 
 case $scene in
-asking)
+asking | dean-blocked)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." |
@@ -385,11 +405,17 @@ asking)
   go_note
   as t5 4 ask "Before the exam: would you rather take it now, or after a short review of \`?\`?"
   register "$dean"
-  live "$(term t5 opsi-dean idle)"
+  if [ "$scene" = dean-blocked ]; then
+    live "$(term t5 opsi-dean blocked)"
+  else
+    live "$(term t5 opsi-dean idle)"
+  fi
   keep "$tutor" $((back + 3))
   keep "$dean"
   ;;
 chapters)
+  echo '{"address":"t4","name":"opsi-dean","labels":{}}' >"$fake/get-t4"
+  echo '{"address":"t6","name":"opsi-dean","labels":{}}' >"$fake/get-t6"
   morning=$(entry t4 opsi-dean dean "" 300)
   noon=$(entry t6 opsi-dean dean "" 200)
   register "$morning,$noon,$dean"
@@ -407,7 +433,7 @@ chapters)
   keep "$noon" 195
   keep "$dean"
   ;;
-home | earlier | hold | placements | empty | empty-held)
+home | earlier | hold | placements | empty | empty-held | ten-subjects)
   printf '%s\n' \
     "Result and the ? operator reached 'can follow along'." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
@@ -612,6 +638,71 @@ exam | exam-blocked)
   register "$dean"
   examiner
   [ "$scene" = exam-blocked ] && live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner blocked)"
+  keep "$dean"
+  keep "$exam"
+  ;;
+exam-long)
+  register "$dean"
+  echo '{"address":"t2","name":"opsi-examiner","labels":{}}' >"$fake/get-t2"
+  exam=$(entry t2 opsi-examiner examiner "" 30)
+  register "$dean,$exam"
+  live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+  as t2 28 say "One thorough question on error propagation. Read the whole prompt before writing your answer."
+  HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 23) "$opsi" --vault "$dir" ask "$(cat <<'EOF'
+Consider the configuration loader below. It reads a file line by line, extracts `host` and `port` keys, validates that the port is non-zero and in range, and constructs a `ServerConfig`.
+
+Right now the loader swallows every failure and substitutes `"localhost"` and `8080`, which hides broken configuration files in production.
+
+```rust
+use std::fs;
+use std::io;
+use std::num::ParseIntError;
+use std::path::Path;
+
+#[derive(Debug)]
+pub enum ConfigError {
+    Io(io::Error),
+    MissingField(&'static str),
+    InvalidPort(ParseIntError),
+    ZeroPort,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+}
+
+pub fn load_config(path: &Path) -> Result<ServerConfig, ConfigError> {
+    let text = fs::read_to_string(path).map_err(ConfigError::Io)?;
+    let mut host: Option<String> = None;
+    let mut port: Option<u16> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("host=") {
+            host = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("port=") {
+            let parsed = value.trim().parse::<u16>().map_err(ConfigError::InvalidPort)?;
+            if parsed == 0 {
+                return Err(ConfigError::ZeroPort);
+            }
+            port = Some(parsed);
+        }
+    }
+    let host = host.ok_or(ConfigError::MissingField("host"))?;
+    let port = port.ok_or(ConfigError::MissingField("port"))?;
+    Ok(ServerConfig { host, port })
+}
+```
+
+1. Explain what happens when `load_config` receives a file containing `host=127.0.0.1` and `port=notanumber`, tracing each `?` operator in order.
+2. Explain what happens if `ConfigError` implements `From<io::Error>` and `From<ParseIntError>`: which `.map_err(...)` calls disappear, and why does `ZeroPort` still need an explicit `return Err(...)`?
+3. What would change if the caller is `fn main() -> Result<(), Box<dyn std::error::Error>>` — what extra trait implementations would `ConfigError` need?
+EOF
+)" >/dev/null
   keep "$dean"
   keep "$exam"
   ;;
