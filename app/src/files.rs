@@ -619,23 +619,11 @@ impl RenderOnce for LearnerPicture {
                 &self.file,
                 Some(self.path),
                 Some(self.shelf.on_open.clone()),
-                not_shown(verdict, &self.file.media),
+                picture::not_shown(verdict, &self.file.media),
                 p,
             )
             .into_any_element(),
         }
-    }
-}
-
-/// Why a picture shows as a row, in words, by what the window found in its bytes and the
-/// kind opsi logged it as.
-fn not_shown(verdict: Verdict, media: &str) -> Option<&'static str> {
-    match verdict {
-        Verdict::TooLarge => Some("too large to show here"),
-        Verdict::Unreadable if media == "image/svg+xml" => {
-            Some("pictures of this kind are not shown here")
-        }
-        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
     }
 }
 
@@ -826,7 +814,7 @@ impl RenderOnce for SessionFile {
             (shown, path) => {
                 let may_open = self.found.as_ref().is_some_and(|found| found.may_open);
                 let note = match shown {
-                    Some(Shown::Refused(verdict)) => not_shown(verdict, &self.file.media),
+                    Some(Shown::Refused(verdict)) => picture::not_shown(verdict, &self.file.media),
                     _ => None,
                 };
                 let file = self.file.clone();

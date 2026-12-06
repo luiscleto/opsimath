@@ -9,12 +9,11 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::lesson_sheet;
 use crate::model::{self, Coming, Day, DayStep, HomeLead, StepState, Subject};
-use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
-use crate::thread::{self, OnClick};
+use crate::thread;
 
 pub type OnMinutes = Rc<dyn Fn(u32, &mut Window, &mut App) + 'static>;
 /// Starts a step by its `opsi start` arguments.
@@ -30,8 +29,6 @@ pub struct Actions {
     pub on_chapter: OnKey,
     /// Opens a subject on the Subjects sheet.
     pub on_subject: OnKey,
-    /// The subject open on the sheet, if it is open.
-    pub open_subject: Option<String>,
     /// For a step whose session waits on its own terminal.
     pub terminals: thread::Terminals,
     /// The links to the lessons' reading, on Home.
@@ -51,8 +48,6 @@ pub fn column(
     scroll: ScrollHandle,
     handle_keys: bool,
     first_focus: Option<&FocusHandle>,
-    on_theme: OnClick,
-    theme_label: &'static str,
 ) -> Stateful<Div> {
     let mut inner = v_flex()
         .w_full()
@@ -119,41 +114,19 @@ pub fn column(
         }
     }
     let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
-    let theme = controls::with_shortcut(
-        controls::focusable(
-            div()
-                .id("theme")
-                .role(Role::Button)
-                .mt(px(8.))
-                .px(px(6.))
-                .mx(px(-6.))
-                .py(px(3.))
-                .rounded(px(5.))
-                .text_size(px(12.5))
-                .text_color(p.muted)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected).text_color(p.ink))
-                .on_click(on_theme)
-                .child(theme_label),
-            false,
-            p.accent,
-        ),
-        theme_label,
-        model::KEY_THEME,
-    );
-    inner = inner.child(
-        v_flex()
-            .flex_none()
-            .mt_auto()
-            .pt(px(14.))
-            .border_t_1()
-            .border_color(p.rule)
-            .gap(px(2.))
-            .when(!subjects.is_empty(), |el| el.child(label("Subjects", p)))
-            .child(column_subjects(subjects, &actions, p))
-            .child(theme),
-    );
+    if !subjects.is_empty() {
+        inner = inner.child(
+            v_flex()
+                .flex_none()
+                .mt_auto()
+                .pt(px(14.))
+                .border_t_1()
+                .border_color(p.rule)
+                .gap(px(2.))
+                .child(label("Subjects", p))
+                .child(column_subjects(subjects, &actions, p)),
+        );
+    }
 
     let scroll_keys = scroll.clone();
     div()
@@ -531,7 +504,6 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
     v_flex().gap(px(2.)).children(subjects.iter().map(|s| {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
-        let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
         let group = SharedString::from(format!("day-subject-{}", s.topic));
         let row = h_flex()
             .id(SharedString::from(format!("open-{}", s.topic)))
@@ -545,10 +517,9 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
             .rounded(px(6.))
             .text_size(px(13.5))
             .line_height(relative(1.35))
-            .text_color(if on { p.ink2 } else { p.muted })
+            .text_color(p.muted)
             .cursor_pointer()
-            .when(on, |el| el.bg(p.selected))
-            .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+            .hover(|el| el.bg(p.hover).text_color(p.ink2))
             .active(|el| el.bg(p.selected).text_color(p.ink2))
             .on_click(move |_, window, cx| on_subject(&topic, window, cx))
             .child(
@@ -563,10 +534,7 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
                     )
                     .child(div().text_size(px(12.5)).child(s.next.clone())),
             )
-            .child(
-                chevron(if on { p.ink2 } else { p.muted })
-                    .group_hover(group, |el| el.text_color(p.ink2)),
-            );
+            .child(chevron(p.muted).group_hover(group, |el| el.text_color(p.ink2)));
         controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
     }))
 }
@@ -584,7 +552,6 @@ pub fn home_subjects(
     v_flex().gap(px(1.)).children(subjects.iter().map(|s| {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
-        let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
         let group = SharedString::from(format!("home-subject-{}", s.topic));
         let count = s.home_count(shared_target);
         let hold = s.hold_line().map(str::to_string);
@@ -595,7 +562,7 @@ pub fn home_subjects(
                 .w(px(48.))
                 .h(px(4.))
                 .rounded_full()
-                .bg(if on { p.paper } else { p.rule2 })
+                .bg(p.rule2)
                 .group_hover(group.clone(), |el| el.bg(p.paper))
                 .child(div().h_full().w(relative(share)).rounded_full().bg(p.ink2))
         });
@@ -611,10 +578,9 @@ pub fn home_subjects(
             .rounded(px(7.))
             .text_size(px(14.))
             .line_height(px(19.))
-            .text_color(if on { p.ink2 } else { p.muted })
+            .text_color(p.muted)
             .cursor_pointer()
-            .when(on, |el| el.bg(p.selected))
-            .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+            .hover(|el| el.bg(p.hover).text_color(p.ink2))
             .active(|el| el.bg(p.selected).text_color(p.ink2))
             .on_click(move |_, window, cx| on_subject(&topic, window, cx))
             .child(
@@ -636,10 +602,7 @@ pub fn home_subjects(
                     .child(div().text_color(p.ink2).child(count))
                     .when_some(hold, |el, hold| el.child("·").child(hold)),
             )
-            .child(
-                chevron(if on { p.ink2 } else { p.muted })
-                    .group_hover(group, |el| el.text_color(p.ink2)),
-            );
+            .child(chevron(p.muted).group_hover(group, |el| el.text_color(p.ink2)));
         controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
     }))
 }

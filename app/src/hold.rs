@@ -9,9 +9,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::model::{self, Day};
-use crate::subjects::OnKey;
 use crate::theme::Palette;
 
 /// Puts a subject off with these `opsi topic hold` arguments, or with none, resumes it.

@@ -21,7 +21,6 @@ pub use self::figures::{
 };
 pub use self::formulas::{end_frame_once_drawn as end_formula_frame, formula_figure};
 pub use self::prose::{Voice, open_web, prose, typed, web_tooltip};
-pub use crate::controls::quiet_button;
 
 use std::rc::Rc;
 
@@ -29,9 +28,9 @@ use chrono::{DateTime, Local};
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
+use crate::controls::OnKey;
 use crate::files::Shelf;
 use crate::model::Row;
-use crate::subjects::OnKey;
 use crate::theme::Palette;
 use crate::views::Kind;
 
@@ -56,6 +55,28 @@ pub struct Frame {
     pub continues: bool,
     /// Where a message's files are, and how to open them; none where none show.
     pub files: Option<Shelf>,
+}
+
+impl Frame {
+    /// A frame outside the thread's continuing speaker stream.
+    pub fn plain(
+        palette: Palette,
+        dark: bool,
+        measure: Pixels,
+        wide: Pixels,
+        now: DateTime<Local>,
+        files: Option<Shelf>,
+    ) -> Frame {
+        Frame {
+            palette,
+            dark,
+            measure,
+            wide,
+            now,
+            continues: false,
+            files,
+        }
+    }
 }
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;

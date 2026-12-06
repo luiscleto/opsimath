@@ -12,7 +12,7 @@ use crate::theme::Palette;
 use crate::thread::{self, OnClick};
 
 /// The top bar's height.
-pub const HEIGHT: f32 = 46.;
+const HEIGHT: f32 = 46.;
 
 /// Which place is shown now, for marking the current tab on the left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,79 @@ impl BarFocus {
     }
 }
 
+/// Persistent focus handles for Settings' top bar, which carries only navigation and
+/// return controls.
+pub struct SettingsBarFocus {
+    pub home: FocusHandle,
+    pub subjects: FocusHandle,
+    pub settings: FocusHandle,
+    pub exam: FocusHandle,
+    pub back: FocusHandle,
+}
+
+impl SettingsBarFocus {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            home: controls::tab_handle(cx),
+            subjects: controls::tab_handle(cx),
+            settings: controls::tab_handle(cx),
+            exam: controls::tab_handle(cx),
+            back: controls::tab_handle(cx),
+        }
+    }
+}
+
+/// Focus handles for a top bar, either on a page (Home/Thread) or on Settings.
+#[derive(Clone, Copy)]
+pub enum BarHandles<'a> {
+    Page(&'a BarFocus),
+    Settings(&'a SettingsBarFocus),
+}
+
+impl<'a> BarHandles<'a> {
+    fn home(self) -> &'a FocusHandle {
+        match self {
+            BarHandles::Page(f) => &f.home,
+            BarHandles::Settings(f) => &f.home,
+        }
+    }
+
+    fn subjects(self) -> &'a FocusHandle {
+        match self {
+            BarHandles::Page(f) => &f.subjects,
+            BarHandles::Settings(f) => &f.subjects,
+        }
+    }
+
+    fn settings(self) -> &'a FocusHandle {
+        match self {
+            BarHandles::Page(f) => &f.settings,
+            BarHandles::Settings(f) => &f.settings,
+        }
+    }
+
+    fn exam(self) -> &'a FocusHandle {
+        match self {
+            BarHandles::Page(f) => &f.exam,
+            BarHandles::Settings(f) => &f.exam,
+        }
+    }
+
+    fn back(self) -> &'a FocusHandle {
+        match self {
+            BarHandles::Page(f) => &f.back,
+            BarHandles::Settings(f) => &f.back,
+        }
+    }
+
+    fn page(self) -> Option<&'a BarFocus> {
+        match self {
+            BarHandles::Page(f) => Some(f),
+            BarHandles::Settings(_) => None,
+        }
+    }
+}
+
 /// The thread's heading in the middle of the bar.
 pub struct Heading {
     pub place: String,
@@ -74,6 +147,12 @@ pub struct LabAction {
 /// A right-side action button.
 pub struct Action {
     pub label: String,
+    pub on_click: OnClick,
+}
+
+/// A right-side toggle button that reflects whether its sheet is open.
+pub struct ToggleAction {
+    pub label: String,
     pub active: bool,
     pub on_click: OnClick,
 }
@@ -81,7 +160,7 @@ pub struct Action {
 pub struct TopBar<'a> {
     pub current: Current,
     pub narrow: bool,
-    pub focus: &'a BarFocus,
+    pub focus: BarHandles<'a>,
     pub on_home: OnClick,
     pub on_subjects: OnClick,
     pub on_settings: OnClick,
@@ -89,7 +168,7 @@ pub struct TopBar<'a> {
     pub exam: Option<Action>,
     pub lab: Option<LabAction>,
     pub reading: Option<ReadingLink>,
-    pub today: Option<Action>,
+    pub today: Option<ToggleAction>,
     pub ask_dean: Option<OnClick>,
     pub back: Option<Action>,
 }
@@ -124,7 +203,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             "Home",
             model::KEY_HOME,
             current == Current::Home,
-            &focus.home,
+            focus.home(),
             on_home,
             p,
         ))
@@ -133,7 +212,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             "Subjects",
             model::KEY_SUBJECTS,
             current == Current::Subjects,
-            &focus.subjects,
+            focus.subjects(),
             on_subjects,
             p,
         ))
@@ -142,7 +221,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             "Settings",
             model::KEY_SETTINGS,
             current == Current::Settings,
-            &focus.settings,
+            focus.settings(),
             on_settings,
             p,
         ));
@@ -179,11 +258,11 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
         .when_some(reading.filter(|_| lab.is_none()), |el, source| {
             let url = source.url;
             let tip = url.clone();
-            let link = controls::with_focus(
-                controls::external_link("reading", &source.text, false, p),
-                &focus.reading,
-                false,
-            );
+            let link = controls::external_link("reading", &source.text, false, p);
+            let link = match focus.page() {
+                Some(page) => controls::with_focus(link, &page.reading, false),
+                None => link,
+            };
             el.child(
                 link.max_w(px(if narrow { 140. } else { 240. }))
                     .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
@@ -196,8 +275,11 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             } else {
                 controls::quiet_button_state("lab", "Lab and reading", lab.open, false, p)
             };
-            let button =
-                controls::with_focus(button.px(pad).aria_expanded(lab.open), &focus.lab, false);
+            let button = button.px(pad).aria_expanded(lab.open);
+            let button = match focus.page() {
+                Some(page) => controls::with_focus(button, &page.lab, false),
+                None => button,
+            };
             el.child(
                 controls::with_shortcut(button, "Lab and reading", model::KEY_LAB)
                     .on_click(lab.on_click),
@@ -206,33 +288,34 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
         .when_some(exam, |el, exam| {
             let button = controls::with_focus(
                 controls::primary_button("back-to-exam", &exam.label, false, p).px(pad),
-                &focus.exam,
+                focus.exam(),
                 false,
             );
             el.child(button.on_click(exam.on_click))
         })
         .when_some(today, |el, today| {
-            let button = controls::with_focus(
+            let button =
                 controls::quiet_button_state("today", &today.label, today.active, false, p)
                     .px(pad)
-                    .aria_expanded(today.active),
-                &focus.today,
-                false,
-            );
+                    .aria_expanded(today.active);
+            let button = match focus.page() {
+                Some(page) => controls::with_focus(button, &page.today, false),
+                None => button,
+            };
             el.child(button.on_click(today.on_click))
         })
         .when_some(ask_dean, |el, on_ask| {
-            let button = controls::with_focus(
-                controls::quiet_button("ask-dean", "Ask the dean", p).px(pad),
-                &focus.ask_dean,
-                false,
-            );
+            let button = controls::quiet_button("ask-dean", "Ask the dean", p).px(pad);
+            let button = match focus.page() {
+                Some(page) => controls::with_focus(button, &page.ask_dean, false),
+                None => button,
+            };
             el.child(button.on_click(on_ask))
         })
         .when_some(back, |el, back| {
             let button = controls::with_focus(
                 controls::quiet_button("back-to-thread", &back.label, p).px(pad),
-                &focus.back,
+                focus.back(),
                 false,
             );
             el.child(button.on_click(back.on_click))

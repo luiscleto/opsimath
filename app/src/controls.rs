@@ -20,6 +20,18 @@ use gpui_kit::*;
 use crate::model;
 use crate::theme::{Ground, Palette, Room};
 
+/// A click handler keyed by a string identifier (chapter key, subject, link, session id).
+pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+/// The small triangle that marks a disclosure row as open or closed.
+pub fn disclosure_mark(open: bool) -> Div {
+    div()
+        .flex_none()
+        .w(px(12.))
+        .text_size(px(12.))
+        .child(if open { "▾" } else { "▸" })
+}
+
 /// The handle most recently given focus programmatically by the app, cleared on any
 /// pointer press so the focus ring shows for keyboard or app-given focus only.
 #[derive(Default)]

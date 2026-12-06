@@ -24,9 +24,9 @@ use crate::setup_view::LeaveTo;
 use crate::theme::{Palette, SANS};
 use crate::thread::{MEASURE, OnClick, WIDE};
 use crate::topbar;
-use crate::{GoHome, SwitchTheme, ToggleLab, ToggleSettings, ToggleSubjects, day, room};
+use crate::{GoHome, SwitchTheme, ToggleLab, ToggleSettings, ToggleSubjects, day, remember, room};
 
-use super::{CTRL_ENTER_SENDS, ENTER_SENDS, Workspace, page_frame, remember};
+use super::{CTRL_ENTER_SENDS, ENTER_SENDS, Workspace, page_frame};
 
 /// Below this width the day column folds into a button in the top bar, and the lab drawer
 /// opens over the thread.
@@ -604,9 +604,9 @@ impl Workspace {
             place
         };
         let focus = if place == topbar::Current::Settings {
-            &self.settings_bar_focus
+            topbar::BarHandles::Settings(&self.settings_bar_focus)
         } else {
-            &self.bar_focus
+            topbar::BarHandles::Page(&self.bar_focus)
         };
         let open_role = self.recipient().session().map(|s| s.role);
         let open_room = model::room(self.views())
@@ -622,7 +622,6 @@ impl Workspace {
                 Some(SettingsBack::Exam(label)) => (
                     Some(topbar::Action {
                         label,
-                        active: false,
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.try_leave_settings(LeaveTo::ExamRoom, window, cx);
                         })),
@@ -633,7 +632,6 @@ impl Workspace {
                     None,
                     Some(topbar::Action {
                         label,
-                        active: false,
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.try_leave_settings(LeaveTo::Thread, window, cx);
                         })),
@@ -643,7 +641,6 @@ impl Workspace {
                     None,
                     Some(topbar::Action {
                         label: "Back".into(),
-                        active: false,
                         on_click: Box::new(
                             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
                         ),
@@ -656,10 +653,9 @@ impl Workspace {
                 Some(action) if action.enters_exam => (
                     Some(topbar::Action {
                         label: action.label,
-                        active: false,
                         on_click: Box::new(cx.listener(|this, _, _, cx| {
                             this.notices.sent = None;
-                            this.leave_home();
+                            this.enter_thread();
                             this.go(Event::EnterRoom, cx);
                         })),
                     }),
@@ -669,9 +665,8 @@ impl Workspace {
                     None,
                     Some(topbar::Action {
                         label: action.label,
-                        active: false,
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
-                            this.leave_home();
+                            this.enter_thread();
                             this.rebuild(cx);
                             this.land_at(model::Landing::End, cx);
                             this.focus_reply_box(window, cx);
@@ -1063,7 +1058,6 @@ impl Workspace {
     fn day_column(&self, handle_keys: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = Palette::get(cx);
         let day = self.day();
-        let theme_entity = cx.entity();
         let actions = self.day_actions(cx);
         day::column(
             day.as_ref(),
@@ -1075,10 +1069,6 @@ impl Workspace {
             self.day_scroll.clone(),
             handle_keys,
             Some(&self.day_first_focus),
-            Box::new(move |_, window, cx| {
-                theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
-            }),
-            self.theme.label(),
         )
     }
 

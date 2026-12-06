@@ -132,8 +132,7 @@ impl Conversation {
         match self.count {
             0 if ended => "nothing said".to_string(),
             0 => "nothing said yet".to_string(),
-            1 => "1 message".to_string(),
-            n => format!("{n} messages"),
+            n => super::words::message_count(n),
         }
     }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 
 use crate::opsi::Opsi;
-use crate::views::Config;
+use crate::views::{Config, KnownAgent};
 
 /// The roles a vault starts sessions for, in the order Settings lists them.
 pub const ROLES: [&str; 5] = ["dean", "tutor", "examiner", "builder", "scout"];
@@ -488,6 +488,34 @@ pub fn step_enabled(current: Option<usize>, enabled: &[bool], delta: isize) -> O
     None
 }
 
+/// Whether known agent `agents[index]` can be chosen as the shared agent: installed, or
+/// when none are installed, or already selected or loaded from the study folder.
+pub fn main_choosable(
+    agents: &[KnownAgent],
+    index: usize,
+    selected: Option<&str>,
+    loaded: Option<&str>,
+) -> bool {
+    let Some(agent) = agents.get(index) else {
+        return false;
+    };
+    let none_installed = !agents.iter().any(|agent| agent.installed);
+    agent.installed
+        || none_installed
+        || selected == Some(agent.name.as_str())
+        || loaded == Some(agent.name.as_str())
+}
+
+/// Whether `agent` shows in a per-role agent list: installed, or selected or loaded for
+/// that role.
+pub fn role_agent_visible(
+    agent: &KnownAgent,
+    selected: Option<&str>,
+    loaded: Option<&str>,
+) -> bool {
+    agent.installed || selected == Some(agent.name.as_str()) || loaded == Some(agent.name.as_str())
+}
+
 /// Whether the form's current agent choices differ from the vault's saved `now` choices.
 pub fn has_unsaved_changes(now: &Choices, form: Result<&Choices, &str>) -> bool {
     match form {
@@ -501,11 +529,11 @@ mod tests {
     use super::{
         Agent, Choices, Folder, Launch, Pick, after_init, changes, channel_failure_message,
         current, finish_steps, first_choice, folder_kind, has_unsaved_changes, init_args,
-        init_failure_message, initial_baseline, launch, missing_host_message,
-        open_folder_failure_message, role_args, save_failure_message, shown, step_enabled,
-        typed_folder, validate_choices, warnings,
+        init_failure_message, initial_baseline, launch, main_choosable, missing_host_message,
+        open_folder_failure_message, role_agent_visible, role_args, save_failure_message, shown,
+        step_enabled, typed_folder, validate_choices, warnings,
     };
-    use crate::views::{Config, parse};
+    use crate::views::{Config, KnownAgent, parse};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -1047,5 +1075,33 @@ mod tests {
             channel_failure_message("opsi failed"),
             "Could not turn in-app messages on: opsi failed"
         );
+    }
+
+    #[test]
+    fn agent_choosability_and_role_visibility_allow_installed_selected_or_loaded() {
+        let agent = |name: &str, installed: bool| KnownAgent {
+            name: name.into(),
+            label: name.into(),
+            program: name.into(),
+            installed,
+            names_model: true,
+        };
+        let mixed = [agent("claude", true), agent("codex", false)];
+        assert!(main_choosable(&mixed, 0, None, None));
+        assert!(!main_choosable(&mixed, 1, None, None));
+        assert!(main_choosable(&mixed, 1, Some("codex"), None));
+        assert!(main_choosable(&mixed, 1, None, Some("codex")));
+        assert!(!main_choosable(&mixed, 9, None, None));
+
+        let none = [agent("claude", false), agent("codex", false)];
+        assert!(
+            main_choosable(&none, 1, None, None),
+            "when no agent is installed, every listed agent is choosable"
+        );
+
+        assert!(role_agent_visible(&mixed[0], None, None));
+        assert!(!role_agent_visible(&mixed[1], None, None));
+        assert!(role_agent_visible(&mixed[1], Some("codex"), None));
+        assert!(role_agent_visible(&mixed[1], None, Some("codex")));
     }
 }

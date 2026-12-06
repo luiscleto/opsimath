@@ -76,6 +76,25 @@ pub fn level_words(level: u8) -> &'static str {
     }
 }
 
+/// "1 message" or "4 messages".
+pub fn message_count(count: usize) -> String {
+    match count {
+        1 => "1 message".to_string(),
+        n => format!("{n} messages"),
+    }
+}
+
+/// "Today", "Yesterday · Monday 23 November", or "Sunday 22 November".
+pub fn date_heading(day: NaiveDate, today: NaiveDate) -> String {
+    if day == today {
+        "Today".to_string()
+    } else if today.pred_opt() == Some(day) {
+        format!("Yesterday · {}", day.format("%A %-d %B"))
+    } else {
+        day.format("%A %-d %B").to_string()
+    }
+}
+
 /// "today", or "Sun 13 Dec".
 pub(super) fn on_day(date: NaiveDate, now: DateTime<Local>) -> String {
     if date <= now.date_naive() {
@@ -144,7 +163,8 @@ pub fn site(url: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{date_heading, message_count, site, split_title, web_link};
+    use chrono::NaiveDate;
 
     #[test]
     fn a_heading_splits_off_only_when_it_opens_the_text() {
@@ -194,5 +214,23 @@ mod tests {
         assert_eq!(site("https://www.example.org?x=1"), Some("example.org"));
         assert_eq!(site("doc.rust-lang.org/book"), Some("doc.rust-lang.org"));
         assert_eq!(site("https://"), None);
+    }
+
+    #[test]
+    fn message_count_and_date_heading_format_counts_and_days() {
+        assert_eq!(message_count(0), "0 messages");
+        assert_eq!(message_count(1), "1 message");
+        assert_eq!(message_count(3), "3 messages");
+
+        let today = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+        assert_eq!(date_heading(today, today), "Today");
+        assert_eq!(
+            date_heading(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), today),
+            "Yesterday · Monday 23 November"
+        );
+        assert_eq!(
+            date_heading(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap(), today),
+            "Sunday 22 November"
+        );
     }
 }

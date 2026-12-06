@@ -1,16 +1,15 @@
 //! The thread's chapter rows: the box's chapter under its rule, folded and struck
 //! chapters, the date lines of earlier days, a chapter's end line, and the writing row.
 
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use std::time::Duration;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::model::{self, Head};
-use crate::subjects::OnKey;
 use crate::theme::SANS;
 use crate::views::Role;
 
@@ -47,7 +46,7 @@ pub(super) fn divider(head: &Head, frame: &Frame) -> AnyElement {
                     el.child(
                         div()
                             .flex_none()
-                            .child(format!("· {}", messages(head.count))),
+                            .child(format!("· {}", model::message_count(head.count))),
                     )
                 }),
         )
@@ -68,19 +67,12 @@ pub(super) fn divider(head: &Head, frame: &Frame) -> AnyElement {
     }
 }
 
-fn messages(count: usize) -> String {
-    match count {
-        1 => "1 message".to_string(),
-        n => format!("{n} messages"),
-    }
-}
-
 /// A chapter before the box's: one row that opens it in place, and closes it again.
 pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
     let p = frame.palette;
     let key = head.key.clone();
     let on_toggle = on_toggle.clone();
-    let count = messages(head.count);
+    let count = model::message_count(head.count);
     let el = h_flex()
         .id(SharedString::from(format!("chapter-{}", head.key)))
         .role(gpui_kit::Role::Button)
@@ -103,11 +95,9 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .hover(|el| el.bg(p.hover).border_color(p.rule2).text_color(p.ink2))
         .active(|el| el.bg(p.selected).text_color(p.ink2))
         .child(
-            div()
+            controls::disclosure_mark(head.open)
                 .w(px(10.))
-                .flex_none()
-                .text_size(px(11.))
-                .child(if head.open { "▾" } else { "▸" }),
+                .text_size(px(11.)),
         )
         .child(
             h_flex()
@@ -138,20 +128,6 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
     let p = frame.palette;
     let key = head.key.clone();
     let on_toggle = on_toggle.clone();
-    let clock = head
-        .at
-        .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
-        .unwrap_or_default();
-    let when = match head.day {
-        Some(day) => format!("on {} at {clock}", day.format("%a %-d %b")),
-        None => format!("today at {clock}"),
-    };
-    let what = match head.role {
-        Role::Tutor => "A lesson",
-        Role::Examiner => "An exam",
-        Role::Dean => "A conversation with the dean",
-        Role::Other => "A conversation",
-    };
     h_flex()
         .w(frame.measure)
         .mt(px(12.))
@@ -159,7 +135,7 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .items_center()
         .text_size(px(12.5))
         .text_color(p.muted)
-        .child(format!("{what} {when} was struck from the record."))
+        .child(head.struck_line())
         .child(
             controls::text_link(
                 SharedString::from(format!("struck-{}", head.key)),
@@ -178,13 +154,7 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
 /// The start of an earlier day, or of today under earlier days.
 pub(super) fn date_line(day: NaiveDate, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let text = if day == frame.now.date_naive() {
-        "Today".to_string()
-    } else if frame.now.date_naive().pred_opt() == Some(day) {
-        format!("Yesterday · {}", day.format("%A %-d %B"))
-    } else {
-        day.format("%A %-d %B").to_string()
-    };
+    let text = model::date_heading(day, frame.now.date_naive());
     h_flex()
         .w(frame.measure)
         .mt(px(30.))

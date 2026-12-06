@@ -137,20 +137,27 @@ impl Workspace {
 
     /// Shows the thread or the exam room in place of the home page, with Settings,
     /// Subjects and the day column closed.
-    pub(super) fn leave_home(&mut self) {
+    pub(super) fn enter_thread(&mut self) {
+        self.enter_thread_keeping_settings(false);
+    }
+
+    /// Shows the thread or the exam room, optionally keeping Settings open over it.
+    pub(super) fn enter_thread_keeping_settings(&mut self, keep_settings: bool) {
         self.home = Some(false);
         self.home_reading.open = None;
-        self.settings = None;
+        if !keep_settings {
+            self.settings = None;
+            self.clear_overlay_focus();
+        }
         self.clear_subjects_state();
         self.day_open = false;
         self.viewing = None;
-        self.clear_overlay_focus();
     }
 
     /// Opens an open session's conversation: the box writes to it and the thread lands at
     /// its newest message.
     fn open_conversation(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_home();
+        self.enter_thread();
         // The examiner's conversation, while it examines, is its room.
         match model::conversation_session(self.sessions(), key).cloned() {
             Some(session) => self.go(Event::GoTo(session), cx),

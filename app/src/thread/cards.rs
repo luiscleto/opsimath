@@ -10,7 +10,7 @@ use crate::model::{Appeal, Next, Outcome, Results};
 use crate::theme::SANS;
 
 use super::prose::{Voice, prose};
-use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
+use super::{Card, Frame, OnAppeal, OnClick};
 
 /// The unmistakable card shown in the thread when an exam is open and the learner is
 /// outside its room.
@@ -337,7 +337,7 @@ fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, fra
                         "Think this grade is wrong? Appeal it and the dean will rule on it.",
                     ))
                     .child(
-                        quiet_button(
+                        controls::quiet_button(
                             SharedString::from(format!("{id}-appeal")),
                             "Appeal this result",
                             p,

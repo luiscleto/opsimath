@@ -193,13 +193,11 @@ impl AgentsForm {
     }
 
     fn main_choosable(&self, index: usize) -> bool {
-        let none_installed = !self.agents.iter().any(|agent| agent.installed);
-        let agent = &self.agents[index];
-        let on = self.every == Picked::Known(agent.name.clone());
-        agent.installed
-            || none_installed
-            || on
-            || self.loaded_every.as_deref() == Some(agent.name.as_str())
+        let selected = match &self.every {
+            Picked::Known(name) => Some(name.as_str()),
+            _ => None,
+        };
+        setup::main_choosable(&self.agents, index, selected, self.loaded_every.as_deref())
     }
 
     fn step_main_from(
@@ -227,11 +225,16 @@ impl AgentsForm {
     }
 
     fn role_agent_visible(&self, row_index: usize, agent_index: usize) -> bool {
-        let agent = &self.agents[agent_index];
         let row = &self.roles[row_index];
-        agent.installed
-            || row.picked == Picked::Known(agent.name.clone())
-            || row.loaded_known.as_deref() == Some(agent.name.as_str())
+        let selected = match &row.picked {
+            Picked::Known(name) => Some(name.as_str()),
+            _ => None,
+        };
+        setup::role_agent_visible(
+            &self.agents[agent_index],
+            selected,
+            row.loaded_known.as_deref(),
+        )
     }
 
     fn step_role_from(
@@ -436,11 +439,7 @@ impl Render for AgentsForm {
                 .cursor_pointer()
                 .hover(|el| el.bg(p.hover).text_color(p.ink2))
                 .active(|el| el.bg(p.selected).text_color(p.ink2))
-                .child(div().w(px(12.)).text_size(px(12.)).child(if self.open {
-                    "▾"
-                } else {
-                    "▸"
-                }))
+                .child(controls::disclosure_mark(self.open))
                 .child(
                     div()
                         .text_size(px(14.))

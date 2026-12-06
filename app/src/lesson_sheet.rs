@@ -9,9 +9,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::day;
-use crate::lab::{self, OnLink};
+use crate::lab;
 use crate::model::{self, LabCard};
 use crate::theme::{Palette, SANS};
 use crate::thread::{Frame, OnClick};
@@ -91,7 +91,7 @@ pub struct Sheet<'a> {
     pub width: Option<f32>,
     pub scroll: ScrollHandle,
     pub close_focus: FocusHandle,
-    pub on_link: OnLink,
+    pub on_link: OnKey,
     pub on_close: OnClick,
 }
 

@@ -14,12 +14,14 @@ use gpui_kit::*;
 use crate::controls;
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Blocked, Event, Go, Handoff, Landing, Recipient, Row};
+use crate::model::{
+    self, Blocked, Event, Go, Handoff, Landing, Recipient, Row, RowFocus, RowFocusState,
+};
+use crate::send;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal, RowLook};
 use crate::topbar;
-use crate::views::{Kind, Role, Session};
-use crate::{send, subjects};
+use crate::views::{Role, Session};
 
 use super::{ENTER_SENDS, Workspace, scrolled_up};
 
@@ -91,7 +93,7 @@ impl Workspace {
             topbar::TopBar {
                 current,
                 narrow,
-                focus: &self.bar_focus,
+                focus: topbar::BarHandles::Page(&self.bar_focus),
                 on_home: Box::new(cx.listener(|this, _, _, cx| this.go_home(cx))),
                 on_subjects: Box::new(
                     cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)),
@@ -102,7 +104,6 @@ impl Workspace {
                 heading: Some(topbar::Heading { place, detail }),
                 exam: show_exam.then(|| topbar::Action {
                     label: model::exam_label(stepped_out).into(),
-                    active: false,
                     on_click: Box::new(cx.listener(|this, _, _, cx| {
                         this.notices.sent = None;
                         this.go(Event::EnterRoom, cx);
@@ -127,7 +128,7 @@ impl Workspace {
                     text: source.text,
                     url: source.url.unwrap_or_default(),
                 }),
-                today: today.then(|| topbar::Action {
+                today: today.then(|| topbar::ToggleAction {
                     label: format!("Today · {}", model::minutes_label(minutes)),
                     active: self.day_open,
                     on_click: Box::new(cx.listener(|this, _, window, cx| {
@@ -332,34 +333,47 @@ impl Workspace {
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         let has_exam_row = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }));
-        if let Some(room) = open_room.as_ref().filter(|_| has_exam_row) {
+        let covered = self.layers(window, cx).any_covering();
+        let exam_focus = open_room.as_ref().filter(|_| has_exam_row).map(|room| {
             let key = (room.examiner.id.clone(), room.examiner.run, stepped_out);
-            let first = self.exam_card_auto.as_ref() != Some(&key);
             let focus = self
                 .exam_card_focus
                 .get_or_insert_with(|| controls::tab_handle(cx))
                 .clone();
-            let reply = self.reply_box.read(cx).focus_handle(cx);
-            let elsewhere = self.page_focus.contains_focused(window, cx)
-                && window
-                    .focused(cx)
-                    .is_some_and(|focused| focused != reply && focused != focus);
-            let typing = self.has_draft(Which::Thread, cx);
-            let in_view = !scrolled_up(self.scroller.read(cx));
-            if first
-                && Row::takes_keys(
-                    self.layers(window, cx).any_covering(),
-                    typing,
-                    elsewhere,
-                    in_view,
-                )
-                && !focus.is_focused(window)
-            {
-                self.exam_card_auto = Some(key);
-                controls::give_focus(&focus, window, cx);
+            (key, focus)
+        });
+        let lost_exam = exam_focus.is_none() && self.drop_exam_focus(window);
+        let reply_handle = self.reply_box.read(cx).focus_handle(cx);
+        let exam_state = match &exam_focus {
+            Some((key, focus)) => RowFocusState {
+                present: true,
+                first: self.exam_card_auto.as_ref() != Some(key),
+                covered,
+                typing: self.has_draft(Which::Thread, cx),
+                elsewhere: self.page_focus.contains_focused(window, cx)
+                    && window
+                        .focused(cx)
+                        .is_some_and(|focused| focused != reply_handle && focused != *focus),
+                in_view: !scrolled_up(self.scroller.read(cx)),
+                focused: focus.is_focused(window),
+                lost_focus: false,
+            },
+            None => RowFocusState {
+                present: false,
+                covered,
+                lost_focus: lost_exam,
+                ..RowFocusState::default()
+            },
+        };
+        match Row::auto_focus(exam_state) {
+            RowFocus::Focus => {
+                if let Some((key, focus)) = exam_focus {
+                    self.exam_card_auto = Some(key);
+                    controls::give_focus(&focus, window, cx);
+                }
             }
-        } else if self.drop_exam_focus(window) && !self.layers(window, cx).any_covering() {
-            self.focus_reply_box(window, cx);
+            RowFocus::RestoreBox => self.focus_reply_box(window, cx),
+            RowFocus::Keep => {}
         }
         let inner = self.reply_box_inner(recipient, measure, window, cx);
         h_flex()
@@ -404,35 +418,48 @@ impl Workspace {
             })
             .map(|session| session.id.as_str());
         let lost_blocked = self.prune_blocked_focus(blocked_keep, window);
-        if let Some(session) = blocked_session.filter(|_| blocked_keep.is_some()) {
-            let focus = self
-                .blocked_focus
-                .entry(session.id.clone())
-                .or_insert_with(|| controls::tab_handle(cx))
-                .clone();
-            let run = (session.id.clone(), session.run);
-            let first = self.blocked_auto.as_ref() != Some(&run);
-            let reply = self.reply_box.read(cx).focus_handle(cx);
-            let elsewhere = self.page_focus.contains_focused(window, cx)
-                && window
-                    .focused(cx)
-                    .is_some_and(|focused| focused != reply && focused != focus);
-            let typing = self.has_draft(Which::Thread, cx);
-            let in_view = !scrolled_up(self.scroller.read(cx));
-            if first
-                && Row::takes_keys(
-                    self.layers(window, cx).any_covering(),
-                    typing,
-                    elsewhere,
-                    in_view,
-                )
-                && !focus.is_focused(window)
-            {
-                self.blocked_auto = Some(run);
-                controls::give_focus(&focus, window, cx);
+        let covered = self.layers(window, cx).any_covering();
+        let blocked_target = blocked_session
+            .filter(|_| blocked_keep.is_some())
+            .map(|session| {
+                let focus = self
+                    .blocked_focus
+                    .entry(session.id.clone())
+                    .or_insert_with(|| controls::tab_handle(cx))
+                    .clone();
+                ((session.id.clone(), session.run), focus)
+            });
+        let reply_handle = self.reply_box.read(cx).focus_handle(cx);
+        let blocked_state = match &blocked_target {
+            Some((run, focus)) => RowFocusState {
+                present: true,
+                first: self.blocked_auto.as_ref() != Some(run),
+                covered,
+                typing: self.has_draft(Which::Thread, cx),
+                elsewhere: self.page_focus.contains_focused(window, cx)
+                    && window
+                        .focused(cx)
+                        .is_some_and(|focused| focused != reply_handle && focused != *focus),
+                in_view: !scrolled_up(self.scroller.read(cx)),
+                focused: focus.is_focused(window),
+                lost_focus: false,
+            },
+            None => RowFocusState {
+                present: false,
+                covered,
+                lost_focus: !blocked && lost_blocked,
+                ..RowFocusState::default()
+            },
+        };
+        match Row::auto_focus(blocked_state) {
+            RowFocus::Focus => {
+                if let Some((run, focus)) = blocked_target {
+                    self.blocked_auto = Some(run);
+                    controls::give_focus(&focus, window, cx);
+                }
             }
-        } else if !blocked && lost_blocked && !self.layers(window, cx).any_covering() {
-            self.focus_reply_box(window, cx);
+            RowFocus::RestoreBox => self.focus_reply_box(window, cx),
+            RowFocus::Keep => {}
         }
         let starting = self.place.starting;
         let busy = self.sending.is_some();
@@ -628,7 +655,7 @@ impl Workspace {
             appeal_entity.update(cx, |this, cx| this.appeal(draft, window, cx))
         });
         let toggle_entity = cx.entity();
-        let on_toggle: subjects::OnKey =
+        let on_toggle: controls::OnKey =
             Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
         let shelf = self.shelf(cx);
         let terminals = self.terminals_view(cx);
@@ -650,14 +677,7 @@ impl Workspace {
                 let Some(row) = rows.get(index) else {
                     return div().into_any_element();
                 };
-                let continues = match (index.checked_sub(1).and_then(|i| rows.get(i)), row) {
-                    (Some(Row::Message(before)), Row::Message(message)) => {
-                        before.session == message.session
-                            && matches!(before.kind, Kind::Say | Kind::Ask)
-                            && (message.ts - before.ts).num_minutes() < 10
-                    }
-                    _ => false,
-                };
+                let continues = Row::continues(index.checked_sub(1).and_then(|i| rows.get(i)), row);
                 let frame = Frame {
                     palette: Palette::get(cx),
                     dark: Palette::is_dark(cx),
@@ -872,7 +892,7 @@ impl Workspace {
     /// Shows the thread with the closed chapter `key` names unfolded, reaching back to
     /// its day.
     pub(super) fn show_chapter(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.leave_home();
+        self.enter_thread();
         self.go(Event::Chapter(key.to_string()), cx);
         let days = model::days_to(self.views(), key, Local::now()).unwrap_or(0);
         if days > self.days_back {

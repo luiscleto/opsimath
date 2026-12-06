@@ -51,14 +51,6 @@ impl Choice {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Choice::System => "Theme: as the system",
-            Choice::Light => "Theme: light",
-            Choice::Dark => "Theme: dark",
-        }
-    }
-
     fn word(self) -> &'static str {
         match self {
             Choice::System => "system",
@@ -94,14 +86,7 @@ impl Choice {
 
 /// Applies `choice` and keeps it for the next run, written away from the window.
 pub fn choose(choice: Choice, window: &mut Window, cx: &mut App) {
-    let ticket = settings::ticket("theme");
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = settings::write("theme", choice.word(), ticket) {
-                eprintln!("the theme will not be remembered: {error:#}");
-            }
-        })
-        .detach();
+    crate::remember("theme", choice.word().to_string(), "the theme", cx);
     apply(choice, window, cx);
 }
 

@@ -35,7 +35,7 @@ impl Workspace {
             return;
         }
         self.notices.start_pressed();
-        self.leave_home();
+        self.enter_thread();
         self.taking = takes;
         self.go(Event::Start, cx);
         self.land_at(model::Landing::End, cx);
@@ -264,7 +264,6 @@ impl Workspace {
                     this.open_subjects_layer(Some(topic), window, cx)
                 })
             }),
-            open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
             terminals: self.terminals_view(cx),
             reading: None,
             exam_open: model::room(self.views()).is_some(),

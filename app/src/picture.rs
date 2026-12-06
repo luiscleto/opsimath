@@ -23,6 +23,18 @@ pub enum Verdict {
     Unreadable,
 }
 
+/// Why a picture shows as a file row, in words, by what the window found in its bytes and
+/// the media type opsi logged it as.
+pub fn not_shown(verdict: Verdict, media: &str) -> Option<&'static str> {
+    match verdict {
+        Verdict::TooLarge => Some("too large to show here"),
+        Verdict::Unreadable if media == "image/svg+xml" => {
+            Some("pictures of this kind are not shown here")
+        }
+        Verdict::Draw | Verdict::Unreadable => Some("cannot be shown here"),
+    }
+}
+
 /// The largest side, in device pixels, of a picture the window draws: a GPU keeps a picture
 /// in one texture, and some hold no more than this.
 pub const MOST_PIXELS: u32 = 4096;
@@ -665,7 +677,7 @@ mod moving;
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, MOST_BYTES, Verdict, read, stamp};
+    use super::{Kept, MOST_BYTES, Verdict, not_shown, read, stamp};
     use crate::scratch::Scratch;
     use std::path::{Path, PathBuf};
 
@@ -871,6 +883,26 @@ mod tests {
         assert_eq!(
             verdict(&file(&dir, "plain.png", plain)),
             Verdict::Unreadable
+        );
+    }
+
+    #[test]
+    fn not_shown_names_why_a_picture_falls_back_to_a_file_row() {
+        assert_eq!(
+            not_shown(Verdict::TooLarge, "image/png"),
+            Some("too large to show here")
+        );
+        assert_eq!(
+            not_shown(Verdict::Unreadable, "image/svg+xml"),
+            Some("pictures of this kind are not shown here")
+        );
+        assert_eq!(
+            not_shown(Verdict::Unreadable, "image/png"),
+            Some("cannot be shown here")
+        );
+        assert_eq!(
+            not_shown(Verdict::Draw, "image/png"),
+            Some("cannot be shown here")
         );
     }
 }

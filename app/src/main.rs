@@ -133,21 +133,13 @@ impl Root {
     /// Opens the vault in `dir` and remembers it for the next start.
     fn open(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let kept = dir.clone();
-        let ticket = settings::ticket("vault");
-        cx.background_executor()
-            .spawn(async move {
-                let kept = kept.canonicalize().unwrap_or(kept);
-                // A path that is not UTF-8 is not written at all, rather than written
-                // wrong.
-                let written = match kept.to_str() {
-                    Some(path) => settings::write("vault", path, ticket).map(|_| ()),
-                    None => Err(anyhow::anyhow!("{} is not UTF-8", kept.display())),
-                };
-                if let Err(error) = written {
-                    eprintln!("the study folder will not be remembered: {error:#}");
-                }
-            })
-            .detach();
+        remember_with("vault", "the study folder", cx, move || {
+            let kept = kept.canonicalize().unwrap_or(kept);
+            // A path that is not UTF-8 is not written at all, rather than written wrong.
+            kept.to_str()
+                .map(str::to_string)
+                .ok_or_else(|| anyhow::anyhow!("{} is not UTF-8", kept.display()))
+        });
         let (theme, widths, notifications) = (self.theme, self.widths, self.notifications);
         let workspace =
             cx.new(|cx| Workspace::new(Opsi::new(dir), theme, widths, notifications, window, cx));
@@ -287,4 +279,29 @@ fn main() -> ExitCode {
             }
         });
     ExitCode::SUCCESS
+}
+
+/// Writes a setting for the next run, away from the window. `what` names it in the
+/// message that says it will not be remembered.
+pub fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
+    remember_with(name, what, cx, move || Ok(value));
+}
+
+/// Computes and writes a setting for the next run, away from the window, taking its
+/// ticket now so a later choice always wins if two writes cross.
+pub fn remember_with(
+    name: &'static str,
+    what: &'static str,
+    cx: &App,
+    value: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
+) {
+    let ticket = settings::ticket(name);
+    cx.background_executor()
+        .spawn(async move {
+            let written = value().and_then(|value| settings::write(name, &value, ticket));
+            if let Err(error) = written {
+                eprintln!("{what} will not be remembered: {error:#}");
+            }
+        })
+        .detach();
 }

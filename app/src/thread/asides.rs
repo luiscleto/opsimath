@@ -92,8 +92,11 @@ impl RenderOnce for HintBox {
         let look = self.look;
         let ring = self.frame.palette.accent_on(look.ground);
         let key = (self.id.clone(), self.hint.text.clone());
-        let mark =
-            |glyph: &'static str| div().w(px(10.)).flex_none().text_size(px(11.)).child(glyph);
+        let mark = |open: bool| {
+            controls::disclosure_mark(open)
+                .w(px(10.))
+                .text_size(px(11.))
+        };
         let head = div()
             .id(SharedString::from(format!("{}-head", self.id)))
             .role(Role::Button)
@@ -117,7 +120,7 @@ impl RenderOnce for HintBox {
                     h_flex()
                         .gap(px(8.))
                         .items_center()
-                        .child(mark("▾"))
+                        .child(mark(true))
                         .child(self.hint.title()),
                 )
         } else {
@@ -135,7 +138,7 @@ impl RenderOnce for HintBox {
                     h_flex()
                         .gap(px(9.))
                         .items_center()
-                        .child(mark("▸"))
+                        .child(mark(false))
                         .child(self.hint.opener()),
                 )
         };

@@ -8,16 +8,13 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
 use crate::theme::{Ground, MONO, SANS};
 use crate::thread::{self, CopyButton, Figure, Frame, OUTPUT_SIZE, OnClick, Voice, figure_head};
 use crate::views::Source;
-
-/// Opens a reading's link.
-pub type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
 /// The drawer's padding on each side.
 const INSET: f32 = 20.;
@@ -97,7 +94,7 @@ pub struct Drawer<'a> {
     pub on_folder: OnClick,
     pub on_check: OnClick,
     pub on_stop: OnClick,
-    pub on_link: OnLink,
+    pub on_link: OnKey,
     pub on_close: OnClick,
 }
 
@@ -439,7 +436,7 @@ fn output_figure(
 }
 
 /// One reading: its words, its site, and an arrow for a link, which opens on a click.
-pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) -> Stateful<Div> {
+pub fn reading(index: usize, source: &Source, on_link: OnKey, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
     let site = source.url.as_deref().and_then(model::site);
     let url = source.url.clone().filter(|url| model::web_link(url));

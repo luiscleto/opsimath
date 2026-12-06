@@ -9,15 +9,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::home;
 use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Frame, OnClick};
 use crate::views::{MapTopic, Source};
-
-/// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
-pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
 /// Steps backward (`-1`) or forward (`1`) through tabs or lessons.
 pub type OnStep = Rc<dyn Fn(isize, &mut Window, &mut App) + 'static>;
@@ -391,18 +388,12 @@ struct Empty {
 }
 
 /// The one pane of a subject with no lessons: that it has none, the note from its last
-/// session, and asking the dean to plan it. Hold controls live in the sheet head bar.
+/// session, and asking the dean to plan it.
 fn empty_pane(pane: Empty, frame: &Frame) -> Div {
     let p = frame.palette;
     let Empty { empty, on_ask_dean } = pane;
     let note = empty.note.map(|note| {
-        let from = note.from.clone().map(|from| {
-            let mut chars = from.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        });
+        let from = note.from.as_deref().map(model::capitalise_keep_article);
         v_flex()
             .mt(px(20.))
             .child(

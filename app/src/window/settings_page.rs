@@ -14,7 +14,8 @@ use crate::theme::{self, Choice, Palette, SANS};
 use crate::topbar;
 
 use super::layout::NARROW;
-use super::{OpenVault, Workspace, remember};
+use super::{OpenVault, Workspace};
+use crate::remember;
 
 impl Workspace {
     /// Whether Settings is open with unsaved edits to the agents form.
@@ -155,14 +156,14 @@ impl Workspace {
                 self.go_home(cx);
             }
             LeaveTo::Thread => {
-                self.leave_home();
+                self.enter_thread();
                 self.rebuild(cx);
                 self.land_at(crate::model::Landing::End, cx);
                 self.focus_reply_box(window, cx);
             }
             LeaveTo::ExamRoom => {
                 self.notices.sent = None;
-                self.leave_home();
+                self.enter_thread();
                 self.go(Event::EnterRoom, cx);
             }
             LeaveTo::AskDean => {

@@ -56,12 +56,65 @@ pub enum Row {
     },
 }
 
+/// What the thread does with keyboard focus for a row whose primary button can take keys
+/// (the "Exam in progress" card or a full blocked-session notice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowFocus {
+    Focus,
+    RestoreBox,
+    Keep,
+}
+
+/// Inputs for deciding whether a thread row's primary button takes or restores focus.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowFocusState {
+    pub present: bool,
+    pub first: bool,
+    pub covered: bool,
+    pub typing: bool,
+    pub elsewhere: bool,
+    pub in_view: bool,
+    pub focused: bool,
+    pub lost_focus: bool,
+}
+
 impl Row {
     /// Whether a thread row's primary button ("Show its terminal" or "Go to the exam")
     /// takes the keyboard: only when nothing covers the thread, the box holds no draft
     /// or files, focus is in the box or nowhere, and the row is in view.
     pub fn takes_keys(covered: bool, typing: bool, elsewhere: bool, in_view: bool) -> bool {
         !covered && !typing && !elsewhere && in_view
+    }
+
+    /// Decides whether to auto-focus a thread row's primary button, restore focus to the
+    /// reply box after the row leaves while focused, or leave focus alone.
+    pub fn auto_focus(state: RowFocusState) -> RowFocus {
+        if state.present {
+            if state.first
+                && Self::takes_keys(state.covered, state.typing, state.elsewhere, state.in_view)
+                && !state.focused
+            {
+                RowFocus::Focus
+            } else {
+                RowFocus::Keep
+            }
+        } else if state.lost_focus && !state.covered {
+            RowFocus::RestoreBox
+        } else {
+            RowFocus::Keep
+        }
+    }
+
+    /// Whether `current` continues the same speaker's turn from `previous` within ten minutes.
+    pub fn continues(previous: Option<&Row>, current: &Row) -> bool {
+        match (previous, current) {
+            (Some(Row::Message(before)), Row::Message(message)) => {
+                before.session == message.session
+                    && matches!(before.kind, Kind::Say | Kind::Ask)
+                    && (message.ts - before.ts).num_minutes() < 10
+            }
+            _ => false,
+        }
     }
 
     /// The id of the learner's latest message whose undelivered note is already shown by
@@ -151,6 +204,25 @@ impl Head {
             from.format("%a %-d %b, %H:%M").to_string()
         };
         Some(format!("continues the conversation from {when}"))
+    }
+
+    /// "A lesson today at 14:15 was struck from the record."
+    pub fn struck_line(&self) -> String {
+        let clock = self
+            .at
+            .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
+            .unwrap_or_default();
+        let when = match self.day {
+            Some(day) => format!("on {} at {clock}", day.format("%a %-d %b")),
+            None => format!("today at {clock}"),
+        };
+        let what = match self.role {
+            Role::Tutor => "A lesson",
+            Role::Examiner => "An exam",
+            Role::Dean => "A conversation with the dean",
+            Role::Other => "A conversation",
+        };
+        format!("{what} {when} was struck from the record.")
     }
 }
 
@@ -582,5 +654,115 @@ mod tests {
         assert!(!Row::takes_keys(false, true, false, true));
         assert!(!Row::takes_keys(false, false, true, true));
         assert!(!Row::takes_keys(false, false, false, false));
+
+        let ready = RowFocusState {
+            present: true,
+            first: true,
+            in_view: true,
+            ..RowFocusState::default()
+        };
+        assert_eq!(Row::auto_focus(ready), RowFocus::Focus);
+        assert_eq!(
+            Row::auto_focus(RowFocusState {
+                first: false,
+                ..ready
+            }),
+            RowFocus::Keep
+        );
+        assert_eq!(
+            Row::auto_focus(RowFocusState {
+                focused: true,
+                ..ready
+            }),
+            RowFocus::Keep
+        );
+        assert_eq!(
+            Row::auto_focus(RowFocusState {
+                typing: true,
+                ..ready
+            }),
+            RowFocus::Keep
+        );
+        assert_eq!(
+            Row::auto_focus(RowFocusState {
+                present: false,
+                lost_focus: true,
+                covered: false,
+                ..RowFocusState::default()
+            }),
+            RowFocus::RestoreBox
+        );
+        assert_eq!(
+            Row::auto_focus(RowFocusState {
+                present: false,
+                lost_focus: true,
+                covered: true,
+                ..RowFocusState::default()
+            }),
+            RowFocus::Keep
+        );
+    }
+
+    #[test]
+    fn consecutive_session_messages_within_ten_minutes_continue_one_block() {
+        let lesson = tutor("t1", "2026-11-24T10:00:00Z");
+        let dean = crate::model::fixtures::session("t5", Role::Dean, "2026-11-24T10:00:00Z");
+        let m1 = Row::Message(message("m1", &lesson, Kind::Say, "2026-11-24T10:00:00Z"));
+        let m2 = Row::Message(message("m2", &lesson, Kind::Ask, "2026-11-24T10:09:00Z"));
+        let m3 = Row::Message(message("m3", &lesson, Kind::Say, "2026-11-24T10:19:00Z"));
+        let reply = Row::Message(message("m4", &lesson, Kind::Reply, "2026-11-24T10:20:00Z"));
+        let after_reply = Row::Message(message("m5", &lesson, Kind::Say, "2026-11-24T10:21:00Z"));
+        let other = Row::Message(message("m6", &dean, Kind::Say, "2026-11-24T10:01:00Z"));
+
+        assert!(!Row::continues(None, &m1));
+        assert!(Row::continues(Some(&m1), &m2));
+        assert!(
+            !Row::continues(Some(&m2), &m3),
+            "ten minutes starts a new speaker block"
+        );
+        assert!(
+            !Row::continues(Some(&reply), &after_reply),
+            "a learner reply breaks the session's block"
+        );
+        assert!(
+            !Row::continues(Some(&m1), &other),
+            "another session starts a new speaker block"
+        );
+    }
+
+    #[test]
+    fn struck_line_names_the_role_and_time() {
+        let at: Time = "2026-11-24T14:15:00Z".parse().unwrap();
+        let clock = at.with_timezone(&chrono::Local).format("%H:%M").to_string();
+        let head = |role, day| Head {
+            key: "k".into(),
+            what: "Lesson".into(),
+            role,
+            at: Some(at),
+            day,
+            count: 1,
+            open: false,
+            current: false,
+            live: false,
+            until: None,
+            follows: None,
+        };
+        assert_eq!(
+            head(Role::Tutor, None).struck_line(),
+            format!("A lesson today at {clock} was struck from the record.")
+        );
+        assert_eq!(
+            head(Role::Examiner, None).struck_line(),
+            format!("An exam today at {clock} was struck from the record.")
+        );
+        assert_eq!(
+            head(Role::Dean, None).struck_line(),
+            format!("A conversation with the dean today at {clock} was struck from the record.")
+        );
+        let earlier = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        assert_eq!(
+            head(Role::Other, Some(earlier)).struck_line(),
+            format!("A conversation on Sun 22 Nov at {clock} was struck from the record.")
+        );
     }
 }

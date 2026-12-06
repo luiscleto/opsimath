@@ -303,18 +303,11 @@ impl Workspace {
                         delivered: true, ..
                     }) => {
                         if which == Which::Dean {
-                            if this.settings.is_some() {
-                                this.home = Some(false);
-                                this.home_reading.open = None;
-                                this.clear_subjects_state();
-                                this.day_open = false;
-                                this.viewing = None;
-                                this.go(Event::SentHome, cx);
-                                this.land_at(model::Landing::End, cx);
-                            } else {
-                                this.leave_home();
-                                this.go(Event::SentHome, cx);
-                                this.land_at(model::Landing::End, cx);
+                            let behind_settings = this.settings.is_some();
+                            this.enter_thread_keeping_settings(behind_settings);
+                            this.go(Event::SentHome, cx);
+                            this.land_at(model::Landing::End, cx);
+                            if !behind_settings {
                                 this.focus_reply_box(window, cx);
                             }
                         }

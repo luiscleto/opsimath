@@ -143,15 +143,10 @@ impl Room {
         .then_some("Waiting for the examiner…")
     }
 
-    /// The heading above the clarifying exchange under the card, if any.
+    /// The heading above the past clarifying exchange under a closed question, if any.
     pub fn aside_heading(&self) -> Option<&'static str> {
-        if self.open_question() {
-            Some("Ask the examiner about this question")
-        } else if self.question.is_some() && !self.aside.is_empty() {
-            Some("Questions about this question")
-        } else {
-            None
-        }
+        (!self.open_question() && self.question.is_some() && !self.aside.is_empty())
+            .then_some("Questions about this question")
     }
 
     /// Whether the answer box takes the accent focus border; while blocked, the terminal
@@ -744,10 +739,7 @@ mod tests {
         assert!(open.open_question());
         assert_eq!(open.working_line(), None);
         assert_eq!(open.waiting_line(), None);
-        assert_eq!(
-            open.aside_heading(),
-            Some("Ask the examiner about this question")
-        );
+        assert_eq!(open.aside_heading(), None);
 
         examiner.status = Some(crate::views::Status::Working);
         let open_working = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
@@ -848,10 +840,7 @@ mod tests {
         assert!(next.aside.is_empty());
         assert!(next.open_question());
         assert_eq!(next.waiting_line(), None);
-        assert_eq!(
-            next.aside_heading(),
-            Some("Ask the examiner about this question")
-        );
+        assert_eq!(next.aside_heading(), None);
     }
 
     #[test]

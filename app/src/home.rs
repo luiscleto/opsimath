@@ -10,11 +10,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::day::{self, Actions};
 use crate::files::{self, Tray};
 use crate::model::{Conversation, Conversations, Day, LeftOff, Note};
-use crate::subjects::OnKey;
 use crate::theme::{Ground, Palette, SANS};
 use crate::thread::{self, OnClick, Voice};
 
@@ -328,7 +327,7 @@ fn left_off_section(
                     .hover(|el| el.bg(p.hover).text_color(p.ink2))
                     .active(|el| el.bg(p.selected).text_color(p.ink2))
                     .on_click(move |_, window, cx| on_note(&topic, window, cx))
-                    .child(div().text_size(px(12.)).child("▸"))
+                    .child(controls::disclosure_mark(false).w_auto())
                     .child(
                         div()
                             .text_size(px(13.))
@@ -364,7 +363,7 @@ fn left_off_section(
                     .hover(|el| el.bg(p.hover).text_color(p.ink2))
                     .active(|el| el.bg(p.selected).text_color(p.ink2))
                     .on_click(move |_, window, cx| on_note(&topic, window, cx))
-                    .child(div().flex_none().w(px(12.)).text_size(px(12.)).child("▾"))
+                    .child(controls::disclosure_mark(true))
                     .child(
                         div()
                             .min_w_0()
@@ -514,13 +513,7 @@ fn conversation_list(
                     .py(px(5.))
                     .aria_expanded(unfolded)
                     .on_click(opens.earlier)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(12.))
-                            .text_size(px(12.))
-                            .child(if unfolded { "▾" } else { "▸" }),
-                    )
+                    .child(controls::disclosure_mark(unfolded))
                     .child(
                         div()
                             .flex_1()

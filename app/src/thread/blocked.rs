@@ -9,10 +9,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls;
+use crate::controls::{self, OnKey};
 use crate::markdown::Part;
 use crate::model::{Blocked, Terminal};
-use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 
 use super::Frame;
@@ -31,15 +30,7 @@ pub struct Terminals {
 impl Terminals {
     /// The notice where no thread frame is at hand, as in the day's steps, `width` wide.
     pub fn note(&self, blocked: &Blocked, width: Pixels, p: Palette) -> Div {
-        let frame = Frame {
-            palette: p,
-            dark: self.dark,
-            measure: width,
-            wide: width,
-            now: Local::now(),
-            continues: false,
-            files: None,
-        };
+        let frame = Frame::plain(p, self.dark, width, width, Local::now(), None);
         blocked_note(blocked, self, None, NoteLook::paper(&frame), &frame)
     }
 }

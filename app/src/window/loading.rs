@@ -18,7 +18,7 @@ use crate::{alert, confine, watch};
 
 use super::Workspace;
 
-/// The longest the window goes without reading every view, as the herdr-app panel does.
+/// The longest the window goes without reading every view.
 const REFRESH: Duration = Duration::from_secs(60);
 /// How often the window asks whether a working session has stopped.
 const TICK: Duration = Duration::from_millis(1500);

@@ -37,11 +37,11 @@ use crate::model::{
     Views, World,
 };
 use crate::opsi::Opsi;
-use crate::settings::{self, Widths};
+use crate::settings::Widths;
 use crate::setup_view::Settings;
 use crate::theme::{self, Choice, Palette};
 use crate::thread::{Frame, MEASURE, WIDE};
-use crate::topbar::BarFocus;
+use crate::topbar::{BarFocus, SettingsBarFocus};
 use crate::views::{
     Attachment, Limits, Loaded, MapTopic, Message, Role, Session, Source, Time, Today,
 };
@@ -183,7 +183,7 @@ pub struct Workspace {
     blocked_auto: Option<(String, Time)>,
     /// Persistent focus handles for the page's top bar and Settings' own top bar.
     bar_focus: BarFocus,
-    settings_bar_focus: BarFocus,
+    settings_bar_focus: SettingsBarFocus,
     /// Per-layer focus handles and saved pre-layer focus targets.
     viewer_focus: FocusHandle,
     viewer_close_focus: FocusHandle,
@@ -434,7 +434,7 @@ impl Workspace {
             blocked_focus: HashMap::new(),
             blocked_auto: None,
             bar_focus: BarFocus::new(cx),
-            settings_bar_focus: BarFocus::new(cx),
+            settings_bar_focus: SettingsBarFocus::new(cx),
             viewer_focus: cx.focus_handle(),
             viewer_close_focus: controls::tab_handle(cx),
             viewer_before: None,
@@ -751,29 +751,14 @@ impl Workspace {
 
 /// The frame of a page that is not the thread: the thread's measure, and no row before.
 fn page_frame(now: DateTime<Local>, files: Option<Shelf>, cx: &App) -> Frame {
-    Frame {
-        palette: Palette::get(cx),
-        dark: Palette::is_dark(cx),
-        measure: px(MEASURE),
-        wide: px(WIDE),
+    Frame::plain(
+        Palette::get(cx),
+        Palette::is_dark(cx),
+        px(MEASURE),
+        px(WIDE),
         now,
-        continues: false,
         files,
-    }
-}
-
-/// Writes a setting for the next run, away from the window. `what` names it in the
-/// message that says it will not be remembered.
-fn remember(name: &'static str, value: String, what: &'static str, cx: &App) {
-    // Taken now, so a later choice's write wins over this one if they cross.
-    let ticket = settings::ticket(name);
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = settings::write(name, &value, ticket) {
-                eprintln!("{what} will not be remembered: {error:#}");
-            }
-        })
-        .detach();
+    )
 }
 
 /// The list is scrolled up from its end: it stopped following its newest row and has not
