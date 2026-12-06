@@ -12,14 +12,6 @@ use crate::theme::SANS;
 use super::prose::{Voice, prose};
 use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
 
-/// The focus handle of the "Exam in progress" card's button in the thread.
-pub fn exam_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
-    window
-        .use_keyed_state("exam-card-focus", cx, |_, cx| controls::tab_handle(cx))
-        .read(cx)
-        .clone()
-}
-
 /// The unmistakable card shown in the thread when an exam is open and the learner is
 /// outside its room.
 pub fn exam_card(
@@ -30,17 +22,21 @@ pub fn exam_card(
     frame: &Frame,
 ) -> AnyElement {
     let p = frame.palette;
-    let button = controls::primary_button("enter-exam-card", "Go to the exam", false, p)
-        .px(px(16.))
-        .py(px(10.))
-        .text_size(px(14.))
-        .line_height(px(16.))
-        .track_focus(focus)
-        .on_click(on_enter);
+    let button = super::filled_focus_ring(
+        controls::primary_button("enter-exam-card", "Go to the exam", false, p)
+            .px(px(16.))
+            .py(px(10.))
+            .text_size(px(14.))
+            .line_height(px(16.)),
+        p.accent,
+    )
+    .track_focus(focus)
+    .on_click(on_enter);
     let content = v_flex()
         .flex_1()
         .min_w_0()
-        .px(px(24.))
+        .pl(px(16.))
+        .pr(px(24.))
         .py(px(22.))
         .gap(px(10.))
         .child(
@@ -79,11 +75,19 @@ pub fn exam_card(
                 .child("No hints, and feedback at the end. Nothing you write in the box below goes to the examiner."),
         )
         .child(h_flex().mt(px(6.)).child(button));
-    let card = raised_card(frame).mt(px(28.)).overflow_hidden().child(
+    let card = raised_card(frame).mt(px(28.)).child(
         h_flex()
             .w_full()
             .items_stretch()
-            .child(div().w(px(4.)).flex_none().bg(p.accent))
+            .child(
+                div()
+                    .w(px(3.))
+                    .flex_none()
+                    .my(px(20.))
+                    .ml(px(20.))
+                    .rounded_full()
+                    .bg(p.accent),
+            )
             .child(content),
     );
     h_flex()
@@ -110,7 +114,9 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
     .py(px(10.))
     .text_size(px(14.))
     .line_height(px(16.))
-    .when(!starting, |el| el.on_click(on_start));
+    .when(!starting, |el| {
+        super::filled_focus_ring(el, p.accent).on_click(on_start)
+    });
     v_flex()
         .w(frame.measure)
         .mt(px(12.))

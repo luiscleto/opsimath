@@ -13,10 +13,8 @@ mod messages;
 mod prose;
 
 pub use self::asides::hint;
-pub use self::blocked::{
-    NoteLook, Terminals, blocked_focus, blocked_mark, blocked_note, blocked_row,
-};
-pub use self::cards::{exam_card, exam_focus};
+pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked_row};
+pub use self::cards::exam_card;
 pub use self::chapters::{EARLIER, writing_dots};
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
@@ -25,6 +23,7 @@ pub use self::formulas::{end_frame_once_drawn as end_formula_frame, formula_figu
 pub use self::prose::{Voice, open_web, prose, typed, web_tooltip};
 pub use crate::controls::quiet_button;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::{DateTime, Local};
@@ -32,11 +31,12 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::files::Shelf;
 use crate::model::Row;
 use crate::subjects::OnKey;
 use crate::theme::Palette;
-use crate::views::Kind;
+use crate::views::{Kind, Time};
 
 use self::blocked::blocked_line;
 use self::cards::{next_row, results_card};
@@ -46,6 +46,78 @@ use self::messages::{learner, on_the_way, poke, session};
 /// The prose column, about 70 characters, and how far a code figure may run.
 pub const MEASURE: f32 = 640.;
 pub const WIDE: f32 = 940.;
+
+/// Shared focus handles for buttons rendered inside the virtualized thread list so the
+/// pane and the list rows track the exact same `FocusHandle`.
+#[derive(Default)]
+struct ThreadFocus {
+    blocked: HashMap<(WindowId, String), FocusHandle>,
+    exam: HashMap<WindowId, FocusHandle>,
+    exam_auto: HashMap<WindowId, Option<(String, Time, bool)>>,
+}
+
+impl Global for ThreadFocus {}
+
+pub fn blocked_focus(session_id: &str, window: &Window, cx: &mut App) -> FocusHandle {
+    let key = (window.window_handle().window_id(), session_id.to_string());
+    if let Some(handle) = cx
+        .try_global::<ThreadFocus>()
+        .and_then(|all| all.blocked.get(&key))
+        .cloned()
+    {
+        return handle;
+    }
+    let handle = controls::tab_handle(cx);
+    cx.default_global::<ThreadFocus>()
+        .blocked
+        .insert(key, handle.clone());
+    handle
+}
+
+pub fn exam_focus(window: &Window, cx: &mut App) -> FocusHandle {
+    let key = window.window_handle().window_id();
+    if let Some(handle) = cx
+        .try_global::<ThreadFocus>()
+        .and_then(|all| all.exam.get(&key))
+        .cloned()
+    {
+        return handle;
+    }
+    let handle = controls::tab_handle(cx);
+    cx.default_global::<ThreadFocus>()
+        .exam
+        .insert(key, handle.clone());
+    handle
+}
+
+pub fn exam_auto(window: &Window, cx: &App) -> Option<(String, Time, bool)> {
+    let key = window.window_handle().window_id();
+    cx.try_global::<ThreadFocus>()
+        .and_then(|all| all.exam_auto.get(&key))
+        .cloned()
+        .flatten()
+}
+
+pub fn set_exam_auto(window: &Window, value: Option<(String, Time, bool)>, cx: &mut App) {
+    let key = window.window_handle().window_id();
+    cx.default_global::<ThreadFocus>()
+        .exam_auto
+        .insert(key, value);
+}
+
+/// An outer 2 px accent focus ring for opaque filled buttons so keyboard and programmatic
+/// focus stand out clearly against the dark fill in light mode too.
+pub fn filled_focus_ring(el: Stateful<Div>, accent: Hsla) -> Stateful<Div> {
+    el.focus(move |style| {
+        style.shadow(vec![BoxShadow {
+            color: accent,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        }])
+    })
+}
 
 /// What a row needs besides itself.
 #[derive(Clone)]

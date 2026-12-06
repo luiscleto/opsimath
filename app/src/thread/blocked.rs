@@ -68,18 +68,6 @@ impl NoteLook {
     }
 }
 
-/// The focus handle of a blocked session's "Show its terminal" button in the thread.
-pub fn blocked_focus(session_id: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
-    window
-        .use_keyed_state(
-            SharedString::from(format!("blocked-terminal-focus-{session_id}")),
-            cx,
-            |_, cx| controls::tab_handle(cx),
-        )
-        .read(cx)
-        .clone()
-}
-
 /// A session waiting on a prompt in its own terminal: what that means and what to do,
 /// "Show its terminal", and what came of it. It takes the accent, as a question waiting
 /// for the learner does.
@@ -117,6 +105,7 @@ fn blocked_note_with_focus(
     )
     .px(px(14.))
     .py(px(8.))
+    .when(!asking, |el| super::filled_focus_ring(el, look.accent))
     .when_some(focus, |el, focus| el.track_focus(focus))
     .when(!asking, |el| {
         el.on_click(move |_, window, cx| {
