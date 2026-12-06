@@ -183,7 +183,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
         .filter(|s| s.role.speaks())
         .map(|session| {
             let chapter = all.iter().find(|c| c.is_run(&session.id, session.run));
-            let results = chapter.and_then(|c| place.results(c, true, false));
+            let results = chapter.and_then(|c| place.results(c, true));
             let (topic, node) = match chapter {
                 Some(c) => (c.topic, c.node),
                 None => (session.topic.as_deref(), session.node.as_deref()),
@@ -246,7 +246,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
     let listed = listed
         .into_iter()
         .map(|(until, chapter)| {
-            let results = place.results(chapter, false, false);
+            let results = place.results(chapter, false);
             let started = chapter.start().with_timezone(&Local).date_naive();
             let head = Head {
                 key: chapter.key(),

@@ -373,7 +373,7 @@ impl Workspace {
     /// The notices under the box on screen, `boxes`, in words.
     pub(super) fn notice_text(&self, boxes: &[Which], in_thread: bool) -> Vec<String> {
         let recipient = self.recipient();
-        let thread = in_thread.then_some((&recipient, None));
+        let thread = in_thread.then_some(&recipient);
         self.notices.under(boxes, thread)
     }
 

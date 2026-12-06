@@ -370,7 +370,7 @@ impl Place<'_, '_> {
             How::Box => true,
         };
         let offer = how == How::Ended && self.offer;
-        let results = self.results(chapter, live, offer);
+        let results = self.results(chapter, live);
         let head = Head {
             what: what_it_was(
                 views,
@@ -454,7 +454,7 @@ impl Place<'_, '_> {
 
     /// The results card of an examiner's run that has stopped examining and graded
     /// something. Messages without a run belong to none, so their chapter takes no results.
-    pub(super) fn results(&self, chapter: &Chapter, live: bool, _latest: bool) -> Option<Results> {
+    pub(super) fn results(&self, chapter: &Chapter, live: bool) -> Option<Results> {
         let views = self.views;
         if chapter.role != Role::Examiner || chapter.run.is_none() {
             return None;

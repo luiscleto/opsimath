@@ -54,19 +54,15 @@ pub fn after_start(result: &anyhow::Result<Started>) -> Option<Notice> {
     }
 }
 
-/// What a notice says. `shown`: the thread already shows a refusal's reason. `drafted`:
-/// the notice is the thread's box's, whose words went back to their draft; another box
-/// keeps them.
-pub fn notice_words(notice: &Notice, shown: bool, drafted: bool) -> String {
+/// What a notice says. `drafted`: the notice is the thread's box's, whose words went back
+/// to their draft; another box keeps them.
+pub fn notice_words(notice: &Notice, drafted: bool) -> String {
     let kept = if drafted {
         "It is back in your draft."
     } else {
         "Your message is still in the box."
     };
     match notice {
-        Notice::Refused { role, .. } if shown => {
-            format!("Not delivered to the {}. {kept}", role.name())
-        }
         Notice::Refused { role, reason } => {
             format!("Not delivered to the {}: {reason}. {kept}", role.name())
         }
@@ -104,26 +100,16 @@ pub fn shown(notice: &Notice, closed_above: Option<Role>) -> bool {
 }
 
 /// The notice under its box in words, if it shows. `thread`: in the thread, whom its box
-/// writes to, and the reason the thread shows under the learner's last message, which a
-/// refusal then leaves out. `drafted`: the notice is the thread's box's, as `notice_words`
-/// says.
-pub fn notice_under(
-    notice: &Notice,
-    thread: Option<(&Recipient, Option<&str>)>,
-    drafted: bool,
-) -> Option<String> {
+/// writes to. `drafted`: the notice is the thread's box's, as `notice_words` says.
+pub fn notice_under(notice: &Notice, thread: Option<&Recipient>, drafted: bool) -> Option<String> {
     let closed_above = match thread {
-        Some((Recipient::Closed(role), _)) => Some(*role),
+        Some(Recipient::Closed(role)) => Some(*role),
         _ => None,
     };
     if !shown(notice, closed_above) {
         return None;
     }
-    let thread_shows = match (notice, thread) {
-        (Notice::Refused { reason, .. }, Some((_, last))) => last == Some(reason.as_str()),
-        _ => false,
-    };
-    Some(notice_words(notice, thread_shows, drafted))
+    Some(notice_words(notice, drafted))
 }
 
 /// What the boxes have to say. A send's notice and a start's are kept apart, as a start
@@ -156,11 +142,7 @@ impl Notices {
     /// on screen. A send's notice shows under the box it is about; a start's under any box,
     /// as the learner may have left the place Start was pressed, or the start opened the
     /// exam room. `thread`: as `notice_under` takes it.
-    pub fn under(
-        &self,
-        boxes: &[Which],
-        thread: Option<(&Recipient, Option<&str>)>,
-    ) -> Vec<String> {
+    pub fn under(&self, boxes: &[Which], thread: Option<&Recipient>) -> Vec<String> {
         let sent = self
             .sent
             .iter()
@@ -517,18 +499,18 @@ mod tests {
         let words = "Not delivered to the tutor: the tutor has closed. It is back in your draft.";
         let tutor_closed = Recipient::Closed(Role::Tutor);
         assert_eq!(
-            notice_under(&closed, Some((&tutor_closed, None)), true),
+            notice_under(&closed, Some(&tutor_closed), true),
             None,
             "the line above the box says it"
         );
         let dean_closed = Recipient::Closed(Role::Dean);
         assert_eq!(
-            notice_under(&closed, Some((&dean_closed, None)), true).as_deref(),
+            notice_under(&closed, Some(&dean_closed), true).as_deref(),
             Some(words),
             "the line above the box says another role closed"
         );
         assert_eq!(
-            notice_under(&closed, Some((&Recipient::NewDean, None)), true).as_deref(),
+            notice_under(&closed, Some(&Recipient::NewDean), true).as_deref(),
             Some(words),
             "the box was moved before the refusal came"
         );
@@ -541,24 +523,23 @@ mod tests {
             role: Role::Tutor,
             reason: "the tutor is still working".into(),
         };
-        assert!(notice_under(&working, Some((&tutor_closed, None)), true).is_some());
+        assert!(notice_under(&working, Some(&tutor_closed), true).is_some());
     }
 
     #[test]
-    fn a_refusal_gives_its_reason_unless_the_thread_in_view_shows_it() {
+    fn a_refusal_gives_its_reason_and_says_where_the_words_stay() {
         let refused = Notice::Refused {
             role: Role::Examiner,
             reason: "the examiner is still working".into(),
         };
         let reason = "Not delivered to the examiner: the examiner is still working.";
         assert_eq!(
-            notice_words(&refused, false, true),
+            notice_words(&refused, true),
             format!("{reason} It is back in your draft.")
         );
-        let shown = Some("the examiner is still working");
         assert_eq!(
-            notice_under(&refused, Some((&Recipient::NewDean, shown)), true).as_deref(),
-            Some("Not delivered to the examiner. It is back in your draft.")
+            notice_under(&refused, Some(&Recipient::NewDean), true).as_deref(),
+            Some(format!("{reason} It is back in your draft.").as_str())
         );
         assert_eq!(
             notice_under(&refused, None, false),
@@ -574,17 +555,12 @@ mod tests {
         let words = "Could not start it: the dean has just closed; press Start again.";
         let tutor = Recipient::Session(tutor());
         let closed = Recipient::Closed(Role::Dean);
-        for thread in [
-            Some((&tutor, None)),
-            Some((&closed, None)),
-            Some((&Recipient::NewDean, None)),
-            None,
-        ] {
+        for thread in [Some(&tutor), Some(&closed), Some(&Recipient::NewDean), None] {
             assert_eq!(notice_under(&notice, thread, true).as_deref(), Some(words));
         }
         let failed = after_start(&Err(anyhow::anyhow!("opsi did not answer"))).unwrap();
         assert_eq!(
-            notice_words(&failed, false, true),
+            notice_words(&failed, true),
             "Could not start it: opsi did not answer."
         );
         let json = r#"{"id":"t9","role":"dean","started":true,"shown":false}"#;
@@ -616,7 +592,7 @@ mod tests {
         .unwrap();
         assert!(shown(&notice, Some(Role::Tutor)));
         assert_eq!(
-            notice_words(&notice, true, true),
+            notice_words(&notice, true),
             "The tutor is open, but opsi says: could not close t4, which stays open: \
              no such tab; could not close t2: gone."
         );

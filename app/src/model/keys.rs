@@ -6,9 +6,7 @@ pub const KEY_HOME: &str = "Ctrl+1";
 pub const KEY_SUBJECTS: &str = "Ctrl+2";
 pub const KEY_LAB: &str = "Ctrl+3";
 pub const KEY_SETTINGS: &str = "Ctrl+,";
-#[allow(dead_code)]
 pub const KEY_THEME: &str = "Ctrl+Shift+T";
-#[allow(dead_code)]
 pub const KEY_CLOSE: &str = "Esc";
 
 /// One shortcut in the app's list, shown in Settings and tooltips.

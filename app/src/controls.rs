@@ -164,7 +164,6 @@ pub fn with_shortcut(el: Stateful<Div>, label: &str, shortcut: &str) -> Stateful
 }
 
 /// Attaches a plain text tooltip to `el`.
-#[allow(dead_code)]
 pub fn tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
@@ -271,7 +270,6 @@ pub fn primary_button(
 }
 
 /// A quiet link in text, underlined so it reads as clickable.
-#[allow(dead_code)]
 pub fn text_link(
     id: impl Into<ElementId>,
     label: &str,
@@ -375,7 +373,6 @@ pub fn icon_button(
 }
 
 /// One choice in a horizontal group of chips (such as today's minutes or theme choice).
-#[allow(dead_code)]
 pub fn choice_chip(
     id: impl Into<ElementId>,
     label: &str,
