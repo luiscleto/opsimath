@@ -14087,3 +14087,24 @@ fn a_lesson_step_says_how_many_sources_it_lists_and_whether_it_has_a_lab() {
         }
     }
 }
+
+#[test]
+fn example_vault_lints_clean_and_plans_pinned_day() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vault");
+    let now = "2026-11-12T09:00:00Z";
+
+    let lint = ok(&vault, now, "test", &["graph", "lint"]);
+    assert_eq!(lint.trim(), "0 errors, 0 warnings");
+
+    let today = ok(&vault, now, "test", &["today"]);
+    assert!(today.contains("Reviews: 1"), "{today}");
+    assert!(today.contains("rust/r1.1"), "{today}");
+    assert!(today.contains("Exams ready"), "{today}");
+    assert!(today.contains("rust/r1.3"), "{today}");
+    assert!(today.contains("Next\n  rust/r1.4"), "{today}");
+
+    let plan = today_json(&vault, now, &[]);
+    assert_eq!(plan["reviews"][0]["node"], "rust/r1.1");
+    assert_eq!(plan["gates"], serde_json::json!(["rust/r1.3"]));
+    assert_eq!(plan["focus"][0]["node"], "rust/r1.4");
+}

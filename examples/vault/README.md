@@ -8,7 +8,7 @@ CLI or `hc` is needed to inspect it.
 
 From the repository root, after installing `opsi`:
 
-    opsi --vault examples/vault map
+    OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault map
     OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault today
 
 `OPSI_NOW` pins the clock to the day after the last logged session, so `today`

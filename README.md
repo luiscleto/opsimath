@@ -36,6 +36,17 @@ asks before it tells, and you do the work.
 
     cargo install --locked --git https://github.com/luiscleto/opsimath
 
+## Try it first
+
+To inspect a small vault with no agent CLI or `hc`, clone this repository and
+run:
+
+    OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault map
+    OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault today
+
+[`examples/vault`](examples/vault/) has one Rust subject with five days of
+evidence and a runnable lab.
+
 ## Start
 
     opsi init ~/learning
