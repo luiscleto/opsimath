@@ -128,6 +128,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 output_ink: x.ground_ink,
                 rule: x.ground_rule,
                 label: x.ground_muted,
+                ground: Ground::Room,
                 narrowest: column,
                 widest: column,
             },
@@ -211,6 +212,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                 output_ink: x.ink,
                 rule: x.rule,
                 label: x.muted,
+                ground: Ground::Page,
                 narrowest: inner,
                 widest: inner,
             };
@@ -526,6 +528,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                 output_ink: x.ground_ink,
                 rule: x.ground_rule,
                 label: x.ground_muted,
+                ground: Ground::Room,
                 narrowest: column - px(92.),
                 widest: column - px(92.),
             };

@@ -427,6 +427,7 @@ fn example(blocks: &[Block], inner: Pixels, frame: &Frame) -> Div {
         output_ink: p.ink2,
         rule: p.rule,
         label: p.muted,
+        ground: Ground::Page,
         narrowest: inner,
         widest: inner,
     };

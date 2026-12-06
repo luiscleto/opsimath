@@ -248,6 +248,22 @@ impl Palette {
         if dark { Palette::DARK } else { Palette::LIGHT }
     }
 
+    /// The syntax colours readable on `ground`.
+    pub const fn syntax_on(self, ground: Ground) -> Syntax {
+        match ground {
+            Ground::Page => self.syntax,
+            Ground::Room => Palette::DARK.syntax,
+        }
+    }
+
+    /// The text selection fill readable on `ground`.
+    pub const fn selection_on(self, ground: Ground) -> Hsla {
+        match ground {
+            Ground::Page => self.selection,
+            Ground::Room => Palette::DARK.selection,
+        }
+    }
+
     const LIGHT: Palette = Palette {
         paper: hex(0xF7F4EE),
         column: hex(0xEFEBE3),
@@ -338,7 +354,7 @@ impl Palette {
             string: hex(0xA9C47A),
             kind: hex(0xE2B373),
             number: hex(0xE69C78),
-            comment: hex(0x8F887D),
+            comment: hex(0xA0988B),
             error: hex(0xEE8673),
             help: hex(0x7CC4B4),
         },
@@ -522,16 +538,18 @@ mod tests {
             check(theme, "muted on code", p.muted, p.code);
             check(theme, "muted on output", p.muted, p.output);
 
-            let tokens = [
-                ("keyword", p.syntax.keyword),
-                ("string", p.syntax.string),
-                ("kind", p.syntax.kind),
-                ("number", p.syntax.number),
-                ("comment", p.syntax.comment),
-                ("error", p.syntax.error),
-                ("help", p.syntax.help),
-            ];
-            for (token, colour) in tokens {
+            let syntax_tokens = |syntax: Syntax| {
+                [
+                    ("keyword", syntax.keyword),
+                    ("string", syntax.string),
+                    ("kind", syntax.kind),
+                    ("number", syntax.number),
+                    ("comment", syntax.comment),
+                    ("error", syntax.error),
+                    ("help", syntax.help),
+                ]
+            };
+            for (token, colour) in syntax_tokens(p.syntax) {
                 for (ground, on) in [
                     (p.code, "code"),
                     (p.output, "output"),
@@ -539,6 +557,14 @@ mod tests {
                 ] {
                     check(theme, &format!("syntax.{token} on {on}"), colour, ground);
                 }
+            }
+            for (token, colour) in syntax_tokens(p.syntax_on(Ground::Room)) {
+                check(
+                    theme,
+                    &format!("room syntax.{token} on room.ground_field"),
+                    colour,
+                    p.room.ground_field,
+                );
             }
 
             let callouts = [
@@ -623,6 +649,12 @@ mod tests {
             );
             check(
                 theme,
+                "room.ground_ink on room.selection",
+                room.ground_ink,
+                p.selection_on(Ground::Room),
+            );
+            check(
+                theme,
                 "room.accent on room.ground",
                 room.accent,
                 room.ground,
@@ -688,6 +720,14 @@ mod tests {
         assert!(Ground::Page.is_dark(true));
         assert!(Ground::Room.is_dark(false));
         assert!(Ground::Room.is_dark(true));
+        assert_eq!(
+            Palette::LIGHT.selection_on(Ground::Room),
+            Palette::DARK.selection
+        );
+        assert_eq!(
+            Palette::LIGHT.syntax_on(Ground::Room).keyword,
+            Palette::DARK.syntax.keyword
+        );
     }
 
     fn hex_string(colour: Hsla) -> String {

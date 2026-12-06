@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use crate::markdown::{Part, copied_text, longest_backtick_run};
 use crate::syntax::{self, Token};
-use crate::theme::{MONO, SANS, Syntax};
+use crate::theme::{Ground, MONO, SANS, Syntax};
 
 use super::Frame;
 
@@ -29,6 +29,7 @@ pub struct Figure {
     pub output_ink: Hsla,
     pub rule: Hsla,
     pub label: Hsla,
+    pub ground: Ground,
     /// From the column's width to how far a figure may run.
     pub narrowest: Pixels,
     pub widest: Pixels,
@@ -44,6 +45,7 @@ impl Figure {
             output_ink: p.ink2,
             rule: p.rule,
             label: p.muted,
+            ground: Ground::Page,
             narrowest: frame.measure,
             widest: frame.wide,
         }
@@ -112,6 +114,7 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                                 part,
                                 if output { look.output_ink } else { look.ink },
                                 if output { OUTPUT_SIZE } else { CODE_SIZE },
+                                look.ground,
                                 frame,
                             )),
                     ),
@@ -281,8 +284,15 @@ pub fn part_width(part: &Part, output: bool) -> f32 {
     longest as f32 * size * 0.6 + 2. * FIGURE_INSET
 }
 
-fn code_view(id: &str, part: &Part, ink: Hsla, size: f32, frame: &Frame) -> TextView {
-    fenced_view(id, fenced(part), &part.label, ink, size, frame)
+fn code_view(
+    id: &str,
+    part: &Part,
+    ink: Hsla,
+    size: f32,
+    ground: Ground,
+    frame: &Frame,
+) -> TextView {
+    fenced_view_on(id, fenced(part), &part.label, ink, size, ground, frame)
 }
 
 /// A part's code as one Markdown code block, fenced longer than any run of backticks in it.
@@ -301,6 +311,18 @@ pub fn fenced_view(
     size: f32,
     frame: &Frame,
 ) -> TextView {
+    fenced_view_on(id, fenced, label, ink, size, Ground::Page, frame)
+}
+
+fn fenced_view_on(
+    id: &str,
+    fenced: SharedString,
+    label: &str,
+    ink: Hsla,
+    size: f32,
+    ground: Ground,
+    frame: &Frame,
+) -> TextView {
     // The figure draws the label; a language in the fence would make the view draw a second.
     let mut block = StyleRefinement::default();
     block.text.white_space = Some(WhiteSpace::Nowrap);
@@ -317,15 +339,16 @@ pub fn fenced_view(
     block.border_widths.bottom = Some(px(0.).into());
     block.background = Some(transparent_black().into());
     block.text.font_features = Some(FontFeatures::disable_ligatures());
+    let dark = ground.is_dark(frame.dark);
     let style = TextViewStyle::default()
         .with_foreground(ink)
-        .with_selection(frame.palette.selection)
+        .with_selection(frame.palette.selection_on(ground))
         .with_code_block(block)
-        .with_dark(frame.dark);
+        .with_dark(dark);
     TextView::markdown(SharedString::from(id.to_string()), fenced)
         .selectable(true)
         .style(style)
-        .shared_code_block_highlighter(highlighter(label, frame.dark, frame.palette.syntax))
+        .shared_code_block_highlighter(highlighter(label, dark, frame.palette.syntax_on(ground)))
 }
 
 /// `style` with code blocks set as a figure sets its code, for code inside prose such as a

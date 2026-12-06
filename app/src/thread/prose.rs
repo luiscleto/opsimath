@@ -371,10 +371,10 @@ fn as_typed(view: TextView, voice: Voice, frame: &Frame) -> TextView {
         ])));
     let style = TextViewStyle::default()
         .with_foreground(voice.ink)
-        .with_selection(frame.palette.selection)
+        .with_selection(frame.palette.selection_on(voice.ground))
         .with_paragraph_gap(rems(0.))
         .with_code_block(block)
-        .with_dark(frame.dark);
+        .with_dark(voice.ground.is_dark(frame.dark));
     read_with(view.selectable(true).style(style), Reading::new())
 }
 
@@ -459,16 +459,16 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
             p.muted
         })
         .with_link(if on_room { p.room.accent } else { p.accent })
-        .with_selection(p.selection)
+        .with_selection(p.selection_on(voice.ground))
         .with_code_background(voice.code)
-        .with_border(p.rule)
+        .with_border(if on_room { p.room.ground_rule } else { p.rule })
         .with_inline_code(HighlightStyle::default())
         .with_paragraph_gap(rems(0.7))
-        .with_dark(frame.dark);
+        .with_dark(dark_ground);
     let view = view
         .selectable(true)
         .style(code_in_prose(style))
-        .shared_code_block_highlighter(prose_highlighter(frame.dark, p.syntax))
+        .shared_code_block_highlighter(prose_highlighter(dark_ground, p.syntax_on(voice.ground)))
         .inline_code_style(inline);
     read_with(view, prose_reading(id, voice, dark_ground))
 }
