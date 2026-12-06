@@ -159,6 +159,8 @@ impl RenderOnce for FormulaFigure {
                     .font_family(SANS)
                     .text_size(px(11.5))
                     .line_height(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look.label)
                     .child(CopyButton {
                         id: SharedString::from(format!("{id}-copy")),
                         text: formula.trim().to_string().into(),

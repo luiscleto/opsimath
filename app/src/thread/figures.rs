@@ -14,9 +14,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::markdown::{Part, copied_text, longest_backtick_run};
 use crate::syntax::{self, Token};
-use crate::theme::{Ground, MONO, SANS, Syntax};
+use crate::theme::{Ground, MONO, Palette, SANS, Syntax};
 
 use super::Frame;
 
@@ -69,27 +70,45 @@ pub(super) fn figure(id: &str, parts: &[Part], frame: &Frame) -> AnyElement {
 }
 
 /// Code and its output in one box, as wide as its longest line between the narrowest and
-/// the widest. Past the widest, each part scrolls sideways and fades at its right edge.
+/// the widest. Each part sits under its own head strip with the language on the left and
+/// Copy on the right; past the widest, its code scrolls sideways and fades at its right edge.
 pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> AnyElement {
     let natural = parts
         .iter()
         .enumerate()
-        .map(|(index, part)| part_width(part, index > 0).max(head_width(part, index > 0)))
+        .map(|(index, part)| part_width(part, index > 0))
         .fold(0., f32::max);
     let width = px(natural).max(look.narrowest).min(look.widest);
     let sections = parts.iter().enumerate().map(|(index, part)| {
         let output = index > 0;
         let background = if output { look.output } else { look.code };
-        let label = match part.label.as_str() {
-            "" | "text" | "txt" | "plain" => None,
-            label => Some(label.to_string()),
-        };
+        let label = part_label(&part.label).map(str::to_string);
         let clipped = px(part_width(part, output)) > look.widest;
-        div()
+        let head = h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(5.))
+            .border_b_1()
+            .border_color(look.rule)
+            .font_family(SANS)
+            .text_size(px(11.5))
+            .line_height(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(look.label)
+            .child(div().min_w_0().truncate().child(label.unwrap_or_default()))
+            .child(CopyButton {
+                id: SharedString::from(format!("{id}-copy-{index}")),
+                text: copied_text(part).to_string().into(),
+                ground: background,
+                ink: look.ink,
+                hover: look.rule,
+            });
+        let body = div()
             .relative()
             .w_full()
-            .bg(background)
-            .when(output, |el| el.border_t_1().border_color(look.rule))
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-scroll-{index}")))
@@ -127,35 +146,13 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                         linear_color_stop(background, 1.),
                     ),
                 ))
-            })
-            .child(
-                h_flex()
-                    .absolute()
-                    .top(px(6.))
-                    .right(px(8.))
-                    .font_family(SANS)
-                    .text_size(px(11.5))
-                    .line_height(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(look.label)
-                    .when_some(label, |el, label| {
-                        el.child(
-                            div()
-                                .px(px(6.))
-                                .py(px(3.))
-                                .rounded(px(4.))
-                                .bg(background)
-                                .child(label),
-                        )
-                    })
-                    .child(CopyButton {
-                        id: SharedString::from(format!("{id}-copy-{index}")),
-                        text: copied_text(part).to_string().into(),
-                        ground: background,
-                        ink: look.ink,
-                        hover: look.rule,
-                    }),
-            )
+            });
+        v_flex()
+            .w_full()
+            .bg(background)
+            .when(output, |el| el.border_t_1().border_color(look.rule))
+            .child(head)
+            .child(body)
     });
     v_flex()
         .group(FIGURE)
@@ -169,14 +166,22 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
         .into_any_element()
 }
 
-/// The group a figure's parts hover as, so each part's Copy shows while any is hovered.
+/// The language shown on the left of a part's head strip; plain text labels show nothing.
+fn part_label(label: &str) -> Option<&str> {
+    match label {
+        "" | "text" | "txt" | "plain" => None,
+        label => Some(label),
+    }
+}
+
+/// The group a figure's parts share.
 pub const FIGURE: &str = "code-figure";
 
 /// How long "Copied" stays after a copy.
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
-/// A figure part's Copy button. It shows while the figure is hovered or the button has
-/// the keyboard's focus, and says "Copied" for a moment after it copies.
+/// A figure part's Copy button: always visible, keyboard-focusable, and says "Copied" for
+/// a moment after it copies.
 #[derive(IntoElement)]
 pub struct CopyButton {
     pub id: SharedString,
@@ -188,21 +193,22 @@ pub struct CopyButton {
 
 /// What a Copy button keeps between frames.
 struct CopyState {
-    focus: FocusHandle,
     copied: Option<Instant>,
 }
 
 impl RenderOnce for CopyButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| CopyState {
-            focus: cx.focus_handle().tab_stop(true),
-            copied: None,
-        });
-        let focus = state.read(cx).focus.clone();
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| CopyState { copied: None });
         let copied = state
             .read(cx)
             .copied
             .is_some_and(|at| at.elapsed() < COPIED_FOR);
+        let p = Palette::get(cx);
+        let ring = if self.ground.l < 0.5 && !Palette::is_dark(cx) {
+            p.room.accent
+        } else {
+            p.accent
+        };
         let copy = Rc::new(move |cx: &mut App| {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text.to_string()));
             state.update(cx, |state, cx| {
@@ -216,56 +222,27 @@ impl RenderOnce for CopyButton {
             })
             .detach();
         });
-        let on_click = copy.clone();
-        div()
+        let el = div()
             .id(self.id)
-            .track_focus(&focus)
+            .role(Role::Button)
+            .flex_none()
             .w(px(COPY_WIDTH))
             .text_center()
             .px(px(6.))
             .py(px(3.))
             .rounded(px(4.))
             .bg(self.ground)
+            .when(copied, |el| el.text_color(self.ink))
             .cursor_pointer()
-            .opacity(if copied { 1. } else { 0. })
-            .group_hover(FIGURE, |style| style.opacity(1.))
-            .focus_visible(|style| style.opacity(1.).bg(self.hover))
             .hover(|style| style.bg(self.hover).text_color(self.ink))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| on_click(cx))
-            .on_key_down(move |event, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    copy(cx);
-                }
-            })
-            .child(if copied { "Copied" } else { "Copy" })
+            .active(|style| style.bg(self.hover))
+            .child(if copied { "Copied" } else { "Copy" });
+        controls::focusable(el, false, ring).on_click(move |_, _, cx| copy(cx))
     }
 }
 
-/// The label and Copy button in a part's top right corner, with their gaps, so a figure
-/// can be wide enough that its first line ends before them. The label is set at 11.5 px,
-/// about 0.55 em a character, and the button fits "Copied".
+/// The Copy button's width, wide enough for "Copied".
 pub(super) const COPY_WIDTH: f32 = 52.;
-
-fn corner_width(part: &Part) -> f32 {
-    let label = match part.label.as_str() {
-        "" | "text" | "txt" | "plain" => 0.,
-        label => label.chars().count() as f32 * 11.5 * 0.55 + 12.,
-    };
-    8. + label + COPY_WIDTH + 12.
-}
-
-/// How wide a part must be for its first line to end before the corner's label and button.
-fn head_width(part: &Part, output: bool) -> f32 {
-    let size = if output { OUTPUT_SIZE } else { CODE_SIZE };
-    let first = part.code.lines().next().map_or(0, |line| {
-        line.chars()
-            .map(|c| if c == '\t' { 4 } else { 1 })
-            .sum::<usize>()
-    });
-    first as f32 * size * 0.6 + FIGURE_INSET + corner_width(part)
-}
 
 /// How wide a part's longest line sets in the mono face, whose every character is 0.6 em
 /// wide, with the figure's padding and border.
@@ -431,7 +408,7 @@ fn highlights(label: &str, code: &str, colours: Syntax) -> Vec<(Range<usize>, Hi
 
 #[cfg(test)]
 mod tests {
-    use super::{head_width, highlighter, part_width, prose_highlighter};
+    use super::{highlighter, part_label, part_width, prose_highlighter};
     use crate::markdown::Part;
     use crate::theme::Syntax;
     use gpui_kit::hsla;
@@ -487,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_in_the_first_line_counts_its_width_beside_the_copy_button() {
+    fn a_tab_counts_as_four_spaces_in_a_parts_width() {
         let tabbed = Part {
             label: "make".into(),
             code: "\tcc -o x x.c".into(),
@@ -496,7 +473,15 @@ mod tests {
             label: "make".into(),
             code: "    cc -o x x.c".into(),
         };
-        assert_eq!(head_width(&tabbed, false), head_width(&spaced, false));
         assert_eq!(part_width(&tabbed, false), part_width(&spaced, false));
+    }
+
+    #[test]
+    fn plain_text_labels_leave_the_head_strip_left_empty() {
+        for plain in ["", "text", "txt", "plain"] {
+            assert_eq!(part_label(plain), None, "{plain:?}");
+        }
+        assert_eq!(part_label("rust"), Some("rust"));
+        assert_eq!(part_label("console"), Some("console"));
     }
 }
