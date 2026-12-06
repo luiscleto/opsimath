@@ -482,7 +482,7 @@ impl Workspace {
         let gate = self.box_gate(Which::Thread, window, cx);
         let starting = gate.starting;
         let locked = gate.is_locked();
-        let question_active = question && !blocked && !starting;
+        let question_active = question && !blocked && !starting && !locked;
         let wanted = if starting {
             send::STARTING
         } else if blocked {
