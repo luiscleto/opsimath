@@ -240,8 +240,8 @@ pub struct Workspace {
     /// of reads begun when it said it.
     check_said: Option<(String, model::Said, u64)>,
     output_scroll: ScrollHandle,
-    /// A newer check arrived: its output opens at the end the next time it is drawn.
-    scroll_output: bool,
+    /// Frames left to keep scrolling new output to the bottom as its code view lays out.
+    scroll_output: u8,
     /// The folders watched for the lab now, shared with the background that changes them.
     lab_watched: Arc<Mutex<Vec<PathBuf>>>,
 
@@ -442,7 +442,7 @@ impl Workspace {
             checking: None,
             check_said: None,
             output_scroll: ScrollHandle::new(),
-            scroll_output: false,
+            scroll_output: 0,
             lab_watched: Arc::new(Mutex::new(Vec::new())),
             _subscriptions: subscriptions,
         };

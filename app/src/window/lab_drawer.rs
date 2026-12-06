@@ -176,7 +176,7 @@ impl Workspace {
                 };
                 let done = state.finish_read(began, lab);
                 if done.newer {
-                    this.scroll_output = true;
+                    this.scroll_output = 3;
                 }
                 let at = state.last_check_at();
                 let key = state.key.clone();
@@ -397,13 +397,15 @@ impl Workspace {
             .prepared
             .as_ref()
             .is_some_and(|(prepared, _)| prepared.has_output())
-            && std::mem::take(&mut self.scroll_output)
+            && self.scroll_output > 0
         {
-            self.output_scroll.scroll_to_bottom();
+            self.scroll_output -= 1;
             let output_scroll = self.output_scroll.clone();
-            cx.on_next_frame(window, move |_, window, _| {
+            output_scroll.scroll_to_bottom();
+            cx.on_next_frame(window, move |_, window, cx| {
                 output_scroll.scroll_to_bottom();
                 window.refresh();
+                cx.notify();
             });
         }
         let state = self.lab_state.as_ref()?;
