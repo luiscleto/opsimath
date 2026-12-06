@@ -152,16 +152,6 @@ impl Workspace {
         }
         self.show_box_text(window, cx);
         let recipient = self.recipient();
-        if let Recipient::Closed(role) = recipient {
-            self.notices.wrote();
-            let refused = Notice::Refused {
-                role,
-                reason: "it has closed".into(),
-            };
-            self.notices.sent = Some((refused, Which::Thread));
-            cx.notify();
-            return;
-        }
         let examining = model::room(self.views()).map(|room| room.examiner.id);
         let question = model::answers(&recipient, examining.as_deref(), !self.appealing.is_empty());
         self.deliver(Which::Thread, recipient, question, window, cx);

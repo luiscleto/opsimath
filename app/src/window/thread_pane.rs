@@ -429,8 +429,7 @@ impl Workspace {
         let question =
             model::answers(recipient, examining.as_deref(), !self.appealing.is_empty()).is_some();
         let working = recipient.session().is_some_and(Session::working);
-        let closed = matches!(recipient, Recipient::Closed(_));
-        let empty = !self.has_draft(Which::Thread, cx) || closed;
+        let empty = !self.has_draft(Which::Thread, cx);
         let blocked_session = recipient.session().filter(|s| s.blocked());
         let blocked = blocked_session.is_some();
         let blocked_keep = blocked_session
@@ -604,7 +603,7 @@ impl Workspace {
         if let Some(why) = tray.as_ref().and_then(|tray| tray.draft.refused.as_ref()) {
             notices.push(format!("Not attached: {why}"));
         }
-        let appeal_note = (notices.is_empty() && !starting && !blocked && !closed)
+        let appeal_note = (notices.is_empty() && !starting && !blocked && !gate.closed)
             .then(|| model::Results::appeal_drafted(self.appealing.len(), recipient.role()))
             .flatten();
         v_flex()

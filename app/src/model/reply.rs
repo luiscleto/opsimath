@@ -66,11 +66,7 @@ impl BoxGate {
 
     /// Whether files can be added to the box (button, paste, or drop).
     pub fn can_attach(self) -> bool {
-        !self.blocked
-            && !self.sending_this
-            && !self.sending_other
-            && !self.starting
-            && !self.covered
+        self.mode() == BoxMode::Free
     }
 
     /// Whether the box shows the send-key hint while `focused`.
@@ -430,6 +426,10 @@ mod tests {
                 ..free
             },
             BoxGate {
+                closed: true,
+                ..free
+            },
+            BoxGate {
                 sending_other: true,
                 ..free
             },
@@ -448,15 +448,6 @@ mod tests {
             assert!(!gate.can_attach(), "{gate:?}");
             assert!(!gate.shows_send_hint(true), "{gate:?}");
         }
-
-        let closed = BoxGate {
-            closed: true,
-            ..free
-        };
-        assert_eq!(closed.mode(), BoxMode::EditableHeld);
-        assert!(!closed.is_locked());
-        assert!(!closed.can_send(false));
-        assert!(!closed.shows_send_hint(true));
     }
 
     #[test]
