@@ -4,13 +4,13 @@
 
 use std::rc::Rc;
 
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
+use chrono::{DateTime, Days, Local, NaiveDate};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
-use crate::model;
+use crate::model::{self, Day};
 use crate::subjects::OnKey;
 use crate::theme::Palette;
 
@@ -28,6 +28,8 @@ pub struct Control {
     pub choosing: Option<bool>,
     pub busy: bool,
     pub error: Option<String>,
+    /// Non-zero after a hold or resume finishes: focuses the toggle button once.
+    pub focus_toggle: u64,
     pub now: DateTime<Local>,
     pub on_choices: OnKey,
     pub on_pick: OnPick,
@@ -44,37 +46,21 @@ pub fn head_bar(control: Control, p: Palette) -> Div {
         choosing,
         busy,
         error,
+        focus_toggle,
         now,
         on_choices,
         on_pick,
         on_hold,
     } = control;
-    let action = if held {
-        let on_hold = on_hold.clone();
-        let topic = topic.clone();
-        controls::quiet_button_state(
-            SharedString::from(format!("resume-{topic}")),
-            if busy { "Resuming…" } else { "Resume" },
-            false,
-            busy,
-            p,
-        )
-        .when(!busy, |el| {
-            el.on_click(move |_, window, cx| on_hold(&topic, None, window, cx))
-        })
-    } else {
-        let topic = topic.clone();
-        controls::quiet_button_state(
-            SharedString::from(format!("put-off-{topic}")),
-            "Not today…",
-            choosing.is_some(),
-            busy,
-            p,
-        )
-        .aria_expanded(choosing.is_some())
-        .when(!busy, |el| {
-            el.on_click(move |_, window, cx| on_choices(&topic, window, cx))
-        })
+    let action = ToggleButton {
+        topic: topic.clone(),
+        held,
+        choosing: choosing.is_some(),
+        busy,
+        focus_toggle,
+        on_choices,
+        on_hold: on_hold.clone(),
+        p,
     };
     v_flex()
         .px(px(26.))
@@ -110,7 +96,65 @@ pub fn head_bar(control: Control, p: Palette) -> Div {
         })
 }
 
-/// How long to put a subject off: today, a week, a picked day, or until it is resumed.
+/// One stable button for "Not today…" and "Resume" so keyboard focus lands back on it
+/// when a hold or resume finishes.
+#[derive(IntoElement)]
+struct ToggleButton {
+    topic: String,
+    held: bool,
+    choosing: bool,
+    busy: bool,
+    focus_toggle: u64,
+    on_choices: OnKey,
+    on_hold: OnHold,
+    p: Palette,
+}
+
+impl RenderOnce for ToggleButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = SharedString::from(format!("hold-toggle-{}", self.topic));
+        let focus = window
+            .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
+                controls::tab_handle(cx)
+            })
+            .read(cx)
+            .clone();
+        if self.focus_toggle > 0 && !self.busy {
+            let seen = window.use_keyed_state(
+                SharedString::from(format!("{id}-focus-gen")),
+                cx,
+                |_, _| 0u64,
+            );
+            if *seen.read(cx) != self.focus_toggle {
+                seen.update(cx, |last, _| *last = self.focus_toggle);
+                window.focus(&focus, cx);
+            }
+        }
+        let label = if self.held {
+            if self.busy { "Resuming…" } else { "Resume" }
+        } else {
+            "Not today…"
+        };
+        let active = !self.held && self.choosing;
+        let topic = self.topic;
+        let on_hold = self.on_hold;
+        let on_choices = self.on_choices;
+        let held = self.held;
+        controls::quiet_button_state(id, label, active, self.busy, self.p)
+            .when(!held, |el| el.aria_expanded(self.choosing))
+            .when(!self.busy, |el| {
+                el.track_focus(&focus).on_click(move |_, window, cx| {
+                    if held {
+                        on_hold(&topic, None, window, cx)
+                    } else {
+                        on_choices(&topic, window, cx)
+                    }
+                })
+            })
+    }
+}
+
+/// How long to put a subject off: today, a week, until resumed, or a picked day.
 fn choices(
     topic: &str,
     picking: bool,
@@ -162,18 +206,6 @@ fn choices(
                 })
                 .child(
                     controls::choice_chip(
-                        SharedString::from(format!("hold-{topic}-pick")),
-                        "Pick a date…",
-                        picking,
-                        busy,
-                        p,
-                    )
-                    .when(!busy, |el| {
-                        el.on_click(move |_, window, cx| on_pick(window, cx))
-                    }),
-                )
-                .child(
-                    controls::choice_chip(
                         SharedString::from(format!("hold-{topic}-hold")),
                         "On hold",
                         false,
@@ -181,10 +213,29 @@ fn choices(
                         p,
                     )
                     .when(!busy, |el| el.on_click(put(Vec::new()))),
+                )
+                .child(
+                    controls::choice_chip(
+                        SharedString::from(format!("hold-{topic}-pick")),
+                        "Pick a date…",
+                        picking,
+                        busy,
+                        p,
+                    )
+                    .aria_expanded(picking)
+                    .when(!busy, |el| {
+                        el.on_click(move |_, window, cx| on_pick(window, cx))
+                    }),
                 ),
         )
         .when(picking, |el| {
-            el.child(calendar(topic, busy, on_hold, now, p))
+            el.child(CalendarGrid {
+                topic: topic.to_string(),
+                busy,
+                on_hold: on_hold.clone(),
+                now,
+                p,
+            })
         })
         .child(
             div()
@@ -199,70 +250,262 @@ fn choices(
         )
 }
 
-/// The next four weeks, by weekday, to pick the day a subject comes back.
-fn calendar(topic: &str, busy: bool, on_hold: &OnHold, now: DateTime<Local>, p: Palette) -> Div {
-    let days = model::hold_days(now);
-    let first = days.first().copied();
-    let lead = first.map_or(0, |d| d.weekday().num_days_from_monday() as usize);
-    let mut cells: Vec<Option<NaiveDate>> = vec![None; lead];
-    cells.extend(days.into_iter().map(Some));
-    let week_rows: Vec<Vec<Option<NaiveDate>>> = cells.chunks(7).map(<[_]>::to_vec).collect();
-    let head = h_flex().children(["M", "T", "W", "T", "F", "S", "S"].map(|d| {
-        div()
-            .flex_1()
-            .text_center()
-            .text_size(px(11.))
-            .text_color(p.muted)
-            .child(d)
-    }));
-    v_flex()
-        .max_w(px(280.))
-        .p(px(6.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(p.rule)
-        .bg(p.raised)
-        .gap(px(2.))
-        .child(head)
-        .children(week_rows.into_iter().map(|week| {
-            h_flex().children((0..7).map(|i| {
-                let cell = div().flex_1().h(px(26.));
-                match week.get(i).copied().flatten() {
-                    None => cell,
-                    Some(day) => {
-                        let on_hold = on_hold.clone();
-                        let topic = topic.to_string();
-                        let label = day.format("%a %-d %b").to_string();
-                        let button = div()
-                            .id(SharedString::from(format!("hold-{topic}-{day}")))
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .text_size(px(12.))
-                            .text_color(if busy { p.muted } else { p.ink })
-                            .when(!busy, |el| {
-                                el.cursor_pointer()
-                                    .hover(|el| el.bg(p.hover))
-                                    .active(|el| el.bg(p.selected))
-                                    .on_click(move |_, window, cx| {
-                                        on_hold(
-                                            &topic,
-                                            Some(vec!["--until".into(), iso(day)]),
-                                            window,
-                                            cx,
-                                        )
+#[derive(Clone, Copy)]
+struct CalendarState {
+    active: NaiveDate,
+    hovered: Option<NaiveDate>,
+}
+
+/// The next four weeks, by weekday, starting from today: Tab enters and leaves the grid
+/// as one stop, arrow keys move between pickable days, and Enter or click picks a day.
+#[derive(IntoElement)]
+struct CalendarGrid {
+    topic: String,
+    busy: bool,
+    on_hold: OnHold,
+    now: DateTime<Local>,
+    p: Palette,
+}
+
+impl RenderOnce for CalendarGrid {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let CalendarGrid {
+            topic,
+            busy,
+            on_hold,
+            now,
+            p,
+        } = self;
+        let today = now.date_naive();
+        let days = model::hold_days(now);
+        let first_day = days.first().copied().unwrap_or(today);
+        let state = window.use_keyed_state(
+            SharedString::from(format!("hold-cal-state-{topic}")),
+            cx,
+            |_, _| CalendarState {
+                active: first_day,
+                hovered: None,
+            },
+        );
+        let mut current = *state.read(cx);
+        if !days.contains(&current.active) {
+            current.active = first_day;
+            state.update(cx, |s, _| s.active = first_day);
+        }
+        let grid_focus = window
+            .use_keyed_state(
+                SharedString::from(format!("hold-cal-focus-{topic}")),
+                cx,
+                |_, cx| controls::tab_handle(cx),
+            )
+            .read(cx)
+            .clone();
+        let grid_focused = !busy && grid_focus.is_focused(window);
+
+        let caption = Day::hold_caption(now);
+        let week_rows = Day::hold_weeks(now);
+        let head = h_flex().children(["M", "T", "W", "T", "F", "S", "S"].map(|d| {
+            div()
+                .flex_1()
+                .text_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.muted)
+                .child(d)
+        }));
+
+        let shown_date = current.hovered.unwrap_or(current.active);
+        let date_words = Day::hold_date_label(shown_date, today);
+
+        let key_days = days.clone();
+        let key_state = state.clone();
+        let key_topic = topic.clone();
+        let key_hold = on_hold.clone();
+        v_flex()
+            .id(SharedString::from(format!("hold-calendar-{topic}")))
+            .role(Role::Grid)
+            .aria_label(format!("Pick a date, {caption}"))
+            .w(px(336.))
+            .p(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if grid_focused { p.ink2 } else { p.rule })
+            .bg(p.raised)
+            .gap(px(4.))
+            .when(!busy, |el| {
+                el.track_focus(&grid_focus)
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        let current_day = key_state.read(cx).active;
+                        let moved = match event.keystroke.key.as_str() {
+                            "left" => Some(Day::hold_move(&key_days, current_day, -1)),
+                            "right" => Some(Day::hold_move(&key_days, current_day, 1)),
+                            "up" => Some(Day::hold_move(&key_days, current_day, -7)),
+                            "down" => Some(Day::hold_move(&key_days, current_day, 7)),
+                            "home" => key_days.first().copied(),
+                            "end" => key_days.last().copied(),
+                            "enter" | "space" => {
+                                cx.stop_propagation();
+                                key_hold(
+                                    &key_topic,
+                                    Some(vec!["--until".into(), iso(current_day)]),
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            _ => None,
+                        };
+                        if let Some(next) = moved {
+                            cx.stop_propagation();
+                            key_state.update(cx, |s, cx| {
+                                s.active = next;
+                                s.hovered = None;
+                                cx.notify();
+                            });
+                            window.refresh();
+                        }
+                    })
+            })
+            .child(
+                div()
+                    .px(px(4.))
+                    .pb(px(2.))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink2)
+                    .child(caption),
+            )
+            .child(head)
+            .children(week_rows.into_iter().map(|week| {
+                h_flex().gap(px(2.)).children((0..7).map(|i| {
+                    let cell = div().flex_1().h(px(28.));
+                    match week.get(i).copied().flatten() {
+                        None => cell,
+                        Some(day) if day == today => {
+                            let hover_state = state.clone();
+                            let tip = Day::hold_date_label(day, today);
+                            cell.child(controls::tooltip(
+                                div()
+                                    .id(SharedString::from(format!("hold-{topic}-today-cell")))
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .bg(p.sunk)
+                                    .text_size(px(11.5))
+                                    .line_height(px(12.))
+                                    .text_color(p.muted)
+                                    .on_hover(move |hovered, window, cx| {
+                                        hover_state.update(cx, |s, cx| {
+                                            s.hovered = if *hovered {
+                                                Some(day)
+                                            } else if s.hovered == Some(day) {
+                                                None
+                                            } else {
+                                                s.hovered
+                                            };
+                                            cx.notify();
+                                        });
+                                        window.refresh();
                                     })
-                            })
-                            .child(day.format("%-d").to_string());
-                        cell.child(controls::focusable(button, busy, p.accent))
+                                    .child(Day::hold_cell_label(day, today))
+                                    .child(
+                                        div().mt(px(2.)).size(px(3.)).rounded_full().bg(p.muted),
+                                    ),
+                                tip,
+                            ))
+                        }
+                        Some(day) => {
+                            let on_hold = on_hold.clone();
+                            let hover_state = state.clone();
+                            let topic = topic.clone();
+                            let tip = Day::hold_date_label(day, today);
+                            let selected = grid_focused && current.active == day;
+                            let button = controls::tooltip(
+                                div()
+                                    .id(SharedString::from(format!("hold-{topic}-{day}")))
+                                    .role(Role::Button)
+                                    .aria_label(tip.clone())
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .text_size(px(12.))
+                                    .text_color(if busy { p.muted } else { p.ink })
+                                    .when(selected, |el| {
+                                        el.bg(p.selected)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .shadow(controls::focus_ring(p.accent))
+                                    })
+                                    .when(!busy, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|el| el.bg(p.hover))
+                                            .active(|el| el.bg(p.selected))
+                                            .on_hover(move |hovered, window, cx| {
+                                                hover_state.update(cx, |s, cx| {
+                                                    s.hovered = if *hovered {
+                                                        Some(day)
+                                                    } else if s.hovered == Some(day) {
+                                                        None
+                                                    } else {
+                                                        s.hovered
+                                                    };
+                                                    cx.notify();
+                                                });
+                                                window.refresh();
+                                            })
+                                            .on_click(move |_, window, cx| {
+                                                on_hold(
+                                                    &topic,
+                                                    Some(vec!["--until".into(), iso(day)]),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                    })
+                                    .child(Day::hold_cell_label(day, today)),
+                                tip,
+                            );
+                            cell.child(button)
+                        }
                     }
-                }
+                }))
             }))
-        }))
+            .child(
+                h_flex()
+                    .mt(px(2.))
+                    .pt(px(4.))
+                    .px(px(4.))
+                    .border_t_1()
+                    .border_color(p.rule)
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if shown_date == today { p.muted } else { p.ink2 })
+                            .child(if shown_date == today {
+                                date_words
+                            } else {
+                                format!("Back: {date_words}")
+                            }),
+                    )
+                    .when(grid_focused, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(p.muted)
+                                .child("Arrows · Enter"),
+                        )
+                    }),
+            )
+    }
 }
 
 fn iso(day: NaiveDate) -> String {

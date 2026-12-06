@@ -1,7 +1,8 @@
 //! The day's actions: starting a step, changing the day's minutes, and putting a subject
-//! off or resuming it, for the day column, the home page and the thread's cards.
+//! off or resuming it in the Subjects sheet.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
@@ -15,11 +16,18 @@ use crate::send;
 
 use super::Workspace;
 
-/// A subject whose putting-off choices are open in the day column.
+static HOLD_FOCUS_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// A subject whose putting-off choices are open in the Subjects sheet, or whose hold
+/// toggle button should receive focus once its change finishes.
 pub(super) struct Holding {
     topic: String,
+    /// The putting-off choices are open.
+    open: bool,
     /// The days to pick from are showing.
     picking: bool,
+    /// Non-zero once a hold or resume finishes: focuses the toggle button once.
+    focus_toggle: u64,
 }
 
 impl Workspace {
@@ -134,7 +142,18 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.hold_busy = None;
                 match result {
-                    Ok(()) => this.holding = None,
+                    Ok(()) => {
+                        let on_sheet = this
+                            .subjects
+                            .as_ref()
+                            .is_some_and(|sheet| sheet.topic == topic);
+                        this.holding = on_sheet.then(|| Holding {
+                            topic,
+                            open: false,
+                            picking: false,
+                            focus_toggle: HOLD_FOCUS_GEN.fetch_add(1, Ordering::Relaxed),
+                        });
+                    }
                     Err(error) => this.hold_error = Some((topic, format!("{error:#}"))),
                 }
                 this.refresh(cx);
@@ -174,7 +193,7 @@ impl Workspace {
             choosing: self
                 .holding
                 .as_ref()
-                .filter(|h| h.topic == topic)
+                .filter(|h| h.topic == topic && h.open)
                 .map(|h| h.picking),
             busy: self.hold_busy.as_deref() == Some(topic),
             error: self
@@ -182,13 +201,23 @@ impl Workspace {
                 .as_ref()
                 .filter(|(t, _)| t == topic)
                 .map(|(_, error)| error.clone()),
+            focus_toggle: self
+                .holding
+                .as_ref()
+                .filter(|h| h.topic == topic)
+                .map_or(0, |h| h.focus_toggle),
             now,
             on_choices: Rc::new(move |topic, _, cx| {
                 choices.update(cx, |this, cx| {
-                    let same = this.holding.as_ref().is_some_and(|h| h.topic == topic);
+                    let same = this
+                        .holding
+                        .as_ref()
+                        .is_some_and(|h| h.topic == topic && h.open);
                     this.holding = (!same).then(|| Holding {
                         topic: topic.to_string(),
+                        open: true,
                         picking: false,
+                        focus_toggle: 0,
                     });
                     this.hold_error = None;
                     cx.notify();
@@ -196,7 +225,9 @@ impl Workspace {
             }),
             on_pick: Rc::new(move |_, cx| {
                 pick.update(cx, |this, cx| {
-                    if let Some(holding) = &mut this.holding {
+                    if let Some(holding) = &mut this.holding
+                        && holding.open
+                    {
                         holding.picking = !holding.picking;
                     }
                     cx.notify();

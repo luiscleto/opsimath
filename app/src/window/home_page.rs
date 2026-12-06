@@ -106,6 +106,8 @@ impl Workspace {
         self.home = Some(true);
         self.settings = None;
         self.subjects = None;
+        self.holding = None;
+        self.hold_error = None;
         self.day_open = false;
         self.viewing = None;
         self.clear_overlay_focus();
@@ -119,6 +121,8 @@ impl Workspace {
         self.home_reading.open = None;
         self.settings = None;
         self.subjects = None;
+        self.holding = None;
+        self.hold_error = None;
         self.day_open = false;
         self.viewing = None;
         self.clear_overlay_focus();

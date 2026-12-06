@@ -55,6 +55,8 @@ impl Workspace {
             open: open.clone(),
             log: Loaded::default(),
         });
+        self.holding = None;
+        self.hold_error = None;
         if let Some(key) = open {
             self.want_reading(key, cx);
         }
