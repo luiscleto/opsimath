@@ -154,6 +154,8 @@ pub struct Workspace {
 
     /// The files waiting in each box.
     drafts: HashMap<Which, Draft>,
+    /// Persistent focus handles for each box's waiting-file `×` buttons.
+    chip_focus: HashMap<Which, Vec<FocusHandle>>,
     /// A picture of a message opened larger.
     viewing: Option<(PathBuf, Attachment)>,
 
@@ -419,6 +421,7 @@ impl Workspace {
             sending_box: None,
             notices: send::Notices::default(),
             drafts: HashMap::new(),
+            chip_focus: HashMap::new(),
             viewing: None,
             place: Place::default(),
             left_at: None,

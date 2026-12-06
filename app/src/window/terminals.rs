@@ -21,6 +21,7 @@ impl Workspace {
             return;
         }
         self.terminals.insert(id.to_string(), Terminal::Asking);
+        self.focus_check = true;
         cx.notify();
         let opsi = self.opsi.clone();
         let id = id.to_string();
@@ -47,6 +48,7 @@ impl Workspace {
                 if this.terminals.contains_key(&id) {
                     this.terminals.insert(id, outcome);
                 }
+                this.focus_check = true;
                 cx.notify();
             });
         })

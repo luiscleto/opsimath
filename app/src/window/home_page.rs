@@ -42,6 +42,7 @@ impl Workspace {
         let mut actions = self.day_actions(cx);
         actions.reading = Some(self.reading_links(cx));
         let bar = self.page_bar(topbar::Current::Home, width < px(NARROW), cx);
+        let dean_tray = self.tray(Which::Dean, "dean-files", cx);
         let page = home::draw(
             home::Home {
                 day: day.as_ref(),
@@ -67,11 +68,13 @@ impl Workspace {
                         0 => model::ENDED_AT_ONCE,
                         _ => 0,
                     };
+                    this.focus_check = true;
                     this.cover_past(true, cx);
                     cx.notify();
                 })),
                 on_older: Box::new(cx.listener(|this, _, _, cx| {
                     this.earlier_shown += model::ENDED_AT_ONCE;
+                    this.focus_check = true;
                     this.cover_past(true, cx);
                     cx.notify();
                 })),
@@ -83,7 +86,7 @@ impl Workspace {
                 dean: home::Dean {
                     field: &self.dean_box,
                     empty: !self.has_draft(Which::Dean, cx),
-                    tray: self.tray(Which::Dean, "dean-files", cx),
+                    tray: dean_tray,
                     focused: self.dean_focused,
                     gate: dean_gate,
                     notices: self.notice_text(&[Which::Dean], false),

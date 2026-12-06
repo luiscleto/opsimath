@@ -159,7 +159,10 @@ impl Workspace {
                             controls::focus_for_input(&handle, window, cx);
                         }
                     }
-                    Err(error) => this.hold_error = Some((topic, format!("{error:#}"))),
+                    Err(error) => {
+                        this.hold_error = Some((topic, format!("{error:#}")));
+                        this.focus_check = true;
+                    }
                 }
                 this.refresh(cx);
             });

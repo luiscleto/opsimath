@@ -31,6 +31,8 @@ pub struct Tray {
     /// Names the box's elements apart from another box's.
     pub id: &'static str,
     pub draft: Draft,
+    /// Persistent focus handles for each chip's `×` button, aligned with `draft.files`.
+    pub chip_focus: Vec<FocusHandle>,
     pub on_remove: OnIndex,
     pub on_pick: OnNothing,
     pub on_drop: OnPaths,
@@ -90,6 +92,7 @@ pub fn chips(tray: &Tray, disabled: bool, look: ChipLook) -> Option<Div> {
             file: file.clone(),
             sending: draft.sending(index),
             disabled,
+            remove_focus: tray.chip_focus.get(index).cloned(),
             on_remove: tray.on_remove.clone(),
             look,
         });
@@ -121,6 +124,7 @@ struct DraftChip {
     file: Attached,
     sending: bool,
     disabled: bool,
+    remove_focus: Option<FocusHandle>,
     on_remove: OnIndex,
     look: ChipLook,
 }
@@ -133,6 +137,7 @@ impl RenderOnce for DraftChip {
             file,
             sending,
             disabled,
+            remove_focus,
             on_remove,
             look,
         } = self;
@@ -201,8 +206,12 @@ impl RenderOnce for DraftChip {
                             .hover(move |el| el.bg(look.hover).text_color(look.ink))
                             .active(move |el| el.bg(look.hover).text_color(look.ink))
                     }
-                })
-                .child("×");
+                });
+                let remove = remove.child("×");
+                let remove = match remove_focus {
+                    Some(handle) => controls::with_focus(remove, &handle, disabled),
+                    None => remove,
+                };
                 el.child(
                     controls::tooltip(remove, "Remove file").when(!disabled, |el| {
                         el.on_click(move |_, window, cx| {

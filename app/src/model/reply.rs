@@ -79,6 +79,12 @@ impl BoxGate {
     }
 }
 
+/// Which remaining waiting-file chip's `×` button takes focus after removing the chip at
+/// `removed`, leaving `remaining` chips; `None` means focus returns to the owning box.
+pub fn focus_after_remove(removed: usize, remaining: usize) -> Option<usize> {
+    (remaining > 0).then(|| removed.min(remaining - 1))
+}
+
 /// What the window keeps for the thread's box, apart from its text field.
 pub struct ReplyBox<'a> {
     pub pin: &'a mut Option<Pin>,
@@ -194,7 +200,7 @@ impl ReplyBox<'_> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Appealed, Back, BoxGate, BoxMode, ReplyBox, Settled};
+    use super::{Appealed, Back, BoxGate, BoxMode, ReplyBox, Settled, focus_after_remove};
     use crate::drafts::{Attached, Draft, Which};
     use crate::model::fixtures::{session, tutor};
     use crate::model::recipient::{Pin, Recipient};
@@ -451,5 +457,13 @@ mod tests {
         assert!(!closed.is_locked());
         assert!(!closed.can_send(false));
         assert!(!closed.shows_send_hint(true));
+    }
+
+    #[test]
+    fn removing_a_chip_focuses_the_next_chip_or_the_box_when_none_remain() {
+        assert_eq!(focus_after_remove(0, 2), Some(0));
+        assert_eq!(focus_after_remove(1, 2), Some(1));
+        assert_eq!(focus_after_remove(2, 2), Some(1));
+        assert_eq!(focus_after_remove(0, 0), None);
     }
 }

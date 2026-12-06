@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
+use crate::controls;
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::{Shelf, Tray};
-use crate::model::{FilesGo, Pin};
+use crate::model::{self, FilesGo, Pin};
 
 use super::Workspace;
 
@@ -32,20 +33,28 @@ impl Workspace {
     /// A box's files and what can be done with them; none from an opsi that cannot
     /// attach files.
     pub(super) fn tray(
-        &self,
+        &mut self,
         which: Which,
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Tray> {
         self.limits?;
+        let draft = self.drafts.get(&which).cloned().unwrap_or_default();
+        let handles = self.chip_focus.entry(which).or_default();
+        while handles.len() < draft.files.len() {
+            handles.push(controls::tab_handle(cx));
+        }
+        handles.truncate(draft.files.len());
+        let chip_focus = handles.clone();
         let remove = cx.entity();
         let pick = cx.entity();
         let drop = cx.entity();
         Some(Tray {
             id,
-            draft: self.drafts.get(&which).cloned().unwrap_or_default(),
-            on_remove: Rc::new(move |index, _, cx| {
-                remove.update(cx, |this, cx| this.remove_file(which, index, cx))
+            draft,
+            chip_focus,
+            on_remove: Rc::new(move |index, window, cx| {
+                remove.update(cx, |this, cx| this.remove_file(which, index, window, cx))
             }),
             on_pick: Rc::new(move |window, cx| {
                 pick.update(cx, |this, cx| this.pick_files(which, window, cx))
@@ -175,12 +184,50 @@ impl Workspace {
     }
 
     /// Takes a file off, which changes the draft as typing does. Files of an in-flight
-    /// send stay locked by `Draft::remove`.
-    fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
+    /// send stay locked by `Draft::remove`. Moves focus to the next chip's `×`, or back to
+    /// the owning box when the last chip was removed, so focus is never stranded on nothing.
+    fn remove_file(
+        &mut self,
+        which: Which,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_focused = self
+            .chip_focus
+            .get(&which)
+            .and_then(|handles| handles.get(index))
+            .is_some_and(|handle| handle.is_focused(window));
         let draft = self.drafts.entry(which).or_default();
         draft.refused = None;
-        if let Some(file) = draft.remove(index) {
+        let removed = draft.remove(index);
+        let remaining = draft.files.len();
+        if let Some(file) = removed {
             discard_later(vec![file], cx);
+            if let Some(handles) = self.chip_focus.get_mut(&which)
+                && index < handles.len()
+            {
+                handles.remove(index);
+            }
+            if was_focused || window.last_input_was_keyboard() {
+                match model::focus_after_remove(index, remaining) {
+                    Some(next) => {
+                        if let Some(handle) = self
+                            .chip_focus
+                            .get(&which)
+                            .and_then(|handles| handles.get(next))
+                            .cloned()
+                        {
+                            controls::focus_for_input(&handle, window, cx);
+                        }
+                    }
+                    None => {
+                        let field = self.field(which);
+                        field.update(cx, |state, cx| state.focus(window, cx));
+                    }
+                }
+            }
+            self.focus_check = true;
         }
         if which == Which::Thread {
             let text = self.thread_text(cx);

@@ -1009,6 +1009,8 @@ impl Workspace {
             self.room_suppress_autoscroll.set(false);
             self.room_reveal_ask.set(true);
         }
+        let answer_tray = self.tray(Which::Answer, "answer-files", cx);
+        let ask_tray = self.tray(Which::Ask, "ask-files", cx);
         room::draw(
             room::Parts {
                 room,
@@ -1016,8 +1018,8 @@ impl Workspace {
                 ask: &self.ask_box,
                 answer_empty: !self.has_draft(Which::Answer, cx),
                 ask_empty: !self.has_draft(Which::Ask, cx),
-                answer_tray: self.tray(Which::Answer, "answer-files", cx),
-                ask_tray: self.tray(Which::Ask, "ask-files", cx),
+                answer_tray,
+                ask_tray,
                 answer_focused: self.answer_focused,
                 ask_focused: self.ask_focused,
                 answer_hint: CTRL_ENTER_SENDS,

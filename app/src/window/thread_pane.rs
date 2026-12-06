@@ -780,6 +780,7 @@ impl Workspace {
         if !self.toggled.remove(key) {
             self.toggled.insert(key.to_string());
         }
+        self.focus_check = true;
         self.rebuild(cx);
     }
 
@@ -790,6 +791,7 @@ impl Workspace {
             return;
         }
         self.days_back += 1;
+        self.focus_check = true;
         self.rebuild(cx);
         if self.more_past_runs() {
             self.refresh(cx);
