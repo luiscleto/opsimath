@@ -111,6 +111,45 @@ pub struct Room {
     pub aside: Vec<Message>,
 }
 
+impl Room {
+    /// The current question is still waiting for the learner's answer.
+    pub fn open_question(&self) -> bool {
+        self.question
+            .as_ref()
+            .is_some_and(Message::is_open_question)
+    }
+
+    /// What shows beside the writing dots while the examiner is actively working.
+    pub fn working_line(&self) -> Option<&'static str> {
+        self.examiner.working().then_some(match (
+            self.open_question(),
+            self.question.is_some(),
+        ) {
+            (true, _) => "The examiner is writing",
+            (false, true) => "The examiner is writing the next question",
+            (false, false) => "The examiner is preparing",
+        })
+    }
+
+    /// Quiet line under a sent answer until the examiner starts working or asks the next
+    /// question.
+    pub fn waiting_line(&self) -> Option<&'static str> {
+        (!self.open_question() && self.answer.is_some() && !self.examiner.working())
+            .then_some("Waiting for the examiner…")
+    }
+
+    /// The heading above the clarifying exchange under the card, if any.
+    pub fn aside_heading(&self) -> Option<&'static str> {
+        if self.open_question() {
+            Some("Ask the examiner about this question")
+        } else if self.question.is_some() && !self.aside.is_empty() {
+            Some("Questions about this question")
+        } else {
+            None
+        }
+    }
+}
+
 /// The room, while an examiner is open and today's plan still holds examined work. Its
 /// last words, the feedback and the next step, then belong to the thread.
 pub fn room(views: Views) -> Option<Room> {
@@ -488,5 +527,80 @@ mod tests {
         let sessions = [done, examining];
         let room = room(views(&messages, &sessions, None)).unwrap();
         assert_eq!(room.examiner.id, "t3");
+    }
+
+    #[test]
+    fn room_status_and_aside_heading_follow_the_question_state() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+
+        let opening = vec![message("m0", &examiner, Kind::Say, "2026-11-24T17:04:00Z")];
+        let before_first = room(views(&opening, &[examiner.clone()], Some(&plan))).unwrap();
+        assert!(!before_first.open_question());
+        assert_eq!(before_first.working_line(), None);
+        assert_eq!(before_first.waiting_line(), None);
+        assert_eq!(before_first.aside_heading(), None);
+
+        examiner.status = Some(crate::views::Status::Working);
+        let preparing = room(views(&opening, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(preparing.working_line(), Some("The examiner is preparing"));
+        assert_eq!(preparing.waiting_line(), None);
+
+        examiner.status = None;
+        let mut messages = exam_run(&examiner);
+        let open = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert!(open.open_question());
+        assert_eq!(open.working_line(), None);
+        assert_eq!(open.waiting_line(), None);
+        assert_eq!(
+            open.aside_heading(),
+            Some("Ask the examiner about this question")
+        );
+
+        examiner.status = Some(crate::views::Status::Working);
+        let open_working = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(open_working.working_line(), Some("The examiner is writing"));
+        assert_eq!(open_working.waiting_line(), None);
+
+        examiner.status = None;
+        messages[3].state = Some(AskState::Answered);
+        let mut reply = message("m6", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
+        reply.text = "my answer".into();
+        reply.answers = Some("m3".into());
+        messages.push(reply);
+
+        let answered = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert!(!answered.open_question());
+        assert_eq!(answered.working_line(), None);
+        assert_eq!(answered.waiting_line(), Some("Waiting for the examiner…"));
+        assert_eq!(
+            answered.aside_heading(),
+            Some("Questions about this question")
+        );
+
+        examiner.status = Some(crate::views::Status::Working);
+        let answered_working = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(
+            answered_working.working_line(),
+            Some("The examiner is writing the next question")
+        );
+        assert_eq!(answered_working.waiting_line(), None);
+
+        examiner.status = None;
+        let no_aside: Vec<Message> = messages
+            .into_iter()
+            .filter(|m| m.id != "m4" && m.id != "m5")
+            .collect();
+        let answered_quiet = room(views(&no_aside, &[examiner], Some(&plan))).unwrap();
+        assert_eq!(answered_quiet.aside_heading(), None);
+        assert_eq!(
+            answered_quiet.waiting_line(),
+            Some("Waiting for the examiner…")
+        );
     }
 }
