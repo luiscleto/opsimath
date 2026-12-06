@@ -204,17 +204,17 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             };
             let latest = chapter.map_or(session.run, |c| c.last().max(session.run));
             let blocked = Blocked::of(session);
-            let waiting = session.question.is_some() || blocked.is_some();
+            let urgent = session.question.is_some() || blocked.is_some();
             let conversation = Conversation {
                 key: head.key.clone(),
                 what: what_it_was(&views, session.role, topic, node, results.as_ref()),
                 who: head.who(),
                 count: head.count,
-                waiting: session.question.is_some(),
+                waiting: session.question.is_some() && blocked.is_none(),
                 blocked,
                 draft: false,
             };
-            (waiting, latest, conversation)
+            (urgent, latest, conversation)
         })
         .collect();
     open.sort_by_key(|(waiting, latest, _)| std::cmp::Reverse((*waiting, *latest)));
@@ -640,6 +640,22 @@ mod tests {
             id(&chapter_key("t1", dean.run, false)),
             None,
             "an earlier run of the same session is closed"
+        );
+    }
+
+    #[test]
+    fn a_blocked_conversation_quiets_its_waiting_accent_on_home() {
+        let mut dean = session("t5", Role::Dean, "2026-11-24T09:00:00Z");
+        dean.question = Some("m1".into());
+        dean.status = Some(crate::views::Status::Blocked);
+        let tutor = tutor("t1", "2026-11-24T10:00:00Z");
+        let sessions = [tutor, dean];
+        let list = conversations(views(&[], &sessions, None), now(), 0);
+        assert_eq!(list.open[0].what, "Planning", "blocked still sorts first");
+        assert!(list.open[0].blocked.is_some());
+        assert!(
+            !list.open[0].waiting,
+            "the terminal notice owns the accent when blocked"
         );
     }
 }

@@ -103,22 +103,48 @@ impl Workspace {
         self.focus_reply_box(window, cx);
     }
 
+    /// Whether `which` can currently send or attach files.
+    pub(super) fn box_gate(&self, which: Which, window: &Window) -> model::BoxGate {
+        let blocked = match which {
+            Which::Thread => self
+                .recipient()
+                .session()
+                .is_some_and(crate::views::Session::blocked),
+            Which::Dean => self
+                .sessions()
+                .iter()
+                .any(|s| s.role == Role::Dean && s.blocked()),
+            Which::Answer | Which::Ask => self.room().is_some_and(|room| room.examiner.blocked()),
+        };
+        let starting = match which {
+            Which::Thread | Which::Dean => self.place.starting,
+            Which::Answer | Which::Ask => false,
+        };
+        model::BoxGate {
+            blocked,
+            sending: self.sending.is_some(),
+            starting,
+            covered: self.overlaid(window),
+        }
+    }
+
+    pub(super) fn can_send(&self, which: Which, window: &Window, cx: &App) -> bool {
+        self.box_gate(which, window)
+            .can_send(!self.has_draft(which, cx))
+    }
+
+    pub(super) fn can_attach(&self, which: Which, window: &Window) -> bool {
+        self.box_gate(which, window).can_attach()
+    }
+
     /// Answers the open question the box names, or tells its session. With no dean open,
     /// asking the dean starts one first.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Enter in a box behind the Subjects sheet sends nothing the learner cannot see.
-        // Words typed while a start is on its way are for the session it starts.
-        if self.subjects.is_some() || self.place.starting {
+        if !self.can_send(Which::Thread, window, cx) {
             return;
         }
         self.show_box_text(window, cx);
         let recipient = self.recipient();
-        if recipient
-            .session()
-            .is_some_and(crate::views::Session::blocked)
-        {
-            return;
-        }
         if let Recipient::Closed(role) = recipient {
             self.notices.wrote();
             let refused = Notice::Refused {
@@ -137,11 +163,7 @@ impl Workspace {
     /// Sends the home page's box to the dean, starting one if none is open. The thread
     /// opens on the dean's chapter once it arrives; until then the text stays on the page.
     pub(super) fn send_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A send that starts a dean would race the start on its way.
-        if self.overlaid(window) || self.place.starting {
-            return;
-        }
-        if self.sending.is_some() || !self.has_draft(Which::Dean, cx) {
+        if !self.can_send(Which::Dean, window, cx) {
             return;
         }
         let recipient = match self.sessions().iter().find(|s| s.role == Role::Dean) {
@@ -153,6 +175,9 @@ impl Workspace {
 
     /// Sends the room's answer field as the answer to the open question.
     pub(super) fn answer_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_send(Which::Answer, window, cx) {
+            return;
+        }
         let Some(room) = self.room() else { return };
         let Some(question) = room.question.filter(Message::is_open_question) else {
             return;
@@ -163,6 +188,9 @@ impl Workspace {
 
     /// Tells the examiner what the learner asks about the question, which stays open.
     pub(super) fn ask_examiner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_send(Which::Ask, window, cx) {
+            return;
+        }
         let Some(room) = self.room() else { return };
         let recipient = Recipient::Session(room.examiner);
         self.deliver(Which::Ask, recipient, None, window, cx);

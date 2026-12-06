@@ -77,8 +77,7 @@ pub struct Dean<'a> {
     pub tray: Option<Tray>,
     pub focused: bool,
     pub sending: bool,
-    /// A step start is on its way, so sending to the dean waits for it.
-    pub starting: bool,
+    pub gate: crate::model::BoxGate,
     /// What the last send or start said, a line each.
     pub notices: Vec<String>,
     /// The dean is not open and starts when the learner sends.
@@ -636,13 +635,14 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         tray,
         focused,
         sending,
-        starting,
+        gate,
         notices,
         starts,
         hint,
         on_send,
     } = dean;
-    let send_disabled = empty || sending || starting;
+    let send_disabled = !gate.can_send(empty);
+    let attach_disabled = !gate.can_attach();
     let send = controls::primary_button(
         "home-send",
         if sending { "Sending…" } else { "Send" },
@@ -678,10 +678,15 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.ink)
+                    .text_color(if gate.blocked { p.muted } else { p.ink })
                     .child("the dean"),
             )
-            .when(starts, |el| el.child("· the dean starts when you send"))
+            .when(gate.blocked, |el| {
+                el.child("· waiting on a prompt in its own terminal")
+            })
+            .when(!gate.blocked && starts, |el| {
+                el.child("· the dean starts when you send")
+            })
     };
 
     h_flex()
@@ -717,7 +722,10 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .bg(p.raised)
                         .children(tray.as_ref().map(|tray| {
                             let look = files::Look::reply(p);
-                            files::beside_line(files::attach_button(tray, look, sending), 1.)
+                            files::beside_line(
+                                files::attach_button(tray, look, attach_disabled),
+                                1.,
+                            )
                         }))
                         .child(
                             div()
@@ -730,7 +738,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         )
                         .child(files::beside_line(send, 1.));
                     match &tray {
-                        Some(tray) if !sending => files::takes_drops(row, tray, p),
+                        Some(tray) if !attach_disabled => files::takes_drops(row, tray, p),
                         _ => row,
                     }
                 })

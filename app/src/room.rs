@@ -451,7 +451,12 @@ fn card(
                     .pb(px(6.))
                     .text_size(px(16.))
                     .line_height(relative(1.6))
-                    .child(Textarea::new(answer).appearance(false).text_color(x.ink)),
+                    .child(
+                        Textarea::new(answer)
+                            .appearance(false)
+                            .text_color(x.ink)
+                            .disabled(sending_this),
+                    ),
             )
             .children(tray.as_ref().map(|tray| {
                 let look = files::Look {
@@ -470,8 +475,8 @@ fn card(
                     .child(files::attach_button(tray, look, attach_disabled))
             }));
         let field = match &tray {
-            Some(tray) => files::takes_drops(field, tray, p),
-            None => field,
+            Some(tray) if !attach_disabled => files::takes_drops(field, tray, p),
+            _ => field,
         };
         let chip_look = ChipLook {
             bg: x.soft,
@@ -492,7 +497,7 @@ fn card(
                     .child(field)
                     .children(
                         tray.as_ref()
-                            .and_then(|tray| files::chips(tray, attach_disabled, chip_look))
+                            .and_then(|tray| files::chips(tray, sending_this, chip_look))
                             .map(|chips| chips.mt(px(10.))),
                     )
                     .child(
@@ -861,13 +866,14 @@ fn aside(
                 .child(
                     Textarea::new(ask)
                         .appearance(false)
-                        .text_color(x.ground_ink),
+                        .text_color(x.ground_ink)
+                        .disabled(sending_this),
                 ),
         )
         .child(files::beside_line(button, 2.));
     let asking = match &tray {
-        Some(tray) => files::takes_drops(asking, tray, p),
-        None => asking,
+        Some(tray) if !attach_disabled => files::takes_drops(asking, tray, p),
+        _ => asking,
     };
     let chip_look = ChipLook {
         bg: x.ground_field,
@@ -905,7 +911,7 @@ fn aside(
         .children(exchange)
         .children(
             tray.as_ref()
-                .and_then(|tray| files::chips(tray, attach_disabled, chip_look)),
+                .and_then(|tray| files::chips(tray, sending_this, chip_look)),
         )
         .child(
             v_flex()

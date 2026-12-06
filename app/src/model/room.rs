@@ -165,15 +165,24 @@ impl Room {
         self.examiner.blocked()
     }
 
-    /// Whether a box's send button is enabled: non-empty, no send in flight, and the
-    /// examiner is not blocked on its own terminal.
+    /// Whether a box can send: non-empty, no send in flight, and the examiner is not blocked.
     pub fn can_send(&self, empty: bool, sending_any: bool) -> bool {
-        !empty && !sending_any && !self.examiner.blocked()
+        super::reply::BoxGate {
+            blocked: self.examiner.blocked(),
+            sending: sending_any,
+            ..Default::default()
+        }
+        .can_send(empty)
     }
 
-    /// Whether an attach button is enabled: disabled while any send is in flight.
+    /// Whether files can be attached to a box: no send in flight, and the examiner is not blocked.
     pub fn can_attach(&self, sending_any: bool) -> bool {
-        !sending_any
+        super::reply::BoxGate {
+            blocked: self.examiner.blocked(),
+            sending: sending_any,
+            ..Default::default()
+        }
+        .can_attach()
     }
 
     pub fn send_answer_label(&self, sending_this: bool) -> &'static str {
@@ -795,7 +804,7 @@ mod tests {
         assert!(!blocked.answer_takes_accent());
         assert!(blocked.focus_terminal_on_entry());
         assert!(!blocked.can_send(false, false));
-        assert!(blocked.can_attach(false));
+        assert!(!blocked.can_attach(false));
         assert!(!blocked.can_attach(true));
     }
 

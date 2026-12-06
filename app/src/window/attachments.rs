@@ -53,7 +53,7 @@ impl Workspace {
             }),
             on_drop: Rc::new(move |paths, window, cx| {
                 drop.update(cx, |this, cx| {
-                    if !this.overlaid(window) {
+                    if this.can_attach(which, window) {
                         this.add_files(which, paths, cx)
                     }
                 })
@@ -175,17 +175,9 @@ impl Workspace {
         }
     }
 
-    /// Takes a file off, which changes the draft as typing does.
+    /// Takes a file off, which changes the draft as typing does. Files of an in-flight
+    /// send stay locked by `Draft::remove`.
     fn remove_file(&mut self, which: Which, index: usize, cx: &mut Context<Self>) {
-        if which == Which::Thread
-            && (self.place.starting
-                || self
-                    .recipient()
-                    .session()
-                    .is_some_and(crate::views::Session::blocked))
-        {
-            return;
-        }
         let draft = self.drafts.entry(which).or_default();
         draft.refused = None;
         if let Some(file) = draft.remove(index) {
@@ -203,13 +195,7 @@ impl Workspace {
     }
 
     fn pick_files(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) {
-        if which == Which::Thread
-            && (self.place.starting
-                || self
-                    .recipient()
-                    .session()
-                    .is_some_and(crate::views::Session::blocked))
-        {
+        if !self.can_attach(which, window) {
             return;
         }
         let to = self.files_for(which);
@@ -283,6 +269,9 @@ impl Workspace {
         let Some(which) = self.focused_box(window, cx) else {
             return false;
         };
+        if !self.can_attach(which, window) {
+            return false;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };

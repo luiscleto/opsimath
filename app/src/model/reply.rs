@@ -11,6 +11,35 @@ use super::recipient::{
     Pin, Recipient, Stay, after_send, appeal_text, owns, pin_after_change, still_appealing,
 };
 
+/// Whether a message box can send or accept new attachments right now.
+///
+/// While its session is blocked, a send is on its way, a step start is on its way, or an
+/// overlay covers the box, nothing sends and nothing attaches, while the learner can still
+/// write and remove waiting files (except files of an in-flight send).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BoxGate {
+    /// The box's target session is waiting on a prompt in its own terminal.
+    pub blocked: bool,
+    /// Any send is currently on its way.
+    pub sending: bool,
+    /// A step start is currently on its way.
+    pub starting: bool,
+    /// An overlay or picture viewer covers the box.
+    pub covered: bool,
+}
+
+impl BoxGate {
+    /// Whether the box can send (button, Enter, or Ctrl+Enter) given whether it is `empty`.
+    pub fn can_send(self, empty: bool) -> bool {
+        !empty && !self.blocked && !self.sending && !self.starting && !self.covered
+    }
+
+    /// Whether files can be added to the box (button, paste, or drop).
+    pub fn can_attach(self) -> bool {
+        !self.blocked && !self.sending && !self.starting && !self.covered
+    }
+}
+
 /// What the window keeps for the thread's box, apart from its text field.
 pub struct ReplyBox<'a> {
     pub pin: &'a mut Option<Pin>,
@@ -126,7 +155,7 @@ impl ReplyBox<'_> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Appealed, Back, ReplyBox, Settled};
+    use super::{Appealed, Back, BoxGate, ReplyBox, Settled};
     use crate::drafts::{Attached, Draft, Which};
     use crate::model::fixtures::{session, tutor};
     use crate::model::recipient::{Pin, Recipient};
@@ -319,6 +348,36 @@ mod tests {
             );
             assert_eq!(kept.appealing, [draft]);
             assert_eq!(kept.pin, Some(held));
+        }
+    }
+
+    #[test]
+    fn a_box_blocks_sending_and_attaching_when_blocked_sending_starting_or_covered() {
+        let free = BoxGate::default();
+        assert!(free.can_send(false));
+        assert!(!free.can_send(true));
+        assert!(free.can_attach());
+
+        for gate in [
+            BoxGate {
+                blocked: true,
+                ..free
+            },
+            BoxGate {
+                sending: true,
+                ..free
+            },
+            BoxGate {
+                starting: true,
+                ..free
+            },
+            BoxGate {
+                covered: true,
+                ..free
+            },
+        ] {
+            assert!(!gate.can_send(false), "{gate:?}");
+            assert!(!gate.can_attach(), "{gate:?}");
         }
     }
 }

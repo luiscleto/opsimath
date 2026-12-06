@@ -431,10 +431,16 @@ impl Workspace {
         } else if !blocked && lost_blocked && !self.covered(window) {
             self.focus_reply_box(window, cx);
         }
-        let question_active = question && !blocked;
-        // A start on its way or a blocked session takes no words.
         let starting = self.place.starting;
-        let disabled = starting || blocked;
+        let busy = self.sending.is_some();
+        let sending = self.sending_box == Some(Which::Thread);
+        let gate = model::BoxGate {
+            blocked,
+            sending: busy,
+            starting,
+            covered: false,
+        };
+        let question_active = question && !blocked && !starting;
         let wanted = if starting {
             send::STARTING
         } else if blocked {
@@ -484,11 +490,9 @@ impl Workspace {
                     ),
                 )
             });
-        // One send at a time: while any is on its way, this box cannot send.
-        let busy = self.sending.is_some();
-        let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
-        let send_disabled = empty || busy || disabled;
+        let send_disabled = !gate.can_send(empty);
+        let attach_disabled = !gate.can_attach();
         let send = controls::primary_button(
             "send",
             if sending { "Sending…" } else { "Send" },
@@ -502,7 +506,7 @@ impl Workspace {
         .when(!send_disabled, |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         });
-        let focused = self.reply_focused && !disabled;
+        let focused = self.reply_focused;
         let field = h_flex()
             .items_end()
             .gap(px(10.))
@@ -512,16 +516,14 @@ impl Workspace {
             .py(px(10.))
             .rounded(px(12.))
             .border_1()
-            .border_color(if disabled {
-                p.rule
-            } else if question_active {
+            .border_color(if question_active {
                 p.accent
             } else if focused {
                 p.ink2
             } else {
                 p.rule2
             })
-            .bg(if blocked { p.sunk } else { p.raised })
+            .bg(p.raised)
             .when(focused && question_active, |el| {
                 el.shadow(vec![BoxShadow {
                     color: p.accent_soft,
@@ -533,7 +535,7 @@ impl Workspace {
             })
             .children(tray.as_ref().map(|tray| {
                 files::beside_line(
-                    files::attach_button(tray, files::Look::reply(p), disabled),
+                    files::attach_button(tray, files::Look::reply(p), attach_disabled),
                     1.,
                 )
             }))
@@ -543,26 +545,22 @@ impl Workspace {
                     .min_w_0()
                     .pb(px(1.))
                     .text_size(px(15.5))
-                    .text_color(if blocked { p.muted } else { p.ink })
-                    .child(
-                        Textarea::new(&self.reply_box)
-                            .appearance(false)
-                            .disabled(disabled),
-                    ),
+                    .text_color(p.ink)
+                    .child(Textarea::new(&self.reply_box).appearance(false)),
             )
             .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| {
-            files::chips(tray, disabled, files::ChipLook::paper(p).without_refused())
+            files::chips(tray, sending, files::ChipLook::paper(p).without_refused())
         });
         let field = match &tray {
-            Some(tray) if !disabled => files::takes_drops(field, tray, p),
+            Some(tray) if !attach_disabled => files::takes_drops(field, tray, p),
             _ => field,
         };
         let mut notices = self.notice_text(&[Which::Thread], true);
         if let Some(why) = tray.as_ref().and_then(|tray| tray.draft.refused.as_ref()) {
             notices.push(format!("Not attached: {why}"));
         }
-        let appeal_note = (notices.is_empty() && !disabled && !closed)
+        let appeal_note = (notices.is_empty() && !starting && !blocked && !closed)
             .then(|| model::Results::appeal_drafted(self.appealing.len(), recipient.role()))
             .flatten();
         v_flex()
