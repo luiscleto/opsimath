@@ -445,10 +445,15 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         .font_family(MONO)
         .text_size(rems(0.84))
         .font_features(FontFeatures::disable_ligatures());
+    let dark_ground = voice.ink.l > 0.5 && !frame.dark;
     let style = TextViewStyle::default()
         .with_foreground(voice.ink)
-        .with_muted_foreground(p.muted)
-        .with_link(p.accent)
+        .with_muted_foreground(if dark_ground {
+            p.room.ground_muted
+        } else {
+            p.muted
+        })
+        .with_link(if dark_ground { p.room.accent } else { p.accent })
         .with_selection(p.selection)
         .with_code_background(voice.code)
         .with_border(p.rule)

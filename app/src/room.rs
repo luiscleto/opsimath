@@ -119,8 +119,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         let look = thread::NoteLook {
             ink: x.ground_ink,
             muted: x.ground_ink,
-            accent: frame.palette.accent,
-            accent_soft: frame.palette.accent_soft,
+            accent: x.accent,
+            accent_soft: x.accent_soft,
             figure: Figure {
                 code: x.ground_field,
                 output: x.ground_field,

@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::markdown::{Callout, Hint};
-use crate::theme::SANS;
+use crate::theme::{Callouts, Palette, SANS};
 
 use super::Frame;
 use super::figures::Figure;
@@ -31,7 +31,7 @@ pub fn with_callouts(extensions: MarkdownExtensions, voice: Voice) -> MarkdownEx
                     .rounded(px(8.))
                     .border_1()
                     .border_color(ink.opacity(0.3))
-                    .bg(ink.opacity(if dark_ground { 0.12 } else { 0.08 }))
+                    .bg(ink.opacity(Callouts::tint(dark_ground)))
                     .child(
                         div()
                             .mb(px(5.))
@@ -47,15 +47,12 @@ pub fn with_callouts(extensions: MarkdownExtensions, voice: Voice) -> MarkdownEx
 }
 
 fn callout_ink(kind: Callout, dark_ground: bool) -> Hsla {
-    let colour = match (kind, dark_ground) {
-        (Callout::Note, false) => 0x2C5C8F,
-        (Callout::Note, true) => 0x8FB4E3,
-        (Callout::Tip, false) => 0x3D7650,
-        (Callout::Tip, true) => 0x8CC29C,
-        (Callout::Warning, false) => 0x94590F,
-        (Callout::Warning, true) => 0xE2B373,
-    };
-    rgb(colour).into()
+    let callouts = Palette::for_ground(dark_ground).callouts;
+    match kind {
+        Callout::Note => callouts.note,
+        Callout::Tip => callouts.tip,
+        Callout::Warning => callouts.warning,
+    }
 }
 
 /// The hints the learner has opened, by their element's id and their words. Ids repeat

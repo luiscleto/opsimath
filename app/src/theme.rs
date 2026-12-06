@@ -155,8 +155,24 @@ pub struct Palette {
     pub selection: Hsla,
     /// Only on a passed mark.
     pub pass: Hsla,
+    pub callouts: Callouts,
     pub syntax: Syntax,
     pub room: Room,
+}
+
+/// Callout boxes in prose: note, tip and warning.
+#[derive(Debug, Clone, Copy)]
+pub struct Callouts {
+    pub note: Hsla,
+    pub tip: Hsla,
+    pub warning: Hsla,
+}
+
+impl Callouts {
+    /// How strongly a callout tints its ground.
+    pub const fn tint(dark_ground: bool) -> f32 {
+        if dark_ground { 0.12 } else { 0.08 }
+    }
 }
 
 /// Code colours.
@@ -192,6 +208,9 @@ pub struct Room {
     pub action: Hsla,
     pub action_ink: Hsla,
     pub soft: Hsla,
+    /// For notices on the room's dark ground.
+    pub accent: Hsla,
+    pub accent_soft: Hsla,
 }
 
 impl Palette {
@@ -207,6 +226,11 @@ impl Palette {
         gpui_kit::component::ActiveTheme::theme(cx).mode.is_dark()
     }
 
+    /// The palette for a light or dark ground, regardless of the window's theme.
+    pub const fn for_ground(dark: bool) -> Palette {
+        if dark { Palette::DARK } else { Palette::LIGHT }
+    }
+
     const LIGHT: Palette = Palette {
         paper: hex(0xF7F4EE),
         column: hex(0xEFEBE3),
@@ -216,11 +240,11 @@ impl Palette {
         selected: hex(0xD3CABB),
         ink: hex(0x23201C),
         ink2: hex(0x4A453E),
-        muted: hex(0x6F685D),
+        muted: hex(0x6B6459),
         faint: hex(0xA59D90),
         rule: hex(0xE0D9CD),
         rule2: hex(0xCFC6B8),
-        accent: hex(0xB4561C),
+        accent: hex(0x9A4512),
         accent_soft: hex(0xF6E6D8),
         code: hex(0xF0EBE2),
         output: hex(0xE9E3D8),
@@ -229,12 +253,17 @@ impl Palette {
         plate: hex(0xFFFFFF),
         selection: hex(0xE8C9A8),
         pass: hex(0x3D7650),
+        callouts: Callouts {
+            note: hex(0x2C5C8F),
+            tip: hex(0x2F6341),
+            warning: hex(0x94590F),
+        },
         syntax: Syntax {
             keyword: hex(0x2C5C8F),
-            string: hex(0x5B7A27),
-            kind: hex(0x8F5B17),
+            string: hex(0x4B681C),
+            kind: hex(0x8D5916),
             number: hex(0xA14B2A),
-            comment: hex(0x8C8578),
+            comment: hex(0x6B6459),
             error: hex(0xA83A26),
             help: hex(0x2C6E62),
         },
@@ -255,6 +284,8 @@ impl Palette {
             action: hex(0x22305A),
             action_ink: hex(0xFFFFFF),
             soft: hex(0xE4E8F2),
+            accent: hex(0xF0A468),
+            accent_soft: hex(0x322B35),
         },
     };
 
@@ -280,12 +311,17 @@ impl Palette {
         plate: hex(0xEFEBE3),
         selection: hex(0x6A4A30),
         pass: hex(0x8CC29C),
+        callouts: Callouts {
+            note: hex(0x8FB4E3),
+            tip: hex(0x8CC29C),
+            warning: hex(0xE2B373),
+        },
         syntax: Syntax {
             keyword: hex(0x8FB4E3),
             string: hex(0xA9C47A),
             kind: hex(0xE2B373),
             number: hex(0xE69C78),
-            comment: hex(0x7D776D),
+            comment: hex(0x8F887D),
             error: hex(0xEE8673),
             help: hex(0x7CC4B4),
         },
@@ -306,6 +342,8 @@ impl Palette {
             action: hex(0xA9BEEA),
             action_ink: hex(0x0C1120),
             soft: hex(0x24315A),
+            accent: hex(0xE8995B),
+            accent_soft: hex(0x2A242D),
         },
     };
 }
@@ -364,8 +402,8 @@ mod tests {
         assert!((hex_alpha(0x23201C52).a - translucent.a).abs() < 1e-4);
     }
 
-    /// CIELAB lightness, 0 to 100.
-    fn lightness(colour: Hsla) -> f32 {
+    /// Relative luminance (WCAG 2.1), 0 to 1.
+    fn luminance(colour: Hsla) -> f32 {
         let rgb = colour.to_rgb();
         let linear = |c: f32| {
             if c <= 0.04045 {
@@ -374,13 +412,314 @@ mod tests {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         };
-        let y = 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b);
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    }
+
+    /// WCAG 2.1 contrast ratio of two opaque colours, 1 to 21.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (hi, lo) = match (luminance(a), luminance(b)) {
+            (x, y) if x >= y => (x, y),
+            (x, y) => (y, x),
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Alpha-blends a translucent colour over an opaque ground.
+    fn over(top: Hsla, ground: Hsla) -> Hsla {
+        let a = top.a;
+        let t = top.to_rgb();
+        let g = ground.to_rgb();
+        gpui_kit::Rgba {
+            r: t.r * a + g.r * (1. - a),
+            g: t.g * a + g.g * (1. - a),
+            b: t.b * a + g.b * (1. - a),
+            a: 1.,
+        }
+        .into()
+    }
+
+    /// CIELAB lightness, 0 to 100.
+    fn lightness(colour: Hsla) -> f32 {
+        let y = luminance(colour);
         let f = if y > 0.008856 {
             y.cbrt()
         } else {
             7.787 * y + 16. / 116.
         };
         116. * f - 16.
+    }
+
+    #[test]
+    fn contrast_ratio_matches_wcag_anchors() {
+        assert!((contrast(hex(0xFFFFFF), hex(0x000000)) - 21.).abs() < 0.01);
+        assert!((contrast(hex(0x767676), hex(0xFFFFFF)) - 4.54).abs() < 0.02);
+        assert!((contrast(hex(0xFFFFFF), hex(0xFFFFFF)) - 1.).abs() < 0.001);
+    }
+
+    #[test]
+    fn every_text_and_ground_pair_meets_wcag_aa_contrast() {
+        let mut failures = Vec::new();
+        let mut check = |theme: &str, pair: &str, fg: Hsla, bg: Hsla| {
+            let ratio = contrast(fg, bg);
+            if ratio < 4.5 {
+                failures.push(format!("{theme}: {pair} is {ratio:.2}:1 (under 4.5:1)"));
+            }
+        };
+
+        for (theme, p, dark) in [
+            ("light", Palette::LIGHT, false),
+            ("dark", Palette::DARK, true),
+        ] {
+            for (ground, on) in [
+                (p.paper, "paper"),
+                (p.column, "column"),
+                (p.raised, "raised"),
+                (p.sunk, "sunk"),
+            ] {
+                check(theme, &format!("ink on {on}"), p.ink, ground);
+                check(theme, &format!("ink2 on {on}"), p.ink2, ground);
+                check(theme, &format!("muted on {on}"), p.muted, ground);
+            }
+            check(theme, "ink on hover", p.ink, p.hover);
+            check(theme, "ink2 on hover", p.ink2, p.hover);
+            check(theme, "ink on selected", p.ink, p.selected);
+            check(theme, "ink2 on selected", p.ink2, p.selected);
+            check(theme, "ink on accent_soft", p.ink, p.accent_soft);
+            check(theme, "ink on selection", p.ink, p.selection);
+            check(theme, "paper on ink", p.paper, p.ink);
+            check(theme, "pass on raised", p.pass, p.raised);
+            check(theme, "raised on pass", p.raised, p.pass);
+
+            for (ground, on) in [
+                (p.paper, "paper"),
+                (p.column, "column"),
+                (p.raised, "raised"),
+                (p.accent_soft, "accent_soft"),
+                (p.room.card, "room.card"),
+            ] {
+                check(theme, &format!("accent on {on}"), p.accent, ground);
+            }
+
+            check(theme, "ink on code", p.ink, p.code);
+            check(theme, "ink2 on output", p.ink2, p.output);
+            check(theme, "muted on code", p.muted, p.code);
+            check(theme, "muted on output", p.muted, p.output);
+
+            let tokens = [
+                ("keyword", p.syntax.keyword),
+                ("string", p.syntax.string),
+                ("kind", p.syntax.kind),
+                ("number", p.syntax.number),
+                ("comment", p.syntax.comment),
+                ("error", p.syntax.error),
+                ("help", p.syntax.help),
+            ];
+            for (token, colour) in tokens {
+                for (ground, on) in [
+                    (p.code, "code"),
+                    (p.output, "output"),
+                    (p.room.code, "room.code"),
+                ] {
+                    check(theme, &format!("syntax.{token} on {on}"), colour, ground);
+                }
+            }
+
+            let callouts = [
+                ("note", p.callouts.note),
+                ("tip", p.callouts.tip),
+                ("warning", p.callouts.warning),
+            ];
+            let tint = Callouts::tint(dark);
+            for (kind, heading) in callouts {
+                let on_paper = over(heading.opacity(tint), p.paper);
+                check(
+                    theme,
+                    &format!("{kind} heading on paper"),
+                    heading,
+                    on_paper,
+                );
+                check(theme, &format!("ink in {kind} on paper"), p.ink, on_paper);
+                check(
+                    theme,
+                    &format!("accent link in {kind} on paper"),
+                    p.accent,
+                    on_paper,
+                );
+
+                let on_card = over(heading.opacity(tint), p.room.card);
+                check(
+                    theme,
+                    &format!("{kind} heading on room.card"),
+                    heading,
+                    on_card,
+                );
+                check(
+                    theme,
+                    &format!("room.ink in {kind} on room.card"),
+                    p.room.ink,
+                    on_card,
+                );
+                check(
+                    theme,
+                    &format!("accent link in {kind} on room.card"),
+                    p.accent,
+                    on_card,
+                );
+            }
+
+            let room = p.room;
+            check(
+                theme,
+                "room.band_ink on room.band",
+                room.band_ink,
+                room.band,
+            );
+            check(
+                theme,
+                "room.band_muted on room.band",
+                room.band_muted,
+                room.band,
+            );
+            check(
+                theme,
+                "room.ground_ink on room.ground",
+                room.ground_ink,
+                room.ground,
+            );
+            check(
+                theme,
+                "room.ground_muted on room.ground",
+                room.ground_muted,
+                room.ground,
+            );
+            check(
+                theme,
+                "room.ground_ink on room.ground_field",
+                room.ground_ink,
+                room.ground_field,
+            );
+            check(
+                theme,
+                "room.ground_muted on room.ground_field",
+                room.ground_muted,
+                room.ground_field,
+            );
+            check(
+                theme,
+                "room.accent on room.ground",
+                room.accent,
+                room.ground,
+            );
+            check(
+                theme,
+                "room.accent on room.accent_soft",
+                room.accent,
+                room.accent_soft,
+            );
+            check(theme, "room.ink on room.card", room.ink, room.card);
+            check(theme, "room.muted on room.card", room.muted, room.card);
+            check(theme, "room.ink on room.soft", room.ink, room.soft);
+            check(theme, "room.muted on room.soft", room.muted, room.soft);
+            check(theme, "room.ink on room.code", room.ink, room.code);
+            check(theme, "room.muted on room.code", room.muted, room.code);
+            check(
+                theme,
+                "room.action_ink on room.action",
+                room.action_ink,
+                room.action,
+            );
+
+            let dark_callouts = [
+                ("note", Palette::DARK.callouts.note),
+                ("tip", Palette::DARK.callouts.tip),
+                ("warning", Palette::DARK.callouts.warning),
+            ];
+            let dark_tint = Callouts::tint(true);
+            for (kind, heading) in dark_callouts {
+                let on_ground = over(heading.opacity(dark_tint), room.ground);
+                check(
+                    theme,
+                    &format!("{kind} heading on room.ground"),
+                    heading,
+                    on_ground,
+                );
+                check(
+                    theme,
+                    &format!("room.ground_ink in {kind} on room.ground"),
+                    room.ground_ink,
+                    on_ground,
+                );
+                check(
+                    theme,
+                    &format!("room.accent link in {kind} on room.ground"),
+                    room.accent,
+                    on_ground,
+                );
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "contrast failures:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    fn hex_string(colour: Hsla) -> String {
+        let rgb = colour.to_rgb();
+        format!(
+            "#{:02X}{:02X}{:02X}",
+            (rgb.r * 255.).round() as u8,
+            (rgb.g * 255.).round() as u8,
+            (rgb.b * 255.).round() as u8,
+        )
+    }
+
+    #[test]
+    fn theme_json_matches_the_palette() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("theme.json")).expect("valid theme.json");
+        let themes = doc["themes"].as_array().expect("themes array");
+        for (name, p) in [
+            ("Opsimath Light", Palette::LIGHT),
+            ("Opsimath Dark", Palette::DARK),
+        ] {
+            let colors = themes
+                .iter()
+                .find(|t| t["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name}"))["colors"]
+                .as_object()
+                .expect("colors object");
+            for (key, expected) in [
+                ("background", p.paper),
+                ("foreground", p.ink),
+                ("muted.background", p.sunk),
+                ("muted.foreground", p.muted),
+                ("border", p.rule),
+                ("input.border", p.rule2),
+                ("ring", p.accent),
+                ("link.foreground", p.accent),
+                ("link.hover.foreground", p.accent),
+                ("link.active.foreground", p.accent),
+                ("selection.background", p.selection),
+                ("primary.background", p.accent),
+                ("primary.hover.background", p.accent),
+                ("primary.active.background", p.accent),
+                ("secondary.background", p.column),
+                ("secondary.foreground", p.ink),
+                ("accent.background", p.accent_soft),
+                ("accent.foreground", p.ink),
+                ("popover.background", p.raised),
+                ("popover.foreground", p.ink),
+                ("scrollbar.thumb.background", p.rule2),
+            ] {
+                assert_eq!(
+                    colors.get(key).and_then(|v| v.as_str()),
+                    Some(hex_string(expected).as_str()),
+                    "{name}: {key} in theme.json drifted from Palette"
+                );
+            }
+        }
     }
 
     #[test]
