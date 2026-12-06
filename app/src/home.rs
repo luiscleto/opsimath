@@ -107,7 +107,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
     } = home;
     let two = width >= px(TWO_COLUMNS);
 
-    let mut plan = v_flex().gap(px(if two { 18. } else { 14. })).child(
+    let today_head = if two {
         v_flex()
             .child(
                 h_flex()
@@ -123,8 +123,31 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                             .child(now.format("%A %-d %B").to_string()),
                     ),
             )
-            .child(day::time_today(day, &actions.on_minutes, p, true).mt(px(8.))),
-    );
+            .child(day::time_today(day, &actions.on_minutes, p, true).mt(px(8.)))
+    } else {
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(12.))
+            .gap_y(px(6.))
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(heading("Today", p))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(p.muted)
+                            .child(now.format("%A %-d %B").to_string()),
+                    ),
+            )
+            .child(day::time_today(day, &actions.on_minutes, p, true))
+    };
+    let mut plan = v_flex()
+        .gap(px(if two { 18. } else { 10. }))
+        .child(today_head);
     if let Some(error) = error {
         plan = plan.child(
             div()
@@ -155,7 +178,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         }
     }
 
-    let mut rest = v_flex().gap(px(if two { 22. } else { 16. }));
+    let mut rest = v_flex().gap(px(if two { 22. } else { 13. }));
     if let Some(card) = left_off {
         rest = rest.child(left_off_section(&card, notes_open, &on_note, frame));
     }
@@ -218,7 +241,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         v_flex()
             .w_full()
             .max_w(px(COLUMN))
-            .gap(px(18.))
+            .gap(px(14.))
             .child(plan)
             .child(rest)
     };
@@ -227,8 +250,8 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         .w_full()
         .items_center()
         .px(px(MARGIN))
-        .pt(px(if two { 22. } else { 16. }))
-        .pb(px(if two { 24. } else { 16. }))
+        .pt(px(if two { 22. } else { 12. }))
+        .pb(px(if two { 24. } else { 12. }))
         .when_some(banner, |el, banner| {
             el.child(
                 div()
@@ -279,8 +302,8 @@ fn heading(text: &str, p: Palette) -> Div {
         .child(text.to_string())
 }
 
-/// The next step's subject's note, then a folded row for each other subject's, which
-/// opens in place.
+/// The next step's subject's note, then compact toggles for the other subjects' notes,
+/// which open in place.
 fn left_off_section(
     card: &LeftOff,
     open: &HashSet<String>,
@@ -288,59 +311,98 @@ fn left_off_section(
     frame: &thread::Frame,
 ) -> Div {
     let p = frame.palette;
-    let folded = card.others.iter().map(|note| {
-        let shown = open.contains(&note.topic);
-        let topic = note.topic.clone();
-        let on_note = on_note.clone();
-        let toggle = controls::focusable(
-            h_flex()
-                .id(SharedString::from(format!("note-{}", note.topic)))
-                .role(Role::Button)
-                .aria_expanded(shown)
-                .gap(px(8.))
-                .items_center()
-                .px(px(10.))
-                .mx(px(-10.))
-                .py(px(5.))
-                .rounded(px(7.))
-                .text_color(p.muted)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink2))
-                .active(|el| el.bg(p.selected).text_color(p.ink2))
-                .on_click(move |_, window, cx| on_note(&topic, window, cx))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(12.))
-                        .text_size(px(12.))
-                        .child(if shown { "▾" } else { "▸" }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
-                        .child(note.subject.clone()),
-                )
-                .when_some(note.from.clone(), |el, from| {
-                    el.child(
+    let closed_chips = card
+        .others
+        .iter()
+        .filter(|note| !open.contains(&note.topic))
+        .map(|note| {
+            let topic = note.topic.clone();
+            let on_note = on_note.clone();
+            controls::focusable(
+                h_flex()
+                    .id(SharedString::from(format!("note-{}", note.topic)))
+                    .role(Role::Button)
+                    .aria_expanded(false)
+                    .gap(px(6.))
+                    .items_center()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .text_color(p.muted)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
+                    .on_click(move |_, window, cx| on_note(&topic, window, cx))
+                    .child(div().text_size(px(12.)).child("▸"))
+                    .child(
                         div()
-                            .flex_1()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink2)
+                            .child(note.subject.clone()),
+                    ),
+                false,
+                p.accent,
+            )
+        })
+        .collect::<Vec<_>>();
+    let opened = card
+        .others
+        .iter()
+        .filter(|note| open.contains(&note.topic))
+        .map(|note| {
+            let topic = note.topic.clone();
+            let on_note = on_note.clone();
+            let toggle = controls::focusable(
+                h_flex()
+                    .id(SharedString::from(format!("note-{}", note.topic)))
+                    .role(Role::Button)
+                    .aria_expanded(true)
+                    .gap(px(8.))
+                    .items_center()
+                    .px(px(10.))
+                    .mx(px(-10.))
+                    .py(px(4.))
+                    .rounded(px(7.))
+                    .text_color(p.muted)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
+                    .on_click(move |_, window, cx| on_note(&topic, window, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .text_size(px(12.))
+                            .child("▾"),
+                    )
+                    .child(
+                        div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
-                            .child(from),
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .child(note.subject.clone()),
                     )
-                }),
-            false,
-            p.accent,
-        );
-        v_flex().child(toggle).when(shown, |el| {
-            el.child(div().pl(px(20.)).pb(px(6.)).child(note_lines(note, frame)))
+                    .when_some(note.from.clone(), |el, from| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .child(from),
+                        )
+                    }),
+                false,
+                p.accent,
+            );
+            v_flex()
+                .child(toggle)
+                .child(div().pl(px(20.)).pb(px(4.)).child(note_lines(note, frame)))
         })
-    });
+        .collect::<Vec<_>>();
     let byline = card.first.as_ref().map(|note| {
         [Some(note.subject.clone()), note.from.clone()]
             .into_iter()
@@ -361,13 +423,20 @@ fn left_off_section(
                 }),
         )
         .when_some(card.first.as_ref(), |el, note| {
-            el.child(div().mt(px(6.)).child(note_lines(note, frame)))
+            el.child(div().mt(px(5.)).child(note_lines(note, frame)))
         })
-        .when(!card.others.is_empty(), |el| {
+        .when(!opened.is_empty(), |el| {
+            el.child(v_flex().mt(px(4.)).children(opened))
+        })
+        .when(!closed_chips.is_empty(), |el| {
             el.child(
-                v_flex()
-                    .mt(px(if card.first.is_some() { 6. } else { 4. }))
-                    .children(folded),
+                h_flex()
+                    .flex_wrap()
+                    .mt(px(4.))
+                    .ml(px(-8.))
+                    .gap_x(px(4.))
+                    .gap_y(px(2.))
+                    .children(closed_chips),
             )
         })
 }
