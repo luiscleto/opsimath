@@ -34,6 +34,9 @@ impl Workspace {
                 let unheld = self.place.pin.is_none();
                 let now = self.recipient();
                 self.box_state(Which::Thread).changed(&text, &now);
+                if let Some(draft) = self.drafts.get_mut(&Which::Thread) {
+                    draft.refused = None;
+                }
                 let empty = !self.has_draft(Which::Thread, cx);
                 if empty || unheld {
                     if !empty && self.reading_back(cx) {
@@ -86,6 +89,10 @@ impl Workspace {
             Appealed::First(text) => (text, true),
             Appealed::Joined(text) => (text, false),
         };
+        self.notices.started = None;
+        if let Some(draft) = self.drafts.get_mut(&Which::Thread) {
+            draft.refused = None;
+        }
         let end = text.len();
         self.reply_box.update(cx, |state, cx| {
             state.set_value(text, window, cx);

@@ -44,9 +44,10 @@ pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
     chips_with(tray, false, true, p)
 }
 
-/// The files waiting in the thread box, disabling remove buttons when the box is disabled.
+/// The files waiting in the thread box, disabling remove buttons when the box is disabled
+/// and leaving refusal notices for the notice stack under the box.
 pub fn thread_chips(tray: &Tray, disabled: bool, p: Palette) -> Option<Div> {
-    chips_with(tray, disabled, true, p)
+    chips_with(tray, disabled, false, p)
 }
 
 fn chips_with(tray: &Tray, disabled: bool, show_refused: bool, p: Palette) -> Option<Div> {

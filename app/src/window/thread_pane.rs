@@ -515,9 +515,11 @@ impl Workspace {
             Some(tray) if !disabled => files::takes_drops(field, tray, p),
             _ => field,
         };
-        let notices = self.notice_text(&[Which::Thread], true);
-        let appeal_note = notices
-            .is_empty()
+        let mut notices = self.notice_text(&[Which::Thread], true);
+        if let Some(why) = tray.as_ref().and_then(|tray| tray.draft.refused.as_ref()) {
+            notices.push(format!("Not attached: {why}"));
+        }
+        let appeal_note = (notices.is_empty() && !disabled && !closed)
             .then(|| model::Results::appeal_drafted(self.appealing.len(), recipient.role()))
             .flatten();
         v_flex()

@@ -73,7 +73,7 @@ impl Row {
             crate::send::Notice::Refused { role, reason } => {
                 last.role == *role
                     && last.delivered == Some(false)
-                    && last.reason.as_deref() == Some(reason.as_str())
+                    && last.reason.as_deref().unwrap_or("opsi gave no reason") == reason.as_str()
             }
             crate::send::Notice::Unconfirmed(role) => {
                 last.role == *role && last.delivered.is_none()
@@ -557,6 +557,18 @@ mod tests {
         assert_eq!(
             Row::covered_by_notice(&rows, Some(&unsure)).as_deref(),
             Some("m3")
+        );
+        let mut no_reason = message("m4", &lesson, Kind::Reply, "2026-11-24T10:08:00Z");
+        no_reason.delivered = Some(false);
+        no_reason.reason = None;
+        let rows = vec![Row::Message(no_reason)];
+        let fallback = crate::send::Notice::Refused {
+            role: Role::Tutor,
+            reason: "opsi gave no reason".into(),
+        };
+        assert_eq!(
+            Row::covered_by_notice(&rows, Some(&fallback)).as_deref(),
+            Some("m4")
         );
     }
 

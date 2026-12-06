@@ -186,7 +186,9 @@ impl Workspace {
         {
             return;
         }
-        if let Some(file) = self.drafts.entry(which).or_default().remove(index) {
+        let draft = self.drafts.entry(which).or_default();
+        draft.refused = None;
+        if let Some(file) = draft.remove(index) {
             discard_later(vec![file], cx);
         }
         if which == Which::Thread {
