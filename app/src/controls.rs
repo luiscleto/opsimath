@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model;
-use crate::theme::{Ground, Palette, Room};
+use crate::theme::{Ground, Palette};
 
 /// A click handler keyed by a string identifier (chapter key, subject, link, session id).
 pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
@@ -149,7 +149,7 @@ pub fn focusable(el: Stateful<Div>, disabled: bool, accent: Hsla) -> Stateful<Di
 /// Makes a scrollable or keyboard-operated region (such as lab output, a lesson pane or
 /// the hold calendar grid) a Tab stop with the shared inset focus ring and Tab autoscroll.
 pub fn focusable_region(
-    mut el: Stateful<Div>,
+    el: Stateful<Div>,
     handle: &FocusHandle,
     disabled: bool,
     accent: Hsla,
@@ -158,18 +158,7 @@ pub fn focusable_region(
     if disabled {
         return el;
     }
-    if el.style().position.is_none() {
-        el.style().position = Some(Position::Relative);
-    }
-    let handle = handle.clone().tab_stop(true);
-    el.track_focus(&handle)
-        .focus_visible(move |style| style.shadow(focus_ring(accent)))
-        .child(FocusReveal {
-            parent: Some(handle),
-            accent,
-            outer_gap: None,
-            radius,
-        })
+    focusable_with_handle(el, handle, true, accent, radius)
 }
 
 /// Attaches a persistent `handle` to a control returned by this module while keeping it a
@@ -187,10 +176,20 @@ pub fn with_focus(el: Stateful<Div>, handle: &FocusHandle, disabled: bool) -> St
 /// stop. Used for roving-focus groups (tabs, lesson lists) where Tab enters and leaves the
 /// group on the active item and arrow keys move within it.
 pub fn focusable_roving(
+    el: Stateful<Div>,
+    handle: &FocusHandle,
+    tab_stop: bool,
+    accent: Hsla,
+) -> Stateful<Div> {
+    focusable_with_handle(el, handle, tab_stop, accent, px(7.))
+}
+
+fn focusable_with_handle(
     mut el: Stateful<Div>,
     handle: &FocusHandle,
     tab_stop: bool,
     accent: Hsla,
+    radius: Pixels,
 ) -> Stateful<Div> {
     if el.style().position.is_none() {
         el.style().position = Some(Position::Relative);
@@ -202,7 +201,7 @@ pub fn focusable_roving(
             parent: Some(handle),
             accent,
             outer_gap: None,
-            radius: px(7.),
+            radius,
         })
 }
 
@@ -472,44 +471,6 @@ pub fn quiet_button_state(
     focusable_inner(el, disabled, p.accent, None, px(7.))
 }
 
-/// A bordered button on the exam room's dark ground (such as "Stop for now" or "Ask").
-pub fn room_button(
-    id: impl Into<ElementId>,
-    label: &str,
-    bg: Hsla,
-    ink: Hsla,
-    disabled: bool,
-    x: Room,
-) -> Stateful<Div> {
-    let el = h_flex()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(x.ground_rule)
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .map(|el| {
-            if disabled {
-                el.text_color(x.ground_muted).opacity(0.65)
-            } else {
-                el.bg(bg)
-                    .text_color(ink)
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(x.ground_rule))
-                    .active(move |el| el.bg(x.ground_muted.opacity(0.35)))
-            }
-        })
-        .child(label.to_string());
-    focusable_inner(el, disabled, x.accent, None, px(7.))
-}
-
 /// A small icon-only button (such as attach `+` or chip remove `×`) with an accessible
 /// name, Tab stop, and shared focus ring.
 pub fn icon_button(
@@ -530,31 +491,6 @@ pub fn icon_button(
         .justify_center()
         .rounded(radius);
     focusable_inner(el, disabled, ring, None, radius)
-}
-
-/// A compact borderless button on `ground`, such as a code figure's "Copy" button.
-pub fn subtle_button(
-    id: impl Into<ElementId>,
-    label: &str,
-    ground: Hsla,
-    ink: Hsla,
-    hover: Hsla,
-    ring: Hsla,
-) -> Stateful<Div> {
-    let el = div()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .text_center()
-        .px(px(6.))
-        .py(px(3.))
-        .rounded(px(4.))
-        .bg(ground)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover).text_color(ink))
-        .active(move |style| style.bg(hover))
-        .child(label.to_string());
-    focusable_inner(el, false, ring, None, px(4.))
 }
 
 /// A filled primary button, used for the one action that stands out in a bar or card.

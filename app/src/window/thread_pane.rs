@@ -535,10 +535,11 @@ impl Workspace {
         let tray = self.tray(Which::Thread, "thread-files", cx);
         let send_disabled = !gate.can_send(empty);
         let attach_disabled = !gate.can_attach();
-        let send = controls::primary_button(
+        let send = controls::primary_button_on(
             "send",
             if locked { "Sending…" } else { "Send" },
             send_disabled,
+            p.raised,
             p,
         )
         .h(px(files::CONTROL))

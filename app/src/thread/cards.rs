@@ -102,7 +102,7 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
         starting, on_start, ..
     } = actions;
     let p = frame.palette;
-    let button = controls::primary_button(
+    let button = controls::primary_button_on(
         "start-next",
         if starting {
             "Starting…"
@@ -112,6 +112,7 @@ pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement 
             "Start"
         },
         starting,
+        p.raised,
         p,
     )
     .px(px(16.))

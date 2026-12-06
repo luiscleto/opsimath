@@ -634,10 +634,11 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
     let locked = gate.is_locked();
     let send_disabled = !gate.can_send(empty);
     let attach_disabled = !gate.can_attach();
-    let send = controls::primary_button(
+    let send = controls::primary_button_on(
         "home-send",
         if locked { "Sending…" } else { "Send" },
         send_disabled,
+        p.raised,
         p,
     )
     .h(px(files::CONTROL))

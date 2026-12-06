@@ -303,7 +303,7 @@ fn step(
                 start_id,
                 word,
                 actions.starting,
-                if big { p.raised } else { p.paper },
+                if big { p.raised } else { p.column },
                 p,
             )
             .px(px(14.))

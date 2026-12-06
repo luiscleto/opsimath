@@ -227,17 +227,22 @@ impl RenderOnce for CopyButton {
             })
             .detach();
         });
-        controls::subtle_button(
-            self.id,
-            if copied { "Copied" } else { "Copy" },
-            self.ground,
-            self.ink,
-            self.hover,
-            ring,
-        )
-        .w(px(COPY_WIDTH))
-        .when(copied, |el| el.text_color(self.ink))
-        .on_click(move |_, _, cx| copy(cx))
+        let button = div()
+            .id(self.id)
+            .role(Role::Button)
+            .flex_none()
+            .w(px(COPY_WIDTH))
+            .text_center()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(self.ground)
+            .cursor_pointer()
+            .when(copied, |el| el.text_color(self.ink))
+            .hover(move |style| style.bg(self.hover).text_color(self.ink))
+            .active(move |style| style.bg(self.hover))
+            .child(if copied { "Copied" } else { "Copy" });
+        controls::focusable(button, false, ring).on_click(move |_, _, cx| copy(cx))
     }
 }
 

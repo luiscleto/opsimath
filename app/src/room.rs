@@ -85,14 +85,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         reveal_ask,
     } = parts;
 
-    let stop = controls::room_button(
+    let stop = controls::quiet_button_state(
         "stop-for-now",
         "Stop for now",
-        x.ground_field,
-        x.band_ink,
         false,
-        x,
+        false,
+        room_button_palette(frame.palette, x.ground_field, x.band_ink),
     )
+    .py(px(7.))
     .on_click(on_stop);
 
     let band = h_flex()
@@ -211,8 +211,25 @@ struct Field<'a> {
     tray: Option<Tray>,
 }
 
-/// Renders a `Textarea` on the dark exam-room ground with readable placeholder, selection,
-/// and caret colours even when the window uses the light theme.
+fn room_button_palette(p: Palette, bg: Hsla, ink: Hsla) -> Palette {
+    let x = p.room;
+    Palette {
+        rule: x.ground_rule,
+        rule2: x.ground_rule,
+        raised: bg,
+        sunk: x.ground,
+        hover: x.ground_rule,
+        selected: x.ground_muted.opacity(0.35),
+        ink,
+        muted: x.ground_muted,
+        accent: x.accent,
+        ..p
+    }
+}
+
+/// `gpui-kit`'s `Textarea` reads placeholder, selection and caret colours from the global
+/// `Theme` during `request_layout`; swap those four fields around layout so the Ask box
+/// stays readable on the exam room's dark ground in the light theme.
 struct DarkGroundTextarea {
     inner: AnyElement,
     ink: Hsla,
@@ -256,7 +273,9 @@ impl Element for DarkGroundTextarea {
             theme.caret = self.ink;
             prev
         };
-        let layout_id = self.inner.request_layout(window, cx);
+        let layout = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.inner.request_layout(window, cx)
+        }));
         let theme = Theme::global_mut(cx);
         (
             theme.foreground,
@@ -264,7 +283,10 @@ impl Element for DarkGroundTextarea {
             theme.selection,
             theme.caret,
         ) = saved;
-        (layout_id, ())
+        match layout {
+            Ok(layout_id) => (layout_id, ()),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     fn prepaint(
@@ -777,16 +799,18 @@ fn aside(
     let locked = gate.is_locked();
     let disabled = !gate.can_send(empty);
     let attach_disabled = !gate.can_attach();
-    let button = controls::room_button(
+    let button = controls::quiet_button_state(
         "ask-examiner",
         room.ask_label(locked),
-        x.ground,
-        x.ground_ink,
+        false,
         disabled,
-        x,
+        room_button_palette(frame.palette, x.ground, x.ground_ink),
     )
     .h(px(files::CONTROL))
-    .pt(px(files::LABEL_DROP))
+    .py_0()
+    .flex()
+    .items_center()
+    .justify_center()
     .when(!disabled, |el| el.on_click(on_ask));
     let asking = controls::input_frame(
         h_flex()
