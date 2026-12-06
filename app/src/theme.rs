@@ -730,6 +730,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn empty_level_bars_stay_visible_on_a_selected_row() {
+        for (name, p) in [("light", Palette::LIGHT), ("dark", Palette::DARK)] {
+            let ratio = contrast(p.paper, p.selected);
+            assert!(
+                ratio >= 1.4,
+                "{name}: empty bar fill on selected is {ratio:.2}:1"
+            );
+        }
+    }
+
     fn hex_string(colour: Hsla) -> String {
         let rgb = colour.to_rgb();
         format!(

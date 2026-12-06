@@ -307,7 +307,7 @@ fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
         )
 }
 
-fn pips(level: u8, fading: bool, p: Palette) -> Div {
+fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
     h_flex()
         .w(px(58.))
         .flex_none()
@@ -321,7 +321,7 @@ fn pips(level: u8, fading: bool, p: Palette) -> Div {
                 .map(|el| match (filled, fading) {
                     (true, true) => el.border(px(1.5)).border_color(p.ink2),
                     (true, false) => el.bg(p.ink2),
-                    (false, _) => el.bg(p.rule2),
+                    (false, _) => el.bg(if open { p.paper } else { p.rule2 }),
                 })
         }))
 }
@@ -365,7 +365,7 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                         .child(lesson.standing.clone()),
                 ),
         )
-        .child(pips(lesson.level, lesson.fading, p))
+        .child(pips(lesson.level, lesson.fading, open, p))
         .child(
             div()
                 .w(px(112.))
