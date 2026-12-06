@@ -329,6 +329,7 @@ fn pips(level: u8, fading: bool, p: Palette) -> Div {
 fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
     let key = lesson.key.clone();
     let on_lesson = on_lesson.clone();
+    let secondary = if open { p.ink2 } else { p.muted };
     h_flex()
         .id(SharedString::from(format!("lesson-{}", lesson.key)))
         .gap(px(10.))
@@ -359,7 +360,7 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
-                        .text_color(p.muted)
+                        .text_color(secondary)
                         .when(lesson.fading, |el| el.italic())
                         .child(lesson.standing.clone()),
                 ),
@@ -371,7 +372,7 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                 .flex_none()
                 .text_right()
                 .text_size(px(12.5))
-                .text_color(if lesson.now { p.ink } else { p.muted })
+                .text_color(if lesson.now { p.ink } else { secondary })
                 .when(lesson.now, |el| el.font_weight(FontWeight::MEDIUM))
                 .child(lesson.waits.clone()),
         )

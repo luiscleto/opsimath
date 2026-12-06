@@ -421,6 +421,7 @@ fn choice_row(
     note: Option<&str>,
     p: Palette,
 ) -> Stateful<Div> {
+    let secondary = if on { p.ink2 } else { p.muted };
     h_flex()
         .id(id)
         .gap(px(10.))
@@ -454,7 +455,7 @@ fn choice_row(
                 .min_w_0()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if enabled { p.ink } else { p.muted })
+                .text_color(if enabled { p.ink } else { secondary })
                 .child(label.to_string()),
         )
         .when_some(program, |el, program| {
@@ -463,7 +464,7 @@ fn choice_row(
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
-                    .text_color(p.muted)
+                    .text_color(secondary)
                     .child(program.to_string()),
             )
         })
@@ -473,7 +474,7 @@ fn choice_row(
                 div()
                     .flex_none()
                     .text_size(px(12.5))
-                    .text_color(p.muted)
+                    .text_color(secondary)
                     .child(note.to_string()),
             )
         })

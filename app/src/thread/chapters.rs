@@ -80,6 +80,7 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
     let key = head.key.clone();
     let on_toggle = on_toggle.clone();
     let count = messages(head.count);
+    let secondary = if head.open { p.ink2 } else { p.muted };
     h_flex()
         .id(SharedString::from(format!("chapter-{}", head.key)))
         .w(frame.measure)
@@ -104,7 +105,7 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                 .w(px(10.))
                 .flex_none()
                 .text_size(px(11.))
-                .text_color(p.muted)
+                .text_color(secondary)
                 .child(if head.open { "▾" } else { "▸" }),
         )
         .child(
@@ -123,7 +124,7 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                 .child(
                     div()
                         .flex_none()
-                        .text_color(p.muted)
+                        .text_color(secondary)
                         .child(format!("· {}", head.who())),
                 )
                 .when_some(head.continues(), |el, continues| {
@@ -131,7 +132,7 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(p.muted)
+                            .text_color(secondary)
                             .child(format!("· {continues}")),
                     )
                 }),
@@ -140,7 +141,7 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
             div()
                 .flex_none()
                 .text_size(px(12.5))
-                .text_color(p.muted)
+                .text_color(secondary)
                 .child(count),
         )
         .into_any_element()

@@ -528,6 +528,7 @@ pub fn subject_list(
                 if busy { "Resuming…" } else { "Resume" },
                 p,
             )
+            .when(on, |el| el.text_color(p.ink2))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_hold(&topic, None, window, cx)
@@ -540,6 +541,7 @@ pub fn subject_list(
                 "Not today…",
                 p,
             )
+            .when(on, |el| el.text_color(p.ink2))
             .when(choosing.is_some(), |el| el.bg(p.selected).text_color(p.ink))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -578,7 +580,7 @@ pub fn subject_list(
                                 el.child(
                                     div()
                                         .text_size(px(12.5))
-                                        .text_color(p.muted)
+                                        .text_color(if on { p.ink2 } else { p.muted })
                                         .child(s.next.clone()),
                                 )
                             }),
