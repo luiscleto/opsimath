@@ -16,6 +16,7 @@ use gpui_kit::*;
 use gpui_kit::component::tooltip::Tooltip;
 
 use crate::confine::{self, FoundFile};
+use crate::controls;
 use crate::drafts::{self, Attached, Draft};
 use crate::model;
 use crate::picture::{self, Kept, Kind, Stamp, Verdict};
@@ -142,23 +143,13 @@ impl RenderOnce for DraftChip {
             // A file on its way to opsi stays until the send is done.
             .when(!sending, |el| {
                 el.child(
-                    div()
-                        .id(id)
-                        .flex_none()
+                    controls::icon_button(id, "×", &format!("Remove {}", file.name), false, p)
                         .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .rounded(px(5.))
-                        .text_size(px(14.))
-                        .text_color(p.muted)
-                        .cursor_pointer()
-                        .hover(|el| el.bg(p.hover).text_color(p.ink))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             on_remove(index, window, cx)
-                        })
-                        .child("×"),
+                        }),
                 )
             })
     }
@@ -377,6 +368,14 @@ pub struct AttachButton {
     id: SharedString,
     on_pick: OnNothing,
     look: Look,
+    disabled: bool,
+}
+
+impl AttachButton {
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 pub fn attach_button(tray: &Tray, look: Look) -> AttachButton {
@@ -384,6 +383,7 @@ pub fn attach_button(tray: &Tray, look: Look) -> AttachButton {
         id: SharedString::from(format!("{}-attach", tray.id)),
         on_pick: tray.on_pick.clone(),
         look,
+        disabled: false,
     }
 }
 
@@ -392,14 +392,9 @@ const ARM: f32 = 12.;
 const STROKE: f32 = 2.;
 
 impl RenderOnce for AttachButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let look = self.look;
+        let disabled = self.disabled;
         let arm = |wide: f32, high: f32| {
             div()
                 .absolute()
@@ -410,44 +405,34 @@ impl RenderOnce for AttachButton {
                 .rounded(px(1.))
                 .bg(look.ink)
         };
-        let on_click = self.on_pick.clone();
-        let on_key = self.on_pick;
-        div()
+        let on_click = self.on_pick;
+        let el = div()
             .id(self.id)
             .role(Role::Button)
             .aria_label("Attach files")
-            .tooltip(|window, cx| Tooltip::new("Attach files").build(window, cx))
-            .track_focus(&focus)
             .relative()
             .flex_none()
             .size(px(CONTROL))
             .rounded_full()
             .bg(look.fill)
-            .cursor_pointer()
-            .hover(|el| el.bg(look.hover))
-            .focus_visible(move |el| {
-                el.shadow(vec![BoxShadow {
-                    color: look.ring,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(2.),
-                    inset: false,
-                }])
+            .map(|el| {
+                if disabled {
+                    el.opacity(0.45)
+                } else {
+                    el.cursor_pointer()
+                        .hover(|el| el.bg(look.hover))
+                        .tooltip(|window, cx| Tooltip::new("Attach files").build(window, cx))
+                }
             })
-            // A click leaves the keyboard's focus in the box, so typing goes on there.
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            .child(arm(ARM, STROKE))
+            .child(arm(STROKE, ARM));
+        controls::focusable(el, disabled, look.ring).when(!disabled, |el| {
+            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
             .on_click(move |_, window, cx| on_click(window, cx))
-            .on_key_down(move |event, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    on_key(window, cx);
-                }
-            })
-            .child(arm(ARM, STROKE))
-            .child(arm(STROKE, ARM))
+        })
     }
 }
 
@@ -558,11 +543,14 @@ impl RenderOnce for LearnerPicture {
             Shown::Drawn(image) => {
                 let on_view = self.shelf.on_view.clone();
                 let (path, file) = (self.path, self.file);
-                frame
+                let el = frame
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", file.name))
                     .cursor_pointer()
                     .hover(|el| el.border_color(p.ink2))
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain));
+                controls::focusable(el, false, p.accent)
                     .on_click(move |_, window, cx| on_view(&path, &file, window, cx))
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
                     .into_any_element()
             }
             Shown::Reading => frame.into_any_element(),
@@ -605,7 +593,7 @@ fn file_row(
 ) -> Stateful<Div> {
     let lost = path.is_none();
     let opens = path.zip(on_open);
-    h_flex()
+    let el = h_flex()
         .id(SharedString::from(format!("{id}-file-{index}")))
         .max_w(px(360.))
         .gap(px(10.))
@@ -618,11 +606,6 @@ fn file_row(
         .bg(p.raised)
         .font_family(SANS)
         .text_color(p.muted)
-        .when_some(opens, |el, (path, on_open)| {
-            el.cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink2))
-                .on_click(move |_, window, cx| on_open(&path, window, cx))
-        })
         .child(
             div()
                 .min_w_0()
@@ -640,7 +623,19 @@ fn file_row(
                 (false, Some(note)) => format!(" · {note}"),
                 (false, None) => String::new(),
             }
-        )))
+        )));
+    match opens {
+        Some((path, on_open)) => controls::focusable(
+            el.role(Role::Button)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                .active(|el| el.bg(p.selected).text_color(p.ink2)),
+            false,
+            p.accent,
+        )
+        .on_click(move |_, window, cx| on_open(&path, window, cx)),
+        None => el,
+    }
 }
 
 /// How wide what a message shows may be: its text column, and how far a picture may run.
@@ -732,25 +727,28 @@ impl RenderOnce for SessionFile {
                 );
                 let file = self.file.clone();
                 let on_view = self.shelf.on_view.clone();
+                let picture = div()
+                    .id(SharedString::from(format!(
+                        "{}-picture-{}",
+                        self.id, self.index
+                    )))
+                    .role(Role::Button)
+                    .aria_label(format!("Open {}", file.name))
+                    .p(px(PLATE_INSET - 1.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.rule2)
+                    .bg(p.plate)
+                    .cursor_pointer()
+                    .hover(|el| el.border_color(p.ink2))
+                    .child(img(image).w(px(width)).h(px(height)));
                 v_flex()
                     .w(self.widths.widest)
                     .my(px(14.))
                     .items_center()
                     .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "{}-picture-{}",
-                                self.id, self.index
-                            )))
-                            .p(px(PLATE_INSET - 1.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(p.rule2)
-                            .bg(p.plate)
-                            .cursor_pointer()
-                            .hover(|el| el.border_color(p.ink2))
-                            .on_click(move |_, window, cx| on_view(&path, &file, window, cx))
-                            .child(img(image).w(px(width)).h(px(height))),
+                        controls::focusable(picture, false, p.accent)
+                            .on_click(move |_, window, cx| on_view(&path, &file, window, cx)),
                     )
                     .children(caption.map(|caption| caption.text_center()))
             }
@@ -838,6 +836,16 @@ impl RenderOnce for Viewer {
             Shown::Reading | Shown::Refused(_) => None,
         };
         let on_close = self.on_close;
+        let on_button = on_close.clone();
+        let close = controls::with_shortcut(
+            controls::quiet_button("viewer-close", "Close", p),
+            "Close",
+            model::KEY_CLOSE,
+        )
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_button(window, cx)
+        });
         div()
             .id("picture-viewer")
             .absolute()
@@ -852,6 +860,7 @@ impl RenderOnce for Viewer {
             .occlude()
             .cursor_pointer()
             .on_click(move |_, window, cx| on_close(window, cx))
+            .child(div().absolute().top(px(16.)).right(px(16.)).child(close))
             .children(shown.map(|(image, (width, height))| {
                 div()
                     .p(px(PLATE_INSET))

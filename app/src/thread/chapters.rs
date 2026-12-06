@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use std::time::Duration;
 
+use crate::controls;
 use crate::model::{self, Head};
 use crate::subjects::OnKey;
 use crate::theme::SANS;
@@ -80,8 +81,10 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
     let key = head.key.clone();
     let on_toggle = on_toggle.clone();
     let count = messages(head.count);
-    h_flex()
+    let el = h_flex()
         .id(SharedString::from(format!("chapter-{}", head.key)))
+        .role(gpui_kit::Role::Button)
+        .aria_expanded(head.open)
         .w(frame.measure)
         .mt(px(if head.open { 22. } else { 8. }))
         .px(px(12.))
@@ -99,7 +102,6 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .when(head.open, |el| el.bg(p.selected).border_color(p.rule2))
         .hover(|el| el.bg(p.hover).border_color(p.rule2).text_color(p.ink2))
         .active(|el| el.bg(p.selected).text_color(p.ink2))
-        .on_click(move |_, window, cx| on_toggle(&key, window, cx))
         .child(
             div()
                 .w(px(10.))
@@ -125,7 +127,9 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                     el.child(div().min_w_0().truncate().child(format!("· {continues}")))
                 }),
         )
-        .child(div().flex_none().text_size(px(12.5)).child(count))
+        .child(div().flex_none().text_size(px(12.5)).child(count));
+    controls::focusable(el, false, p.accent)
+        .on_click(move |_, window, cx| on_toggle(&key, window, cx))
         .into_any_element()
 }
 
@@ -154,17 +158,23 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
             head.role.name()
         ))
         .child(
-            div()
-                .id(SharedString::from(format!("struck-{}", head.key)))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(5.))
-                .text_color(p.ink2)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).underline())
-                .active(|el| el.bg(p.selected))
-                .on_click(move |_, window, cx| on_toggle(&key, window, cx))
-                .child(if head.open { "Hide" } else { "Show" }),
+            controls::focusable(
+                div()
+                    .id(SharedString::from(format!("struck-{}", head.key)))
+                    .role(gpui_kit::Role::Button)
+                    .aria_expanded(head.open)
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .text_color(p.ink2)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover).underline())
+                    .active(|el| el.bg(p.selected))
+                    .child(if head.open { "Hide" } else { "Show" }),
+                false,
+                p.accent,
+            )
+            .on_click(move |_, window, cx| on_toggle(&key, window, cx)),
         )
         .into_any_element()
 }
@@ -193,29 +203,37 @@ pub(super) fn date_line(day: NaiveDate, frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
-/// The next earlier day, which shows when the learner reaches it or clicks it.
+/// The next earlier day, which shows when the learner reaches it or activates it.
 pub(super) fn earlier(day: NaiveDate, frame: &Frame, on_toggle: &OnKey) -> AnyElement {
     let p = frame.palette;
     let on_toggle = on_toggle.clone();
+    let button = controls::focusable(
+        div()
+            .id("earlier-day")
+            .role(gpui_kit::Role::Button)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .text_color(p.muted)
+            .cursor_pointer()
+            .hover(|el| el.bg(p.hover).text_color(p.ink))
+            .active(|el| el.bg(p.selected).text_color(p.ink))
+            .child(earlier_label(day)),
+        false,
+        p.accent,
+    )
+    .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx));
     h_flex()
         .w(frame.measure)
         .justify_center()
         .mt(px(10.))
-        .child(
-            div()
-                .id("earlier-day")
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .text_color(p.muted)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected).text_color(p.ink))
-                .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx))
-                .child(format!("↑ {}", day.format("%A %-d %B"))),
-        )
+        .child(button)
         .into_any_element()
+}
+
+fn earlier_label(day: NaiveDate) -> String {
+    format!("↑ Show earlier · {}", day.format("%A %-d %B"))
 }
 
 /// The key `row`'s toggle passes for the next earlier day.
@@ -270,4 +288,17 @@ pub fn writing_dots(id: &'static str, color: Hsla) -> impl IntoElement {
                     .opacity(model::wave(delta, index, 3))
             }))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::earlier_label;
+
+    #[test]
+    fn earlier_day_line_names_its_action_and_date() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(earlier_label(day), "↑ Show earlier · Saturday 5 December");
+    }
 }

@@ -1,6 +1,6 @@
 //! What sits beside a session's prose: callouts, a note, tip or warning in a box of its own
-//! colour; and hints, closed until the learner opens one, and open from then until the app
-//! closes.
+//! colour; and hints, closed until the learner opens one, and toggled open or closed in
+//! place.
 
 use std::collections::HashSet;
 
@@ -9,6 +9,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::markdown::{Callout, Hint};
 use crate::theme::{Callouts, Palette, SANS};
 
@@ -92,32 +93,45 @@ impl RenderOnce for HintBox {
             .use_keyed_state(
                 SharedString::from(format!("{}-focus", self.id)),
                 cx,
-                |_, cx| cx.focus_handle().tab_stop(true),
+                |_, cx| controls::tab_handle(cx),
             )
             .read(cx)
             .clone();
         let look = self.look;
-        let ring = self.frame.palette.accent;
+        let ring = if look.ink.l > 0.5 && !self.frame.dark {
+            self.frame.palette.room.accent
+        } else {
+            self.frame.palette.accent
+        };
         let key = (self.id.clone(), self.hint.text.clone());
-        let on_key = key.clone();
-        // Once open it stays a button, so the keyboard's focus stays where it was and a
-        // screen reader can still hear that it is open.
+        let mark =
+            |glyph: &'static str| div().w(px(10.)).flex_none().text_size(px(11.)).child(glyph);
         let head = div()
             .id(SharedString::from(format!("{}-head", self.id)))
             .role(Role::Button)
             .aria_label(self.hint.title())
             .aria_expanded(open)
-            .track_focus(&focus)
             .rounded(px(7.))
-            .font_family(SANS);
+            .font_family(SANS)
+            .cursor_pointer();
         let head = if open {
-            head.mb(px(4.))
-                .focus_visible(move |el| el.text_color(ring))
+            head.w_full()
+                .mb(px(4.))
+                .px(px(6.))
+                .py(px(4.))
+                .ml(px(-6.))
                 .text_size(px(12.5))
                 .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(look.label)
-                .child(self.hint.title())
+                .hover(move |el| el.bg(look.code).text_color(look.ink))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(mark("▾"))
+                        .child(self.hint.title()),
+                )
         } else {
             head.w_full()
                 .px(px(14.))
@@ -128,19 +142,18 @@ impl RenderOnce for HintBox {
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(look.label)
-                .cursor_pointer()
-                .hover(move |el| el.bg(look.code))
-                .focus_visible(move |el| el.bg(look.code).border_color(ring))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| open_hint(key.clone(), window, cx))
-                .on_key_down(move |event, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        open_hint(on_key.clone(), window, cx);
-                    }
-                })
-                .child(h_flex().gap(px(9.)).child("+").child(self.hint.opener()))
+                .hover(move |el| el.bg(look.code).text_color(look.ink))
+                .child(
+                    h_flex()
+                        .gap(px(9.))
+                        .items_center()
+                        .child(mark("▸"))
+                        .child(self.hint.opener()),
+                )
         };
+        let head = controls::focusable(head, false, ring)
+            .track_focus(&focus)
+            .on_click(move |_, window, cx| toggle_hint(key.clone(), window, cx));
         v_flex()
             .w_full()
             .my(px(10.))
@@ -163,7 +176,33 @@ impl RenderOnce for HintBox {
     }
 }
 
-fn open_hint(key: (SharedString, String), window: &mut Window, cx: &mut App) {
-    cx.default_global::<OpenHints>().0.insert(key);
+fn toggle_set<T: Eq + std::hash::Hash>(open: &mut HashSet<T>, key: T) -> bool {
+    if open.remove(&key) {
+        false
+    } else {
+        open.insert(key);
+        true
+    }
+}
+
+fn toggle_hint(key: (SharedString, String), window: &mut Window, cx: &mut App) {
+    toggle_set(&mut cx.default_global::<OpenHints>().0, key);
     window.refresh();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::toggle_set;
+
+    #[test]
+    fn a_hint_opens_and_closes_again() {
+        let mut open = HashSet::new();
+        assert!(toggle_set(&mut open, ("h1", "body")));
+        assert!(open.contains(&("h1", "body")));
+        assert!(!toggle_set(&mut open, ("h1", "body")));
+        assert!(!open.contains(&("h1", "body")));
+        assert!(toggle_set(&mut open, ("h1", "body")));
+    }
 }

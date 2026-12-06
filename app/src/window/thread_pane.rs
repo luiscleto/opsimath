@@ -370,42 +370,32 @@ impl Workspace {
             })
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
-                    div()
-                        .id("jump-to-latest")
-                        .cursor_pointer()
-                        .hover(|el| el.text_color(p.ink))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    controls::text_link("jump-to-latest", "Jump to latest ↓", false, p).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.scroller
                                 .update(cx, |state, cx| state.scroll_to_end(cx))
-                        }))
-                        .child("Jump to latest ↓"),
+                        }),
+                    ),
                 )
             });
         // One send at a time: while any is on its way, this box cannot send.
         let busy = self.sending.is_some();
         let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
-        let send = h_flex()
-            .id("send")
-            .flex_none()
-            .h(px(files::CONTROL))
-            .px(px(12.))
-            .pt(px(files::LABEL_DROP))
-            .rounded(px(7.))
-            .text_size(px(13.))
-            .line_height(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .map(|el| {
-                if empty || busy || starting {
-                    el.text_color(p.muted)
-                } else {
-                    el.bg(p.ink)
-                        .text_color(p.paper)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                }
-            })
-            .child(if sending { "Sending…" } else { "Send" });
+        let send_disabled = empty || busy || starting;
+        let send = controls::primary_button(
+            "send",
+            if sending { "Sending…" } else { "Send" },
+            send_disabled,
+            p,
+        )
+        .h(px(files::CONTROL))
+        .flex()
+        .items_center()
+        .pt(px(files::LABEL_DROP))
+        .when(!send_disabled, |el| {
+            el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+        });
         let focused = self.reply_focused;
         let field = h_flex()
             .items_end()
@@ -434,7 +424,10 @@ impl Workspace {
                 }])
             })
             .children(tray.as_ref().map(|tray| {
-                files::beside_line(files::attach_button(tray, files::Look::reply(p)), 1.)
+                files::beside_line(
+                    files::attach_button(tray, files::Look::reply(p)).disabled(starting),
+                    1.,
+                )
             }))
             .child(
                 div()
