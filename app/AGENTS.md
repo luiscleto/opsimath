@@ -31,8 +31,8 @@ reads `opsi ... --json` views and sends the learner's words with `opsi reply`,
       recipient.rs       who the reply box writes to, and what stays after a send
       reply.rs           what typing, a file, an appeal and a finished send do to
                          the reply box's pin, appeals, files and notice, `BoxGate` /
-                         `BoxMode` for all four boxes' send/attach/lock rules, and
-                         `focus_after_remove` for chip removal
+                         `BoxMode` for all four boxes' send/attach/lock rules,
+                         `focus_after_remove`, and `focus_box_on_send`
       aside.rs           the thread box's drafts, one to a conversation, those put
                          aside while it writes elsewhere, and the send on its way
       chapters.rs        what each session's run said, as the thread's chapters,

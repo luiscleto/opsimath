@@ -8,6 +8,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use crate::confine;
+use crate::controls;
 use crate::drafts::Which;
 use crate::model::{self, Appealed, Back, Event, Landed, Landing, Recipient, ReplyBox};
 use crate::send::{self, Notice};
@@ -227,6 +228,10 @@ impl Workspace {
         let mark = self.messages().last().map(|m| m.id.clone());
         self.sending = Some(role);
         self.sending_box = Some(which);
+        if model::focus_box_on_send(field.read(cx).focus_handle(cx).is_focused(window)) {
+            controls::clear_app_focus(cx);
+            field.update(cx, |state, cx| state.focus(window, cx));
+        }
         self.notices.wrote();
         self.rebuild(cx);
         self.scroller
