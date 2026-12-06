@@ -9,24 +9,31 @@ mod settings;
 pub use self::first_open::{Setup, SetupEvent};
 pub use self::settings::{Settings, SettingsEvent, notification_choice, theme_choices};
 
+use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::theme::Palette;
+use crate::controls;
+use crate::theme::{Callouts, Palette};
 use crate::views::Host;
+
+const FOLDER_PICKER_ERROR: &str =
+    "Could not open the folder picker on this system. Type the folder's path instead.";
 
 fn field(placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     let placeholder = placeholder.to_string();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
-fn text_field(state: &Entity<InputState>, p: Palette) -> Div {
+fn text_field(state: &Entity<InputState>, window: &Window, cx: &App, p: Palette) -> Div {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .px(px(2.))
         .rounded(px(7.))
         .border_1()
-        .border_color(p.rule2)
+        .border_color(if focused { p.ink2 } else { p.rule2 })
+        .when(focused, |el| el.shadow(controls::focus_ring(p.ink2)))
         .bg(p.raised)
         .text_size(px(13.5))
         .text_color(p.ink)
@@ -50,36 +57,29 @@ fn heading(text: &str, p: Palette) -> Div {
         .child(text.to_string())
 }
 
-fn primary(id: &'static str, label: &str, busy: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(16.))
-        .py(px(9.))
-        .rounded(px(8.))
-        .bg(p.ink)
-        .text_color(p.paper)
-        .text_size(px(14.))
-        .line_height(px(16.))
-        .font_weight(FontWeight::MEDIUM)
-        .when(busy, |el| el.opacity(0.6))
-        .when(!busy, |el| el.cursor_pointer())
-        .child(label.to_string())
-}
-
-/// opsi's words when something failed.
+/// A problem or warning, set apart from plain instructions.
 fn failure(text: &str, p: Palette) -> Div {
-    div()
+    let dark = p.paper.l < 0.5;
+    let mark = p.callouts.warning;
+    h_flex()
         .mt(px(12.))
-        .px(px(12.))
-        .py(px(9.))
         .rounded(px(8.))
         .border_1()
-        .border_color(p.rule2)
-        .text_size(px(13.5))
-        .line_height(relative(1.45))
-        .text_color(p.ink2)
-        .child(text.to_string())
+        .border_color(mark.opacity(0.35))
+        .bg(mark.opacity(Callouts::tint(dark)))
+        .overflow_hidden()
+        .child(div().flex_none().w(px(3.)).self_stretch().bg(mark))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(12.))
+                .py(px(9.))
+                .text_size(px(13.5))
+                .line_height(relative(1.45))
+                .text_color(p.ink)
+                .child(text.to_string()),
+        )
 }
 
 /// What the app says about the session host when opsi finds it missing.
@@ -90,7 +90,7 @@ fn host_line(host: &Host, p: Palette) -> Option<Div> {
     let missing = host.missing.as_deref().unwrap_or("the session host");
     Some(failure(
         &format!(
-            "{missing} is not installed. Sessions cannot start until it is; you can still finish setting up."
+            "{missing} is not installed. Lessons and exams cannot start until it is; you can still finish setting up."
         ),
         p,
     ))
@@ -104,25 +104,4 @@ fn one_folder() -> PathPromptOptions {
         multiple: false,
         prompt: Some("Choose".into()),
     }
-}
-
-/// One of a few choices, filled when it is the one chosen.
-fn chip(
-    id: (&'static str, &'static str),
-    label: &'static str,
-    on: bool,
-    p: Palette,
-) -> Stateful<Div> {
-    div()
-        .id(SharedString::from(format!("{}-{}", id.0, id.1)))
-        .px(px(12.))
-        .py(px(6.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(if on { p.ink2 } else { p.rule2 })
-        .text_size(px(13.))
-        .text_color(p.ink)
-        .when(on, |el| el.bg(p.selected))
-        .when(!on, |el| el.cursor_pointer().hover(|el| el.bg(p.hover)))
-        .child(label)
 }

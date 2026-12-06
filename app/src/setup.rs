@@ -375,11 +375,33 @@ pub fn ready_to_open(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Moves `delta` (-1 or +1) from `current` to the next enabled option, wrapping around.
+pub fn step_enabled(current: Option<usize>, enabled: &[bool], delta: isize) -> Option<usize> {
+    let count = enabled.len();
+    if count == 0 || !enabled.iter().any(|&ok| ok) {
+        return None;
+    }
+    let step = if delta < 0 { count - 1 } else { 1 };
+    let mut index = match current {
+        Some(i) if i < count => (i + step) % count,
+        _ if delta < 0 => count - 1,
+        _ => 0,
+    };
+    for _ in 0..count {
+        if enabled[index] {
+            return Some(index);
+        }
+        index = (index + step) % count;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
-        first_choice, folder_kind, init_args, launch, role_args, shown, typed_folder, warnings,
+        first_choice, folder_kind, init_args, launch, role_args, shown, step_enabled, typed_folder,
+        warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -779,5 +801,20 @@ mod tests {
             Some(known("claude", "")),
             "with none installed, setup can still finish"
         );
+    }
+
+    #[test]
+    fn arrow_stepping_skips_disabled_options_and_wraps() {
+        let enabled = [true, false, true, false, true];
+        assert_eq!(step_enabled(Some(0), &enabled, 1), Some(2));
+        assert_eq!(step_enabled(Some(2), &enabled, 1), Some(4));
+        assert_eq!(step_enabled(Some(4), &enabled, 1), Some(0));
+        assert_eq!(step_enabled(Some(0), &enabled, -1), Some(4));
+        assert_eq!(step_enabled(Some(4), &enabled, -1), Some(2));
+        assert_eq!(step_enabled(None, &enabled, 1), Some(0));
+        assert_eq!(step_enabled(None, &enabled, -1), Some(4));
+        assert_eq!(step_enabled(Some(0), &[false, false], 1), None);
+        assert_eq!(step_enabled(Some(0), &[], 1), None);
+        assert_eq!(step_enabled(Some(1), &[false, true, false], 1), Some(1));
     }
 }

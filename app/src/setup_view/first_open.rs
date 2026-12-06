@@ -3,22 +3,22 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::SwitchTheme;
+use crate::controls;
 use crate::opsi::Opsi;
 use crate::setup::{self, Choices, Folder};
 use crate::theme::{self, Choice, Palette, SANS};
-use crate::thread::quiet_button;
 use crate::views::Config;
 
 use super::agents::AgentsForm;
-use super::{failure, heading, hint, host_line, one_folder, primary, text_field};
+use super::{FOLDER_PICKER_ERROR, failure, heading, hint, host_line, one_folder, text_field};
 
-const CHANNEL_LINE: &str = "The app turns on the learner channel for this vault: it is how the app shows what sessions say and sends your answers.";
+const CHANNEL_LINE: &str = "The app sets up this study folder so it can show lessons and send your answers without a terminal.";
 
 /// What first open does when it is done.
 pub enum SetupEvent {
@@ -75,6 +75,16 @@ impl Setup {
         let form = cx.new(|cx| AgentsForm::new(window, cx));
         cx.observe(&field, |this: &mut Setup, _, cx| this.look_at_folder(cx))
             .detach();
+        cx.subscribe_in(
+            &field,
+            window,
+            |this: &mut Setup, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.next(window, cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
         let mut setup = Setup {
             step: Step::Folder,
             folder: field,
@@ -119,6 +129,10 @@ impl Setup {
                             cx.notify();
                         });
                         this.config = Some(Ok(config));
+                        if this.step == Step::Agents {
+                            this.form
+                                .update(cx, |form, cx| form.focus_selected(window, cx));
+                        }
                     }
                     Err(error) => this.config = Some(Err(format!("{error:#}"))),
                 }
@@ -175,10 +189,8 @@ impl Setup {
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
-                        this.error = Some(format!(
-                            "The folder picker could not open: {}. Type the folder's path instead.",
-                            format!("{error:#}").trim_end_matches('.')
-                        ))
+                        eprintln!("folder picker failed: {error:#}");
+                        this.error = Some(FOLDER_PICKER_ERROR.to_string());
                     }
                     Err(_) => {}
                 }
@@ -217,7 +229,7 @@ impl Setup {
                     (kind, opened)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match outcome {
                     (Folder::File, _) => {
@@ -228,7 +240,11 @@ impl Setup {
                     }
                     (_, Some(Ok(()))) => cx.emit(SetupEvent::Open(dir)),
                     (_, Some(Err(error))) => this.error = Some(format!("{error:#}")),
-                    (_, None) => this.step = Step::Agents,
+                    (_, None) => {
+                        this.step = Step::Agents;
+                        this.form
+                            .update(cx, |form, cx| form.focus_selected(window, cx));
+                    }
                 }
                 cx.notify();
             });
@@ -303,7 +319,7 @@ impl Setup {
         self.theme
     }
 
-    fn folder_step(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn folder_step(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let home = setup::home();
         let dir = self.chosen(cx);
         let seen = match (&dir, &self.seen) {
@@ -316,7 +332,7 @@ impl Setup {
                 "Setting up stopped part way here. Continue to finish it.".to_string()
             }
             (Ok(_), Some(Folder::Vault)) => {
-                "A vault is already here. It opens as it is.".to_string()
+                "A study folder is already here. It opens as it is.".to_string()
             }
             (Ok(dir), Some(Folder::File)) => format!(
                 "{} is a file, not a folder. Choose a folder.",
@@ -327,7 +343,7 @@ impl Setup {
                 setup::shown(dir, &home)
             ),
             (Ok(dir), _) => format!(
-                "A new vault is made in {} when you finish setting up.",
+                "A new study folder is made in {} when you finish setting up.",
                 setup::shown(dir, &home)
             ),
         };
@@ -335,7 +351,7 @@ impl Setup {
             .children(self.gone.as_ref().map(|gone| {
                 failure(
                     &format!(
-                        "The vault you opened last, in {}, is not there any more. Choose it where it is now, or make a new one.",
+                        "The study folder you opened last, in {}, is not there any more. Choose where it is now, or make a new one.",
                         setup::shown(gone, &home)
                     ),
                     p,
@@ -357,9 +373,14 @@ impl Setup {
                     .mt(px(22.))
                     .gap(px(10.))
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(text_field(&self.folder, p)))
                     .child(
-                        quiet_button("choose-folder", "Choose a folder…", p)
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(text_field(&self.folder, window, cx, p)),
+                    )
+                    .child(
+                        controls::quiet_button("choose-folder", "Choose a folder…", p)
                             .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
                     ),
             )
@@ -367,7 +388,7 @@ impl Setup {
             .children(self.error.as_deref().map(|error| failure(error, p)))
             .child(
                 h_flex().mt(px(26.)).child(div().flex_1()).child(
-                    primary(
+                    controls::primary_button(
                         "next",
                         if self.busy { "Opening…" } else { "Continue" },
                         self.busy,
@@ -383,7 +404,7 @@ impl Setup {
     fn agents_step(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let ready = !self.busy && matches!(self.config, Some(Ok(_)));
         let body = match &self.config {
-            None => v_flex().child(hint("Asking opsi which agents it knows…", p)),
+            None => v_flex().child(hint("Checking which agents are installed…", p)),
             Some(Err(error)) => v_flex().child(failure(error, p)),
             Some(Ok(config)) => v_flex()
                 .child(self.form.clone())
@@ -395,7 +416,7 @@ impl Setup {
             .map(|dir| setup::shown(&dir, &setup::home()))
             .unwrap_or_default();
         v_flex()
-            .child(heading("Which agent runs your sessions?", p))
+            .child(heading("Which agent should run your studies?", p))
             .child(
                 div()
                     .mt(px(8.))
@@ -403,7 +424,7 @@ impl Setup {
                     .line_height(relative(1.5))
                     .text_color(p.ink2)
                     .child(format!(
-                        "The dean, the tutor and the examiner are sessions of an agent on this computer. Your vault goes in {where_}."
+                        "The dean, the tutor and the examiner all run through an agent on this computer. Your study folder goes in {where_}."
                     )),
             )
             .child(div().mt(px(20.)).child(body))
@@ -412,16 +433,17 @@ impl Setup {
                 h_flex()
                     .mt(px(26.))
                     .gap(px(10.))
-                    .child(quiet_button("back", "Back", p).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(controls::quiet_button("back", "Back", p).on_click(cx.listener(
+                        |this, _, window, cx| {
                             this.step = Step::Folder;
                             this.error = None;
+                            this.focus(window, cx);
                             cx.notify();
                         },
                     )))
                     .child(div().flex_1())
                     .child(
-                        primary(
+                        controls::primary_button(
                             "finish",
                             if self.busy { "Setting up…" } else { "Set up and start" },
                             !ready,
@@ -438,10 +460,10 @@ impl Setup {
 }
 
 impl Render for Setup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
         let step = match self.step {
-            Step::Folder => self.folder_step(p, cx),
+            Step::Folder => self.folder_step(window, p, cx),
             Step::Agents => self.agents_step(p, cx),
         };
         let number = match self.step {

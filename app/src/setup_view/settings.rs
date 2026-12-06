@@ -7,14 +7,14 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::opsi::Opsi;
 use crate::setup::{self, Choices};
 use crate::theme::{Choice, Palette};
-use crate::thread::quiet_button;
 use crate::views::Config;
 
 use super::agents::AgentsForm;
-use super::{chip, failure, heading, hint, host_line, one_folder, primary};
+use super::{failure, heading, hint, host_line, one_folder};
 
 fn section(text: &str, p: Palette) -> Div {
     div()
@@ -251,7 +251,7 @@ impl Render for Settings {
                             p,
                         )))
                         .child(
-                            quiet_button("channel-on", "Turn it on", p).on_click(cx.listener(
+                            controls::quiet_button("channel-on", "Turn it on", p).on_click(cx.listener(
                                 |this, _, window, cx| this.turn_channel_on(window, cx),
                             )),
                         ),
@@ -283,7 +283,7 @@ impl Render for Settings {
                                 |el| el.child(hint("Saved.", p)),
                             )
                             .child(
-                                primary(
+                                controls::primary_button(
                                     "save-agents",
                                     if self.busy { "Saving…" } else { "Save" },
                                     self.busy,
@@ -315,7 +315,7 @@ impl Render for Settings {
                             .child(folder),
                     )
                     .child(
-                        quiet_button("open-another", "Open another vault…", p).on_click(
+                        controls::quiet_button("open-another", "Open another vault…", p).on_click(
                             cx.listener(|this, _, window, cx| this.open_another(window, cx)),
                         ),
                     ),
@@ -342,8 +342,14 @@ pub fn theme_choices(now: Choice, on_choose: OnTheme, p: Palette) -> Div {
                 .gap(px(6.))
                 .children(choices.into_iter().map(|(choice, label)| {
                     let on_choose = on_choose.clone();
-                    chip(("theme", label), label, choice == now, p)
-                        .on_click(move |_, window, cx| on_choose(choice, window, cx))
+                    controls::choice_chip(
+                        SharedString::from(format!("theme-{label}")),
+                        label,
+                        choice == now,
+                        false,
+                        p,
+                    )
+                    .on_click(move |_, window, cx| on_choose(choice, window, cx))
                 })),
         )
 }
@@ -375,8 +381,14 @@ pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div
                         .into_iter()
                         .map(|(value, label)| {
                             let on_set = on_set.clone();
-                            chip(("notifications", label), label, value == on, p)
-                                .on_click(move |_, window, cx| on_set(value, window, cx))
+                            controls::choice_chip(
+                                SharedString::from(format!("notifications-{label}")),
+                                label,
+                                value == on,
+                                false,
+                                p,
+                            )
+                            .on_click(move |_, window, cx| on_set(value, window, cx))
                         }),
                 ),
         )
