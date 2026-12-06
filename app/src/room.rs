@@ -22,7 +22,7 @@ use crate::theme::{Ground, Palette, SANS, SERIF};
 #[allow(unused_imports)]
 use crate::thread::blocked_note as _;
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
-use crate::views::{Kind, Message};
+use crate::views::{Kind, Message, Time};
 
 const COLUMN: f32 = 780.;
 const NOTE_INSET: f32 = 16.;
@@ -101,6 +101,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
     )
     .on_click(move |event, window, cx| {
         drop_chip_pictures(window, cx);
+        clear_blocked_focus();
         on_stop(event, window, cx);
     });
 
@@ -159,6 +160,11 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         on_send: on_ask,
         tray: ask_tray,
     };
+    let focus_terminal = room.focus_terminal_on_entry();
+    if !focus_terminal {
+        clear_blocked_focus();
+    }
+    let examiner_run = room.examiner.run;
     let blocked = Blocked::of(&room.examiner).map(|blocked| {
         let look = NoteLook {
             ink: x.ground_ink,
@@ -177,9 +183,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 widest: column - px(NOTE_INSET),
             },
         };
-        div()
-            .mb(px(18.))
-            .child(room_blocked_note(&blocked, &terminals, look, frame))
+        div().mb(px(18.)).child(room_blocked_note(
+            &blocked,
+            examiner_run,
+            focus_terminal,
+            &terminals,
+            look,
+            frame,
+        ))
     });
     let card = card(room, answer, answer_notices, frame, column);
     let aside = aside(room, ask, ask_notices, frame, column);
@@ -272,44 +283,112 @@ fn dark_ground_frame(frame: &Frame) -> Frame {
     out
 }
 
+thread_local! {
+    static BLOCKED_FOCUSED: RefCell<Option<(String, Time)>> = const { RefCell::new(None) };
+}
+
+fn clear_blocked_focus() {
+    BLOCKED_FOCUSED.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[derive(IntoElement)]
+struct ShowTerminalButton {
+    id: String,
+    run: Time,
+    asking: bool,
+    focus_on_entry: bool,
+    accent: Hsla,
+    accent_soft: Hsla,
+    on_show: crate::subjects::OnKey,
+}
+
+impl RenderOnce for ShowTerminalButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            run,
+            asking,
+            focus_on_entry,
+            accent,
+            accent_soft,
+            on_show,
+        } = self;
+        let button_id = SharedString::from(format!("show-terminal-{id}"));
+        let button = div()
+            .id(button_id.clone())
+            .role(Role::Button)
+            .flex_none()
+            .px(px(12.))
+            .py(px(7.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(accent)
+            .text_size(px(13.))
+            .line_height(px(15.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(accent)
+            .map(|el| match asking {
+                true => el.opacity(0.6).child("Showing its terminal…"),
+                false => el
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(accent_soft))
+                    .active(move |el| el.bg(accent_soft))
+                    .child("Show its terminal"),
+            });
+        let button = controls::focusable(button, asking, accent);
+        if asking {
+            return button;
+        }
+        let handle = window
+            .use_keyed_state(
+                SharedString::from(format!("{button_id}-handle")),
+                cx,
+                |_, cx| controls::tab_handle(cx),
+            )
+            .read(cx)
+            .clone();
+        if focus_on_entry {
+            let key = (id.clone(), run);
+            let should_focus = BLOCKED_FOCUSED.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref() != Some(&key) {
+                    *slot = Some(key);
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_focus {
+                window.focus(&handle, cx);
+            }
+        }
+        button.track_focus(&handle).on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_show(&id, window, cx)
+        })
+    }
+}
+
 /// Blocked-session notice on the room's dark ground, with keyboard-focusable action.
 fn room_blocked_note(
     blocked: &Blocked,
+    run: Time,
+    focus_on_entry: bool,
     terminals: &thread::Terminals,
     look: NoteLook,
     frame: &Frame,
 ) -> Div {
-    let id = blocked.id.clone();
     let state = terminals.states.get(&blocked.id);
     let asking = state == Some(&Terminal::Asking);
-    let on_show = terminals.on_show.clone();
-    let button = div()
-        .id(SharedString::from(format!("show-terminal-{}", blocked.id)))
-        .role(Role::Button)
-        .flex_none()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(look.accent)
-        .text_size(px(13.))
-        .line_height(px(15.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(look.accent)
-        .map(|el| match asking {
-            true => el.opacity(0.6).child("Showing its terminal…"),
-            false => el
-                .cursor_pointer()
-                .hover(|el| el.bg(look.accent_soft))
-                .active(|el| el.bg(look.accent_soft))
-                .child("Show its terminal"),
-        });
-    let button = controls::focusable(button, asking, look.accent).when(!asking, |el| {
-        el.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_show(&id, window, cx)
-        })
-    });
+    let button = ShowTerminalButton {
+        id: blocked.id.clone(),
+        run,
+        asking,
+        focus_on_entry,
+        accent: look.accent,
+        accent_soft: look.accent_soft,
+        on_show: terminals.on_show.clone(),
+    };
     let said = |text: String| {
         div()
             .text_size(px(13.5))
@@ -787,13 +866,26 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
         });
 
         let focused = hint.is_some();
+        let accent_focus = room.answer_takes_accent();
+        let border = if !focused {
+            x.rule
+        } else if accent_focus {
+            p.accent
+        } else {
+            x.muted
+        };
         let field = v_flex()
             .w_full()
             .mt(px(16.))
             .rounded(px(12.))
             .border_1()
-            .border_color(if focused { p.accent } else { x.rule })
-            .when(focused, |el| el.shadow(field_focus_shadow(p.accent, 0.16)))
+            .border_color(border)
+            .when(focused, |el| {
+                el.shadow(field_focus_shadow(
+                    border,
+                    if accent_focus { 0.16 } else { 0.12 },
+                ))
+            })
             .bg(x.card)
             .child(
                 div()
