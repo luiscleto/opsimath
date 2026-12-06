@@ -130,11 +130,17 @@ impl Room {
             })
     }
 
-    /// Quiet line under a sent answer until the examiner starts working or asks the next
-    /// question.
+    /// Quiet line under a closed question until the examiner starts working or asks the next
+    /// question. Omitted while the examiner is blocked or an answer's delivery could not be
+    /// confirmed.
     pub fn waiting_line(&self) -> Option<&'static str> {
-        (!self.open_question() && self.answer.is_some() && !self.examiner.working())
-            .then_some("Waiting for the examiner…")
+        let unconfirmed = self.answer.is_some() && !self.confirmed;
+        (self.question.is_some()
+            && !self.open_question()
+            && !unconfirmed
+            && !self.examiner.working()
+            && !self.examiner.blocked())
+        .then_some("Waiting for the examiner…")
     }
 
     /// The heading above the clarifying exchange under the card, if any.
@@ -146,6 +152,63 @@ impl Room {
         } else {
             None
         }
+    }
+
+    /// Whether the answer box takes the accent focus border; while blocked, the terminal
+    /// notice owns the accent.
+    pub fn answer_takes_accent(&self) -> bool {
+        self.open_question() && !self.examiner.blocked()
+    }
+
+    /// Whether entering the room focuses "Show its terminal" instead of the answer box.
+    pub fn focus_terminal_on_entry(&self) -> bool {
+        self.examiner.blocked()
+    }
+
+    /// Whether a box's send button is enabled: non-empty, no send in flight, and the
+    /// examiner is not blocked on its own terminal.
+    pub fn can_send(&self, empty: bool, sending_any: bool) -> bool {
+        !empty && !sending_any && !self.examiner.blocked()
+    }
+
+    /// Whether an attach button is enabled: disabled while any send is in flight.
+    pub fn can_attach(&self, sending_any: bool) -> bool {
+        !sending_any
+    }
+
+    pub fn send_answer_label(&self, sending_this: bool) -> &'static str {
+        if sending_this {
+            "Sending…"
+        } else {
+            "Send answer"
+        }
+    }
+
+    pub fn ask_label(&self, sending_this: bool) -> &'static str {
+        if sending_this { "Sending…" } else { "Ask" }
+    }
+
+    /// Vertical scroll offset (`<= 0`) that keeps `[target_top, target_bottom]` within
+    /// `[viewport_top + margin, viewport_bottom - margin]`, clamped to `[-max_y, 0]`.
+    pub fn scroll_into_view(
+        viewport_top: f32,
+        viewport_bottom: f32,
+        target_top: f32,
+        target_bottom: f32,
+        offset_y: f32,
+        max_y: f32,
+        margin: f32,
+    ) -> f32 {
+        let top_edge = viewport_top + margin;
+        let bottom_edge = viewport_bottom - margin;
+        let next = if target_top < top_edge {
+            offset_y + (top_edge - target_top)
+        } else if target_bottom > bottom_edge {
+            offset_y - (target_bottom - bottom_edge)
+        } else {
+            offset_y
+        };
+        next.clamp(-max_y.max(0.), 0.)
     }
 }
 
@@ -600,6 +663,130 @@ mod tests {
         assert_eq!(
             answered_quiet.waiting_line(),
             Some("Waiting for the examiner…")
+        );
+    }
+
+    #[test]
+    fn waiting_line_handles_blocked_unconfirmed_closed_without_answer_and_next_question() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let mut messages = exam_run(&examiner);
+        messages[3].state = Some(AskState::Answered);
+        let mut reply = message("m6", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
+        reply.text = "my answer".into();
+        reply.answers = Some("m3".into());
+        messages.push(reply);
+
+        // 1. Blocked examiner after an answer does not contradict the blocked notice.
+        examiner.status = Some(crate::views::Status::Blocked);
+        let blocked = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(blocked.waiting_line(), None);
+
+        // 2. Unconfirmed answer does not claim the examiner is waiting on it.
+        examiner.status = None;
+        let mut unconfirmed = messages.clone();
+        unconfirmed[6].delivered = None;
+        let unsure = room(views(&unconfirmed, &[examiner.clone()], Some(&plan))).unwrap();
+        assert!(!unsure.confirmed);
+        assert_eq!(unsure.waiting_line(), None);
+
+        // 3. Closed question with no matching answer still shows waiting when idle.
+        let mut no_reply = messages.clone();
+        no_reply.pop();
+        let closed_alone = room(views(&no_reply, &[examiner.clone()], Some(&plan))).unwrap();
+        assert!(closed_alone.question.is_some());
+        assert!(!closed_alone.open_question());
+        assert_eq!(closed_alone.answer, None);
+        assert_eq!(
+            closed_alone.waiting_line(),
+            Some("Waiting for the examiner…")
+        );
+
+        examiner.status = Some(crate::views::Status::Blocked);
+        let closed_blocked = room(views(&no_reply, &[examiner.clone()], Some(&plan))).unwrap();
+        assert_eq!(closed_blocked.waiting_line(), None);
+
+        // 4. Transition from answered Question 2 to newly arrived open Question 3.
+        examiner.status = None;
+        let mut q3 = message("m7", &examiner, Kind::Ask, "2026-11-24T17:12:00Z");
+        q3.state = Some(AskState::Open);
+        messages.push(q3);
+        let next = room(views(&messages, &[examiner], Some(&plan))).unwrap();
+        assert_eq!(next.number, 3);
+        assert_eq!(next.question.as_ref().unwrap().id, "m7");
+        assert_eq!(next.answer, None);
+        assert!(next.aside.is_empty());
+        assert!(next.open_question());
+        assert_eq!(next.waiting_line(), None);
+        assert_eq!(
+            next.aside_heading(),
+            Some("Ask the examiner about this question")
+        );
+    }
+
+    #[test]
+    fn sending_and_blocked_controls_follow_room_state() {
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let messages = exam_run(&examiner);
+        let open = room(views(&messages, &[examiner.clone()], Some(&plan))).unwrap();
+
+        assert!(open.answer_takes_accent());
+        assert!(!open.focus_terminal_on_entry());
+        assert!(open.can_send(false, false));
+        assert!(!open.can_send(true, false));
+        assert!(!open.can_send(false, true));
+        assert!(open.can_attach(false));
+        assert!(!open.can_attach(true));
+        assert_eq!(open.send_answer_label(false), "Send answer");
+        assert_eq!(open.send_answer_label(true), "Sending…");
+        assert_eq!(open.ask_label(false), "Ask");
+        assert_eq!(open.ask_label(true), "Sending…");
+
+        examiner.status = Some(crate::views::Status::Blocked);
+        let blocked = room(views(&messages, &[examiner], Some(&plan))).unwrap();
+        assert!(!blocked.answer_takes_accent());
+        assert!(blocked.focus_terminal_on_entry());
+        assert!(!blocked.can_send(false, false));
+        assert!(blocked.can_attach(false));
+        assert!(!blocked.can_attach(true));
+    }
+
+    #[test]
+    fn scroll_into_view_moves_only_when_target_is_outside_the_viewport() {
+        // Already visible: unchanged.
+        assert_eq!(
+            Room::scroll_into_view(48., 800., 200., 500., 0., 600., 16.),
+            0.
+        );
+        // Below the fold: scroll down just enough to bring bottom + margin into view.
+        assert_eq!(
+            Room::scroll_into_view(48., 800., 620., 860., 0., 600., 16.),
+            -76.
+        );
+        // Above the fold: scroll up to bring top - margin into view.
+        assert_eq!(
+            Room::scroll_into_view(48., 800., -20., 180., -300., 600., 16.),
+            -216.
+        );
+        // Clamps to valid range [-max_y, 0.0].
+        assert_eq!(
+            Room::scroll_into_view(48., 800., 700., 950., -500., 600., 16.),
+            -600.
+        );
+        assert_eq!(
+            Room::scroll_into_view(48., 800., -200., 40., -50., 600., 16.),
+            0.
         );
     }
 }
