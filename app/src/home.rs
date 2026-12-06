@@ -667,7 +667,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .py(px(9.))
                         .rounded(px(12.))
                         .border_1()
-                        .border_color(if focused { p.accent } else { p.rule2 })
+                        .border_color(if focused { p.ink2 } else { p.rule2 })
                         .bg(p.raised)
                         .children(tray.as_ref().map(|tray| {
                             let look = files::Look::reply(p);

@@ -492,13 +492,15 @@ impl Workspace {
             .py(px(10.))
             .rounded(px(12.))
             .border_1()
-            .border_color(if focused || question {
+            .border_color(if question {
                 p.accent
+            } else if focused {
+                p.ink2
             } else {
                 p.rule2
             })
             .bg(p.raised)
-            .when(focused, |el| {
+            .when(focused && question, |el| {
                 el.shadow(vec![BoxShadow {
                     color: p.accent_soft,
                     offset: point(px(0.), px(0.)),

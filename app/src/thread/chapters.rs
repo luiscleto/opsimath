@@ -177,9 +177,9 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                 .px(px(6.))
                 .py(px(2.))
                 .rounded(px(5.))
-                .text_color(p.accent)
+                .text_color(p.ink2)
                 .cursor_pointer()
-                .hover(|el| el.bg(p.hover))
+                .hover(|el| el.bg(p.hover).underline())
                 .active(|el| el.bg(p.selected))
                 .on_click(move |_, window, cx| on_toggle(&key, window, cx))
                 .child(if head.open { "Hide" } else { "Show" }),
