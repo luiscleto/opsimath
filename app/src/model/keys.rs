@@ -51,6 +51,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
 /// What stands on top of the page when Escape is pressed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Layers {
+    pub in_room: bool,
     pub viewer: bool,
     pub reading: bool,
     /// The lab drawer covers the thread as a sheet, not beside it.
@@ -77,6 +78,8 @@ pub enum Close {
 pub fn on_escape(layers: Layers) -> Option<Close> {
     if layers.viewer {
         Some(Close::Viewer)
+    } else if layers.in_room {
+        None
     } else if layers.subjects {
         Some(Close::Subjects)
     } else if layers.settings {
@@ -183,9 +186,9 @@ pub fn bar_stand_out(exam_in_bar: bool, has_lab: bool) -> Option<StandOut> {
 }
 
 /// Whether the thread's top bar shows its button into an open exam: hidden while the
-/// thread shows the hand-off card for that exam.
-pub fn bar_shows_exam(exam_open: bool, handoff_to_exam: bool) -> bool {
-    exam_open && !handoff_to_exam
+/// thread shows the hand-off card or the in-thread exam card for that exam.
+pub fn bar_shows_exam(exam_open: bool, handoff_to_exam: bool, exam_card_in_view: bool) -> bool {
+    exam_open && !handoff_to_exam && !exam_card_in_view
 }
 
 /// What the top bar's right-side return button says on Home or Settings, and whether it
@@ -274,6 +277,7 @@ mod tests {
     #[test]
     fn escape_closes_the_topmost_layer_in_paint_order() {
         let mut layers = Layers {
+            in_room: false,
             viewer: true,
             subjects: true,
             settings: true,
@@ -316,21 +320,42 @@ mod tests {
     }
 
     #[test]
-    fn no_global_shortcut_acts_inside_the_exam_room() {
-        let ctx = ShortcutContext {
-            place: Where::ExamRoom,
-            subjects: false,
-            has_lab: true,
-            lab_open: false,
+    fn escape_in_the_exam_room_closes_only_the_picture_viewer() {
+        let with_viewer = Layers {
+            in_room: true,
+            viewer: true,
+            subjects: true,
+            settings: true,
+            lab_sheet: true,
+            day_sheet: true,
+            reading: true,
         };
-        for action in [
-            KeyAction::Home,
-            KeyAction::Subjects,
-            KeyAction::Lab,
-            KeyAction::Settings,
-            KeyAction::SwitchTheme,
-        ] {
-            assert_eq!(on_shortcut(action, ctx), None);
+        assert_eq!(on_escape(with_viewer), Some(Close::Viewer));
+        let without_viewer = Layers {
+            viewer: false,
+            ..with_viewer
+        };
+        assert_eq!(on_escape(without_viewer), None);
+    }
+
+    #[test]
+    fn no_global_shortcut_acts_inside_the_exam_room() {
+        for (subjects, lab_open) in [(false, false), (true, true)] {
+            let ctx = ShortcutContext {
+                place: Where::ExamRoom,
+                subjects,
+                has_lab: true,
+                lab_open,
+            };
+            for action in [
+                KeyAction::Home,
+                KeyAction::Subjects,
+                KeyAction::Lab,
+                KeyAction::Settings,
+                KeyAction::SwitchTheme,
+            ] {
+                assert_eq!(on_shortcut(action, ctx), None);
+            }
         }
     }
 
@@ -473,9 +498,10 @@ mod tests {
         assert_eq!(bar_stand_out(false, true), Some(StandOut::Lab));
         assert_eq!(bar_stand_out(false, false), None);
 
-        assert!(bar_shows_exam(true, false));
-        assert!(!bar_shows_exam(true, true));
-        assert!(!bar_shows_exam(false, false));
+        assert!(bar_shows_exam(true, false, false));
+        assert!(!bar_shows_exam(true, true, false));
+        assert!(!bar_shows_exam(true, false, true));
+        assert!(!bar_shows_exam(false, false, false));
 
         assert_eq!(back_action(None, false, false), None);
         assert_eq!(

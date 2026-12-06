@@ -74,7 +74,10 @@ impl Workspace {
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         let handoff_to_exam = self.place.stay.is_some() && open_room.is_some();
-        let show_exam = model::bar_shows_exam(open_room.is_some(), handoff_to_exam);
+        let exam_card_in_view = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }))
+            && !scrolled_up(self.scroller.read(cx));
+        let show_exam =
+            model::bar_shows_exam(open_room.is_some(), handoff_to_exam, exam_card_in_view);
         let current = if self.subjects.is_some() {
             topbar::Current::Subjects
         } else {
@@ -635,6 +638,12 @@ impl Workspace {
         let covered_send = Row::covered_by_notice(&self.rows, self.shown_thread_send_notice());
         let blocked_focus = self.blocked_focus.clone();
         let exam_focus = self.exam_card_focus.clone();
+        let open_room = model::room(self.views()).filter(|_| self.room().is_none());
+        let exam_label = if model::stepped_out(open_room.as_ref(), self.place.exam.as_ref()) {
+            "Back to the exam"
+        } else {
+            "Go to the exam"
+        };
         MessageScroller::new(
             "thread",
             self.scroller.clone(),
@@ -702,6 +711,7 @@ impl Workspace {
                         });
                     return thread::exam_card(
                         status,
+                        exam_label,
                         *blocked,
                         exam_focus.as_ref(),
                         on_enter,

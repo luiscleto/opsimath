@@ -389,6 +389,8 @@ impl Workspace {
     /// Closes the Subjects sheet and gives focus back immediately.
     pub(super) fn close_subjects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.subjects.take().is_some() {
+            self.holding = None;
+            self.hold_error = None;
             self.keep_layers_focus(window, cx);
             cx.notify();
         }
@@ -537,12 +539,17 @@ impl Workspace {
 
     fn layers(&self, window: &Window) -> Layers {
         if self.room().is_some() {
-            return Layers::default();
+            return Layers {
+                in_room: true,
+                viewer: self.viewing.is_some(),
+                ..Layers::default()
+            };
         }
         let width = f32::from(window.viewport_size().width);
         let reading =
             self.home == Some(true) && self.settings.is_none() && self.shown_sheet(width).is_some();
         Layers {
+            in_room: false,
             viewer: self.viewing.is_some(),
             reading,
             lab_sheet: self.lab_sheet_covers(window),

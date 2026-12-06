@@ -16,13 +16,14 @@ use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
 /// outside its room.
 pub fn exam_card(
     status: &str,
+    label: &str,
     blocked: bool,
     focus: Option<&FocusHandle>,
     on_enter: OnClick,
     frame: &Frame,
 ) -> AnyElement {
     let p = frame.palette;
-    let button = controls::primary_button("enter-exam-card", "Go to the exam", false, p)
+    let button = controls::primary_button("enter-exam-card", label, false, p)
         .px(px(16.))
         .py(px(10.))
         .text_size(px(14.))
