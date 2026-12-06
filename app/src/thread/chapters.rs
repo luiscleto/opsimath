@@ -239,7 +239,7 @@ fn earlier_label(day: NaiveDate) -> String {
 /// The key `row`'s toggle passes for the next earlier day.
 pub const EARLIER: &str = "earlier-day";
 
-/// How a finished chapter that graded nothing closes.
+/// How a finished chapter closes.
 pub(super) fn ended(text: &str, frame: &Frame) -> AnyElement {
     div()
         .w(frame.measure)

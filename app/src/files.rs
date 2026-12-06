@@ -445,11 +445,7 @@ impl RenderOnce for AttachButton {
             .child(arm(ARM, STROKE))
             .child(arm(STROKE, ARM));
         controls::focusable(el, disabled, look.ring).when(!disabled, |el| {
-            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| on_click(window, cx))
+            el.on_click(move |_, window, cx| on_click(window, cx))
         })
     }
 }
@@ -555,7 +551,7 @@ impl RenderOnce for LearnerPicture {
             .rounded(px(8.))
             .border_1()
             .border_color(p.rule2)
-            .overflow_hidden()
+            .p(px(2.))
             .bg(p.sunk);
         match shown(&self.path, window, cx) {
             Shown::Drawn(image) => {
@@ -566,7 +562,13 @@ impl RenderOnce for LearnerPicture {
                     .aria_label(format!("Open {}", file.name))
                     .cursor_pointer()
                     .hover(|el| el.border_color(p.ink2))
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain));
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+                    );
                 controls::focusable(el, false, p.accent)
                     .on_click(move |_, window, cx| on_view(&path, &file, window, cx))
                     .into_any_element()

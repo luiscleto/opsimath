@@ -350,10 +350,10 @@ impl Place<'_, '_> {
     }
 
     /// Puts a chapter's head and, when it is open, what was said and how it closed. A
-    /// chapter that has just ended proposes the next step after its end line or in its
-    /// results card. The results card comes right after the examiner's feedback; without
-    /// one, where the grades fell, or at the end of a chapter that has closed. In the box's
-    /// chapter it never comes after the latest message, which stays next to the box.
+    /// chapter that has just ended proposes the next step after its end line. The results
+    /// card comes right after the examiner's feedback; without one, where the grades fell,
+    /// or at the end of a chapter that has closed. In the box's chapter it never comes
+    /// after the latest message, which stays next to the box.
     fn chapter(&self, rows: &mut Vec<Row>, chapter: &Chapter, day: Option<NaiveDate>, how: How) {
         let views = self.views;
         let live = views

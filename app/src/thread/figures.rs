@@ -155,7 +155,6 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
             .child(body)
     });
     v_flex()
-        .group(FIGURE)
         .w(width)
         .flex_none()
         .rounded(px(9.))

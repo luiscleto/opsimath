@@ -182,9 +182,9 @@ fn blocked_note_with_focus(
         .children(outcome)
 }
 
-/// A figure set within the notice's rule and inset.
+/// A figure set within the notice's rule and horizontal padding.
 fn inside_note(figure: Figure) -> Figure {
-    let width = figure.narrowest - px(NOTE_INSET);
+    let width = figure.narrowest - px(NOTE_INSET + 16.);
     Figure {
         narrowest: width,
         widest: width,

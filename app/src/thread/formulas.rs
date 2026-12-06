@@ -20,7 +20,7 @@ use crate::picture::Kept;
 use crate::theme::SANS;
 
 use super::Frame;
-use super::figures::{COPY_WIDTH, CopyButton, FIGURE, Figure, code_figure};
+use super::figures::{COPY_WIDTH, CopyButton, Figure, code_figure};
 use super::prose::Voice;
 
 /// A formula's size beside the text around it. One in a sentence matches the text's
@@ -113,7 +113,6 @@ impl RenderOnce for FormulaFigure {
         let scrolls = px(drawn.width) > look.widest;
         let above = math::room_above(drawn.width, f32::from(width), (COPY_WIDTH, COPY_HEIGHT));
         div()
-            .group(FIGURE)
             .relative()
             .w(width)
             .flex_none()

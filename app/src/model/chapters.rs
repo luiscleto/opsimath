@@ -36,7 +36,7 @@ pub enum Row {
         blocked: Blocked,
         full: bool,
     },
-    /// A finished chapter that graded nothing ends on this line.
+    /// A finished chapter ends on this line.
     Ended(String),
     /// The step to take next, under the end line of the chapter that has just ended.
     Next(Next),
