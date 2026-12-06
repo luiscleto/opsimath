@@ -70,7 +70,8 @@ code and holds no rules. Design: `../docs/APP.md`.
                          makes when it opens, and the focus while it covers Home
       thread_pane.rs     the thread's top bar, rows and reply box, and reaching back
                          to earlier days
-      layout.rs          what shows where as the width allows, where focus goes, the
+      layout.rs          what shows where as the width allows, Escape and global
+                         shortcuts, overlays and focus traps, the shared top bar, the
                          exam room's view, the day column and its resize edge
     src/send.rs          what a send does through opsi, and what the boxes show when a
                          send did not arrive or a start did not simply work
