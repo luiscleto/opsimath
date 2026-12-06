@@ -1,9 +1,10 @@
 //! Draws the exam room: the band, the question on its card with the answer field, and
 //! under the card the learner's questions about it to the examiner.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -192,8 +193,33 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
             frame,
         ))
     });
-    let card = card(room, answer, answer_notices, frame, column);
-    let aside = aside(room, ask, ask_notices, frame, column);
+    let focused_field = if answer_hint.is_some() {
+        Some(Which::Answer)
+    } else if ask_hint.is_some() {
+        Some(Which::Ask)
+    } else {
+        None
+    };
+    let answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let has_ask_notice = !ask_notices.is_empty();
+    let card = card(
+        room,
+        answer,
+        answer_notices,
+        answer_bounds.clone(),
+        frame,
+        column,
+    );
+    let aside = aside(room, ask, ask_notices, ask_bounds.clone(), frame, column);
+    let content = v_flex()
+        .w(column)
+        .mx_auto()
+        .pt(px(22.))
+        .pb(px(28.))
+        .children(blocked)
+        .child(card)
+        .child(aside);
     v_flex()
         .size_full()
         .bg(x.ground)
@@ -201,23 +227,104 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .font_family(SANS)
         .child(EndChipFrame)
         .child(band)
-        .child(
-            div()
-                .id("room")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(
-                    v_flex()
-                        .w(column)
-                        .mx_auto()
-                        .pt(px(22.))
-                        .pb(px(28.))
-                        .children(blocked)
-                        .child(card)
-                        .child(aside),
-                ),
-        )
+        .child(RoomScroll {
+            focused: focused_field,
+            has_ask_notice,
+            answer_bounds,
+            ask_bounds,
+            content,
+        })
+}
+
+fn bounds_probe(slot: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            slot.set(Some(bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+struct RoomScrollState {
+    scroll: ScrollHandle,
+    focused: Option<Which>,
+    has_ask_notice: bool,
+}
+
+#[derive(IntoElement)]
+struct RoomScroll {
+    focused: Option<Which>,
+    has_ask_notice: bool,
+    answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    content: Div,
+}
+
+impl RenderOnce for RoomScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("room-scroll", cx, |_, _| RoomScrollState {
+            scroll: ScrollHandle::new(),
+            focused: None,
+            has_ask_notice: false,
+        });
+        let (scroll, was_focused, had_ask_notice) = {
+            let s = state.read(cx);
+            (s.scroll.clone(), s.focused, s.has_ask_notice)
+        };
+        let target = if self.focused != was_focused {
+            self.focused
+        } else if self.has_ask_notice && !had_ask_notice {
+            Some(Which::Ask)
+        } else {
+            None
+        };
+        if self.focused != was_focused || self.has_ask_notice != had_ask_notice {
+            state.update(cx, |s, _| {
+                s.focused = self.focused;
+                s.has_ask_notice = self.has_ask_notice;
+            });
+        }
+        if let Some(which) = target {
+            let slot = match which {
+                Which::Answer => Some(self.answer_bounds),
+                Which::Ask => Some(self.ask_bounds),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                let scroll = scroll.clone();
+                window.on_next_frame(move |window, _cx| {
+                    let Some(bounds) = slot.get() else {
+                        return;
+                    };
+                    let view = scroll.bounds();
+                    let offset = scroll.offset();
+                    let max = scroll.max_offset();
+                    let next_y = Room::scroll_into_view(
+                        f32::from(view.top()),
+                        f32::from(view.bottom()),
+                        f32::from(bounds.top()),
+                        f32::from(bounds.bottom()),
+                        f32::from(offset.y),
+                        f32::from(max.y).abs(),
+                        16.,
+                    );
+                    if (next_y - f32::from(offset.y)).abs() > 0.5 {
+                        scroll.set_offset(point(offset.x, px(next_y)));
+                        window.refresh();
+                    }
+                });
+            }
+        }
+        div()
+            .id("room")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(self.content)
+    }
 }
 
 /// A text field with its send button.
@@ -775,7 +882,14 @@ fn decode_chip(path: &Path, renderer: SvgRenderer) -> (ChipRead, Option<Stamp>) 
     (read, stamp)
 }
 
-fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: Pixels) -> Div {
+fn card(
+    room: &Room,
+    field: Field,
+    notices: Vec<String>,
+    answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    frame: &Frame,
+    column: Pixels,
+) -> Div {
     let p = frame.palette;
     let x = p.room;
     let Field {
@@ -928,35 +1042,39 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
             ring: p.accent,
         };
         body =
-            body.child(field)
-                .children(
-                    tray.as_ref()
-                        .and_then(|tray| room_chips(tray, chip_look))
-                        .map(|chips| chips.mt(px(10.))),
-                )
-                .child(
-                    h_flex()
-                        .mt(px(14.))
-                        .gap(px(14.))
-                        .items_center()
-                        .text_size(px(13.5))
-                        .text_color(x.muted)
-                        .child(
-                            div().flex_1().min_w_0().child(
+            body.child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .child(bounds_probe(answer_bounds))
+                    .child(field)
+                    .children(
+                        tray.as_ref()
+                            .and_then(|tray| room_chips(tray, chip_look))
+                            .map(|chips| chips.mt(px(10.))),
+                    )
+                    .child(
+                        h_flex()
+                            .mt(px(14.))
+                            .gap(px(14.))
+                            .items_center()
+                            .text_size(px(13.5))
+                            .text_color(x.muted)
+                            .child(div().flex_1().min_w_0().child(
                                 "You can edit this until you send it. Once sent, it is graded.",
-                            ),
-                        )
-                        .child(send),
-                )
-                .when_some(hint, |el, hint| {
-                    el.child(
+                            ))
+                            .child(send),
+                    )
+                    .child(
                         div()
                             .mt(px(6.))
+                            .min_h(px(17.))
                             .text_size(px(12.))
+                            .line_height(px(17.))
                             .text_color(x.muted)
-                            .child(hint),
-                    )
-                });
+                            .when_some(hint, |el, hint| el.child(hint)),
+                    ),
+            );
     } else if let Some(answer) = &room.answer {
         body = body.child(
             v_flex()
@@ -1108,7 +1226,14 @@ fn said(
 
 /// Under the card: what the learner asked about the question and the examiner's answers,
 /// and, while the question is open, the box to ask. Otherwise only what was said.
-fn aside(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: Pixels) -> Div {
+fn aside(
+    room: &Room,
+    field: Field,
+    notices: Vec<String>,
+    ask_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    frame: &Frame,
+    column: Pixels,
+) -> Div {
     let p = frame.palette;
     let x = p.room;
     let dark_frame = dark_ground_frame(frame);
@@ -1336,25 +1461,31 @@ fn aside(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column:
         )
         .children(exchange)
         .children(tray.as_ref().and_then(|tray| room_chips(tray, chip_look)))
-        .child(asking)
-        .when_some(hint, |el, hint| {
-            el.child(
-                div()
-                    .mt(px(6.))
-                    .px(px(4.))
-                    .text_size(px(12.))
-                    .text_color(x.ground_muted)
-                    .child(hint),
-            )
-        })
-        .children(notices.into_iter().map(|notice| {
-            div()
-                .mt(px(8.))
-                .px(px(4.))
-                .text_size(px(13.))
-                .text_color(x.ground_ink)
-                .child(notice)
-        }))
+        .child(
+            v_flex()
+                .relative()
+                .w_full()
+                .child(bounds_probe(ask_bounds))
+                .child(asking)
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .px(px(4.))
+                        .min_h(px(17.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(x.ground_muted)
+                        .when_some(hint, |el, hint| el.child(hint)),
+                )
+                .children(notices.into_iter().map(|notice| {
+                    div()
+                        .mt(px(8.))
+                        .px(px(4.))
+                        .text_size(px(13.))
+                        .text_color(x.ground_ink)
+                        .child(notice)
+                })),
+        )
         .font_family(SANS)
         .text_color(x.ground_ink)
 }
