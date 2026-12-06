@@ -121,14 +121,13 @@ impl Room {
 
     /// What shows beside the writing dots while the examiner is actively working.
     pub fn working_line(&self) -> Option<&'static str> {
-        self.examiner.working().then_some(match (
-            self.open_question(),
-            self.question.is_some(),
-        ) {
-            (true, _) => "The examiner is writing",
-            (false, true) => "The examiner is writing the next question",
-            (false, false) => "The examiner is preparing",
-        })
+        self.examiner
+            .working()
+            .then_some(match (self.open_question(), self.question.is_some()) {
+                (true, _) => "The examiner is writing",
+                (false, true) => "The examiner is writing the next question",
+                (false, false) => "The examiner is preparing",
+            })
     }
 
     /// Quiet line under a sent answer until the examiner starts working or asks the next
