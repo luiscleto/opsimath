@@ -28,11 +28,9 @@ const PLAN: f32 = 400.;
 /// The page's margin on each side.
 const MARGIN: f32 = 24.;
 
-/// Where the plan ends from the window's left edge, in a window `width` wide that sets
-/// the plan beside the rest; none where it stands in one column.
-pub fn plan_right(width: f32) -> Option<f32> {
-    let body = TWO_WIDEST.min(width - 2. * MARGIN);
-    (width >= TWO_COLUMNS).then(|| MARGIN + (width - 2. * MARGIN - body) / 2. + PLAN)
+/// Whether a window `width` wide sets the plan beside the right column.
+pub fn is_two_columns(width: f32) -> bool {
+    width >= TWO_COLUMNS
 }
 
 /// What a mouse press does.
@@ -67,6 +65,8 @@ pub struct Home<'a> {
     pub banner: Option<String>,
     pub dean: Dean<'a>,
     pub aside: Option<Aside>,
+    /// Incremented whenever the in-flow reading sheet opens, to scroll Home back to the top.
+    pub reading_opened: u64,
 }
 
 /// The box to the dean at the foot.
@@ -104,6 +104,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         banner,
         dean,
         aside,
+        reading_opened,
     } = home;
     let two = width >= px(TWO_COLUMNS);
 
@@ -248,10 +249,14 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
 
     let scroll_content = v_flex()
         .w_full()
+        .min_h_full()
         .items_center()
         .px(px(MARGIN))
         .pt(px(if two { 22. } else { 12. }))
         .pb(px(if two { 24. } else { 12. }))
+        .when_some(on_press_around, |el, on_press| {
+            el.capture_any_mouse_down(on_press)
+        })
         .when_some(banner, |el, banner| {
             el.child(
                 div()
@@ -270,20 +275,12 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         })
         .child(body);
 
-    let above_box = v_flex()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .when_some(on_press_around, |el, on_press| {
-            el.capture_any_mouse_down(on_press)
-        })
-        .child(bar)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(day::vertical_scroll("home", scroll_content, p)),
-        );
+    let above_box = v_flex().relative().flex_1().min_h_0().child(bar).child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(day::vertical_scroll("home", scroll_content, p).scroll_top(reading_opened)),
+    );
     v_flex()
         .size_full()
         .bg(p.paper)

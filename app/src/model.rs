@@ -46,7 +46,7 @@ pub use self::motion::wave;
 pub use self::pictures::fit;
 pub use self::place::{Event, FilesGo, Landed, Place, StartedRun, World, appeal_to, step};
 pub use self::reading::{
-    Press, SheetFocus, SheetReads, lab_to_read, plan_links, pressed_link, sheet_beside, sheet_focus,
+    Press, SheetFocus, SheetReads, lab_to_read, plan_links, pressed_link, sheet_focus,
 };
 pub use self::recipient::{
     Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,

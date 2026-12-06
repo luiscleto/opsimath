@@ -54,6 +54,7 @@ pub struct VerticalScroll {
     id: SharedString,
     content: Div,
     p: Palette,
+    scroll_top: u64,
 }
 
 pub fn vertical_scroll(id: impl Into<SharedString>, content: Div, p: Palette) -> VerticalScroll {
@@ -61,6 +62,15 @@ pub fn vertical_scroll(id: impl Into<SharedString>, content: Div, p: Palette) ->
         id: id.into(),
         content,
         p,
+        scroll_top: 0,
+    }
+}
+
+impl VerticalScroll {
+    /// Resets scroll position to the top whenever `generation` changes.
+    pub fn scroll_top(mut self, generation: u64) -> Self {
+        self.scroll_top = generation;
+        self
     }
 }
 
@@ -74,6 +84,17 @@ impl RenderOnce for VerticalScroll {
             )
             .read(cx)
             .clone();
+        if self.scroll_top > 0 {
+            let seen = window.use_keyed_state(
+                SharedString::from(format!("{}-scroll-top", self.id)),
+                cx,
+                |_, _| 0u64,
+            );
+            if *seen.read(cx) != self.scroll_top {
+                seen.update(cx, |last, _| *last = self.scroll_top);
+                handle.set_offset(point(px(0.), px(0.)));
+            }
+        }
         let p = self.p;
         div()
             .relative()

@@ -3,11 +3,6 @@
 
 use crate::views::{Lab, Source, StepKind, Today};
 
-/// The narrowest the sheet stands beside Home's plan; narrower, it covers the page.
-const NARROWEST_BESIDE: f32 = 320.;
-/// The room left between the plan and the sheet.
-const GAP: f32 = 24.;
-
 /// The links of the day's plan: each lesson with something to read, once, with its link's
 /// words, in the plan's order.
 pub fn plan_links(today: &Today) -> Vec<(String, &'static str)> {
@@ -142,19 +137,10 @@ pub fn pressed_link(
     (!reclicked && open != Some(lesson)).then(|| lesson.to_string())
 }
 
-/// The sheet's width beside Home's plan, which ends `plan_right` from the window's left
-/// edge, so every Start stays in sight; none where the window has no room for it beside
-/// the plan, or Home stands in one column, and the sheet covers the page.
-pub fn sheet_beside(window: f32, plan_right: Option<f32>, wanted: f32) -> Option<f32> {
-    let room = window - plan_right? - GAP;
-    (room >= NARROWEST_BESIDE).then(|| wanted.min(room))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        SheetFocus, SheetReads, lab_to_read, plan_links, pressed_link, reading_link, sheet_beside,
-        sheet_focus,
+        SheetFocus, SheetReads, lab_to_read, plan_links, pressed_link, reading_link, sheet_focus,
     };
     use crate::model::fixtures::{lesson_step, step, today};
     use crate::views::{Lab, Source, StepKind, StepStatus, parse};
@@ -284,19 +270,6 @@ mod tests {
         reads.ask("rust/r9.2", true);
         reads.sources_read(gone, Ok(book()));
         assert!(reads.of("rust/r9.2").unwrap().sources.is_none());
-    }
-
-    #[test]
-    fn the_sheet_stands_beside_the_plan_while_there_is_room_and_covers_the_page_otherwise() {
-        assert_eq!(sheet_beside(1400., Some(564.), 392.), Some(392.));
-        assert_eq!(sheet_beside(1100., Some(424.), 620.), Some(620.));
-        assert_eq!(
-            sheet_beside(1100., Some(424.), 700.),
-            Some(652.),
-            "as wide as the room leaves"
-        );
-        assert_eq!(sheet_beside(760., Some(424.), 392.), None, "no room");
-        assert_eq!(sheet_beside(1050., None, 392.), None, "one column");
     }
 
     #[test]

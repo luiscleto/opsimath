@@ -92,6 +92,7 @@ impl Workspace {
                     ),
                 },
                 aside: self.reading_beside(f32::from(width), cx),
+                reading_opened: self.home_reading.opened,
             },
             width,
             &frame,

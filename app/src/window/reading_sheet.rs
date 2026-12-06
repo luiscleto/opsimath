@@ -19,11 +19,13 @@ use super::{Workspace, page_frame};
 pub(super) struct HomeReading {
     /// The lesson whose sheet is open, as `topic/node`.
     pub(super) open: Option<String>,
+    /// Incremented whenever the in-flow reading sheet opens, to scroll Home back to the top.
+    pub(super) opened: u64,
     /// Where the press that closed the sheet from outside it was, and its lesson: when
     /// that press lands on the lesson's own link, its click leaves the sheet closed.
     closed_at: Option<(model::Press, String)>,
     reads: model::SheetReads,
-    /// The sheet's own focus while it covers Home, and where the focus was before.
+    /// The sheet's own focus, and where keyboard focus was before the sheet opened.
     focus: FocusHandle,
     focus_before: Option<FocusHandle>,
 }
@@ -32,6 +34,7 @@ impl HomeReading {
     pub(super) fn new(focus: FocusHandle) -> HomeReading {
         HomeReading {
             open: None,
+            opened: 0,
             closed_at: None,
             reads: model::SheetReads::default(),
             focus,
@@ -78,12 +81,18 @@ impl Workspace {
             at.map(press),
         );
         if open.is_some() {
+            if !self.home_reading.focus.contains_focused(window, cx) {
+                self.home_reading.focus_before = window.focused(cx);
+            }
+            if home::is_two_columns(f32::from(window.viewport_size().width)) {
+                self.home_reading.opened += 1;
+            }
             self.read_sheet(key, cx);
         }
         let closed = open.is_none();
         self.home_reading.open = open;
         if closed {
-            self.move_reading_focus(false, window, cx);
+            self.move_reading_focus(false, false, window, cx);
         }
         cx.notify();
     }
@@ -136,22 +145,21 @@ impl Workspace {
     ) {
         if let Some(key) = self.home_reading.open.take() {
             self.home_reading.closed_at = at.map(|at| (press(at), key));
-            self.move_reading_focus(false, window, cx);
+            self.move_reading_focus(false, false, window, cx);
             cx.notify();
         }
     }
 
-    /// The open sheet's lesson, and the sheet's width beside the plan, none where it covers
-    /// the page; nothing when no sheet shows.
-    pub(super) fn shown_sheet(&self, width: f32) -> Option<(&str, Option<f32>)> {
+    /// The open sheet's lesson, and whether it stands in the flow beside the plan (true)
+    /// or covers the page (false); nothing when no sheet shows.
+    pub(super) fn shown_sheet(&self, width: f32) -> Option<(&str, bool)> {
         let key = self.home_reading.open.as_deref()?;
         let today = self.today.value.as_ref()?;
         // Subjects covers the page, and stands alone.
         if self.subjects.is_some() || !model::plan_links(today).iter().any(|(k, _)| k == key) {
             return None;
         }
-        let beside = model::sheet_beside(width, home::plan_right(width), self.lab_width);
-        Some((key, beside))
+        Some((key, home::is_two_columns(width)))
     }
 
     /// The sheet covers the home page, boxes and all.
@@ -159,19 +167,31 @@ impl Workspace {
         let width = f32::from(window.viewport_size().width);
         self.home == Some(true)
             && self.settings.is_none()
-            && matches!(self.shown_sheet(width), Some((_, None)))
+            && matches!(self.shown_sheet(width), Some((_, false)))
     }
 
     /// While the sheet covers Home the keyboard's focus is on it, so no key reaches a box
-    /// it covers; once it no longer covers, focus goes back to where it was.
+    /// it covers; once it closes, focus goes back to where it was.
     pub(super) fn keep_reading_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = f32::from(window.viewport_size().width);
+        let open =
+            self.home == Some(true) && self.settings.is_none() && self.shown_sheet(width).is_some();
         let covers = self.reading_covers(window);
-        self.move_reading_focus(covers, window, cx);
+        self.move_reading_focus(open, covers, window, cx);
     }
 
-    /// Moves the focus as `model::sheet_focus` says. The sheet's place in the last frame
-    /// drawn tells whether the focus is in it, so this works as the sheet goes too.
-    fn move_reading_focus(&mut self, covers: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves the focus as `model::sheet_focus` says. While an in-flow sheet stays open,
+    /// focus stays wherever the learner puts it and `focus_before` is kept for close.
+    fn move_reading_focus(
+        &mut self,
+        open: bool,
+        covers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open && !covers {
+            return;
+        }
         let reading = &mut self.home_reading;
         let inside = reading.focus.contains_focused(window, cx);
         let nowhere = window.focused(cx).is_none();
@@ -199,7 +219,7 @@ impl Workspace {
         let Some((key, beside)) = self.shown_sheet(width) else {
             return page;
         };
-        if beside.is_some() {
+        if beside {
             return page;
         }
         let p = Palette::get(cx);
@@ -225,10 +245,17 @@ impl Workspace {
     /// and one in the box leaves it open.
     pub(super) fn reading_beside(&self, width: f32, cx: &mut Context<Self>) -> Option<home::Aside> {
         let (key, beside) = self.shown_sheet(width)?;
-        beside?;
+        if !beside {
+            return None;
+        }
         let sheet = self.reading_sheet(key, None, cx);
         Some(home::Aside {
-            sheet: div().w_full().occlude().child(sheet).into_any_element(),
+            sheet: div()
+                .w_full()
+                .block_mouse_except_scroll()
+                .track_focus(&self.home_reading.focus)
+                .child(sheet)
+                .into_any_element(),
             on_press_around: Box::new(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.close_reading(Some(event.position), window, cx)
             })),
