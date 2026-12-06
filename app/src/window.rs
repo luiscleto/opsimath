@@ -173,6 +173,12 @@ pub struct Workspace {
     room_blocked_auto: Option<(String, Time)>,
     /// The hand-off's button, which has focus while it shows, so Enter goes on.
     handoff_focus: FocusHandle,
+    /// Focus handle and auto-focus state for the thread's "Exam in progress" card.
+    exam_card_focus: Option<FocusHandle>,
+    exam_card_auto: Option<(String, Time, bool)>,
+    /// Focus handles and auto-focus state for full blocked notices in the thread.
+    blocked_focus: HashMap<String, FocusHandle>,
+    blocked_auto: Option<(String, Time)>,
     /// Persistent focus handles for the page's top bar and Settings' own top bar.
     bar_focus: BarFocus,
     settings_bar_focus: BarFocus,
@@ -389,6 +395,10 @@ impl Workspace {
             room_terminal_focus: controls::tab_handle(cx),
             room_blocked_auto: None,
             handoff_focus: controls::tab_handle(cx),
+            exam_card_focus: None,
+            exam_card_auto: None,
+            blocked_focus: HashMap::new(),
+            blocked_auto: None,
             bar_focus: BarFocus::new(cx),
             settings_bar_focus: BarFocus::new(cx),
             viewer_focus: cx.focus_handle(),

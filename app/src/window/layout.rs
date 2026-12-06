@@ -130,7 +130,7 @@ impl Workspace {
     /// Focus goes to the answer field (or "Show its terminal" when blocked) when entering
     /// the room or when a new question opens, never resting on a control outside the room.
     fn focus_room(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = crate::thread::drop_exam_focus(window, cx);
+        let _ = self.drop_exam_focus(window);
         if self.viewing.is_some() {
             return;
         }
@@ -654,6 +654,7 @@ impl Workspace {
         let measure = px(MEASURE).min(pane - px(48.));
         let wide = px(WIDE).min(pane - px(48.)).max(measure);
 
+        let foot = self.reply_box_view(&recipient, measure, window, cx);
         let list = self.list(measure, wide, cx);
         let banner = self.banner().map(|text| {
             h_flex().w_full().justify_center().pt(px(14.)).child(
@@ -669,7 +670,6 @@ impl Workspace {
                     .child(text),
             )
         });
-        let foot = self.reply_box_view(&recipient, measure, window, cx);
         let pane_view = v_flex()
             .relative()
             .flex_1()

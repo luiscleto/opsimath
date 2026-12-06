@@ -17,21 +17,18 @@ use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
 pub fn exam_card(
     status: &str,
     blocked: bool,
-    focus: &FocusHandle,
+    focus: Option<&FocusHandle>,
     on_enter: OnClick,
     frame: &Frame,
 ) -> AnyElement {
     let p = frame.palette;
-    let button = controls::with_focus(
-        controls::primary_button("enter-exam-card", "Go to the exam", false, p)
-            .px(px(16.))
-            .py(px(10.))
-            .text_size(px(14.))
-            .line_height(px(16.)),
-        focus,
-        false,
-    )
-    .on_click(on_enter);
+    let button = controls::primary_button("enter-exam-card", "Go to the exam", false, p)
+        .px(px(16.))
+        .py(px(10.))
+        .text_size(px(14.))
+        .line_height(px(16.))
+        .when_some(focus, |el, focus| controls::with_focus(el, focus, false))
+        .on_click(on_enter);
     let content = v_flex()
         .flex_1()
         .min_w_0()

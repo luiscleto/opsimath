@@ -127,7 +127,7 @@ impl RenderOnce for ToggleButton {
             );
             if *seen.read(cx) != self.focus_toggle {
                 seen.update(cx, |last, _| *last = self.focus_toggle);
-                window.focus(&focus, cx);
+                controls::give_focus(&focus, window, cx);
             }
         }
         let label = if self.held {
@@ -140,17 +140,21 @@ impl RenderOnce for ToggleButton {
         let on_hold = self.on_hold;
         let on_choices = self.on_choices;
         let held = self.held;
-        controls::quiet_button_state(id, label, active, self.busy, self.p)
-            .when(!held, |el| el.aria_expanded(self.choosing))
-            .when(!self.busy, |el| {
-                el.track_focus(&focus).on_click(move |_, window, cx| {
-                    if held {
-                        on_hold(&topic, None, window, cx)
-                    } else {
-                        on_choices(&topic, window, cx)
-                    }
-                })
+        controls::with_focus(
+            controls::quiet_button_state(id, label, active, self.busy, self.p)
+                .when(!held, |el| el.aria_expanded(self.choosing)),
+            &focus,
+            self.busy,
+        )
+        .when(!self.busy, |el| {
+            el.on_click(move |_, window, cx| {
+                if held {
+                    on_hold(&topic, None, window, cx)
+                } else {
+                    on_choices(&topic, window, cx)
+                }
             })
+        })
     }
 }
 

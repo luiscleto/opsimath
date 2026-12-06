@@ -213,7 +213,7 @@ pub(super) fn blocked_line(blocked: &Blocked, frame: &Frame) -> AnyElement {
 pub fn blocked_row(
     blocked: &Blocked,
     terminals: &Terminals,
-    focus: &FocusHandle,
+    focus: Option<&FocusHandle>,
     frame: &Frame,
 ) -> AnyElement {
     h_flex()
@@ -222,7 +222,7 @@ pub fn blocked_row(
         .child(div().w(frame.measure).mt(px(18.)).child(blocked_note(
             blocked,
             terminals,
-            Some(focus),
+            focus,
             NoteLook::paper(frame),
             frame,
         )))

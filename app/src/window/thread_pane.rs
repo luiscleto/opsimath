@@ -269,6 +269,38 @@ impl Workspace {
             .child(button)
     }
 
+    /// Drops the open-exam card's focus handle and auto-focus state, returning whether it
+    /// held focus.
+    pub(super) fn drop_exam_focus(&mut self, window: &Window) -> bool {
+        self.exam_card_auto = None;
+        self.exam_card_focus
+            .take()
+            .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    /// Drops any blocked-terminal focus handles other than `keep`, returning whether one
+    /// of the dropped handles held focus.
+    fn prune_blocked_focus(&mut self, keep: Option<&str>, window: &Window) -> bool {
+        if keep.is_none() {
+            self.blocked_auto = None;
+        }
+        let stale: Vec<String> = self
+            .blocked_focus
+            .keys()
+            .filter(|id| Some(id.as_str()) != keep)
+            .cloned()
+            .collect();
+        let mut was_focused = false;
+        for id in stale {
+            if let Some(handle) = self.blocked_focus.remove(&id)
+                && handle.is_focused(window)
+            {
+                was_focused = true;
+            }
+        }
+        was_focused
+    }
+
     /// The reply box under the thread, with whom it writes to above it and what came of
     /// the last send and the last Start below it. While a run the learner was with has
     /// closed, the hand-off stands in its place, over the box only when the box holds
@@ -281,8 +313,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         if let Some(handoff) = self.handoff() {
-            let _ = thread::drop_exam_focus(window, cx);
-            let _ = thread::prune_blocked_focus(window, None, cx);
+            let _ = self.drop_exam_focus(window);
+            let _ = self.prune_blocked_focus(None, window);
             let panel = self.handoff_view(handoff, window, cx);
             let draft = self.has_draft(Which::Thread, cx);
             let frame = |inner: Div| {
@@ -306,22 +338,26 @@ impl Workspace {
         let has_exam_row = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }));
         if let Some(room) = open_room.as_ref().filter(|_| has_exam_row) {
             let key = (room.examiner.id.clone(), room.examiner.run, stepped_out);
-            let first = thread::exam_auto(window, cx).as_ref() != Some(&key);
-            let focus = thread::exam_focus(window, cx);
+            let first = self.exam_card_auto.as_ref() != Some(&key);
+            let focus = self
+                .exam_card_focus
+                .get_or_insert_with(|| controls::tab_handle(cx))
+                .clone();
             let reply = self.reply_box.read(cx).focus_handle(cx);
-            let elsewhere = window
-                .focused(cx)
-                .is_some_and(|focused| focused != reply && focused != focus);
+            let elsewhere = self.page_focus.contains_focused(window, cx)
+                && window
+                    .focused(cx)
+                    .is_some_and(|focused| focused != reply && focused != focus);
             let typing = self.has_draft(Which::Thread, cx);
             let in_view = !scrolled_up(self.scroller.read(cx));
             if first
                 && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
                 && !focus.is_focused(window)
             {
-                thread::set_exam_auto(window, Some(key), cx);
-                window.focus(&focus, cx);
+                self.exam_card_auto = Some(key);
+                controls::give_focus(&focus, window, cx);
             }
-        } else if thread::drop_exam_focus(window, cx) && !self.covered(window) {
+        } else if self.drop_exam_focus(window) && !self.covered(window) {
             self.focus_reply_box(window, cx);
         }
         let inner = self.reply_box_inner(recipient, measure, window, cx);
@@ -366,23 +402,28 @@ impl Workspace {
                     })
             })
             .map(|session| session.id.as_str());
-        let lost_blocked = thread::prune_blocked_focus(window, blocked_keep, cx);
+        let lost_blocked = self.prune_blocked_focus(blocked_keep, window);
         if let Some(session) = blocked_session.filter(|_| blocked_keep.is_some()) {
-            let focus = thread::blocked_focus(&session.id, window, cx);
+            let focus = self
+                .blocked_focus
+                .entry(session.id.clone())
+                .or_insert_with(|| controls::tab_handle(cx))
+                .clone();
             let run = (session.id.clone(), session.run);
-            let first = thread::blocked_auto(window, cx).as_ref() != Some(&run);
+            let first = self.blocked_auto.as_ref() != Some(&run);
             let reply = self.reply_box.read(cx).focus_handle(cx);
-            let elsewhere = window
-                .focused(cx)
-                .is_some_and(|focused| focused != reply && focused != focus);
+            let elsewhere = self.page_focus.contains_focused(window, cx)
+                && window
+                    .focused(cx)
+                    .is_some_and(|focused| focused != reply && focused != focus);
             let typing = self.has_draft(Which::Thread, cx);
             let in_view = !scrolled_up(self.scroller.read(cx));
             if first
                 && Row::takes_keys(self.covered(window), typing, elsewhere, in_view)
                 && !focus.is_focused(window)
             {
-                thread::set_blocked_auto(window, Some(run), cx);
-                window.focus(&focus, cx);
+                self.blocked_auto = Some(run);
+                controls::give_focus(&focus, window, cx);
             }
         } else if !blocked && lost_blocked && !self.covered(window) {
             self.focus_reply_box(window, cx);
@@ -592,83 +633,94 @@ impl Workspace {
         let terminals = self.terminals_view(cx);
         let sessions = self.sessions().to_vec();
         let covered_send = Row::covered_by_notice(&self.rows, self.shown_thread_send_notice());
-        MessageScroller::new("thread", self.scroller.clone(), move |index, window, cx| {
-            let Some(row) = rows.get(index) else {
-                return div().into_any_element();
-            };
-            let continues = match (index.checked_sub(1).and_then(|i| rows.get(i)), row) {
-                (Some(Row::Message(before)), Row::Message(message)) => {
-                    before.session == message.session
-                        && matches!(before.kind, Kind::Say | Kind::Ask)
-                        && (message.ts - before.ts).num_minutes() < 10
+        let blocked_focus = self.blocked_focus.clone();
+        let exam_focus = self.exam_card_focus.clone();
+        MessageScroller::new(
+            "thread",
+            self.scroller.clone(),
+            move |index, _window, cx| {
+                let Some(row) = rows.get(index) else {
+                    return div().into_any_element();
+                };
+                let continues = match (index.checked_sub(1).and_then(|i| rows.get(i)), row) {
+                    (Some(Row::Message(before)), Row::Message(message)) => {
+                        before.session == message.session
+                            && matches!(before.kind, Kind::Say | Kind::Ask)
+                            && (message.ts - before.ts).num_minutes() < 10
+                    }
+                    _ => false,
+                };
+                let frame = Frame {
+                    palette: Palette::get(cx),
+                    dark: Palette::is_dark(cx),
+                    measure,
+                    wide,
+                    now,
+                    continues,
+                    files: shelf.clone(),
+                };
+                let next = match row {
+                    Row::Next(next) => Some(Some(next)),
+                    Row::Results(_) => Some(None),
+                    _ => None,
+                };
+                let card = next.map(|next| {
+                    let entity = entity.clone();
+                    let args = next.and_then(|n| n.step.start.clone());
+                    Card {
+                        starting,
+                        on_start: Box::new(move |_, window, cx| {
+                            if let Some(args) = args.clone() {
+                                entity.update(cx, |this, cx| {
+                                    let takes = this.takes_along(window);
+                                    this.start(args, takes, cx)
+                                });
+                            }
+                        }),
+                        on_appeal: on_appeal.clone(),
+                    }
+                });
+                if let Row::Blocked {
+                    blocked,
+                    full: true,
+                } = row
+                {
+                    let focus = blocked_focus.get(&blocked.id);
+                    return thread::blocked_row(blocked, &terminals, focus, &frame);
                 }
-                _ => false,
-            };
-            let frame = Frame {
-                palette: Palette::get(cx),
-                dark: Palette::is_dark(cx),
-                measure,
-                wide,
-                now,
-                continues,
-                files: shelf.clone(),
-            };
-            let next = match row {
-                Row::Next(next) => Some(Some(next)),
-                Row::Results(_) => Some(None),
-                _ => None,
-            };
-            let card = next.map(|next| {
-                let entity = entity.clone();
-                let args = next.and_then(|n| n.step.start.clone());
-                Card {
-                    starting,
-                    on_start: Box::new(move |_, window, cx| {
-                        if let Some(args) = args.clone() {
+                if let Row::Exam {
+                    status, blocked, ..
+                } = row
+                {
+                    let entity = entity.clone();
+                    let on_enter =
+                        Box::new(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                             entity.update(cx, |this, cx| {
-                                let takes = this.takes_along(window);
-                                this.start(args, takes, cx)
+                                this.notices.sent = None;
+                                this.go(Event::EnterRoom, cx);
                             });
-                        }
-                    }),
-                    on_appeal: on_appeal.clone(),
-                }
-            });
-            if let Row::Blocked {
-                blocked,
-                full: true,
-            } = row
-            {
-                let focus = thread::blocked_focus(&blocked.id, window, cx);
-                return thread::blocked_row(blocked, &terminals, &focus, &frame);
-            }
-            if let Row::Exam {
-                status, blocked, ..
-            } = row
-            {
-                let focus = thread::exam_focus(window, cx);
-                let entity = entity.clone();
-                let on_enter =
-                    Box::new(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |this, cx| {
-                            this.notices.sent = None;
-                            this.go(Event::EnterRoom, cx);
                         });
-                    });
-                return thread::exam_card(status, *blocked, &focus, on_enter, &frame);
-            }
-            let look = RowLook {
-                quiet_note: matches!(
-                    row,
-                    Row::Message(m) if covered_send.as_deref() == Some(m.id.as_str())
-                ),
-                quiet_question: matches!(
-                    row,
-                    Row::Message(m) if Blocked::message_blocked(&sessions, m)
-                ),
-            };
-            thread::row(row, &frame, look, card, &on_toggle)
-        })
+                    return thread::exam_card(
+                        status,
+                        *blocked,
+                        exam_focus.as_ref(),
+                        on_enter,
+                        &frame,
+                    );
+                }
+                let look = RowLook {
+                    quiet_note: matches!(
+                        row,
+                        Row::Message(m) if covered_send.as_deref() == Some(m.id.as_str())
+                    ),
+                    quiet_question: matches!(
+                        row,
+                        Row::Message(m) if Blocked::message_blocked(&sessions, m)
+                    ),
+                };
+                thread::row(row, &frame, look, card, &on_toggle)
+            },
+        )
         .jump_button(false)
         .with_list_style(StyleRefinement::default().pt(px(4.)).pb(px(22.)))
         .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(0.)))
