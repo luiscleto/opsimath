@@ -94,6 +94,7 @@ and a [desktop app](docs/APP.md). Parts marked later do not exist yet.
 - Reviews are spaced with FSRS and sized to the time you have today.
 
 [How opsimath works](docs/DESIGN.md) gives the rules and the reasons for them.
+[Privacy](docs/PRIVACY.md) says what stays on your machine and what leaves it.
 
 ## Agents and models
 
