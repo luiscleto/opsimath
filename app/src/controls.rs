@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::h_flex;
+use gpui_kit::component::input::{MovePageDown, MovePageUp};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -342,6 +343,29 @@ pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut W
     };
     scroll_by(handle, 0., dy, window);
     true
+}
+
+/// Attaches PageUp and PageDown scrolling for `handle` to `el` when `enabled`, catching
+/// `MovePageUp`/`MovePageDown` too so PageUp/PageDown scroll even from inside a text box.
+pub fn on_page_scroll<E: InteractiveElement>(el: E, handle: ScrollHandle, enabled: bool) -> E {
+    if !enabled {
+        return el;
+    }
+    let up = handle.clone();
+    let down = handle.clone();
+    el.capture_action(move |_: &MovePageUp, window, cx| {
+        scroll_by(&up, 0., 360., window);
+        cx.stop_propagation();
+    })
+    .capture_action(move |_: &MovePageDown, window, cx| {
+        scroll_by(&down, 0., -360., window);
+        cx.stop_propagation();
+    })
+    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if scroll_by_key(&handle, event, window) {
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// Scrolls a focused scrollable region on PageDown, PageUp, and arrow keys, refreshing
@@ -1168,7 +1192,14 @@ impl Element for RevealInScroll {
         _cx: &mut App,
     ) {
         if self.pending.replace(false) {
-            window.request_autoscroll(bounds.dilate(px(12.)));
+            let expanded = Bounds::from_corners(
+                point(bounds.origin.x - px(16.), bounds.origin.y - px(12.)),
+                point(
+                    bounds.origin.x + bounds.size.width + px(32.),
+                    bounds.origin.y + bounds.size.height + px(12.),
+                ),
+            );
+            window.request_autoscroll(expanded);
         }
     }
 

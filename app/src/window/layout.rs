@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use chrono::Local;
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::input::Paste;
+use gpui_kit::component::input::{MovePageDown, MovePageUp, Paste};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -109,17 +109,12 @@ impl Render for Workspace {
                 return page_root(div(), cx)
                     .track_focus(&self.page_focus)
                     .child(
-                        div()
-                            .size_full()
-                            .track_focus(&self.room_focus)
-                            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                if !room_scroll_blocked
-                                    && controls::scroll_by_key(&room_scroll, event, window)
-                                {
-                                    cx.stop_propagation();
-                                }
-                            })
-                            .child(self.room_view(&room, window, cx)),
+                        controls::on_page_scroll(
+                            div().size_full().track_focus(&self.room_focus),
+                            room_scroll,
+                            !room_scroll_blocked,
+                        )
+                        .child(self.room_view(&room, window, cx)),
                     )
                     .children(viewer)
                     .into_any_element();
@@ -232,6 +227,12 @@ impl Workspace {
     /// Settings' own focus, or from an unmounted handle.
     fn focus_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.layers(window, cx).any_covering() {
+            return;
+        }
+        if self.home_reading.open.is_some()
+            && (self.home_reading.close_focus.is_focused(window)
+                || self.home_reading.focus.is_focused(window))
+        {
             return;
         }
         let elsewhere = matches!(
@@ -448,7 +449,7 @@ impl Workspace {
                     .flatten()
             })
             .or_else(|| {
-                (!layers.reading_covers)
+                (!layers.reading)
                     .then(|| self.home_reading.focus_before.take())
                     .flatten()
             })
@@ -548,20 +549,14 @@ impl Workspace {
         let scroll = settings.read(cx).scroll();
         let blocked = self.layers(window, cx).blocks_page_scroll();
         Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(self.settings_view(&settings, width, cx))
-                .focus_trap("settings-trap", &self.settings_focus)
-                .into_any_element(),
+            controls::on_page_scroll(
+                div().absolute().top_0().left_0().size_full().occlude(),
+                scroll,
+                !blocked,
+            )
+            .child(self.settings_view(&settings, width, cx))
+            .focus_trap("settings-trap", &self.settings_focus)
+            .into_any_element(),
         )
     }
 
@@ -870,18 +865,29 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .bg(p.paper)
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if !blocked && this.scroll_thread_by_key(event, window, cx) {
+            .when(!blocked, |el| {
+                el.capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
+                    this.scroll_thread_page(false, window, cx);
                     cx.stop_propagation();
-                }
-            }))
+                }))
+                .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
+                    this.scroll_thread_page(true, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_key_down(cx.listener(
+                    |this, event: &KeyDownEvent, window, cx| {
+                        if this.scroll_thread_by_key(event, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
             .children(banner)
             .child(div().flex_1().min_h_0().child(list))
             .child(foot);
 
         let day_over = (!layout.day_column && self.day_open).then(|| {
-            let day_scroll = self.day_scroll.clone();
             over_page(
                 "scrim",
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -889,19 +895,13 @@ impl Workspace {
                     this.keep_layers_focus(window, cx);
                     cx.notify();
                 })),
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .h_full()
-                    .occlude()
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if !blocked && controls::scroll_by_key(&day_scroll, event, window) {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(self.day_column(false, cx))
-                    .focus_trap("day-trap", &self.day_focus),
+                controls::on_page_scroll(
+                    div().absolute().top_0().left_0().h_full().occlude(),
+                    self.day_scroll.clone(),
+                    !blocked,
+                )
+                .child(self.day_column(false, cx))
+                .focus_trap("day-trap", &self.day_focus),
                 p,
             )
         });
@@ -913,11 +913,7 @@ impl Workspace {
                     .h_full()
                     .flex_none()
                     .when_some(drawer_scroll, |el, scroll| {
-                        el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                                cx.stop_propagation();
-                            }
-                        })
+                        controls::on_page_scroll(el, scroll, !blocked)
                     })
                     .child(drawer)
             }),
@@ -943,11 +939,7 @@ impl Workspace {
                         .h_full()
                         .occlude()
                         .when_some(drawer_scroll, |el, scroll| {
-                            el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                                    cx.stop_propagation();
-                                }
-                            })
+                            controls::on_page_scroll(el, scroll, !blocked)
                         })
                         .child(drawer)
                         .focus_trap("lab-trap", &self.lab_focus),

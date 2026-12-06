@@ -499,50 +499,48 @@ impl Render for Setup {
             Step::Folder => "Step 1 of 2",
             Step::Agents => "Step 2 of 2",
         };
-        let scroll = self.scroll.clone();
-        div()
-            .size_full()
-            .track_focus(&self.focus)
-            .bg(p.paper)
-            .text_color(p.ink)
-            .font_family(SANS)
-            .on_action(
-                cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
-            )
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&scroll, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(controls::scroll_y(
-                "setup",
-                self.scroll.clone(),
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .px(px(24.))
-                    .py(px(48.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(620.))
-                            .child(
-                                h_flex()
-                                    .mb(px(20.))
-                                    .gap(px(8.))
-                                    .text_size(px(13.))
-                                    .text_color(p.muted)
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.ink)
-                                            .child("opsimath"),
-                                    )
-                                    .child("·")
-                                    .child(number),
-                            )
-                            .child(step),
-                    ),
-            ))
+        controls::on_page_scroll(
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .bg(p.paper)
+                .text_color(p.ink)
+                .font_family(SANS)
+                .on_action(
+                    cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
+                ),
+            self.scroll.clone(),
+            true,
+        )
+        .child(controls::scroll_y(
+            "setup",
+            self.scroll.clone(),
+            v_flex()
+                .w_full()
+                .items_center()
+                .px(px(24.))
+                .py(px(48.))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(620.))
+                        .child(
+                            h_flex()
+                                .mb(px(20.))
+                                .gap(px(8.))
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.ink)
+                                        .child("opsimath"),
+                                )
+                                .child("·")
+                                .child(number),
+                        )
+                        .child(step),
+                ),
+        ))
     }
 }

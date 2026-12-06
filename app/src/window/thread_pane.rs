@@ -792,21 +792,13 @@ impl Workspace {
         }
     }
 
-    /// Scrolls the thread list on PageUp or PageDown from anywhere in the thread pane.
-    pub(super) fn scroll_thread_by_key(
+    /// Scrolls the thread list by one page up or down.
+    pub(super) fn scroll_thread_page(
         &mut self,
-        event: &KeyDownEvent,
+        down: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if event.keystroke.modifiers.modified() {
-            return false;
-        }
-        let down = match event.keystroke.key.as_str() {
-            "pagedown" => true,
-            "pageup" => false,
-            _ => return false,
-        };
+    ) {
         self.scroller.update(cx, |state, cx| {
             let count = state.item_count();
             if count == 0 {
@@ -853,6 +845,24 @@ impl Workspace {
             }
         });
         window.refresh();
+    }
+
+    /// Scrolls the thread list on PageUp or PageDown from anywhere in the thread pane.
+    pub(super) fn scroll_thread_by_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "pagedown" => true,
+            "pageup" => false,
+            _ => return false,
+        };
+        self.scroll_thread_page(down, window, cx);
         true
     }
 

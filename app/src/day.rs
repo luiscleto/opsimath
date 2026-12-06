@@ -128,8 +128,7 @@ pub fn column(
         );
     }
 
-    let scroll_keys = scroll.clone();
-    div()
+    let col = div()
         .id("day-column")
         .w(px(width))
         .h_full()
@@ -141,14 +140,8 @@ pub fn column(
         .text_size(px(14.))
         .line_height(relative(1.45))
         .text_color(p.ink)
-        .when(handle_keys, |el| {
-            el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&scroll_keys, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-        })
-        .child(controls::scroll_y("day", scroll, inner))
+        .child(controls::scroll_y("day", scroll.clone(), inner));
+    controls::on_page_scroll(col, scroll, handle_keys)
 }
 
 pub fn label(text: &str, p: Palette) -> Div {

@@ -242,19 +242,13 @@ impl Workspace {
         page.child(over_page(
             "reading-scrim",
             Box::new(cx.listener(|this, _, window, cx| this.close_reading(None, window, cx))),
-            div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .h_full()
-                .occlude()
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if !blocked && controls::scroll_by_key(&reading_scroll, event, window) {
-                        cx.stop_propagation();
-                    }
-                })
-                .child(sheet)
-                .focus_trap("reading-trap", &self.home_reading.focus),
+            controls::on_page_scroll(
+                div().absolute().top_0().right_0().h_full().occlude(),
+                reading_scroll,
+                !blocked,
+            )
+            .child(sheet)
+            .focus_trap("reading-trap", &self.home_reading.focus),
             p,
         ))
     }

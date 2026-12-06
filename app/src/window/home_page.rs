@@ -109,17 +109,12 @@ impl Workspace {
             width,
             &frame,
         );
-        let home_scroll = self.home_scroll.clone();
         let blocked = self.layers(window, cx).blocks_page_scroll() || self.reading_covers(window);
-        let page = div()
-            .relative()
-            .size_full()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if !blocked && controls::scroll_by_key(&home_scroll, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(page);
+        let page = controls::on_page_scroll(
+            div().relative().size_full().child(page),
+            self.home_scroll.clone(),
+            !blocked,
+        );
         self.with_reading_sheet(page, f32::from(width), window, cx)
     }
 
