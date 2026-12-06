@@ -84,6 +84,7 @@ impl Workspace {
                     tray: self.tray(Which::Dean, "dean-files", cx),
                     focused: self.dean_focused,
                     sending: self.sending_box == Some(Which::Dean),
+                    starting: self.place.starting,
                     notices: self.notice_text(&[Which::Dean], false),
                     starts: !dean_open,
                     hint: ENTER_SENDS,

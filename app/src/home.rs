@@ -77,6 +77,8 @@ pub struct Dean<'a> {
     pub tray: Option<Tray>,
     pub focused: bool,
     pub sending: bool,
+    /// A step start is on its way, so sending to the dean waits for it.
+    pub starting: bool,
     /// What the last send or start said, a line each.
     pub notices: Vec<String>,
     /// The dean is not open and starts when the learner sends.
@@ -208,7 +210,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                 .child(day::home_subjects(subjects, target.is_some(), &actions, p)),
         );
     }
-    if let Some(section) = conversation_list(
+    rest = rest.child(conversation_list(
         &conversations,
         Opens {
             open: &on_conversation,
@@ -218,9 +220,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         },
         &actions.terminals,
         p,
-    ) {
-        rest = rest.child(section);
-    }
+    ));
 
     let (aside, on_press_around) = match aside {
         Some(aside) => (Some(aside.sheet), Some(aside.on_press_around)),
@@ -485,16 +485,14 @@ fn conversation_list(
     opens: Opens,
     terminals: &thread::Terminals,
     p: Palette,
-) -> Option<Div> {
+) -> Div {
     let has_open = !list.open.is_empty();
     let unfolded = !list.ended.is_empty();
     if !has_open && !list.earlier {
-        return Some(
-            div()
-                .text_size(px(13.))
-                .text_color(p.muted)
-                .child("Nothing said yet. Write to the dean below to begin."),
-        );
+        return div()
+            .text_size(px(13.))
+            .text_color(p.muted)
+            .child("Nothing said yet. Write to the dean below to begin.");
     }
     let rows = list.open.iter().map(|c| {
         v_flex()
@@ -513,50 +511,51 @@ fn conversation_list(
         .ended
         .iter()
         .map(|c| conversation_row(c, true, opens.ended, p));
-    Some(
-        v_flex()
-            .when(has_open, |el| {
-                el.child(heading("Conversations", p).mb(px(6.)))
-                    .children(rows)
-            })
-            .when(list.earlier, |el| {
+    v_flex()
+        .when(has_open, |el| {
+            el.child(heading("Conversations", p).mb(px(6.)))
+                .children(rows)
+        })
+        .when(list.earlier, |el| {
+            el.child(
+                row("earlier-conversations".into(), p)
+                    .py(px(5.))
+                    .aria_expanded(unfolded)
+                    .on_click(opens.earlier)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .text_size(px(12.))
+                            .child(if unfolded { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.5))
+                            .child("Earlier conversations"),
+                    ),
+            )
+        })
+        .when(unfolded, |el| {
+            el.child(v_flex().pl(px(22.)).children(ended).when(list.older, |el| {
+                let group = SharedString::from("older-conversations");
                 el.child(
-                    row("earlier-conversations".into(), p)
-                        .py(px(5.))
-                        .aria_expanded(unfolded)
-                        .on_click(opens.earlier)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(12.))
-                                .text_size(px(12.))
-                                .child(if unfolded { "▾" } else { "▸" }),
-                        )
+                    row(group.clone(), p)
+                        .on_click(opens.older)
                         .child(
                             div()
                                 .flex_1()
                                 .text_size(px(13.5))
-                                .child("Earlier conversations"),
+                                .text_color(p.ink2)
+                                .child("Older conversations"),
+                        )
+                        .child(
+                            day::chevron(p.faint).group_hover(group, |el| el.text_color(p.ink2)),
                         ),
                 )
-            })
-            .when(unfolded, |el| {
-                el.child(v_flex().pl(px(22.)).children(ended).when(list.older, |el| {
-                    el.child(
-                        row("older-conversations".into(), p)
-                            .on_click(opens.older)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(13.5))
-                                    .text_color(p.ink2)
-                                    .child("Older conversations"),
-                            )
-                            .child(chevron(p)),
-                    )
-                }))
-            }),
-    )
+            }))
+        })
 }
 
 /// One conversation: what it was, who and when, how much was said, and whether it waits
@@ -610,7 +609,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                 })
                 .child(count),
         )
-        .child(chevron(p).group_hover(group, |el| el.text_color(p.ink2)))
+        .child(day::chevron(p.faint).group_hover(group, |el| el.text_color(p.ink2)))
 }
 
 /// A row that opens something: the whole of it is the click, with Tab focus and the
@@ -636,14 +635,6 @@ fn row(id: SharedString, p: Palette) -> Stateful<Div> {
     )
 }
 
-fn chevron(p: Palette) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(15.))
-        .text_color(p.faint)
-        .child("›")
-}
-
 fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
     let Dean {
         field,
@@ -651,12 +642,13 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         tray,
         focused,
         sending,
+        starting,
         notices,
         starts,
         hint,
         on_send,
     } = dean;
-    let send_disabled = empty || sending;
+    let send_disabled = empty || sending || starting;
     let send = controls::primary_button(
         "home-send",
         if sending { "Sending…" } else { "Send" },

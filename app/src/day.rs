@@ -392,12 +392,13 @@ fn step(
     let start = step.start.clone().filter(|_| startable).map(|args| {
         let on_start = actions.on_start.clone();
         let word = if now { "Continue" } else { "Start" };
+        let start_id = SharedString::from(format!("{}-start-{}", id.0, id.1));
         let button = if lead {
-            controls::primary_button((id.0, id.1 + 1000), word, actions.starting, p)
+            controls::primary_button(start_id, word, actions.starting, p)
                 .px(px(14.))
                 .py(px(7.))
         } else {
-            controls::quiet_button_state((id.0, id.1 + 1000), word, false, actions.starting, p)
+            controls::quiet_button_state(start_id, word, false, actions.starting, p)
                 .px(px(10.))
                 .py(px(5.))
         };
@@ -462,12 +463,16 @@ fn step(
                         .mt(px(lift))
                         .text_size(px(if big { 15.5 } else { 14. }))
                         .line_height(px(title_line))
-                        .font_weight(if done || more {
+                        .font_weight(if done {
                             FontWeight::NORMAL
-                        } else {
+                        } else if big || !more {
                             FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
                         })
-                        .when(!done, |el| el.text_color(if more { p.ink2 } else { p.ink }))
+                        .when(!done, |el| {
+                            el.text_color(if big || !more { p.ink } else { p.ink2 })
+                        })
                         .child(step.title.clone()),
                 )
                 .children(start),
@@ -618,9 +623,11 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
                 chevron(if on { p.ink2 } else { p.faint })
                     .group_hover(group, |el| el.text_color(p.ink2)),
             );
-        controls::focusable(row, false, p.accent)
+        controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
     }))
 }
+
+const SUBJECT_TOOLTIP: &str = "Lessons and levels, and putting the subject off";
 
 /// Home's subjects, one line each: name, lessons at the target (with a thin bar when it
 /// has lessons and a target), hold status when held, and a chevron opening Subjects.
@@ -689,11 +696,11 @@ pub fn home_subjects(
                 chevron(if on { p.ink2 } else { p.faint })
                     .group_hover(group, |el| el.text_color(p.ink2)),
             );
-        controls::focusable(row, false, p.accent)
+        controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
     }))
 }
 
-fn chevron(color: Hsla) -> Div {
+pub(crate) fn chevron(color: Hsla) -> Div {
     div()
         .flex_none()
         .text_size(px(15.))
