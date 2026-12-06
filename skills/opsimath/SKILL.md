@@ -25,11 +25,11 @@ explanation or a task to get done: answer those directly.
 ## Check and install
 
 `opsi --version` tells if opsimath is installed. If not, ask the person before
-installing anything. It needs a Rust toolchain, which `cargo --version` shows.
+installing anything. It needs a Rust toolchain (1.91 or newer), which `cargo --version` shows.
 
 ```sh
-cargo install --git https://github.com/luiscleto/opsimath
-cargo install --path .        # instead, from a checkout of the repository
+cargo install --locked --git https://github.com/luiscleto/opsimath
+cargo install --locked --path .  # instead, from a checkout of the repository
 ```
 
 herdr-core (`hc`) and herdr-app are optional and give each session its own tab.

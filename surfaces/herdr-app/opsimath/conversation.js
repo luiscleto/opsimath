@@ -467,8 +467,8 @@ export function webLink(url) {
   return Boolean(match[2].split(/[/?#]/)[0].replace(/^www\./, ""));
 }
 
-export const INSTALL = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
-export const TOO_OLD = "opsi is too old for this panel, which names the run each message is for. Update it with: cargo install --git https://github.com/luiscleto/opsimath";
+export const INSTALL = "opsi is not installed. Install it with: cargo install --locked --git https://github.com/luiscleto/opsimath";
+export const TOO_OLD = "opsi is too old for this panel, which names the run each message is for. Update it with: cargo install --locked --git https://github.com/luiscleto/opsimath";
 
 // TOO_OLD when opsi refused a send for not knowing the flag that names the run.
 export const tooOld = (stderr) => (/unexpected argument '--run'/.test(String(stderr ?? "")) ? TOO_OLD : null);

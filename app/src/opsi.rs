@@ -45,7 +45,7 @@ pub enum To<'a> {
     },
 }
 
-const INSTALL: &str = "opsi is not installed. Install it with: cargo install --git https://github.com/luiscleto/opsimath";
+const INSTALL: &str = "opsi is not installed. Install it with: cargo install --locked --git https://github.com/luiscleto/opsimath";
 
 /// Ends a running check. The window asks, and the check ends in the background, its
 /// checker asked to stop first; a window or an app going away ends it at once.

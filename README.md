@@ -24,7 +24,7 @@ asks before it tells, and you do the work.
 
 ## Prerequisites
 
-- A [Rust toolchain](https://rustup.rs), to install `opsi`
+- A [Rust toolchain](https://rustup.rs) (1.91 or newer), to install `opsi`
 - One agent CLI you are logged in to, such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex)
 - [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), which runs each agent session. Without it
   you start each session yourself, with a command `opsi` prints.
@@ -32,7 +32,7 @@ asks before it tells, and you do the work.
 
 ## Install
 
-    cargo install --git https://github.com/luiscleto/opsimath
+    cargo install --locked --git https://github.com/luiscleto/opsimath
 
 ## Start
 
