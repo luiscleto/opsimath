@@ -13,15 +13,18 @@ use gpui_kit::*;
 use crate::controls;
 use crate::drafts::Which;
 use crate::files;
-use crate::model::{self, Event, Go, Handoff, Landing, Recipient, Row};
+use crate::model::{self, Blocked, Event, Go, Handoff, Landing, Recipient, Row};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal, RowLook};
 use crate::topbar;
-use crate::views::{Kind, Role, Session};
+use crate::views::{Kind, Role, Session, Time};
 use crate::{day, send, subjects};
 
 use super::layout::NARROW;
 use super::{ENTER_SENDS, Workspace, scrolled_up};
+
+/// What the empty reply box says while its session is blocked on its own terminal.
+const BLOCKED_PLACEHOLDER: &str = "Waiting for the prompt in its terminal…";
 
 /// The keys a text field takes, shown under it while it has focus.
 fn enter_hint(text: &'static str, p: Palette) -> Div {
@@ -332,10 +335,32 @@ impl Workspace {
         let working = recipient.session().is_some_and(Session::working);
         let closed = matches!(recipient, Recipient::Closed(_));
         let empty = !self.has_draft(Which::Thread, cx) || closed;
-        // A start on its way takes no words: nothing typed has to find its session.
+        let blocked_session = recipient.session().filter(|s| s.blocked());
+        let blocked = blocked_session.is_some();
+        let blocked_auto = window.use_keyed_state("blocked-terminal-auto", cx, |_, _| {
+            Option::<(String, Time)>::None
+        });
+        if let Some(session) = blocked_session {
+            let focus = thread::blocked_focus(&session.id, window, cx);
+            let run = (session.id.clone(), session.run);
+            let first = blocked_auto.read(cx).as_ref() != Some(&run);
+            let reply = self.reply_box.read(cx).focus_handle(cx);
+            let on_reply_or_none = window.focused(cx).is_none_or(|focused| focused == reply);
+            if !self.covered(window) && (first || on_reply_or_none) && !focus.is_focused(window) {
+                blocked_auto.update(cx, |state, _| *state = Some(run));
+                window.focus(&focus, cx);
+            }
+        } else if blocked_auto.read(cx).is_some() {
+            blocked_auto.update(cx, |state, _| *state = None);
+        }
+        let question_active = question && !blocked;
+        // A start on its way or a blocked session takes no words.
         let starting = self.place.starting;
+        let disabled = starting || blocked;
         let wanted = if starting {
             send::STARTING
+        } else if blocked {
+            BLOCKED_PLACEHOLDER
         } else {
             send::placeholder(recipient, working, question)
         };
@@ -348,7 +373,6 @@ impl Workspace {
         let fresh = self.reading_back(cx);
         let subject = model::twin_subject(recipient, self.sessions(), self.today.value.as_ref());
         let (who, state) = model::to_line(recipient, question, fresh, subject.as_deref());
-        let blocked = recipient.session().is_some_and(Session::blocked);
         let to = h_flex()
             .mb(px(8.))
             .gap(px(8.))
@@ -360,23 +384,17 @@ impl Workspace {
             // nobody yet.
             .when(starting, |el| el.child("Starting…"))
             .when(!starting, |el| {
-                el.when(question || blocked, |el| {
+                el.when(question_active, |el| {
                     el.child(div().size(px(7.)).rounded_full().bg(p.accent))
                 })
                 .child("To")
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
+                        .text_color(if blocked { p.muted } else { p.ink })
                         .child(who),
                 )
-                .when_some(state, |el, state| {
-                    el.child(
-                        div()
-                            .when(blocked, |el| el.text_color(p.accent))
-                            .child(format!("· {state}")),
-                    )
-                })
+                .when_some(state, |el, state| el.child(format!("· {state}")))
             })
             .when(scrolled_up, |el| {
                 el.child(div().flex_1()).child(
@@ -392,7 +410,7 @@ impl Workspace {
         let busy = self.sending.is_some();
         let sending = self.sending_box == Some(Which::Thread);
         let tray = self.tray(Which::Thread, "thread-files", cx);
-        let send_disabled = empty || busy || starting;
+        let send_disabled = empty || busy || disabled;
         let send = controls::primary_button(
             "send",
             if sending { "Sending…" } else { "Send" },
@@ -406,7 +424,7 @@ impl Workspace {
         .when(!send_disabled, |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         });
-        let focused = self.reply_focused;
+        let focused = self.reply_focused && !disabled;
         let field = h_flex()
             .items_end()
             .gap(px(10.))
@@ -416,15 +434,17 @@ impl Workspace {
             .py(px(10.))
             .rounded(px(12.))
             .border_1()
-            .border_color(if question {
+            .border_color(if disabled {
+                p.rule
+            } else if question_active {
                 p.accent
             } else if focused {
                 p.ink2
             } else {
                 p.rule2
             })
-            .bg(p.raised)
-            .when(focused && question, |el| {
+            .bg(if blocked { p.sunk } else { p.raised })
+            .when(focused && question_active, |el| {
                 el.shadow(vec![BoxShadow {
                     color: p.accent_soft,
                     offset: point(px(0.), px(0.)),
@@ -435,7 +455,7 @@ impl Workspace {
             })
             .children(tray.as_ref().map(|tray| {
                 files::beside_line(
-                    files::attach_button(tray, files::Look::reply(p)).disabled(starting),
+                    files::attach_button(tray, files::Look::reply(p)).disabled(disabled),
                     1.,
                 )
             }))
@@ -445,18 +465,18 @@ impl Workspace {
                     .min_w_0()
                     .pb(px(1.))
                     .text_size(px(15.5))
-                    .text_color(p.ink)
+                    .text_color(if blocked { p.muted } else { p.ink })
                     .child(
                         Textarea::new(&self.reply_box)
                             .appearance(false)
-                            .disabled(starting),
+                            .disabled(disabled),
                     ),
             )
             .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| files::chips(tray, p));
         let field = match &tray {
-            Some(tray) => files::takes_drops(field, tray, p),
-            None => field,
+            Some(tray) if !disabled => files::takes_drops(field, tray, p),
+            _ => field,
         };
         let notices = self.notice_text(&[Which::Thread], true);
         let appeal_note = notices
@@ -532,8 +552,9 @@ impl Workspace {
             Rc::new(move |key, _, cx| toggle_entity.update(cx, |this, cx| this.toggle(key, cx)));
         let shelf = self.shelf(cx);
         let terminals = self.terminals_view(cx);
+        let sessions = self.sessions().to_vec();
         let covered_send = Row::covered_by_notice(&self.rows, self.shown_thread_send_notice());
-        MessageScroller::new("thread", self.scroller.clone(), move |index, _, cx| {
+        MessageScroller::new("thread", self.scroller.clone(), move |index, window, cx| {
             let Some(row) = rows.get(index) else {
                 return div().into_any_element();
             };
@@ -580,12 +601,17 @@ impl Workspace {
                 full: true,
             } = row
             {
-                return thread::blocked_row(blocked, &terminals, &frame);
+                let focus = thread::blocked_focus(&blocked.id, window, cx);
+                return thread::blocked_row(blocked, &terminals, &focus, &frame);
             }
             let look = RowLook {
                 quiet_note: matches!(
                     row,
                     Row::Message(m) if covered_send.as_deref() == Some(m.id.as_str())
+                ),
+                quiet_question: matches!(
+                    row,
+                    Row::Message(m) if Blocked::message_blocked(&sessions, m)
                 ),
             };
             thread::row(row, &frame, look, card, &on_toggle)

@@ -1,7 +1,7 @@
 //! What waits for the learner outside the window: a session blocked on a prompt in its own
 //! terminal, the notifications of what started to wait, and how that terminal is shown.
 
-use crate::views::{Focused, Role, Session};
+use crate::views::{Focused, Message, Role, Session};
 
 /// A session waiting on a prompt in its own terminal, such as a permission question or a
 /// login. Nothing the learner writes here reaches it until they answer there.
@@ -25,6 +25,13 @@ impl Blocked {
              question or a login. Answer it there; nothing you write here reaches it until then.",
             self.role.name()
         )
+    }
+
+    /// Whether `message` belongs to a live run currently blocked on its own terminal.
+    pub fn message_blocked(sessions: &[Session], message: &Message) -> bool {
+        sessions
+            .iter()
+            .any(|s| s.blocked() && s.id == message.session && message.run == Some(s.run))
     }
 }
 
@@ -315,5 +322,20 @@ mod tests {
         assert!(!busy(&[tutor.clone(), builder]));
         tutor.status = Some(Status::Working);
         assert!(busy(&[tutor]));
+    }
+
+    #[test]
+    fn a_blocked_session_quiets_its_own_runs_open_question_only() {
+        let mut lesson = tutor("t1", "2026-11-24T17:00:00Z");
+        lesson.status = Some(Status::Blocked);
+        let earlier = tutor("t1", "2026-11-24T14:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let q_now = message("m1", &lesson, Kind::Ask, "2026-11-24T17:05:00Z");
+        let q_old = message("m2", &earlier, Kind::Ask, "2026-11-24T14:05:00Z");
+        let q_dean = message("m3", &dean, Kind::Ask, "2026-11-24T16:05:00Z");
+        let sessions = [lesson, dean];
+        assert!(Blocked::message_blocked(&sessions, &q_now));
+        assert!(!Blocked::message_blocked(&sessions, &q_old));
+        assert!(!Blocked::message_blocked(&sessions, &q_dean));
     }
 }

@@ -13,7 +13,9 @@ mod messages;
 mod prose;
 
 pub use self::asides::hint;
-pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked_row};
+pub use self::blocked::{
+    NoteLook, Terminals, blocked_focus, blocked_mark, blocked_note, blocked_row,
+};
 pub use self::chapters::{EARLIER, writing_dots};
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
@@ -75,6 +77,8 @@ pub struct Card {
 pub struct RowLook {
     /// Hide the duplicate delivery note under a failed send while the box notice shows it.
     pub quiet_note: bool,
+    /// Hide the waiting-question accent while a blocked notice owns the accent.
+    pub quiet_question: bool,
 }
 
 /// Draws one row. `on_toggle` opens or folds a chapter by its key.
@@ -90,7 +94,7 @@ pub fn row(
         (Row::Message(message), _) if message.kind.by_learner() => {
             learner(message, look.quiet_note, frame)
         }
-        (Row::Message(message), _) => session(message, frame),
+        (Row::Message(message), _) => session(message, look.quiet_question, frame),
         (Row::Date(day), _) => date_line(*day, frame),
         (Row::Earlier(day), _) => earlier(*day, frame, on_toggle),
         (Row::Chapter(head), _) if head.current => divider(head, frame),

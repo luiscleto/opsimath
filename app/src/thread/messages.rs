@@ -38,9 +38,9 @@ fn who(name: &str, ts: Time, frame: &Frame) -> Div {
         )
 }
 
-pub(super) fn session(message: &Message, frame: &Frame) -> AnyElement {
+pub(super) fn session(message: &Message, quiet_question: bool, frame: &Frame) -> AnyElement {
     let p = frame.palette;
-    let open = message.is_open_question();
+    let open = message.is_open_question() && !quiet_question;
     let mut header = who(message.role.label(), message.ts, frame);
     if open {
         header = header.child(

@@ -9,6 +9,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::markdown::Part;
 use crate::model::{Blocked, Terminal};
 use crate::subjects::OnKey;
@@ -67,6 +68,18 @@ impl NoteLook {
     }
 }
 
+/// The focus handle of a blocked session's "Show its terminal" button in the thread.
+pub fn blocked_focus(session_id: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(
+            SharedString::from(format!("blocked-terminal-focus-{session_id}")),
+            cx,
+            |_, cx| controls::tab_handle(cx),
+        )
+        .read(cx)
+        .clone()
+}
+
 /// A session waiting on a prompt in its own terminal: what that means and what to do,
 /// "Show its terminal", and what came of it. It takes the accent, as a question waiting
 /// for the learner does.
@@ -76,33 +89,41 @@ pub fn blocked_note(
     look: NoteLook,
     frame: &Frame,
 ) -> Div {
+    blocked_note_with_focus(blocked, terminals, None, look, frame)
+}
+
+fn blocked_note_with_focus(
+    blocked: &Blocked,
+    terminals: &Terminals,
+    focus: Option<&FocusHandle>,
+    look: NoteLook,
+    frame: &Frame,
+) -> Div {
     let id = blocked.id.clone();
     let state = terminals.states.get(&blocked.id);
     let asking = state == Some(&Terminal::Asking);
     let on_show = terminals.on_show.clone();
-    let button = div()
-        .id(SharedString::from(format!("show-terminal-{}", blocked.id)))
-        .flex_none()
-        .px(px(12.))
-        .py(px(7.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(look.accent)
-        .text_size(px(13.))
-        .line_height(px(15.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(look.accent)
-        .map(|el| match asking {
-            true => el.opacity(0.6).child("Showing its terminal…"),
-            false => el
-                .cursor_pointer()
-                .hover(|el| el.bg(look.accent_soft))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_show(&id, window, cx)
-                })
-                .child("Show its terminal"),
-        });
+    let button_palette = Palette::for_ground(look.ink.l > 0.5);
+    let label = if asking {
+        "Showing its terminal…"
+    } else {
+        "Show its terminal"
+    };
+    let button = controls::primary_button(
+        SharedString::from(format!("show-terminal-{}", blocked.id)),
+        label,
+        asking,
+        button_palette,
+    )
+    .px(px(14.))
+    .py(px(8.))
+    .when_some(focus, |el, focus| el.track_focus(focus))
+    .when(!asking, |el| {
+        el.on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_show(&id, window, cx)
+        })
+    });
     let said = |text: String| {
         div()
             .text_size(px(13.5))
@@ -143,9 +164,13 @@ pub fn blocked_note(
     v_flex()
         .w_full()
         .gap(px(8.))
-        .pl(px(NOTE_INSET - 2.))
-        .border_l_2()
+        .pl(px(NOTE_INSET - 3.))
+        .pr(px(16.))
+        .py(px(12.))
+        .rounded_r(px(10.))
+        .border_l(px(3.))
         .border_color(look.accent)
+        .bg(look.accent_soft)
         .font_family(SANS)
         .child(
             h_flex()
@@ -205,15 +230,26 @@ pub(super) fn blocked_line(blocked: &Blocked, frame: &Frame) -> AnyElement {
 }
 
 /// The notice as a row of the thread, after the chapter of the session it is about.
-pub fn blocked_row(blocked: &Blocked, terminals: &Terminals, frame: &Frame) -> AnyElement {
+pub fn blocked_row(
+    blocked: &Blocked,
+    terminals: &Terminals,
+    focus: &FocusHandle,
+    frame: &Frame,
+) -> AnyElement {
     h_flex()
         .w_full()
         .justify_center()
-        .child(div().w(frame.measure).mt(px(18.)).child(blocked_note(
-            blocked,
-            terminals,
-            NoteLook::paper(frame),
-            frame,
-        )))
+        .child(
+            div()
+                .w(frame.measure)
+                .mt(px(18.))
+                .child(blocked_note_with_focus(
+                    blocked,
+                    terminals,
+                    Some(focus),
+                    NoteLook::paper(frame),
+                    frame,
+                )),
+        )
         .into_any_element()
 }
