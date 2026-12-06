@@ -36,6 +36,26 @@ session survives a restart of the host or the machine is up to the host. The
 app runs on any system that has a session host. It can run beside the
 herdr-app panel, over the same host and the same vault.
 
+## Build from source
+
+Install `opsi` first so it is on `PATH`, along with `hc` to run sessions. Then
+build and run the app from `app/` with Rust 1.92 or newer:
+
+    cd app
+    cargo run --locked --release
+
+Pass a vault after `--` (`cargo run --locked --release -- ~/learning`), or
+build the binary alone with `cargo build --locked --release`
+(`app/target/release/opsimath [vault]`).
+
+Platform requirements:
+
+- **Linux:** a C compiler, `pkg-config`, and development files for
+  `fontconfig`, `freetype2`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`.
+  At run time, Wayland or X11 and a Vulkan or OpenGL ES driver.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Windows:** the Windows SDK (`rc.exe`, and `fxc.exe` for `--release` builds).
+
 ## First open and Settings
 
 `opsimath <vault>` opens that vault. `opsimath` alone opens the vault it

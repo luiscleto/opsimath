@@ -82,7 +82,8 @@ keeps the vault, a folder of plain files, and derives levels and review dates
 from its log. It starts and closes sessions through one session host interface,
 which herdr-core implements today. The surfaces today are the terminal, where
 `opsi` prints plain text, an optional [herdr-app panel](surfaces/herdr-app/),
-and a [desktop app](docs/APP.md). Parts marked later do not exist yet.
+and a [desktop app](docs/APP.md) ([build from source](docs/APP.md#build-from-source)).
+Parts marked later do not exist yet.
 
 - Agents teach and examine. The engine decides what the evidence adds up to.
 - A level comes from logged evidence by fixed rules. No agent can set one.
