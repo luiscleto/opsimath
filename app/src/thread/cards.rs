@@ -5,67 +5,77 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::model::{Appeal, DayStep, Next, Outcome, Results};
-use crate::theme::{Palette, SANS};
+use crate::controls;
+use crate::model::{Appeal, Next, Outcome, Results};
+use crate::theme::SANS;
 
 use super::prose::{Voice, prose};
-use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
+use super::{Card, Frame, OnAppeal, quiet_button};
 
-/// The step to take next, one compact row under a chapter's end line: its Start button
-/// and the step.
+/// The step to take next, one compact row under a chapter's end line: title and detail on
+/// the left, one filled Start button on the right.
 pub(super) fn next_row(next: &Next, actions: Card, frame: &Frame) -> AnyElement {
     let Card {
         starting, on_start, ..
     } = actions;
     let p = frame.palette;
-    let (label, words) = start_words(&next.step);
-    let words = if next.beyond {
-        format!("{BEYOND} {words}")
-    } else {
-        words
-    };
+    let button = controls::primary_button(
+        "start-next",
+        if starting { "Starting…" } else { "Start" },
+        starting,
+        p,
+    )
+    .px(px(16.))
+    .py(px(10.))
+    .text_size(px(14.))
+    .line_height(px(16.))
+    .when(!starting, |el| el.on_click(on_start));
     v_flex()
         .w(frame.measure)
         .mt(px(12.))
         .font_family(SANS)
         .child(
             h_flex()
-                .gap(px(12.))
+                .gap(px(14.))
                 .items_center()
-                .px(px(14.))
-                .py(px(10.))
+                .justify_between()
+                .px(px(16.))
+                .py(px(12.))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(p.rule)
                 .bg(p.raised)
                 .child(
-                    div()
-                        .id("start-next")
-                        .flex_none()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .bg(p.ink)
-                        .text_color(p.paper)
-                        .text_size(px(13.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(!starting, |el| el.cursor_pointer().on_click(on_start))
-                        .when(starting, |el| el.opacity(0.6))
-                        .child(if starting {
-                            "Starting…".to_string()
-                        } else {
-                            label
-                        }),
-                )
-                .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.5))
-                        .text_color(p.ink2)
-                        .child(words),
-                ),
+                        .child(
+                            div()
+                                .mb(px(2.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.muted)
+                                .child(if next.beyond { BEYOND } else { "Next" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .line_height(relative(1.3))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(next.step.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(next.step.detail.clone()),
+                        ),
+                )
+                .child(button),
         )
         .into_any_element()
 }
@@ -92,90 +102,15 @@ fn raised_card(frame: &Frame) -> Div {
         .font_family(SANS)
 }
 
-fn start_button(label: String, starting: bool, on_start: OnClick, p: Palette) -> Stateful<Div> {
-    div()
-        .id("start-next")
-        .flex_none()
-        .px(px(18.))
-        .py(px(12.))
-        .rounded(px(9.))
-        .bg(p.ink)
-        .text_color(p.paper)
-        .text_size(px(15.))
-        .line_height(px(18.))
-        .font_weight(FontWeight::MEDIUM)
-        .when(!starting, |el| el.cursor_pointer().on_click(on_start))
-        .when(starting, |el| el.opacity(0.6))
-        .child(if starting {
-            "Starting…".to_string()
-        } else {
-            label
-        })
-}
-
 /// What the examiner's run graded: each lesson, passed or not, its level now and when it
-/// opens next; a result that did not pass with its reason and the appeal; then the next
-/// step and its Start button.
-pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> AnyElement {
-    let Card {
-        starting,
-        on_start,
-        on_appeal,
-    } = actions;
+/// opens next; a result that did not pass with its reason and the appeal.
+pub(super) fn results_card(results: &Results, on_appeal: &OnAppeal, frame: &Frame) -> AnyElement {
     let p = frame.palette;
     let last = results.outcomes.len().saturating_sub(1);
     let outcomes = results.outcomes.iter().enumerate().map(|(index, outcome)| {
         let id = results.reason_id(index);
-        result_row(&id, outcome, index == last, &on_appeal, frame)
+        result_row(&id, outcome, index == last, on_appeal, frame)
     });
-    let next = match &results.next {
-        Some(Next { step: next, beyond }) => {
-            let label = if is_lesson(next) {
-                "Start lesson"
-            } else {
-                "Start"
-            };
-            h_flex()
-                .gap(px(14.))
-                .items_center()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .mb(px(3.))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.muted)
-                                .child(if *beyond { BEYOND } else { "Next" }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.5))
-                                .line_height(relative(1.3))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(next.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .mt(px(2.))
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(p.muted)
-                                .child(next.detail.clone()),
-                        ),
-                )
-                .child(start_button(label.to_string(), starting, on_start, p))
-        }
-        None => h_flex().child(
-            div()
-                .text_size(px(13.5))
-                .text_color(p.muted)
-                .child("Nothing more to do today."),
-        ),
-    };
     raised_card(frame)
         .pt(px(18.))
         .child(
@@ -201,20 +136,7 @@ pub(super) fn results_card(results: &Results, actions: Card, frame: &Frame) -> A
                         .child("graded by the examiner"),
                 ),
         )
-        .child(v_flex().px(px(22.)).pb(px(8.)).children(outcomes))
-        .when(results.latest, |el| {
-            el.child(
-                v_flex()
-                    .mt(px(-2.))
-                    .px(px(22.))
-                    .py(px(14.))
-                    .border_t_1()
-                    .border_color(p.rule)
-                    .bg(p.column)
-                    .rounded_b(px(14.))
-                    .child(next),
-            )
-        })
+        .child(v_flex().px(px(22.)).pb(px(14.)).children(outcomes))
         .into_any_element()
 }
 
@@ -380,39 +302,4 @@ fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, fra
                 .when_some(outcome.then.clone(), |el, then| el.child(note(then)))
                 .children(appeal),
         )
-}
-
-/// A step a tutor starts.
-fn is_lesson(next: &DayStep) -> bool {
-    next.start
-        .as_ref()
-        .and_then(|args| args.first())
-        .is_some_and(|role| role == "tutor")
-}
-
-/// The Start button's words and the line beside it. A lesson's title is too long for a
-/// button, so it moves beside it.
-fn start_words(next: &DayStep) -> (String, String) {
-    if is_lesson(next) {
-        (
-            "Start lesson".to_string(),
-            format!("{} · {}", next.title, next.detail),
-        )
-    } else {
-        (
-            format!("Start {}", lower_first(&next.title)),
-            next.detail.clone(),
-        )
-    }
-}
-
-fn lower_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) if chars.clone().next().is_some_and(char::is_lowercase) => {
-            first.to_lowercase().chain(chars).collect()
-        }
-        Some(first) => std::iter::once(first).chain(chars).collect(),
-        None => String::new(),
-    }
 }

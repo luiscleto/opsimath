@@ -85,7 +85,7 @@ pub fn row(row: &Row, frame: &Frame, card: Option<Card>, on_toggle: &OnKey) -> A
         (Row::Writing(role), _) => writing(*role, frame),
         (Row::OnTheWay { text, files }, _) => on_the_way(text, files, frame),
         (Row::Next(next), Some(card)) => next_row(next, card, frame),
-        (Row::Results(results), Some(card)) => results_card(results, card, frame),
+        (Row::Results(results), Some(card)) => results_card(results, &card.on_appeal, frame),
         (Row::Next(_) | Row::Results(_), None) => div().into_any_element(),
         // The window draws it, with what showing its terminal came to.
         (

@@ -277,6 +277,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if !self.rows.is_empty() {
+            let landed = window.use_keyed_state("initial-thread-landed", cx, |_, _| false);
+            if !*landed.read(cx) {
+                landed.update(cx, |done, _| *done = true);
+                let landing = model::landing(&self.rows, None);
+                if landing != Landing::End {
+                    self.land_at(landing, cx);
+                }
+            }
+        }
         if let Some(handoff) = self.handoff() {
             let panel = self.handoff_view(handoff, window, cx);
             let draft = self.has_draft(Which::Thread, cx);
@@ -509,7 +519,7 @@ impl Workspace {
             };
             let next = match row {
                 Row::Next(next) => Some(Some(next)),
-                Row::Results(card) => Some(card.next.as_ref()),
+                Row::Results(_) => Some(None),
                 _ => None,
             };
             let card = next.map(|next| {

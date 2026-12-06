@@ -7,7 +7,6 @@ use crate::views::{Graded, GradedResult, MapNode, NextExam, Time, find_node};
 
 use super::Views;
 use super::chapters::{lesson_title, subject_title};
-use super::day::{Next, next_step};
 use super::words::{examined_title, level_words, on_day};
 
 /// The results card of an examiner's run.
@@ -18,9 +17,6 @@ pub struct Results {
     /// When its last grade was given.
     pub at: Time,
     pub outcomes: Vec<Outcome>,
-    /// The card of the latest chapter proposes the next step; others propose nothing.
-    pub latest: bool,
-    pub next: Option<Next>,
 }
 
 impl Results {
@@ -65,13 +61,8 @@ pub enum Appeal {
     },
 }
 
-/// The results card of `graded`; the `latest` card proposes the next step.
-pub(super) fn results(
-    views: &Views,
-    graded: &[&GradedResult],
-    latest: bool,
-    now: DateTime<Local>,
-) -> Results {
+/// The results card of `graded`.
+pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Local>) -> Results {
     let count = |kind: Graded| graded.iter().filter(|r| r.kind == kind).count();
     let title = examined_title(
         count(Graded::Gate),
@@ -82,10 +73,6 @@ pub(super) fn results(
         .iter()
         .map(|result| outcome(views, result, now))
         .collect();
-    let next = match (latest, views.today) {
-        (true, Some(today)) => next_step(today, views, now),
-        _ => None,
-    };
     Results {
         title,
         at: graded
@@ -94,8 +81,6 @@ pub(super) fn results(
             .max()
             .unwrap_or(now.fixed_offset()),
         outcomes,
-        latest,
-        next,
     }
 }
 
@@ -326,8 +311,10 @@ mod tests {
                         .into()
             }
         );
-        assert!(!card.latest);
-        assert_eq!(card.next, None, "the box's chapter has not ended");
+        assert!(
+            !rows.iter().any(|row| matches!(row, Row::Next(_))),
+            "the box's chapter has not ended"
+        );
 
         let late: Vec<Message> = messages
             .iter()
@@ -385,11 +372,10 @@ mod tests {
         let shown = labels(&rows);
         assert_eq!(shown[0], "v Review");
         assert_eq!(
-            shown[shown.len() - 3..],
-            ["results", "ended", "== Planning"],
-            "the results card and the end line close the chapter; the dean's divider follows"
+            shown[shown.len() - 4..],
+            ["results", "ended", "next", "== Planning"],
+            "the results card and end line close the chapter, then the next step follows"
         );
-        assert!(results_card(&rows).next.is_some());
     }
 
     #[test]
@@ -447,12 +433,11 @@ mod tests {
         let key = chapter_key("t2", at("2026-11-23T10:00:00Z"), false);
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::from([key]), 1);
         assert_eq!(
-            labels(&rows)[..4],
-            ["date 2026-11-23", "v Exam", "m1", "results"]
+            labels(&rows)[..5],
+            ["date 2026-11-23", "v Exam", "m1", "results", "ended"]
         );
+        assert!(!rows.iter().any(|row| matches!(row, Row::Next(_))));
         let card = results_card(&rows[..4]);
-        assert!(!card.latest);
-        assert_eq!(card.next, None);
         assert_eq!(
             card.outcomes[0].level.as_deref(),
             Some("Up a level: from 3, can do with help, to 4, can do alone.")
@@ -683,8 +668,6 @@ mod tests {
             title: "Exam".into(),
             at: at(when),
             outcomes: Vec::new(),
-            latest: false,
-            next: None,
         };
         let earlier = card("2026-11-24T17:20:00Z");
         let later = card("2026-11-25T09:40:00Z");
@@ -772,7 +755,11 @@ mod tests {
         );
         let closed = labels(&closed);
         let at = closed.iter().position(|row| row == "m6").unwrap();
-        assert_eq!(closed[at..at + 4], ["m6", "results", "m7", "ended"]);
+        assert_eq!(
+            closed[at..at + 5],
+            ["m6", "results", "m7", "ended", "next"],
+            "the next step comes after the exam ended line, not inside the chapter"
+        );
     }
 
     #[test]

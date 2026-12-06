@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::confine;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Event, Landed, Recipient, ReplyBox, Row};
+use crate::model::{self, Appealed, Back, Event, Landed, Landing, Recipient, ReplyBox, Row};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -60,7 +60,7 @@ impl Workspace {
         self.notices.sent = None;
         self.taking = takes;
         self.go(Event::AskDean, cx);
-        self.land(None, cx);
+        self.land_at(Landing::End, cx);
         self.focus_reply_box(window, cx);
     }
 

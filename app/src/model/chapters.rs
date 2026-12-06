@@ -313,9 +313,9 @@ mod tests {
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
         let shown = labels(&rows);
         assert_eq!(
-            shown[shown.len() - 3..],
-            ["results", "ended", "== Planning"],
-            "a closed chapter's last row is its end line, after its results"
+            shown[shown.len() - 4..],
+            ["results", "ended", "next", "== Planning"],
+            "a closed chapter's end line comes after its results, then the next step follows"
         );
         let head = head_of(&rows, &chapter_key("t2", examiner.run, false));
         assert_eq!(head.who(), "the examiner · 17:00 to 17:30 · ended");

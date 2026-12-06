@@ -376,6 +376,12 @@ impl Place<'_, '_> {
                 rows.extend(said);
                 if !live {
                     rows.push(Row::Ended(self.ended(chapter)));
+                    if offer
+                        && let Some(today) = views.today
+                        && let Some(next) = next_step(today, views, self.show.now)
+                    {
+                        rows.push(Row::Next(next));
+                    }
                 }
             }
             None if !live => {
@@ -393,9 +399,8 @@ impl Place<'_, '_> {
     }
 
     /// The results card of an examiner's run that has stopped examining and graded
-    /// something. `latest` gives it the next step. Messages without a run belong to none,
-    /// so their chapter takes no results.
-    pub(super) fn results(&self, chapter: &Chapter, live: bool, latest: bool) -> Option<Results> {
+    /// something. Messages without a run belong to none, so their chapter takes no results.
+    pub(super) fn results(&self, chapter: &Chapter, live: bool, _latest: bool) -> Option<Results> {
         let views = self.views;
         if chapter.role != Role::Examiner || chapter.run.is_none() {
             return None;
@@ -442,7 +447,7 @@ impl Place<'_, '_> {
         if graded.is_empty() {
             return None;
         }
-        Some(results(views, &graded, latest, self.show.now))
+        Some(results(views, &graded, self.show.now))
     }
 
     /// When a closed chapter ended: when its run closed, else its last message.
@@ -670,27 +675,49 @@ pub enum Landing {
 }
 
 /// Where the thread lands: at a done examined step's results card when `results_of` names
-/// that run's chapter, else at that chapter's head; everywhere else, and when the chapter
-/// is not in the thread, at its end.
+/// that run's chapter, else at that chapter's head; when `results_of` is none, at the
+/// results card of an open ended exam chapter if nothing has spoken after it; everywhere
+/// else, at its end.
 pub fn landing(rows: &[Row], results_of: Option<&str>) -> Landing {
-    let Some(head) =
-        results_of.and_then(|key| rows.iter().position(|row| head_key(row) == Some(key)))
-    else {
-        return Landing::End;
-    };
+    if let Some(key) = results_of {
+        let Some(head) = rows.iter().position(|row| head_key(row) == Some(key)) else {
+            return Landing::End;
+        };
+        let card = rows
+            .iter()
+            .enumerate()
+            .skip(head + 1)
+            .take_while(|(_, row)| !starts_part(row))
+            .find(|(_, row)| matches!(row, Row::Results(_)))
+            .map_or(head, |(index, _)| index);
+        return Landing::Row(card);
+    }
+    ended_results(rows).map_or(Landing::End, Landing::Row)
+}
+
+/// The results card of an open ended exam chapter when nothing has spoken after it.
+fn ended_results(rows: &[Row]) -> Option<usize> {
     let card = rows
         .iter()
-        .enumerate()
-        .skip(head + 1)
-        .take_while(|(_, row)| {
-            !matches!(
-                row,
-                Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
-            )
-        })
-        .find(|(_, row)| matches!(row, Row::Results(_)))
-        .map_or(head, |(index, _)| index);
-    Landing::Row(card)
+        .rposition(|row| matches!(row, Row::Results(_)))?;
+    let head = rows[..card].iter().rposition(starts_part)?;
+    let Row::Chapter(head_row) = &rows[head] else {
+        return None;
+    };
+    if !head_row.open || head_row.live || head_row.current {
+        return None;
+    }
+    let after = rows[card + 1..]
+        .iter()
+        .position(starts_part)
+        .map_or(rows.len(), |offset| card + 1 + offset);
+    let spoke_after = rows[after..].iter().any(|row| {
+        matches!(
+            row,
+            Row::Message(_) | Row::OnTheWay { .. } | Row::Writing(_)
+        )
+    });
+    (!spoke_after).then_some(card)
 }
 
 /// Where the thread lands to show the chapter `key` names: at its last message, at its
@@ -1259,8 +1286,22 @@ mod tests {
         assert!(matches!(rows[card], Row::Results(_)));
         assert_eq!(
             landing(&rows, None),
+            Landing::Row(card),
+            "an ended, graded exam with nothing spoken after it lands at its results card"
+        );
+        let dean_now = session("t6", Role::Dean, "2026-11-24T17:30:00Z");
+        let mut with_reply = all.clone();
+        with_reply.push(message("d2", &dean_now, Kind::Say, "2026-11-24T17:31:00Z"));
+        let after_reply = rows_of(
+            views(&with_reply, std::slice::from_ref(&dean_now), Some(&plan)),
+            &Recipient::Session(dean_now.clone()),
+            &HashSet::from([exam_key]),
+            0,
+        );
+        assert_eq!(
+            landing(&after_reply, None),
             Landing::End,
-            "a conversation, a start, a send and Back land at the end"
+            "once a later conversation has spoken, landing goes to the end"
         );
         assert_eq!(landing(&rows, Some("t9@0")), Landing::End);
     }
@@ -1598,7 +1639,7 @@ mod tests {
             .unwrap();
         let mut new = old.clone();
         if let Row::Results(results) = &mut new[card] {
-            results.latest = !results.latest;
+            results.title.push_str(" (updated)");
         }
         assert_eq!(
             same_place(&old, &new, card),
