@@ -87,7 +87,7 @@ impl RenderOnce for VerticalScroll {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&handle)
-                    .child(self.content),
+                    .child(self.content.flex_none()),
             )
             .child(
                 div().absolute().inset_0().child(
@@ -481,7 +481,7 @@ fn step(
                         .min_w_0()
                         .flex_wrap()
                         .items_center()
-                        .gap_x(px(8.))
+                        .gap_x(px(12.))
                         .gap_y(px(2.))
                         .child(div().min_w_0().child(unbroken(&step.detail)))
                         .when_some(link, |el, link| el.child(link)),
@@ -562,8 +562,10 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
         let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
+        let group = SharedString::from(format!("day-subject-{}", s.topic));
         let row = h_flex()
             .id(SharedString::from(format!("open-{}", s.topic)))
+            .group(group.clone())
             .role(Role::Button)
             .gap(px(8.))
             .items_center()
@@ -591,7 +593,10 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
                     )
                     .child(div().text_size(px(12.5)).child(s.next.clone())),
             )
-            .child(chevron(if on { p.ink2 } else { p.faint }));
+            .child(
+                chevron(if on { p.ink2 } else { p.faint })
+                    .group_hover(group, |el| el.text_color(p.ink2)),
+            );
         controls::focusable(row, false, p.accent)
     }))
 }
@@ -608,6 +613,7 @@ pub fn home_subjects(
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
         let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
+        let group = SharedString::from(format!("home-subject-{}", s.topic));
         let count = s.home_count(shared_target);
         let hold = s.hold_line().map(str::to_string);
         let bar = s.reached.filter(|_| s.lessons > 0).map(|reached| {
@@ -617,11 +623,13 @@ pub fn home_subjects(
                 .w(px(48.))
                 .h(px(4.))
                 .rounded_full()
-                .bg(p.rule2)
+                .bg(if on { p.paper } else { p.rule2 })
+                .group_hover(group.clone(), |el| el.bg(p.paper))
                 .child(div().h_full().w(relative(share)).rounded_full().bg(p.ink2))
         });
         let row = h_flex()
             .id(SharedString::from(format!("open-{}", s.topic)))
+            .group(group.clone())
             .role(Role::Button)
             .gap(px(10.))
             .items_center()
@@ -656,7 +664,10 @@ pub fn home_subjects(
                     .child(div().text_color(p.ink2).child(count))
                     .when_some(hold, |el, hold| el.child("·").child(hold)),
             )
-            .child(chevron(if on { p.ink2 } else { p.faint }));
+            .child(
+                chevron(if on { p.ink2 } else { p.faint })
+                    .group_hover(group, |el| el.text_color(p.ink2)),
+            );
         controls::focusable(row, false, p.accent)
     }))
 }

@@ -596,7 +596,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                                         .flex_none()
                                         .text_color(p.accent)
                                         .group_hover(group.clone(), |el| el.text_color(p.ink))
-                                        .group_active(group, |el| el.text_color(p.ink))
+                                        .group_active(group.clone(), |el| el.text_color(p.ink))
                                         .child("now · waits for your answer ·"),
                                 )
                         })
@@ -613,7 +613,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                 })
                 .child(count),
         )
-        .child(chevron(p))
+        .child(chevron(p).group_hover(group, |el| el.text_color(p.ink2)))
 }
 
 /// A row that opens something: the whole of it is the click, with Tab focus and the

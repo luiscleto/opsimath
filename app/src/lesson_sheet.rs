@@ -45,8 +45,7 @@ impl Links {
     }
 }
 
-/// An inline underlined link that takes Tab focus, activates on Enter and Space, and
-/// keeps focus where it was on pointer press.
+/// An inline underlined link that takes Tab focus and activates on Enter and Space.
 #[derive(IntoElement)]
 pub struct Link {
     lesson: String,
@@ -57,14 +56,8 @@ pub struct Link {
 }
 
 impl RenderOnce for Link {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let id = SharedString::from(format!("reading-{}", self.lesson));
-        let focus = window
-            .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
-                controls::tab_handle(cx)
-            })
-            .read(cx)
-            .clone();
         let p = self.palette;
         let lesson = self.lesson;
         let on_press = self.on_press;
@@ -72,8 +65,8 @@ impl RenderOnce for Link {
             .role(Role::Button)
             .aria_label(self.words)
             .aria_expanded(self.open)
-            .track_focus(&focus)
             .flex_none()
+            .mx(px(-4.))
             .when(self.open, |el| el.bg(p.selected).text_color(p.ink))
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
