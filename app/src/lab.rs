@@ -11,7 +11,12 @@ use crate::controls;
 use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
+<<<<<<< HEAD
 use crate::theme::{Ground, MONO, SANS};
+=======
+use crate::setup_view;
+use crate::theme::{MONO, SANS};
+>>>>>>> 8f2c522 (Keep shared controls free of custom track_focus, improve row contrast, and add PageDown/PageUp scroll)
 use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
 use crate::views::Source;
 
@@ -84,10 +89,10 @@ pub struct Drawer<'a> {
     pub width: f32,
     /// Over the thread, with a Close button, rather than beside it.
     pub sheet: bool,
+    /// The drawer's scroll, for PageDown and PageUp.
+    pub drawer_scroll: ScrollHandle,
     /// The output's scroll, which opens at its end, where test runners sum up.
     pub output_scroll: ScrollHandle,
-    pub check_focus: Option<FocusHandle>,
-    pub stop_focus: Option<FocusHandle>,
     pub on_folder: OnClick,
     pub on_check: OnClick,
     pub on_stop: OnClick,
@@ -112,8 +117,15 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
                 .on_click(d.on_close),
             )
         });
+    let drawer_scroll = d.drawer_scroll.clone();
     let mut col = v_flex()
         .id("lab-drawer")
+        .track_scroll(&d.drawer_scroll)
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            if setup_view::scroll_by_key(&drawer_scroll, event) {
+                cx.stop_propagation();
+            }
+        })
         .w(px(d.width))
         .h_full()
         .flex_none()
@@ -157,12 +169,9 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         .when(
             card.can_check && !d.checking && d.elsewhere.is_none(),
             |el| {
-                let button = controls::quiet_button("lab-check", "Run the check", p);
-                let button = match d.check_focus.as_ref() {
-                    Some(handle) => button.track_focus(handle),
-                    None => button,
-                };
-                el.child(button.on_click(d.on_check))
+                el.child(
+                    controls::quiet_button("lab-check", "Run the check", p).on_click(d.on_check),
+                )
             },
         )
         .when_some(d.elsewhere.filter(|_| card.can_check), |el, title| {
@@ -184,12 +193,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
                 "lab-busy", label, false, true, p,
             ))
             .when(!d.stopping, |el| {
-                let button = controls::quiet_button("lab-stop", "Stop", p);
-                let button = match d.stop_focus.as_ref() {
-                    Some(handle) => button.track_focus(handle),
-                    None => button,
-                };
-                el.child(button.on_click(d.on_stop))
+                el.child(controls::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
             })
         });
     let task = task_box(card, true, frame)

@@ -10,7 +10,6 @@ use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
-use crate::controls;
 use crate::model::{self, Recipient};
 use crate::opsi::Stop;
 use crate::settings;
@@ -37,10 +36,7 @@ pub(super) struct LabState {
     /// The drawer's contents from the last good read, and the day they were worked out
     /// on, since a check's time reads differently from the next day.
     prepared: Option<(Rc<lab::Prepared>, NaiveDate)>,
-    /// Persistent focus handles for Run the check and Stop so keyboard focus moves cleanly
-    /// between them while a check runs.
-    check_focus: Option<FocusHandle>,
-    stop_focus: Option<FocusHandle>,
+    scroll: ScrollHandle,
 }
 
 /// What a finished read of the lab asks for next.
@@ -62,15 +58,8 @@ impl LabState {
             read_again: false,
             shown_check: None,
             prepared: None,
-            check_focus: None,
-            stop_focus: None,
+            scroll: ScrollHandle::new(),
         }
-    }
-
-    fn with_focus(mut self, cx: &mut App) -> LabState {
-        self.check_focus = Some(controls::tab_handle(cx));
-        self.stop_focus = Some(controls::tab_handle(cx));
-        self
     }
 
     /// Starts a read, unless one is on its way: that one then reads again when it is done.
@@ -124,9 +113,6 @@ pub(super) struct Checking {
     key: String,
     title: String,
     pub(super) stop: Arc<Stop>,
-    /// The check was started or stopped by keyboard, so focus returns to Run the check
-    /// once it finishes.
-    refocus_check: bool,
 }
 
 impl Drop for Checking {
@@ -144,7 +130,7 @@ impl Workspace {
         }
         self.lab_generations += 1;
         let generation = self.lab_generations;
-        self.lab_state = key.map(|key| LabState::new(key, generation).with_focus(cx));
+        self.lab_state = key.map(|key| LabState::new(key, generation));
         self.watch_lab(cx);
     }
 
@@ -236,7 +222,7 @@ impl Workspace {
 
     /// Runs the lab's check with `opsi check`, then reads the lab again for its result.
     /// One check runs at a time.
-    fn run_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_check(&mut self, cx: &mut Context<Self>) {
         let Some(state) = &self.lab_state else {
             return;
         };
@@ -249,39 +235,23 @@ impl Workspace {
             .value
             .as_ref()
             .map_or_else(|| key.clone(), |lab| lab.title.clone());
-        let from_keyboard = state
-            .check_focus
-            .as_ref()
-            .is_some_and(|handle| handle.is_focused(window));
-        if from_keyboard && let Some(stop_focus) = state.stop_focus.as_ref() {
-            window.focus(stop_focus, cx);
-        }
         let stop = Arc::new(Stop::default());
         self.checking = Some(Checking {
             key: key.clone(),
             title,
             stop: stop.clone(),
-            refocus_check: from_keyboard,
         });
         self.check_said = None;
         cx.notify();
         let opsi = self.opsi.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let asked = key.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move { opsi.check(&asked, stop) })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let stop_focused = this
-                    .lab_state
-                    .as_ref()
-                    .and_then(|state| state.stop_focus.as_ref())
-                    .is_some_and(|handle| handle.is_focused(window));
-                let refocus = this
-                    .checking
-                    .take()
-                    .is_some_and(|c| c.refocus_check || stop_focused);
+            let _ = this.update(cx, |this, cx| {
+                this.checking = None;
                 let lines = match result {
                     Ok(notes) => notes,
                     Err(error) => vec![format!("{error:#}")],
@@ -289,16 +259,7 @@ impl Workspace {
                 if !lines.is_empty() {
                     let lines = lines.iter().map(|l| model::capitalise_keep_article(l));
                     let said = model::Said::new(lines.collect());
-                    this.check_said = Some((key.clone(), said, this.lab_reads));
-                }
-                if refocus
-                    && let Some(handle) = this
-                        .lab_state
-                        .as_ref()
-                        .filter(|state| state.key == key)
-                        .and_then(|state| state.check_focus.as_ref())
-                {
-                    window.focus(handle, cx);
+                    this.check_said = Some((key, said, this.lab_reads));
                 }
                 this.read_lab(cx);
                 cx.notify();
@@ -336,14 +297,8 @@ impl Workspace {
     }
 
     /// Asks the check on its way to stop.
-    fn stop_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let stop_focused = self
-            .lab_state
-            .as_ref()
-            .and_then(|state| state.stop_focus.as_ref())
-            .is_some_and(|handle| handle.is_focused(window));
-        if let Some(checking) = &mut self.checking {
-            checking.refocus_check |= stop_focused;
+    fn stop_check(&mut self, cx: &mut Context<Self>) {
+        if let Some(checking) = &self.checking {
             checking.stop.ask();
         }
         cx.notify();
@@ -454,16 +409,15 @@ impl Workspace {
                     .unwrap_or_default(),
                 width,
                 sheet,
+                drawer_scroll: state.scroll.clone(),
                 output_scroll: self.output_scroll.clone(),
-                check_focus: state.check_focus.clone(),
-                stop_focus: state.stop_focus.clone(),
                 on_folder: Box::new(cx.listener(move |this, _, _, cx| {
                     if let Some(folder) = folder.clone() {
                         this.open_lab_folder(folder, cx);
                     }
                 })),
-                on_check: Box::new(cx.listener(|this, _, window, cx| this.run_check(window, cx))),
-                on_stop: Box::new(cx.listener(|this, _, window, cx| this.stop_check(window, cx))),
+                on_check: Box::new(cx.listener(|this, _, _, cx| this.run_check(cx))),
+                on_stop: Box::new(cx.listener(|this, _, _, cx| this.stop_check(cx))),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, window, cx| {
                     this.drawer_run = None;
@@ -505,7 +459,6 @@ mod tests {
             key: "go/g3.1".into(),
             title: "Errors".into(),
             stop: stop.clone(),
-            refocus_check: false,
         };
         assert!(!stop.asked());
         drop(checking);

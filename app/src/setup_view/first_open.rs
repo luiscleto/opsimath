@@ -41,6 +41,7 @@ pub struct Setup {
     error: Option<String>,
     theme: Choice,
     focus: FocusHandle,
+    scroll: ScrollHandle,
     /// The folder this setup made a vault in before a later step failed: it goes on to
     /// the agents again rather than opening half set up.
     made: Option<PathBuf>,
@@ -94,6 +95,7 @@ impl Setup {
             error: None,
             theme,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             made: None,
             seen: None,
             gone,
@@ -105,6 +107,16 @@ impl Setup {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.folder.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn focus_first_agent(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.on_next_frame(window, |this, window, cx| {
+            if this.step == Step::Agents {
+                window.focus(&this.focus, cx);
+                window.focus_next(cx);
+            }
+        });
     }
 
     /// Asks opsi, outside any vault, which agents it knows and whether the host is there.
@@ -130,8 +142,7 @@ impl Setup {
                         });
                         this.config = Some(Ok(config));
                         if this.step == Step::Agents {
-                            this.form
-                                .update(cx, |form, cx| form.focus_selected(window, cx));
+                            this.focus_first_agent(window, cx);
                         }
                     }
                     Err(error) => this.config = Some(Err(format!("{error:#}"))),
@@ -242,8 +253,7 @@ impl Setup {
                     (_, Some(Err(error))) => this.error = Some(format!("{error:#}")),
                     (_, None) => {
                         this.step = Step::Agents;
-                        this.form
-                            .update(cx, |form, cx| form.focus_selected(window, cx));
+                        this.focus_first_agent(window, cx);
                     }
                 }
                 cx.notify();
@@ -470,9 +480,11 @@ impl Render for Setup {
             Step::Folder => "Step 1 of 2",
             Step::Agents => "Step 2 of 2",
         };
+        let scroll = self.scroll.clone();
         div()
             .id("setup")
             .track_focus(&self.focus)
+            .track_scroll(&self.scroll)
             .size_full()
             .bg(p.paper)
             .text_color(p.ink)
@@ -480,6 +492,11 @@ impl Render for Setup {
             .on_action(
                 cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
             )
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if super::scroll_by_key(&scroll, event) {
+                    cx.stop_propagation();
+                }
+            })
             .overflow_y_scroll()
             .child(
                 v_flex()

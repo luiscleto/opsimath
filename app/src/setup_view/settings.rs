@@ -58,8 +58,8 @@ pub struct Settings {
     saved: Option<Choices>,
     /// The destination waiting for confirmation while agent edits are unsaved.
     pending_leave: Option<LeaveTo>,
-    stay_focus: FocusHandle,
-    discard_focus: FocusHandle,
+    prompt_focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -75,12 +75,16 @@ impl Settings {
             folder_error: None,
             saved: None,
             pending_leave: None,
-            stay_focus: controls::tab_handle(cx),
-            discard_focus: controls::tab_handle(cx),
+            prompt_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         };
         cx.observe(&settings.form, |_, _, cx| cx.notify()).detach();
         settings.read(true, window, cx);
         settings
+    }
+
+    pub fn scroll(&self) -> ScrollHandle {
+        self.scroll.clone()
     }
 
     /// Whether the agents form currently holds unsaved changes against the vault's config.
@@ -101,7 +105,14 @@ impl Settings {
 
     pub fn ask_to_leave(&mut self, to: LeaveTo, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_leave = Some(to);
-        window.focus(&self.stay_focus, cx);
+        window.focus(&self.prompt_focus, cx);
+        cx.on_next_frame(window, |this, window, cx| {
+            if this.pending_leave.is_some() {
+                window.focus(&this.prompt_focus, cx);
+                window.focus_next(cx);
+                window.focus_next(cx);
+            }
+        });
         cx.notify();
     }
 
@@ -119,12 +130,8 @@ impl Settings {
         target
     }
 
-    pub fn stay_focus(&self) -> &FocusHandle {
-        &self.stay_focus
-    }
-
-    pub fn discard_focus(&self) -> &FocusHandle {
-        &self.discard_focus
+    pub fn prompt_focus(&self) -> &FocusHandle {
+        &self.prompt_focus
     }
 
     /// Reads the vault's settings; with `form`, shows them in the form too, which
@@ -535,13 +542,7 @@ pub fn shortcuts_section(p: Palette) -> Div {
 }
 
 /// The confirmation card shown when leaving Settings with unsaved agent edits.
-pub fn leave_prompt(
-    stay_focus: &FocusHandle,
-    discard_focus: &FocusHandle,
-    on_stay: OnClick,
-    on_discard: OnClick,
-    p: Palette,
-) -> Div {
+pub fn leave_prompt(on_stay: OnClick, on_discard: OnClick, p: Palette) -> Div {
     v_flex()
         .w(px(400.))
         .max_w_full()
@@ -580,12 +581,10 @@ pub fn leave_prompt(
                 .justify_end()
                 .child(
                     controls::quiet_button("discard-settings", "Discard changes", p)
-                        .track_focus(discard_focus)
                         .on_click(on_discard),
                 )
                 .child(
                     controls::primary_button("stay-settings", "Keep editing", false, p)
-                        .track_focus(stay_focus)
                         .on_click(on_stay),
                 ),
         )

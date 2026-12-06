@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::controls;
 use crate::home;
 use crate::model::{self, Lesson, LessonDetail, NoLessons, Part, Placement};
+use crate::setup_view;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Frame, OnClick};
 use crate::views::{MapTopic, Source};
@@ -208,8 +209,16 @@ struct SubjectsBody {
 }
 
 impl RenderOnce for SubjectsBody {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
+        let list_scroll = window
+            .use_keyed_state("subjects-list-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let detail_scroll = window
+            .use_keyed_state("subjects-detail-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let sheet_width = self
             .room
             .sheet_width(f32::from(window.viewport_size().width));
@@ -219,8 +228,15 @@ impl RenderOnce for SubjectsBody {
             if self.showing_detail
                 && let Some(detail) = self.detail
             {
+                let scroll_keys = detail_scroll.clone();
                 return v_flex()
                     .id("lesson")
+                    .track_scroll(&detail_scroll)
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if setup_view::scroll_by_key(&scroll_keys, event) {
+                            cx.stop_propagation();
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -242,7 +258,14 @@ impl RenderOnce for SubjectsBody {
                     ))
                     .into_any_element();
             }
+            let scroll_keys = list_scroll.clone();
             return lesson_list(&self.parts, open, &self.on_lesson, p)
+                .track_scroll(&list_scroll)
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    if setup_view::scroll_by_key(&scroll_keys, event) {
+                        cx.stop_propagation();
+                    }
+                })
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -251,7 +274,14 @@ impl RenderOnce for SubjectsBody {
                 .pb(px(18.))
                 .into_any_element();
         }
+        let list_keys = list_scroll.clone();
         let list = lesson_list(&self.parts, open, &self.on_lesson, p)
+            .track_scroll(&list_scroll)
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if setup_view::scroll_by_key(&list_keys, event) {
+                    cx.stop_propagation();
+                }
+            })
             .w(relative(0.46))
             .min_w(px(360.))
             .max_w(px(470.))
@@ -263,8 +293,15 @@ impl RenderOnce for SubjectsBody {
             .pb(px(16.))
             .border_r_1()
             .border_color(p.rule);
+        let detail_keys = detail_scroll.clone();
         let right = v_flex()
             .id("lesson")
+            .track_scroll(&detail_scroll)
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if setup_view::scroll_by_key(&detail_keys, event) {
+                    cx.stop_propagation();
+                }
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -428,13 +465,14 @@ fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
         )
 }
 
-fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
+fn pips(level: u8, fading: bool, open: bool, group: SharedString, p: Palette) -> Div {
     h_flex()
         .w(px(58.))
         .flex_none()
         .gap(px(3.))
         .children((1..=5).map(|step| {
             let filled = step <= level;
+            let group = group.clone();
             div()
                 .flex_1()
                 .h(px(6.))
@@ -442,7 +480,8 @@ fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
                 .map(|el| match (filled, fading) {
                     (true, true) => el.border(px(1.5)).border_color(p.ink2),
                     (true, false) => el.bg(p.ink2),
-                    (false, _) => el.bg(if open { p.paper } else { p.rule2 }),
+                    (false, _) if open => el.bg(p.paper),
+                    (false, _) => el.bg(p.rule2).group_hover(group, |el| el.bg(p.paper)),
                 })
         }))
 }
@@ -450,10 +489,12 @@ fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
 fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
     let key = lesson.key.clone();
     let on_lesson = on_lesson.clone();
+    let row_id = SharedString::from(format!("lesson-{}", lesson.key));
     let inline_waits = lesson.waits_inline();
     let waits_below = !lesson.waits.is_empty() && !inline_waits;
     let el = v_flex()
-        .id(SharedString::from(format!("lesson-{}", lesson.key)))
+        .id(row_id.clone())
+        .group(row_id.clone())
         .role(Role::Button)
         .aria_selected(open)
         .w_full()
@@ -481,12 +522,13 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                         .text_color(p.ink)
                         .child(lesson.title.clone()),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .mt(px(6.))
-                        .child(pips(lesson.level, lesson.fading, open, p)),
-                ),
+                .child(div().flex_none().mt(px(6.)).child(pips(
+                    lesson.level,
+                    lesson.fading,
+                    open,
+                    row_id.clone(),
+                    p,
+                ))),
         )
         .child(
             h_flex()

@@ -194,11 +194,10 @@ impl Workspace {
             p,
         );
         let shortcuts = setup_view::shortcuts_section(p);
+        let scroll = settings.read(cx).scroll();
+        let scroll_for_keys = scroll.clone();
         let leave_overlay = settings.read(cx).pending_leave().is_some().then(|| {
-            let stay_focus = settings.read(cx).stay_focus().clone();
-            let discard_focus = settings.read(cx).discard_focus().clone();
-            let stay_for_keys = stay_focus.clone();
-            let discard_for_keys = discard_focus.clone();
+            let prompt_focus = settings.read(cx).prompt_focus().clone();
             let stay_settings = settings.clone();
             let stay_backdrop = settings.clone();
             let discard_settings = settings.clone();
@@ -219,30 +218,29 @@ impl Workspace {
                     window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }))
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    match event.keystroke.key.as_str() {
-                        "left" | "up" => {
-                            cx.stop_propagation();
-                            window.focus(&discard_for_keys, cx);
-                        }
-                        "right" | "down" => {
-                            cx.stop_propagation();
-                            window.focus(&stay_for_keys, cx);
-                        }
-                        _ => {}
-                    }
-                })
                 .child(
                     div()
                         .id("settings-leave-card")
+                        .track_focus(&prompt_focus)
                         .occlude()
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_key_down(|event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            match event.keystroke.key.as_str() {
+                                "left" | "up" => {
+                                    cx.stop_propagation();
+                                    window.focus_prev(cx);
+                                }
+                                "right" | "down" => {
+                                    cx.stop_propagation();
+                                    window.focus_next(cx);
+                                }
+                                _ => {}
+                            }
+                        })
                         .child(setup_view::leave_prompt(
-                            &stay_focus,
-                            &discard_focus,
                             Box::new(cx.listener(move |this, _, window, cx| {
                                 stay_settings.update(cx, |s, cx| s.cancel_leave(cx));
                                 window.focus(&this.settings_focus, cx);
@@ -265,6 +263,11 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &GoHome, window, cx| {
                 this.try_leave_settings(LeaveTo::Home, window, cx);
             }))
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if setup_view::scroll_by_key(&scroll_for_keys, event) {
+                    cx.stop_propagation();
+                }
+            })
             .bg(p.paper)
             .text_color(p.ink)
             .font_family(SANS)
@@ -273,6 +276,7 @@ impl Workspace {
                 "settings-scroll",
                 div()
                     .id("settings-page")
+                    .track_scroll(&scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
