@@ -294,6 +294,12 @@ pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
     }
 }
 
+/// Whether PageUp/PageDown belongs to the focused text box (moving its caret inside a
+/// scrollable draft) rather than scrolling the enclosing page.
+pub fn box_takes_page_key(content_height: f32, viewport_height: f32) -> bool {
+    viewport_height > 0. && content_height > viewport_height + 1.
+}
+
 /// Which right-side action in the top bar stands out with a filled button, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StandOut {
@@ -827,5 +833,44 @@ mod tests {
             None,
             "an oversized element at the top stays aligned with the top"
         );
+    }
+
+    #[test]
+    fn page_keys_belong_to_a_text_box_only_when_its_text_overflows_its_viewport() {
+        assert!(!box_takes_page_key(0., 0.));
+        assert!(!box_takes_page_key(24., 0.));
+        assert!(!box_takes_page_key(48., 48.));
+        assert!(!box_takes_page_key(48.5, 48.));
+        assert!(box_takes_page_key(120., 48.));
+        assert!(box_takes_page_key(320., 260.));
+    }
+
+    #[test]
+    fn exam_label_and_dirty_settings_over_exam_layer_priority() {
+        assert_eq!(exam_label(false), "Go to the exam");
+        assert_eq!(exam_label(true), "Back to the exam");
+
+        let dirty_over_exam = Layers {
+            in_room: true,
+            settings: true,
+            leave_prompt: true,
+            ..Layers::default()
+        };
+        assert_eq!(
+            dirty_over_exam.top_focus_layer(),
+            Some(FocusLayer::LeavePrompt)
+        );
+        assert!(dirty_over_exam.blocks_page_scroll());
+
+        let clean_over_exam = Layers {
+            in_room: true,
+            settings: true,
+            ..Layers::default()
+        };
+        assert_eq!(
+            clean_over_exam.top_focus_layer(),
+            Some(FocusLayer::Settings)
+        );
+        assert!(!clean_over_exam.blocks_page_scroll());
     }
 }

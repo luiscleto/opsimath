@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use chrono::Local;
 use gpui_kit::base::FocusTrapElement as _;
-use gpui_kit::component::input::{MovePageDown, MovePageUp, Paste};
+use gpui_kit::component::input::Paste;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -109,9 +109,10 @@ impl Render for Workspace {
                 return page_root(div(), cx)
                     .track_focus(&self.page_focus)
                     .child(
-                        controls::on_page_scroll(
+                        controls::on_page_scroll_boxes(
                             div().size_full().track_focus(&self.room_focus),
                             room_scroll,
+                            vec![self.answer_box.clone(), self.ask_box.clone()],
                             !room_scroll_blocked,
                         )
                         .child(self.room_view(&room, window, cx)),
@@ -573,11 +574,7 @@ impl Workspace {
                 .left_0()
                 .size_full()
                 .when_some(active_scroll, |el, scroll| {
-                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if !blocked && controls::scroll_by_key(&scroll, event, window) {
-                            cx.stop_propagation();
-                        }
-                    })
+                    controls::on_page_scroll(el, scroll, !blocked)
                 })
                 .child(sheet)
                 .focus_trap("subjects-trap", &self.subjects_focus)
@@ -859,33 +856,19 @@ impl Workspace {
             )
         });
         let blocked = self.layers(window, cx).blocks_page_scroll();
-        let pane_view = v_flex()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(p.paper)
-            .when(!blocked, |el| {
-                el.capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
-                    this.scroll_thread_page(false, window, cx);
-                    cx.stop_propagation();
-                }))
-                .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
-                    this.scroll_thread_page(true, window, cx);
-                    cx.stop_propagation();
-                }))
-                .on_key_down(cx.listener(
-                    |this, event: &KeyDownEvent, window, cx| {
-                        if this.scroll_thread_by_key(event, window, cx) {
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-            })
-            .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
-            .children(banner)
-            .child(div().flex_1().min_h_0().child(list))
-            .child(foot);
+        let thread_entity = cx.entity();
+        let pane_view = controls::on_page_scroll_with(
+            v_flex().relative().flex_1().min_w_0().h_full().bg(p.paper),
+            !blocked,
+            vec![self.reply_box.clone()],
+            move |down, window, cx| {
+                thread_entity.update(cx, |this, cx| this.scroll_thread_page(down, window, cx))
+            },
+        )
+        .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
+        .children(banner)
+        .child(div().flex_1().min_h_0().child(list))
+        .child(foot);
 
         let day_over = (!layout.day_column && self.day_open).then(|| {
             over_page(
@@ -982,7 +965,9 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| this.keep_lab_width(false, cx)),
                     )
             })
-            .when(layout.day_column, |el| el.child(self.day_column(true, cx)))
+            .when(layout.day_column, |el| {
+                el.child(self.day_column(!blocked, cx))
+            })
             .child(pane_view)
             .children(lab_beside)
             .children(day_over)

@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::{MovePageDown, MovePageUp};
+use gpui_kit::component::input::{MovePageDown, MovePageUp, TextareaState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -330,41 +330,79 @@ fn scroll_by(handle: &ScrollHandle, dx: f32, dy: f32, window: &mut Window) {
     }
 }
 
-/// Scrolls a vertically scrollable container by one step on PageDown or PageUp, refreshing
-/// the window so the new offset paints immediately.
-pub fn scroll_by_key(handle: &ScrollHandle, event: &KeyDownEvent, window: &mut Window) -> bool {
-    if event.keystroke.modifiers.modified() {
-        return false;
-    }
-    let dy = match event.keystroke.key.as_str() {
-        "pagedown" => -360.,
-        "pageup" => 360.,
-        _ => return false,
-    };
-    scroll_by(handle, 0., dy, window);
-    true
+/// Pixels moved by one PageUp or PageDown step.
+pub const PAGE_STEP: f32 = 360.;
+
+/// Whether any focused text box in `boxes` overflows its visible height and therefore owns
+/// PageUp/PageDown for caret movement.
+fn focused_box_overflows(boxes: &[Entity<TextareaState>], window: &Window, cx: &App) -> bool {
+    boxes.iter().any(|field| {
+        let state = field.read(cx);
+        state.focus_handle(cx).is_focused(window)
+            && model::box_takes_page_key(
+                state.content_height_f64() as f32,
+                f32::from(state.input_bounds().size.height),
+            )
+    })
 }
 
-/// Attaches PageUp and PageDown scrolling for `handle` to `el` when `enabled`, catching
-/// `MovePageUp`/`MovePageDown` too so PageUp/PageDown scroll even from inside a text box.
-pub fn on_page_scroll<E: InteractiveElement>(el: E, handle: ScrollHandle, enabled: bool) -> E {
+/// Attaches PageUp and PageDown scrolling (`scroll(down, window, cx)`) to `el` when
+/// `enabled`, yielding to any focused text box in `boxes` whose text overflows its box.
+pub fn on_page_scroll_with<E: InteractiveElement>(
+    el: E,
+    enabled: bool,
+    boxes: Vec<Entity<TextareaState>>,
+    scroll: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> E {
     if !enabled {
         return el;
     }
-    let up = handle.clone();
-    let down = handle.clone();
+    let up_boxes = boxes.clone();
+    let up_scroll = scroll.clone();
+    let down_boxes = boxes;
+    let down_scroll = scroll.clone();
     el.capture_action(move |_: &MovePageUp, window, cx| {
-        scroll_by(&up, 0., 360., window);
-        cx.stop_propagation();
-    })
-    .capture_action(move |_: &MovePageDown, window, cx| {
-        scroll_by(&down, 0., -360., window);
-        cx.stop_propagation();
-    })
-    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-        if scroll_by_key(&handle, event, window) {
+        if !focused_box_overflows(&up_boxes, window, cx) {
+            up_scroll(false, window, cx);
             cx.stop_propagation();
         }
+    })
+    .capture_action(move |_: &MovePageDown, window, cx| {
+        if !focused_box_overflows(&down_boxes, window, cx) {
+            down_scroll(true, window, cx);
+            cx.stop_propagation();
+        }
+    })
+    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "pagedown" => true,
+            "pageup" => false,
+            _ => return,
+        };
+        scroll(down, window, cx);
+        cx.stop_propagation();
+    })
+}
+
+/// Attaches PageUp and PageDown scrolling for `handle` to `el` when `enabled`.
+pub fn on_page_scroll<E: InteractiveElement>(el: E, handle: ScrollHandle, enabled: bool) -> E {
+    on_page_scroll_boxes(el, handle, Vec::new(), enabled)
+}
+
+/// Attaches PageUp and PageDown scrolling for `handle` to `el` when `enabled`, yielding
+/// to any focused text box in `boxes` whose text overflows its visible viewport.
+pub fn on_page_scroll_boxes<E: InteractiveElement>(
+    el: E,
+    handle: ScrollHandle,
+    boxes: Vec<Entity<TextareaState>>,
+    enabled: bool,
+) -> E {
+    on_page_scroll_with(el, enabled, boxes, move |down, window, _| {
+        let dy = if down { -PAGE_STEP } else { PAGE_STEP };
+        scroll_by(&handle, 0., dy, window);
     })
 }
 
@@ -379,8 +417,8 @@ pub fn scroll_area_by_key(
         return false;
     }
     let (dx, dy) = match event.keystroke.key.as_str() {
-        "pagedown" => (0., -360.),
-        "pageup" => (0., 360.),
+        "pagedown" => (0., -PAGE_STEP),
+        "pageup" => (0., PAGE_STEP),
         "down" => (0., -60.),
         "up" => (0., 60.),
         "right" => (-80., 0.),

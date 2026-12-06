@@ -823,11 +823,11 @@ impl Workspace {
                         cx,
                     );
                 }
-            } else if top.offset_in_item > px(360.) {
+            } else if top.offset_in_item > px(controls::PAGE_STEP) {
                 state.scroll_to_offset(
                     ListOffset {
                         item_ix: top.item_ix.min(count - 1),
-                        offset_in_item: top.offset_in_item - px(360.),
+                        offset_in_item: top.offset_in_item - px(controls::PAGE_STEP),
                     },
                     cx,
                 );
@@ -851,25 +851,6 @@ impl Workspace {
             }
         });
         window.refresh();
-    }
-
-    /// Scrolls the thread list on PageUp or PageDown from anywhere in the thread pane.
-    pub(super) fn scroll_thread_by_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if event.keystroke.modifiers.modified() {
-            return false;
-        }
-        let down = match event.keystroke.key.as_str() {
-            "pagedown" => true,
-            "pageup" => false,
-            _ => return false,
-        };
-        self.scroll_thread_page(down, window, cx);
-        true
     }
 
     /// Shows the next earlier day once the learner has scrolled up to its row.
