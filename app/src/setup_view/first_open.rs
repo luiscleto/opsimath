@@ -16,7 +16,7 @@ use crate::theme::{self, Choice, Palette, SANS};
 use crate::views::Config;
 
 use super::agents::AgentsForm;
-use super::{FOLDER_PICKER_ERROR, failure, heading, hint, host_line, one_folder, text_field};
+use super::{FIRST_OPEN_PICKER_ERROR, failure, heading, hint, host_line, one_folder, text_field};
 
 const CHANNEL_LINE: &str = "The app sets up this study folder so it can show lessons and send your answers without a terminal.";
 
@@ -47,6 +47,8 @@ pub struct Setup {
     made: Option<PathBuf>,
     /// What the folder typed holds, looked at away from the window.
     seen: Option<(PathBuf, Folder)>,
+    /// Last text seen in the folder input, so editing it clears stale errors.
+    last_typed: String,
     /// The vault opened last, which is no longer there.
     gone: Option<PathBuf>,
 }
@@ -68,6 +70,7 @@ impl Setup {
             &folder.unwrap_or_else(|| setup::default_folder(&home)),
             &home,
         );
+        let initial_typed = shown.clone();
         let field = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("~/opsimath");
             state.set_value(shown, window, cx);
@@ -98,6 +101,7 @@ impl Setup {
             scroll: ScrollHandle::new(),
             made: None,
             seen: None,
+            last_typed: initial_typed,
             gone,
         };
         setup.read_config(window, cx);
@@ -110,13 +114,12 @@ impl Setup {
     }
 
     fn focus_first_agent(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        cx.on_next_frame(window, |this, window, cx| {
-            if this.step == Step::Agents {
-                window.focus(&this.focus, cx);
-                window.focus_next(cx);
-            }
-        });
+        let target = if matches!(self.config, Some(Ok(_))) {
+            self.form.read(cx).selected_focus()
+        } else {
+            self.focus.clone()
+        };
+        controls::give_focus(&target, window, cx);
     }
 
     /// Asks opsi, outside any vault, which agents it knows and whether the host is there.
@@ -160,6 +163,11 @@ impl Setup {
     /// Looks at the folder typed, on the background executor, and keeps what it holds
     /// while the field still names it.
     fn look_at_folder(&mut self, cx: &mut Context<Self>) {
+        let typed = self.folder.read(cx).value().to_string();
+        if typed != self.last_typed {
+            self.last_typed = typed;
+            self.error = None;
+        }
         let Ok(dir) = self.chosen(cx) else {
             self.seen = None;
             cx.notify();
@@ -201,7 +209,7 @@ impl Setup {
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
                         eprintln!("folder picker failed: {error:#}");
-                        this.error = Some(FOLDER_PICKER_ERROR.to_string());
+                        this.error = Some(FIRST_OPEN_PICKER_ERROR.to_string());
                     }
                     Err(_) => {}
                 }
@@ -272,7 +280,7 @@ impl Setup {
             cx.notify();
             return;
         };
-        let choices = match self.form.read(cx).choices(cx) {
+        let choices = match self.form.update(cx, |form, cx| form.validate(cx)) {
             Ok(choices) => choices,
             Err(why) => {
                 self.error = Some(why);
@@ -306,10 +314,11 @@ impl Setup {
                 match result {
                     Ok(()) => cx.emit(SetupEvent::Open(dir)),
                     Err(error) => {
+                        eprintln!("setting up study folder failed: {error:#}");
                         if made {
                             this.made = Some(dir);
                         }
-                        this.error = Some(format!("{error:#}"))
+                        this.error = Some(setup::init_failure_message(&format!("{error:#}")));
                     }
                 }
                 cx.notify();
@@ -336,27 +345,32 @@ impl Setup {
             (Ok(dir), Some((seen, kind))) if seen == dir => Some(*kind),
             _ => None,
         };
-        let note = match (&dir, seen) {
-            (Err(why), _) => why.clone(),
-            (Ok(_), Some(Folder::Vault)) if self.made.as_ref() == dir.as_ref().ok() => {
-                "Setting up stopped part way here. Continue to finish it.".to_string()
-            }
-            (Ok(_), Some(Folder::Vault)) => {
-                "A study folder is already here. It opens as it is.".to_string()
-            }
-            (Ok(dir), Some(Folder::File)) => format!(
+        let file_warning = match (&dir, seen) {
+            (Ok(dir), Some(Folder::File)) => Some(format!(
                 "{} is a file, not a folder. Choose a folder.",
                 setup::shown(dir, &home)
-            ),
-            (Ok(dir), Some(Folder::Files)) => format!(
-                "{} already holds other files. opsimath adds its own beside them: opsimath.toml, AGENTS.md, CLAUDE.md and .gitignore, and its subjects in folders of their own.",
-                setup::shown(dir, &home)
-            ),
-            (Ok(dir), _) => format!(
-                "A new study folder is made in {} when you finish setting up.",
-                setup::shown(dir, &home)
-            ),
+            )),
+            _ => None,
         };
+        let note = match (&dir, seen) {
+            (Err(why), _) => Some(why.clone()),
+            (Ok(_), Some(Folder::Vault)) if self.made.as_ref() == dir.as_ref().ok() => {
+                Some("Setting up stopped part way here. Continue to finish it.".to_string())
+            }
+            (Ok(_), Some(Folder::Vault)) => {
+                Some("A study folder is already here. It opens as it is.".to_string())
+            }
+            (Ok(_), Some(Folder::File)) => None,
+            (Ok(dir), Some(Folder::Files)) => Some(format!(
+                "{} already holds other files. opsimath adds opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore, and a folder for each subject beside them.",
+                setup::shown(dir, &home)
+            )),
+            (Ok(dir), _) => Some(format!(
+                "A new study folder is made in {} with opsimath.toml, AGENTS.md, CLAUDE.md, .gitignore, and a folder for each subject.",
+                setup::shown(dir, &home)
+            )),
+        };
+        let banner = self.error.as_deref().or(file_warning.as_deref());
         v_flex()
             .children(self.gone.as_ref().map(|gone| {
                 failure(
@@ -394,8 +408,8 @@ impl Setup {
                             .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
                     ),
             )
-            .child(div().mt(px(8.)).child(hint(&note, p)))
-            .children(self.error.as_deref().map(|error| failure(error, p)))
+            .children(note.map(|note| div().mt(px(8.)).child(hint(&note, p))))
+            .children(banner.map(|error| failure(error, p)))
             .child(
                 h_flex().mt(px(26.)).child(div().flex_1()).child(
                     controls::primary_button(
@@ -434,7 +448,7 @@ impl Setup {
                     .line_height(relative(1.5))
                     .text_color(p.ink2)
                     .child(format!(
-                        "The dean, the tutor and the examiner all run through an agent on this computer. Your study folder goes in {where_}."
+                        "An agent is an AI coding assistant installed on this computer, run from its command. It runs the dean (plans your studies), the tutor (teaches lessons), and the examiner (grades reviews and exams). Your study folder goes in {where_}."
                     )),
             )
             .child(div().mt(px(20.)).child(body))
@@ -481,50 +495,52 @@ impl Render for Setup {
             Step::Agents => "Step 2 of 2",
         };
         let scroll = self.scroll.clone();
-        div()
-            .id("setup")
-            .track_focus(&self.focus)
-            .track_scroll(&self.scroll)
-            .size_full()
-            .bg(p.paper)
-            .text_color(p.ink)
-            .font_family(SANS)
-            .on_action(
-                cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
-            )
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&scroll, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .px(px(24.))
-                    .py(px(48.))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(620.))
-                            .child(
-                                h_flex()
-                                    .mb(px(20.))
-                                    .gap(px(8.))
-                                    .text_size(px(13.))
-                                    .text_color(p.muted)
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.ink)
-                                            .child("opsimath"),
-                                    )
-                                    .child("·")
-                                    .child(number),
-                            )
-                            .child(step),
-                    ),
-            )
+        controls::scroll_y_with(
+            self.scroll.clone(),
+            div()
+                .id("setup")
+                .track_focus(&self.focus)
+                .size_full()
+                .bg(p.paper)
+                .text_color(p.ink)
+                .font_family(SANS)
+                .on_action(
+                    cx.listener(|this, _: &SwitchTheme, window, cx| this.switch_theme(window, cx)),
+                )
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if controls::scroll_by_key(&scroll, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .px(px(24.))
+                        .py(px(48.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(620.))
+                                .child(
+                                    h_flex()
+                                        .mb(px(20.))
+                                        .gap(px(8.))
+                                        .text_size(px(13.))
+                                        .text_color(p.muted)
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.ink)
+                                                .child("opsimath"),
+                                        )
+                                        .child("·")
+                                        .child(number),
+                                )
+                                .child(step),
+                        ),
+                ),
+        )
     }
 }

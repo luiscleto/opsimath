@@ -36,7 +36,11 @@ enum Picked {
 /// One role's own choice.
 struct RoleRow {
     role: &'static str,
+    loaded_known: Option<String>,
     picked: Picked,
+    shared_focus: FocusHandle,
+    agent_focus: Vec<FocusHandle>,
+    command_focus: FocusHandle,
     model: Entity<InputState>,
     command: Entity<InputState>,
 }
@@ -45,7 +49,10 @@ struct RoleRow {
 /// away, an agent or model of its own for any role. The agents come from opsi.
 pub(super) struct AgentsForm {
     agents: Vec<KnownAgent>,
+    loaded_every: Option<String>,
     every: Picked,
+    agent_focus: Vec<FocusHandle>,
+    command_focus: FocusHandle,
     model: Entity<InputState>,
     command: Entity<InputState>,
     roles: Vec<RoleRow>,
@@ -54,15 +61,14 @@ pub(super) struct AgentsForm {
 
 const COMMAND_HINT: &str = "The whole command, such as my-agent --yes. Put {message} where the first message goes if it takes it through a flag.";
 
-fn move_focus_steps(from: usize, to: usize, window: &mut Window, cx: &mut App) {
-    if to > from {
-        for _ in 0..(to - from) {
-            window.focus_next(cx);
-        }
-    } else {
-        for _ in 0..(from - to) {
-            window.focus_prev(cx);
-        }
+fn arrow_delta(event: &KeyDownEvent) -> Option<isize> {
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "up" | "left" => Some(-1),
+        "down" | "right" => Some(1),
+        _ => None,
     }
 }
 
@@ -72,14 +78,21 @@ impl AgentsForm {
             .iter()
             .map(|role| RoleRow {
                 role,
+                loaded_known: None,
                 picked: Picked::Shared,
+                shared_focus: controls::tab_handle(cx),
+                agent_focus: Vec::new(),
+                command_focus: controls::tab_handle(cx),
                 model: field("the agent's default", window, cx),
                 command: field("my-agent --yes {message}", window, cx),
             })
             .collect();
         let form = AgentsForm {
             agents: Vec::new(),
+            loaded_every: None,
             every: Picked::Command,
+            agent_focus: Vec::new(),
+            command_focus: controls::tab_handle(cx),
             model: field("the agent's default", window, cx),
             command: field("my-agent --yes {message}", window, cx),
             roles,
@@ -102,7 +115,27 @@ impl AgentsForm {
 
     /// Shows `choices` among the agents `config` knows.
     pub fn load(&mut self, config: &Config, choices: &Choices, window: &mut Window, cx: &mut App) {
+        let agent_names_changed = self.agents.len() != config.agents.len()
+            || self
+                .agents
+                .iter()
+                .zip(&config.agents)
+                .any(|(a, b)| a.name != b.name);
         self.agents = config.agents.clone();
+        if agent_names_changed {
+            self.agent_focus = self
+                .agents
+                .iter()
+                .map(|_| controls::tab_handle(cx))
+                .collect();
+            for row in &mut self.roles {
+                row.agent_focus = self
+                    .agents
+                    .iter()
+                    .map(|_| controls::tab_handle(cx))
+                    .collect();
+            }
+        }
         let show = |pick: &Pick,
                     model: &Entity<InputState>,
                     command: &Entity<InputState>,
@@ -117,6 +150,10 @@ impl AgentsForm {
             command.update(cx, |state, cx| state.set_value(text, window, cx));
             picked
         };
+        self.loaded_every = match choices.every.as_ref().map(|p| &p.agent) {
+            Some(Agent::Known(name)) => Some(name.clone()),
+            _ => None,
+        };
         self.every = match &choices.every {
             Some(every) => show(every, &self.model, &self.command, window, cx),
             // A vault with no agent set yet offers the first one installed.
@@ -129,6 +166,10 @@ impl AgentsForm {
             model: String::new(),
         };
         for row in &mut self.roles {
+            row.loaded_known = match choices.own.get(row.role).map(|p| &p.agent) {
+                Some(Agent::Known(name)) => Some(name.clone()),
+                _ => None,
+            };
             row.picked = match choices.own.get(row.role) {
                 Some(pick) => show(pick, &row.model, &row.command, window, cx),
                 None => {
@@ -140,16 +181,25 @@ impl AgentsForm {
         self.open = self.open || !choices.own.is_empty();
     }
 
-    fn enabled_main_options(&self) -> Vec<Picked> {
+    /// The focus handle of the currently selected main agent choice.
+    pub fn selected_focus(&self) -> FocusHandle {
+        if let Picked::Known(name) = &self.every
+            && let Some(index) = self.agents.iter().position(|a| &a.name == name)
+            && let Some(handle) = self.agent_focus.get(index)
+        {
+            return handle.clone();
+        }
+        self.command_focus.clone()
+    }
+
+    fn main_choosable(&self, index: usize) -> bool {
         let none_installed = !self.agents.iter().any(|agent| agent.installed);
-        let mut options: Vec<Picked> = self
-            .agents
-            .iter()
-            .filter(|agent| agent.installed || none_installed)
-            .map(|agent| Picked::Known(agent.name.clone()))
-            .collect();
-        options.push(Picked::Command);
-        options
+        let agent = &self.agents[index];
+        let on = self.every == Picked::Known(agent.name.clone());
+        agent.installed
+            || none_installed
+            || on
+            || self.loaded_every.as_deref() == Some(agent.name.as_str())
     }
 
     fn step_main_from(
@@ -159,27 +209,29 @@ impl AgentsForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let options = self.enabled_main_options();
-        let enabled = vec![true; options.len()];
+        let enabled: Vec<bool> = (0..self.agents.len())
+            .map(|i| self.main_choosable(i))
+            .chain(std::iter::once(true))
+            .collect();
         let Some(next) = setup::step_enabled(Some(from), &enabled, delta) else {
             return;
         };
-        self.every = options[next].clone();
-        move_focus_steps(from, next, window, cx);
+        if next < self.agents.len() {
+            self.every = Picked::Known(self.agents[next].name.clone());
+            controls::give_focus(&self.agent_focus[next], window, cx);
+        } else {
+            self.every = Picked::Command;
+            controls::give_focus(&self.command_focus, window, cx);
+        }
         cx.notify();
     }
 
-    fn visible_role_options(&self, index: usize) -> Vec<Picked> {
-        let row = &self.roles[index];
-        let mut options = vec![Picked::Shared];
-        for agent in &self.agents {
-            let picked = Picked::Known(agent.name.clone());
-            if agent.installed || row.picked == picked {
-                options.push(picked);
-            }
-        }
-        options.push(Picked::Command);
-        options
+    fn role_agent_visible(&self, row_index: usize, agent_index: usize) -> bool {
+        let agent = &self.agents[agent_index];
+        let row = &self.roles[row_index];
+        agent.installed
+            || row.picked == Picked::Known(agent.name.clone())
+            || row.loaded_known.as_deref() == Some(agent.name.as_str())
     }
 
     fn step_role_from(
@@ -190,13 +242,25 @@ impl AgentsForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let options = self.visible_role_options(index);
-        let enabled = vec![true; options.len()];
+        let enabled: Vec<bool> = std::iter::once(true)
+            .chain((0..self.agents.len()).map(|i| self.role_agent_visible(index, i)))
+            .chain(std::iter::once(true))
+            .collect();
         let Some(next) = setup::step_enabled(Some(from), &enabled, delta) else {
             return;
         };
-        self.roles[index].picked = options[next].clone();
-        move_focus_steps(from, next, window, cx);
+        let row = &mut self.roles[index];
+        if next == 0 {
+            row.picked = Picked::Shared;
+            controls::give_focus(&row.shared_focus, window, cx);
+        } else if next <= self.agents.len() {
+            let agent_index = next - 1;
+            row.picked = Picked::Known(self.agents[agent_index].name.clone());
+            controls::give_focus(&row.agent_focus[agent_index], window, cx);
+        } else {
+            row.picked = Picked::Command;
+            controls::give_focus(&row.command_focus, window, cx);
+        }
         cx.notify();
     }
 
@@ -229,55 +293,56 @@ impl AgentsForm {
         }
     }
 
-    /// What the form holds, or why it cannot be sent yet.
-    pub fn choices(&self, cx: &App) -> Result<Choices, String> {
-        let every = self
-            .pick(&self.every, &self.model, &self.command, cx)
-            .ok_or("Choose the agent every role runs.")?;
-        let mut own = std::collections::BTreeMap::new();
+    fn choices_checked(&self, cx: &App) -> Result<Choices, (String, bool)> {
+        let every = self.pick(&self.every, &self.model, &self.command, cx);
+        let mut own_list: Vec<(&str, Pick)> = Vec::new();
         for row in &self.roles {
             if let Some(pick) = self.pick(&row.picked, &row.model, &row.command, cx) {
-                own.insert(row.role.to_string(), pick);
+                own_list.push((row.role, pick));
             }
         }
-        let empty = std::iter::once(&every)
-            .chain(own.values())
-            .any(|pick| pick.agent == Agent::Command(String::new()));
-        if empty {
-            return Err("Write the command, or choose an agent.".into());
+        let refs: Vec<(&str, &Pick)> = own_list.iter().map(|(r, p)| (*r, p)).collect();
+        setup::validate_choices(every.as_ref(), &refs)?;
+        let own = own_list
+            .into_iter()
+            .map(|(role, pick)| (role.to_string(), pick))
+            .collect();
+        Ok(Choices { every, own })
+    }
+
+    /// What the form holds, or why it cannot be sent yet.
+    pub fn choices(&self, cx: &App) -> Result<Choices, String> {
+        self.choices_checked(cx).map_err(|(msg, _)| msg)
+    }
+
+    /// Validates the form on submit, opening the per-role section if a role override failed.
+    pub fn validate(&mut self, cx: &mut Context<Self>) -> Result<Choices, String> {
+        match self.choices_checked(cx) {
+            Ok(choices) => Ok(choices),
+            Err((msg, in_roles)) => {
+                if in_roles && !self.open {
+                    self.open = true;
+                    cx.notify();
+                }
+                Err(msg)
+            }
         }
-        for pick in std::iter::once(&every).chain(own.values()) {
-            pick.check()?;
-        }
-        Ok(Choices {
-            every: Some(every),
-            own,
-        })
     }
 }
 
 impl Render for AgentsForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
-        let none_installed = !self.agents.iter().any(|agent| agent.installed);
-        let mut enabled_pos = 0usize;
+        let none_installed = !self.agents.is_empty() && !self.agents.iter().any(|a| a.installed);
         let rows: Vec<Stateful<Div>> = self
             .agents
             .iter()
-            .map(|agent| {
+            .enumerate()
+            .map(|(index, agent)| {
                 let on = self.every == Picked::Known(agent.name.clone());
                 let name = agent.name.clone();
-                // With none installed, any can be chosen, so setup can finish and the
-                // learner installs it after.
-                let choosable = agent.installed || none_installed;
-                let pos = if choosable {
-                    let p = enabled_pos;
-                    enabled_pos += 1;
-                    Some(p)
-                } else {
-                    None
-                };
-                controls::radio_row(
+                let choosable = self.main_choosable(index);
+                let row = controls::radio_row(
                     SharedString::from(format!("agent-{}", agent.name)),
                     &agent.label,
                     Some(&agent.program),
@@ -286,56 +351,50 @@ impl Render for AgentsForm {
                     !choosable,
                     p,
                 )
-                .mx(px(-10.))
-                .when_some(pos, |el, pos| {
+                .mx(px(-10.));
+                let row = match self.agent_focus.get(index) {
+                    Some(handle) => controls::with_focus(row, handle, !choosable),
+                    None => row,
+                };
+                row.when(choosable, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
                         this.every = Picked::Known(name.clone());
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(
                         move |this, event: &KeyDownEvent, window, cx| {
-                            let delta = match event.keystroke.key.as_str() {
-                                "up" | "left" => Some(-1),
-                                "down" | "right" => Some(1),
-                                _ => None,
-                            };
-                            if let Some(delta) = delta
-                                && !event.keystroke.modifiers.modified()
-                            {
+                            if let Some(delta) = arrow_delta(event) {
                                 cx.stop_propagation();
-                                this.step_main_from(pos, delta, window, cx);
+                                this.step_main_from(index, delta, window, cx);
                             }
                         },
                     ))
                 })
             })
             .collect();
-        let command_pos = enabled_pos;
-        let own_command = controls::radio_row(
-            "agent-command",
-            "A command of your own",
-            None,
-            None,
-            self.every == Picked::Command,
+        let command_index = self.agents.len();
+        let own_command = controls::with_focus(
+            controls::radio_row(
+                "agent-command",
+                "Own command",
+                None,
+                None,
+                self.every == Picked::Command,
+                false,
+                p,
+            )
+            .mx(px(-10.)),
+            &self.command_focus,
             false,
-            p,
         )
-        .mx(px(-10.))
         .on_click(cx.listener(|this, _, _, cx| {
             this.every = Picked::Command;
             cx.notify();
         }))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            let delta = match event.keystroke.key.as_str() {
-                "up" | "left" => Some(-1),
-                "down" | "right" => Some(1),
-                _ => None,
-            };
-            if let Some(delta) = delta
-                && !event.keystroke.modifiers.modified()
-            {
+            if let Some(delta) = arrow_delta(event) {
                 cx.stop_propagation();
-                this.step_main_from(command_pos, delta, window, cx);
+                this.step_main_from(command_index, delta, window, cx);
             }
         }));
         let group = v_flex()
@@ -399,6 +458,12 @@ impl Render for AgentsForm {
         }));
         v_flex()
             .gap(px(4.))
+            .when(none_installed, |el| {
+                el.child(div().mb(px(8.)).child(hint(
+                    "No supported agent is installed yet. Pick the one you plan to use; you can finish setting up now and install it before your first lesson.",
+                    p,
+                )))
+            })
             .child(group)
             .children(detail)
             .child(toggle)
@@ -462,17 +527,19 @@ impl AgentsForm {
     fn role_block(&self, index: usize, window: &Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let row = &self.roles[index];
         let (name, does) = role_words(row.role);
-        let mut chip_pos = 0usize;
-        let mut make_chip = |id: String, label: &str, picked: Picked| {
-            let on = row.picked == picked;
-            let pos = chip_pos;
-            chip_pos += 1;
-            controls::choice_chip(SharedString::from(id), label, on, false, p)
-                .px(px(9.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .line_height(px(15.))
+        let make_chip =
+            |id: String, label: &str, picked: Picked, slot: usize, handle: &FocusHandle| {
+                let on = row.picked == picked;
+                controls::with_focus(
+                    controls::choice_chip(SharedString::from(id), label, on, false, p)
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(12.5))
+                        .line_height(px(15.)),
+                    handle,
+                    false,
+                )
                 .on_click(
                     cx.listener(move |this: &mut AgentsForm, _: &ClickEvent, _, cx| {
                         this.roles[index].picked = picked.clone();
@@ -481,48 +548,50 @@ impl AgentsForm {
                 )
                 .on_key_down(cx.listener(
                     move |this: &mut AgentsForm, event: &KeyDownEvent, window, cx| {
-                        let delta = match event.keystroke.key.as_str() {
-                            "left" | "up" => Some(-1),
-                            "right" | "down" => Some(1),
-                            _ => None,
-                        };
-                        if let Some(delta) = delta
-                            && !event.keystroke.modifiers.modified()
-                        {
+                        if let Some(delta) = arrow_delta(event) {
                             cx.stop_propagation();
-                            this.step_role_from(index, pos, delta, window, cx);
+                            this.step_role_from(index, slot, delta, window, cx);
                         }
                     },
                 ))
-        };
+            };
         let mut chips = vec![make_chip(
             format!("{}-shared", row.role),
-            "As every role",
+            "Same as above",
             Picked::Shared,
+            0,
+            &row.shared_focus,
         )];
         // An agent not installed here still shows while the role runs it, as a vault
         // made on another computer may.
-        for agent in &self.agents {
-            let picked = Picked::Known(agent.name.clone());
-            let on = row.picked == picked;
-            if !agent.installed && !on {
+        for (agent_index, agent) in self.agents.iter().enumerate() {
+            if !self.role_agent_visible(index, agent_index) {
                 continue;
             }
+            let picked = Picked::Known(agent.name.clone());
             let label = if agent.installed {
                 agent.label.clone()
             } else {
                 format!("{} · not installed", agent.label)
             };
+            let handle = row
+                .agent_focus
+                .get(agent_index)
+                .unwrap_or(&row.command_focus);
             chips.push(make_chip(
                 format!("{}-{}", row.role, agent.name),
                 &label,
                 picked,
+                agent_index + 1,
+                handle,
             ));
         }
         chips.push(make_chip(
             format!("{}-command", row.role),
             "Own command",
             Picked::Command,
+            self.agents.len() + 1,
+            &row.command_focus,
         ));
         v_flex()
             .gap(px(6.))

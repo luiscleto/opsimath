@@ -375,6 +375,53 @@ pub fn ready_to_open(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What the app says when the session host (`hc`) is missing.
+pub fn missing_host_message(missing: Option<&str>) -> String {
+    let name = match missing {
+        None | Some("hc") => "herdr-core (hc)".to_string(),
+        Some(other) => format!("herdr-core ({other})"),
+    };
+    format!(
+        "{name} is not installed. Lessons and exams cannot start until you install it; you can still finish setting up."
+    )
+}
+
+/// Checks the shared agent and each role override in order, returning the error message
+/// and whether the failure belongs to a per-role override.
+pub fn validate_choices(every: Option<&Pick>, own: &[(&str, &Pick)]) -> Result<(), (String, bool)> {
+    let every = every.ok_or_else(|| ("Choose the agent every role runs.".to_string(), false))?;
+    if every.agent == Agent::Command(String::new()) {
+        return Err(("Write the command, or choose an agent.".to_string(), false));
+    }
+    every.check().map_err(|err| (err, false))?;
+    for (role, pick) in own {
+        if pick.agent == Agent::Command(String::new()) {
+            return Err((
+                format!("Write a command for the {role}, or choose an agent."),
+                true,
+            ));
+        }
+        pick.check().map_err(|err| (err, true))?;
+    }
+    Ok(())
+}
+
+/// Plain error message when creating or setting up a study folder fails.
+pub fn init_failure_message(error: &str) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("permission denied")
+        || lower.contains("read-only")
+        || lower.contains("os error")
+        || lower.contains("creating ")
+    {
+        "Could not create the study folder here. Go back and choose another folder, or check that you have permission to write to it.".to_string()
+    } else {
+        format!(
+            "Could not set up the study folder: {error}. Go back and choose another folder, or check its permissions."
+        )
+    }
+}
+
 /// Moves `delta` (-1 or +1) from `current` to the next enabled option, wrapping around.
 pub fn step_enabled(current: Option<usize>, enabled: &[bool], delta: isize) -> Option<usize> {
     let count = enabled.len();
@@ -408,8 +455,9 @@ pub fn has_unsaved_changes(now: &Choices, form: Result<&Choices, &str>) -> bool 
 mod tests {
     use super::{
         Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
-        first_choice, folder_kind, has_unsaved_changes, init_args, launch, role_args, shown,
-        step_enabled, typed_folder, warnings,
+        first_choice, folder_kind, has_unsaved_changes, init_args, init_failure_message, launch,
+        missing_host_message, role_args, shown, step_enabled, typed_folder, validate_choices,
+        warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -857,5 +905,46 @@ mod tests {
             !has_unsaved_changes(&unset, Err("Write the command, or choose an agent.")),
             "an unset vault with an empty form has nothing unsaved yet"
         );
+    }
+
+    #[test]
+    fn missing_host_names_herdr_core() {
+        assert!(missing_host_message(Some("hc")).starts_with("herdr-core (hc) is not installed."));
+        assert!(missing_host_message(None).starts_with("herdr-core (hc) is not installed."));
+        assert!(
+            missing_host_message(Some("hc-dev"))
+                .starts_with("herdr-core (hc-dev) is not installed.")
+        );
+    }
+
+    #[test]
+    fn validate_choices_names_the_role_missing_a_command() {
+        let shared = known("claude", "");
+        let empty_cmd = Pick {
+            agent: Agent::Command(String::new()),
+            model: String::new(),
+        };
+        assert_eq!(
+            validate_choices(Some(&empty_cmd), &[("examiner", &empty_cmd)]),
+            Err(("Write the command, or choose an agent.".into(), false))
+        );
+        assert_eq!(
+            validate_choices(Some(&shared), &[("examiner", &empty_cmd)]),
+            Err((
+                "Write a command for the examiner, or choose an agent.".into(),
+                true
+            ))
+        );
+        assert_eq!(
+            validate_choices(Some(&shared), &[("tutor", &known("codex", ""))]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn init_failure_message_hides_raw_os_permission_errors() {
+        let msg = init_failure_message("creating /ro/study: Permission denied (os error 13)");
+        assert!(msg.contains("Go back and choose another folder"));
+        assert!(!msg.contains("os error 13"));
     }
 }

@@ -18,11 +18,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
+use crate::setup;
 use crate::theme::{Callouts, Palette};
 use crate::views::Host;
 
-const FOLDER_PICKER_ERROR: &str =
+const FIRST_OPEN_PICKER_ERROR: &str =
     "Could not open the folder picker on this system. Type the folder's path instead.";
+
+const SETTINGS_PICKER_ERROR: &str = "Could not open the folder picker on this system. Start opsimath with the study folder's path from a terminal, such as opsimath ~/path.";
 
 fn field(placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     let placeholder = placeholder.to_string();
@@ -90,11 +93,8 @@ fn host_line(host: &Host, p: Palette) -> Option<Div> {
     if host.present {
         return None;
     }
-    let missing = host.missing.as_deref().unwrap_or("the session host");
     Some(failure(
-        &format!(
-            "{missing} is not installed. Lessons and exams cannot start until it is; you can still finish setting up."
-        ),
+        &setup::missing_host_message(host.missing.as_deref()),
         p,
     ))
 }

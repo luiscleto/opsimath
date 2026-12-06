@@ -16,7 +16,7 @@ use crate::thread::OnClick;
 use crate::views::Config;
 
 use super::agents::AgentsForm;
-use super::{FOLDER_PICKER_ERROR, failure, heading, hint, host_line, one_folder};
+use super::{SETTINGS_PICKER_ERROR, failure, heading, hint, host_line, one_folder};
 
 fn section(text: &str, p: Palette) -> Div {
     div()
@@ -305,7 +305,7 @@ impl Settings {
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(error)) => {
                         eprintln!("folder picker failed: {error:#}");
-                        this.folder_error = Some(FOLDER_PICKER_ERROR.to_string());
+                        this.folder_error = Some(SETTINGS_PICKER_ERROR.to_string());
                     }
                 }
                 cx.notify();
