@@ -470,7 +470,7 @@ enum RoleCommand {
 
 #[derive(Subcommand)]
 enum RolesCommand {
-    /// Write ~/.config/herdr-core/templates/opsi-<role>.md
+    /// Write ~/.config/herdr-core/templates/opsi-<role>.md (no template for dean)
     Install {
         #[arg(long)]
         dry_run: bool,
