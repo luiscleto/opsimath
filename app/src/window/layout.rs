@@ -16,8 +16,8 @@ use crate::controls;
 use crate::drafts::Which;
 use crate::files;
 use crate::model::{
-    self, Close, Effect, Event, FocusLayer, KeyAction, Layers, Placement, Room, RoomFocus,
-    RoomFocusState, SettingsBack, ShortcutContext, Terminal,
+    self, Close, Effect, Event, FocusLayer, KeyAction, LayerInput, Layers, Placement, Room,
+    RoomFocus, RoomFocusState, SettingsBack, ShortcutContext, Terminal,
 };
 use crate::settings;
 use crate::setup_view::LeaveTo;
@@ -293,25 +293,6 @@ impl Workspace {
                 .is_some_and(|sheet| self.map().iter().any(|t| t.name == sheet.topic))
     }
 
-    /// The lab drawer is open as a sheet covering the thread (not beside it).
-    pub(super) fn lab_sheet_covers(&self, window: &Window) -> bool {
-        if self.home == Some(true) || self.room().is_some() {
-            return false;
-        }
-        let narrow = window.viewport_size().width < px(NARROW);
-        model::layout(narrow, self.drawer_open(&self.recipient())).drawer == Placement::Sheet
-    }
-
-    /// The day column is open over the thread (not beside it).
-    fn day_sheet_covers(&self, window: &Window) -> bool {
-        if self.home == Some(true) || self.room().is_some() {
-            return false;
-        }
-        let narrow = window.viewport_size().width < px(NARROW);
-        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
-        !layout.day_column && self.day_open
-    }
-
     /// Clears Subjects and any open hold choices or error beneath it.
     pub(super) fn clear_subjects_state(&mut self) {
         self.subjects = None;
@@ -331,15 +312,20 @@ impl Workspace {
         self.focus_check = true;
     }
 
-    /// Takes any saved focus handle from a temporary sheet (viewer, Subjects, lab, day,
-    /// reading) that is being closed as Settings opens.
-    pub(super) fn take_sheet_focus_before(&mut self) -> Option<FocusHandle> {
+    /// Takes any saved focus handle from a temporary covering sheet that is being closed
+    /// as Settings opens, leaving side-by-side sheets' focus memory alone.
+    pub(super) fn take_sheet_focus_before(&mut self, layers: Layers) -> Option<FocusHandle> {
         self.viewer_before
             .take()
             .or_else(|| self.subjects_before.take())
-            .or_else(|| self.lab_before.take())
+            .or_else(|| layers.lab_sheet.then(|| self.lab_before.take()).flatten())
             .or_else(|| self.day_before.take())
-            .or_else(|| self.home_reading.focus_before.take())
+            .or_else(|| {
+                layers
+                    .reading_covers
+                    .then(|| self.home_reading.focus_before.take())
+                    .flatten()
+            })
     }
 
     /// Moves focus onto the topmost active covering layer in the order `model::FocusLayer`
@@ -519,15 +505,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.room().is_some() {
+        let layers = self.layers(window, cx);
+        if !layers.can_open_subjects() {
             return;
         }
         self.viewing = None;
         self.day_open = false;
-        if self.lab_sheet_covers(window) {
+        if layers.lab_sheet {
             self.drawer_run = None;
         }
-        if self.reading_covers(window) {
+        if layers.reading_covers {
             self.home_reading.open = None;
         }
         match topic {
@@ -690,9 +677,10 @@ impl Workspace {
                         this.go_home(cx);
                     }
                 })),
-                on_subjects: Box::new(
-                    cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)),
-                ),
+                on_subjects: self.layers_at(None, cx).can_open_subjects().then(|| {
+                    Box::new(cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)))
+                        as OnClick
+                }),
                 on_settings: Box::new(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 ),
@@ -709,30 +697,26 @@ impl Workspace {
     }
 
     pub(super) fn layers(&self, window: &Window, cx: &App) -> Layers {
-        let in_room = self.room().is_some();
-        let settings = self.settings.is_some();
-        if in_room && !settings {
-            return Layers {
-                in_room: true,
-                viewer: self.viewing.is_some(),
-                ..Layers::default()
-            };
-        }
-        let width = f32::from(window.viewport_size().width);
-        let reading = self.home == Some(true) && !settings && self.shown_sheet(width).is_some();
-        let subjects = self.subjects_shown();
-        Layers {
-            in_room,
+        self.layers_at(Some(f32::from(window.viewport_size().width)), cx)
+    }
+
+    pub(super) fn layers_at(&self, width: Option<f32>, cx: &App) -> Layers {
+        let narrow = width.map_or(self.last_narrow.unwrap_or(false), |w| w < NARROW);
+        let layout = model::layout(narrow, self.drawer_open(&self.recipient()));
+        let sheet = width.and_then(|w| self.shown_sheet(w));
+        Layers::from_input(LayerInput {
+            home: self.home,
+            in_room: self.room().is_some(),
             viewer: self.viewing.is_some(),
             leave_prompt: self.settings_leave_open(cx),
-            holding: subjects && self.hold_open(),
-            reading,
-            reading_covers: self.reading_covers(window),
-            lab_sheet: self.lab_sheet_covers(window),
-            day_sheet: self.day_sheet_covers(window),
-            subjects,
-            settings,
-        }
+            hold_open: self.hold_open(),
+            subjects: self.subjects_shown(),
+            settings: self.settings.is_some(),
+            reading_open: sheet.is_some(),
+            reading_beside: sheet.is_some_and(|(_, beside)| beside),
+            lab_sheet: layout.drawer == Placement::Sheet,
+            day_sheet: !layout.day_column && self.day_open,
+        })
     }
 
     fn shortcut_context(&self, window: &Window, cx: &App) -> ShortcutContext {

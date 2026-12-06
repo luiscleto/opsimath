@@ -626,10 +626,7 @@ impl Workspace {
     /// Works the thread out again and changes only the rows that differ, so the list
     /// keeps its place.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let in_thread = self.home == Some(false)
-            && self.subjects.is_none()
-            && self.settings.is_none()
-            && self.room().is_none();
+        let in_thread = self.layers_at(None, cx).in_thread(self.home);
         let scroller = self.scroller.read(cx);
         let at_end = model::at_thread_end(
             in_thread,

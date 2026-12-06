@@ -174,15 +174,6 @@ impl Workspace {
         Some((key, home::is_two_columns(width)))
     }
 
-    /// The sheet covers the home page, boxes and all.
-    pub(super) fn reading_covers(&self, window: &Window) -> bool {
-        let width = f32::from(window.viewport_size().width);
-        self.home == Some(true)
-            && self.settings.is_none()
-            && self.subjects.is_none()
-            && matches!(self.shown_sheet(width), Some((_, false)))
-    }
-
     /// Moves the focus as `model::sheet_focus` says. While an in-flow sheet stays open,
     /// focus stays wherever the learner puts it and `focus_before` is kept for close.
     pub(super) fn move_reading_focus(

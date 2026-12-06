@@ -108,7 +108,54 @@ impl FocusLayer {
     ];
 }
 
+/// Raw workspace state used to derive the active `Layers` in one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayerInput {
+    pub home: Option<bool>,
+    pub in_room: bool,
+    pub viewer: bool,
+    pub leave_prompt: bool,
+    pub hold_open: bool,
+    pub subjects: bool,
+    pub settings: bool,
+    /// Home's reading sheet is open (in flow or covering).
+    pub reading_open: bool,
+    /// Home's reading sheet stands beside the plan rather than covering it.
+    pub reading_beside: bool,
+    /// The lab drawer would cover the thread as a sheet, not stand beside it.
+    pub lab_sheet: bool,
+    /// The day column would cover the thread as a sheet, not stand beside it.
+    pub day_sheet: bool,
+}
+
 impl Layers {
+    /// Derives the active layers from the workspace's open state in one place.
+    pub fn from_input(input: LayerInput) -> Self {
+        if input.in_room && !input.settings {
+            return Self {
+                in_room: true,
+                viewer: input.viewer,
+                ..Self::default()
+            };
+        }
+        let on_home = input.home == Some(true);
+        let on_thread = input.home == Some(false) && !input.in_room;
+        let subjects = !input.in_room && input.subjects;
+        let reading = on_home && !input.settings && input.reading_open;
+        Self {
+            in_room: input.in_room,
+            viewer: input.viewer,
+            leave_prompt: input.leave_prompt,
+            holding: subjects && input.hold_open,
+            reading,
+            reading_covers: reading && !subjects && !input.reading_beside,
+            lab_sheet: on_thread && input.lab_sheet,
+            day_sheet: on_thread && input.day_sheet,
+            subjects,
+            settings: input.settings,
+        }
+    }
+
     /// Whether `layer` is currently covering the page.
     pub fn covers(self, layer: FocusLayer) -> bool {
         if self.in_room && !self.settings {
@@ -138,6 +185,21 @@ impl Layers {
     /// Whether a modal sits on top that blocks PageUp/PageDown on everything beneath it.
     pub fn blocks_page_scroll(self) -> bool {
         self.viewer || self.leave_prompt
+    }
+
+    /// Whether Home's page scroll is blocked by a modal or a covering reading sheet.
+    pub fn blocks_home_scroll(self) -> bool {
+        self.blocks_page_scroll() || self.reading_covers
+    }
+
+    /// Whether Subjects may be opened from the current state.
+    pub fn can_open_subjects(self) -> bool {
+        !self.in_room
+    }
+
+    /// Whether the thread is uncovered on screen (no covering sheet, overlay, or exam room).
+    pub fn in_thread(self, home: Option<bool>) -> bool {
+        home == Some(false) && !self.in_room && !self.any_covering()
     }
 
     /// Which page sits under the current layers (`home` is None before the first read).
@@ -270,7 +332,7 @@ pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
             }
         }
         KeyAction::Subjects => {
-            if ctx.layers.settings && ctx.layers.in_room {
+            if !ctx.layers.can_open_subjects() {
                 return None;
             }
             Some(if ctx.layers.subjects {
@@ -889,5 +951,118 @@ mod tests {
             Some(FocusLayer::Settings)
         );
         assert!(!clean_over_exam.blocks_page_scroll());
+    }
+
+    #[test]
+    fn layers_from_input_decides_reading_subjects_scroll_and_in_thread_in_one_place() {
+        let narrow_reading = Layers::from_input(LayerInput {
+            home: Some(true),
+            reading_open: true,
+            reading_beside: false,
+            ..LayerInput::default()
+        });
+        assert!(narrow_reading.reading);
+        assert!(narrow_reading.reading_covers);
+        assert!(narrow_reading.blocks_home_scroll());
+        assert!(narrow_reading.can_open_subjects());
+        assert!(!narrow_reading.in_thread(Some(true)));
+
+        let wide_reading = Layers::from_input(LayerInput {
+            home: Some(true),
+            reading_open: true,
+            reading_beside: true,
+            ..LayerInput::default()
+        });
+        assert!(wide_reading.reading);
+        assert!(!wide_reading.reading_covers);
+        assert!(!wide_reading.blocks_home_scroll());
+
+        let reading_under_subjects = Layers::from_input(LayerInput {
+            home: Some(true),
+            subjects: true,
+            hold_open: true,
+            reading_open: true,
+            reading_beside: false,
+            ..LayerInput::default()
+        });
+        assert!(reading_under_subjects.holding);
+        assert!(!reading_under_subjects.reading_covers);
+
+        let thread_clear = Layers::from_input(LayerInput {
+            home: Some(false),
+            ..LayerInput::default()
+        });
+        assert!(thread_clear.in_thread(Some(false)));
+        assert!(!thread_clear.in_thread(None));
+
+        for covering in [
+            LayerInput {
+                home: Some(false),
+                viewer: true,
+                ..LayerInput::default()
+            },
+            LayerInput {
+                home: Some(false),
+                lab_sheet: true,
+                ..LayerInput::default()
+            },
+            LayerInput {
+                home: Some(false),
+                day_sheet: true,
+                ..LayerInput::default()
+            },
+            LayerInput {
+                home: Some(false),
+                subjects: true,
+                ..LayerInput::default()
+            },
+            LayerInput {
+                home: Some(false),
+                settings: true,
+                ..LayerInput::default()
+            },
+            LayerInput {
+                home: Some(false),
+                in_room: true,
+                ..LayerInput::default()
+            },
+        ] {
+            let layers = Layers::from_input(covering);
+            assert!(
+                !layers.in_thread(Some(false)),
+                "thread is covered for {covering:?}"
+            );
+        }
+
+        let settings_over_exam = Layers::from_input(LayerInput {
+            home: Some(false),
+            in_room: true,
+            settings: true,
+            subjects: true,
+            lab_sheet: true,
+            day_sheet: true,
+            ..LayerInput::default()
+        });
+        assert!(!settings_over_exam.can_open_subjects());
+        assert!(!settings_over_exam.subjects);
+        assert!(!settings_over_exam.lab_sheet);
+        assert!(!settings_over_exam.day_sheet);
+        assert!(settings_over_exam.settings);
+
+        let room_masks_other_layers = Layers::from_input(LayerInput {
+            home: Some(false),
+            in_room: true,
+            viewer: true,
+            subjects: true,
+            lab_sheet: true,
+            day_sheet: true,
+            ..LayerInput::default()
+        });
+        assert!(room_masks_other_layers.in_room);
+        assert!(room_masks_other_layers.viewer);
+        assert!(!room_masks_other_layers.subjects);
+        assert!(!room_masks_other_layers.lab_sheet);
+        assert!(!room_masks_other_layers.day_sheet);
+        assert!(!room_masks_other_layers.can_open_subjects());
     }
 }

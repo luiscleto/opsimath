@@ -162,7 +162,7 @@ pub struct TopBar<'a> {
     pub narrow: bool,
     pub focus: BarHandles<'a>,
     pub on_home: OnClick,
-    pub on_subjects: OnClick,
+    pub on_subjects: Option<OnClick>,
     pub on_settings: OnClick,
     pub heading: Option<Heading>,
     pub exam: Option<Action>,
@@ -204,7 +204,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             model::KEY_HOME,
             current == Current::Home,
             focus.home(),
-            on_home,
+            Some(on_home),
             p,
         ))
         .child(nav_tab(
@@ -222,7 +222,7 @@ pub fn draw(bar: TopBar, p: Palette) -> Div {
             model::KEY_SETTINGS,
             current == Current::Settings,
             focus.settings(),
-            on_settings,
+            Some(on_settings),
             p,
         ));
 
@@ -345,9 +345,10 @@ fn nav_tab(
     shortcut: &'static str,
     active: bool,
     focus: &FocusHandle,
-    on_click: OnClick,
+    on_click: Option<OnClick>,
     p: Palette,
 ) -> Stateful<Div> {
+    let disabled = on_click.is_none();
     let el = div()
         .id(id)
         .role(Role::Tab)
@@ -358,20 +359,31 @@ fn nav_tab(
         .rounded(px(6.))
         .text_size(px(13.))
         .line_height(px(15.))
-        .cursor_pointer()
         .map(|el| {
-            if active {
-                el.bg(p.selected)
+            if disabled {
+                el.cursor_default()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.muted)
+                    .opacity(0.45)
+            } else if active {
+                el.cursor_pointer()
+                    .bg(p.selected)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.ink)
             } else {
-                el.font_weight(FontWeight::MEDIUM)
+                el.cursor_pointer()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.muted)
                     .hover(|el| el.bg(p.hover).text_color(p.ink2))
                     .active(|el| el.bg(p.selected).text_color(p.ink2))
             }
         })
         .child(label);
-    let el = controls::with_focus(controls::focusable(el, false, p.accent), focus, false);
-    controls::with_shortcut(el, label, shortcut).on_click(on_click)
+    let el = controls::with_focus(controls::focusable(el, disabled, p.accent), focus, disabled);
+    let el = if disabled {
+        el
+    } else {
+        controls::with_shortcut(el, label, shortcut)
+    };
+    el.when_some(on_click, |el, on_click| el.on_click(on_click))
 }

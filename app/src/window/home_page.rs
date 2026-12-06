@@ -102,7 +102,7 @@ impl Workspace {
             width,
             &frame,
         );
-        let blocked = self.layers(window, cx).blocks_page_scroll() || self.reading_covers(window);
+        let blocked = self.layers(window, cx).blocks_home_scroll();
         let page = controls::on_page_scroll_boxes(
             div().relative().size_full().child(page),
             self.home_scroll.clone(),

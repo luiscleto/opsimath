@@ -97,9 +97,10 @@ impl Workspace {
                 narrow,
                 focus: topbar::BarHandles::Page(&self.bar_focus),
                 on_home: Box::new(cx.listener(|this, _, _, cx| this.go_home(cx))),
-                on_subjects: Box::new(
-                    cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)),
-                ),
+                on_subjects: self.layers_at(None, cx).can_open_subjects().then(|| {
+                    Box::new(cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)))
+                        as thread::OnClick
+                }),
                 on_settings: Box::new(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 ),
@@ -135,7 +136,7 @@ impl Workspace {
                     active: self.day_open,
                     on_click: Box::new(cx.listener(|this, _, window, cx| {
                         this.day_open = !this.day_open;
-                        if this.day_open && this.lab_sheet_covers(window) {
+                        if this.day_open && this.layers(window, cx).lab_sheet {
                             this.drawer_run = None;
                         }
                         this.keep_layers_focus(window, cx);
@@ -345,28 +346,21 @@ impl Workspace {
             (key, focus)
         });
         let lost_exam = exam_focus.is_none() && self.drop_exam_focus(window);
-        let reply_handle = self.reply_box.read(cx).focus_handle(cx);
-        let exam_state = match &exam_focus {
-            Some((key, focus)) => RowFocusState {
-                present: true,
-                first: self.exam_card_auto.as_ref() != Some(key),
-                covered,
-                typing: self.has_draft(Which::Thread, cx),
-                elsewhere: self.page_focus.contains_focused(window, cx)
-                    && window
-                        .focused(cx)
-                        .is_some_and(|focused| focused != reply_handle && focused != *focus),
-                in_view: !scrolled_up(self.scroller.read(cx)),
-                focused: focus.is_focused(window),
-                lost_focus: false,
-            },
-            None => RowFocusState {
-                present: false,
-                covered,
-                lost_focus: lost_exam,
-                ..RowFocusState::default()
-            },
-        };
+        let exam_in_view = model::exam_card_in_view(
+            has_exam_row,
+            self.exam_card_visible.get(),
+            scrolled_up(self.scroller.read(cx)),
+        );
+        let exam_state = self.row_focus_state(
+            exam_focus
+                .as_ref()
+                .map(|(key, focus)| (self.exam_card_auto.as_ref() != Some(key), focus)),
+            covered,
+            exam_in_view,
+            lost_exam,
+            window,
+            cx,
+        );
         match Row::auto_focus(exam_state) {
             RowFocus::Focus => {
                 if let Some((key, focus)) = exam_focus {
@@ -386,6 +380,40 @@ impl Workspace {
             .pb(px(16.))
             .pt(px(8.))
             .child(inner)
+    }
+
+    /// Builds `RowFocusState` in one place for every thread row that may claim focus.
+    fn row_focus_state(
+        &self,
+        target: Option<(bool, &FocusHandle)>,
+        covered: bool,
+        in_view: bool,
+        lost_focus: bool,
+        window: &Window,
+        cx: &App,
+    ) -> RowFocusState {
+        let Some((first, focus)) = target else {
+            return RowFocusState {
+                present: false,
+                covered,
+                lost_focus,
+                ..RowFocusState::default()
+            };
+        };
+        let reply_handle = self.reply_box.read(cx).focus_handle(cx);
+        RowFocusState {
+            present: true,
+            first,
+            covered,
+            typing: self.has_draft(Which::Thread, cx),
+            elsewhere: self.page_focus.contains_focused(window, cx)
+                && window
+                    .focused(cx)
+                    .is_some_and(|focused| focused != reply_handle && focused != *focus),
+            in_view,
+            focused: focus.is_focused(window),
+            lost_focus: false,
+        }
     }
 
     /// The box itself: whom it writes to, its files, its field and its notices.
@@ -431,28 +459,16 @@ impl Workspace {
                     .clone();
                 ((session.id.clone(), session.run), focus)
             });
-        let reply_handle = self.reply_box.read(cx).focus_handle(cx);
-        let blocked_state = match &blocked_target {
-            Some((run, focus)) => RowFocusState {
-                present: true,
-                first: self.blocked_auto.as_ref() != Some(run),
-                covered,
-                typing: self.has_draft(Which::Thread, cx),
-                elsewhere: self.page_focus.contains_focused(window, cx)
-                    && window
-                        .focused(cx)
-                        .is_some_and(|focused| focused != reply_handle && focused != *focus),
-                in_view: !scrolled_up(self.scroller.read(cx)),
-                focused: focus.is_focused(window),
-                lost_focus: false,
-            },
-            None => RowFocusState {
-                present: false,
-                covered,
-                lost_focus: !blocked && lost_blocked,
-                ..RowFocusState::default()
-            },
-        };
+        let blocked_state = self.row_focus_state(
+            blocked_target
+                .as_ref()
+                .map(|(run, focus)| (self.blocked_auto.as_ref() != Some(run), focus)),
+            covered,
+            !scrolled_up(self.scroller.read(cx)),
+            !blocked && lost_blocked,
+            window,
+            cx,
+        );
         match Row::auto_focus(blocked_state) {
             RowFocus::Focus => {
                 if let Some((run, focus)) = blocked_target {

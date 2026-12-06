@@ -67,8 +67,9 @@ impl Workspace {
             }
             return;
         }
+        let layers = self.layers(window, cx);
         self.settings_before = self
-            .take_sheet_focus_before()
+            .take_sheet_focus_before(layers)
             .or_else(|| window.focused(cx));
         let opsi = self.opsi.clone();
         let settings = cx.new(|cx| Settings::new(opsi, window, cx));
@@ -89,10 +90,10 @@ impl Workspace {
         self.clear_subjects_state();
         self.day_open = false;
         self.viewing = None;
-        if self.lab_sheet_covers(window) {
+        if layers.lab_sheet {
             self.drawer_run = None;
         }
-        if self.reading_covers(window) {
+        if layers.reading_covers {
             self.home_reading.open = None;
         }
         self.go(Event::Settings, cx);
@@ -174,7 +175,7 @@ impl Workspace {
                 self.viewing = None;
                 self.home_reading.open = None;
                 self.home_reading.focus_before = None;
-                if self.lab_sheet_covers(window) {
+                if self.layers(window, cx).lab_sheet {
                     self.drawer_run = None;
                 }
                 if self.home == Some(true) {
