@@ -14,7 +14,7 @@ use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block, Part};
 use crate::model::{Blocked, Room, Terminal};
-use crate::theme::{Ground, Palette, SANS, SERIF};
+use crate::theme::{Ground, SANS, SERIF};
 #[allow(unused_imports)]
 use crate::thread::blocked_note as _;
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
@@ -408,17 +408,6 @@ fn field_focus_shadow(border: Hsla, halo_alpha: f32) -> Vec<BoxShadow> {
     ]
 }
 
-/// A dark-ground copy of `frame` so syntax highlighting and selection inside code figures
-/// on the room's dark ground stay legible in the light theme too.
-fn dark_ground_frame(frame: &Frame) -> Frame {
-    let dark = Palette::for_ground(true);
-    let mut out = frame.clone();
-    out.dark = true;
-    out.palette.syntax = dark.syntax;
-    out.palette.selection = dark.selection;
-    out
-}
-
 thread_local! {
     static BLOCKED_FOCUSED: RefCell<Option<(String, Time)>> = const { RefCell::new(None) };
 }
@@ -532,7 +521,6 @@ fn room_blocked_note(
             .text_color(look.ink)
             .child(text)
     };
-    let dark_frame = dark_ground_frame(frame);
     let outcome = match state {
         None | Some(Terminal::Asking) | Some(Terminal::Open(_)) => None,
         Some(Terminal::Shown) => Some(said(
@@ -559,7 +547,7 @@ fn room_blocked_note(
                         code: command.clone(),
                     }],
                     look.figure,
-                    &dark_frame,
+                    frame,
                 )),
         ),
     };
@@ -947,7 +935,6 @@ fn aside(
 ) -> Div {
     let p = frame.palette;
     let x = p.room;
-    let dark_frame = dark_ground_frame(frame);
     let Field {
         state: ask,
         empty,
@@ -994,7 +981,7 @@ fn aside(
                     &message.id,
                     message.text.clone(),
                     voice,
-                    &dark_frame,
+                    frame,
                 ));
             }
             words.extend(files.map(IntoElement::into_any_element));
@@ -1011,7 +998,7 @@ fn aside(
                 narrowest: column - px(92.),
                 widest: column - px(92.),
             };
-            said(message, voice, look, x.ground_muted, &dark_frame)
+            said(message, voice, look, x.ground_muted, frame)
         };
         let refused = message.delivered == Some(false);
         h_flex()

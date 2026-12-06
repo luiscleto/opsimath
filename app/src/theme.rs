@@ -264,6 +264,14 @@ impl Palette {
         }
     }
 
+    /// The accent colour readable on `ground`.
+    pub const fn accent_on(self, ground: Ground) -> Hsla {
+        match ground {
+            Ground::Page => self.accent,
+            Ground::Room => self.room.accent,
+        }
+    }
+
     const LIGHT: Palette = Palette {
         paper: hex(0xF7F4EE),
         column: hex(0xEFEBE3),

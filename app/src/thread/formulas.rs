@@ -166,6 +166,7 @@ impl RenderOnce for FormulaFigure {
                         ground: look.code,
                         ink: look.ink,
                         hover: look.rule,
+                        on: look.ground,
                     }),
             )
             .into_any_element()

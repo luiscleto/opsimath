@@ -362,6 +362,7 @@ fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &F
                     ground: p.output,
                     ink: p.ink,
                     hover: p.rule,
+                    on: Ground::Page,
                 }),
         )
 }

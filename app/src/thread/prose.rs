@@ -458,7 +458,7 @@ fn dressed(view: TextView, id: &str, voice: Voice, frame: &Frame) -> TextView {
         } else {
             p.muted
         })
-        .with_link(if on_room { p.room.accent } else { p.accent })
+        .with_link(p.accent_on(voice.ground))
         .with_selection(p.selection_on(voice.ground))
         .with_code_background(voice.code)
         .with_border(if on_room { p.room.ground_rule } else { p.rule })

@@ -90,11 +90,7 @@ impl RenderOnce for HintBox {
             .try_global::<OpenHints>()
             .is_some_and(|hints| hints.0.contains(&(self.id.clone(), self.hint.text.clone())));
         let look = self.look;
-        let ring = if look.ink.l > 0.5 && !self.frame.dark {
-            self.frame.palette.room.accent
-        } else {
-            self.frame.palette.accent
-        };
+        let ring = self.frame.palette.accent_on(look.ground);
         let key = (self.id.clone(), self.hint.text.clone());
         let mark =
             |glyph: &'static str| div().w(px(10.)).flex_none().text_size(px(11.)).child(glyph);

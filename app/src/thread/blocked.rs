@@ -91,7 +91,8 @@ fn blocked_note_with_focus(
     let state = terminals.states.get(&blocked.id);
     let asking = state == Some(&Terminal::Asking);
     let on_show = terminals.on_show.clone();
-    let button_palette = Palette::for_ground(look.ink.l > 0.5);
+    let mut button_palette = Palette::for_ground(look.figure.ground.is_dark(frame.dark));
+    button_palette.accent = look.accent;
     let label = if asking {
         "Showing its terminal…"
     } else {

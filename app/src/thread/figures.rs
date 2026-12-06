@@ -105,6 +105,7 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
                 ground: background,
                 ink: look.ink,
                 hover: look.rule,
+                on: look.ground,
             });
         let body = div()
             .relative()
@@ -188,6 +189,7 @@ pub struct CopyButton {
     pub ground: Hsla,
     pub ink: Hsla,
     pub hover: Hsla,
+    pub on: Ground,
 }
 
 /// What a Copy button keeps between frames.
@@ -203,11 +205,7 @@ impl RenderOnce for CopyButton {
             .copied
             .is_some_and(|at| at.elapsed() < COPIED_FOR);
         let p = Palette::get(cx);
-        let ring = if self.ground.l < 0.5 && !Palette::is_dark(cx) {
-            p.room.accent
-        } else {
-            p.accent
-        };
+        let ring = p.accent_on(self.on);
         let copy = Rc::new(move |cx: &mut App| {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text.to_string()));
             state.update(cx, |state, cx| {
