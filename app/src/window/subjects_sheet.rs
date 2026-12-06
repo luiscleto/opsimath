@@ -23,6 +23,7 @@ const SUBJECT_RECORDS: usize = 2000;
 pub(super) struct SubjectsSheet {
     pub(super) topic: String,
     open: Option<String>,
+    showing_detail: bool,
     log: Loaded<Vec<LogEntry>>,
 }
 
@@ -53,6 +54,7 @@ impl Workspace {
         self.subjects = Some(SubjectsSheet {
             topic: topic.to_string(),
             open: open.clone(),
+            showing_detail: false,
             log: Loaded::default(),
         });
         self.holding = None;
@@ -65,13 +67,38 @@ impl Workspace {
         self.go(Event::Subjects, cx);
     }
 
+    fn subjects_room(&self) -> subjects::SheetRoom {
+        subjects::SheetRoom {
+            on_thread: self.home != Some(true) && self.settings.is_none(),
+            drawer_open: self.drawer_open(&self.recipient()),
+            day_width: self.day_width,
+            lab_width: self.lab_width,
+        }
+    }
+
     /// Shows one of the subject's lessons, with its reading.
-    fn open_lesson(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn open_lesson(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sheet) = &mut self.subjects {
             sheet.open = Some(key.to_string());
+            sheet.showing_detail = true;
         }
         self.want_reading(key.to_string(), cx);
+        let sheet_width = self
+            .subjects_room()
+            .sheet_width(f32::from(window.viewport_size().width));
+        if model::Part::single_column(sheet_width) {
+            window.focus(&self.overlay_focus, cx);
+        }
         cx.notify();
+    }
+
+    /// Returns from a lesson's detail to the lesson list in one-column mode.
+    fn back_to_lessons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sheet) = &mut self.subjects {
+            sheet.showing_detail = false;
+            window.focus(&self.overlay_focus, cx);
+            cx.notify();
+        }
     }
 
     /// Reads the records of the subject shown, for its lessons' histories.
@@ -103,10 +130,7 @@ impl Workspace {
         let sheet = self.subjects_sheet(cx)?;
         Some(over_page(
             "subjects-scrim",
-            Box::new(cx.listener(|this, _, _, cx| {
-                this.subjects = None;
-                cx.notify();
-            })),
+            Box::new(cx.listener(|this, _, window, cx| this.close_subjects(window, cx))),
             div()
                 .absolute()
                 .top(px(14.))
@@ -139,6 +163,7 @@ impl Workspace {
         let lesson_entity = cx.entity();
         let frame = page_frame(now, None, cx);
         let name = sheet.topic.clone();
+        let room = self.subjects_room();
         Some(subjects::draw(
             subjects::Sheet {
                 topics,
@@ -165,6 +190,7 @@ impl Workspace {
                     .filter(|(topic, _)| *topic == sheet.topic)
                     .map(|(_, error)| error.clone()),
                 open: sheet.open.as_deref(),
+                showing_detail: sheet.showing_detail,
                 detail,
                 reading,
                 no_records: match (&sheet.log.value, &sheet.log.error) {
@@ -172,17 +198,20 @@ impl Workspace {
                     (None, None) => "Reading the records…".to_string(),
                     (Some(_), None) => "Nothing recorded yet.".to_string(),
                 },
+                room,
                 on_topic: Rc::new(move |name, _, cx| {
                     topic_entity.update(cx, |this, cx| this.open_subjects(name, cx))
                 }),
-                on_lesson: Rc::new(move |key, _, cx| {
-                    lesson_entity.update(cx, |this, cx| this.open_lesson(key, cx))
+                on_lesson: Rc::new(move |key, window, cx| {
+                    lesson_entity.update(cx, |this, cx| this.open_lesson(key, window, cx))
                 }),
+                on_back: Box::new(
+                    cx.listener(|this, _, window, cx| this.back_to_lessons(window, cx)),
+                ),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
-                on_close: Box::new(cx.listener(|this, _, _, cx| {
-                    this.subjects = None;
-                    cx.notify();
-                })),
+                on_close: Box::new(
+                    cx.listener(|this, _, window, cx| this.close_subjects(window, cx)),
+                ),
                 hold: self.subject_hold(&sheet.topic, now, cx),
             },
             &frame,

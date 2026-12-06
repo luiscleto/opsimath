@@ -7,14 +7,43 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::home;
-use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
+use crate::model::{self, Lesson, LessonDetail, NoLessons, Part, Placement};
 use crate::theme::{Palette, SANS};
-use crate::thread::{self, Frame, OnClick, quiet_button};
+use crate::thread::{self, Frame, OnClick};
 use crate::views::{MapTopic, Source};
 
 /// Runs with a key: a subject's name, a lesson's `topic/node` or a link.
 pub type OnKey = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+
+/// What sits beside the thread pane when Subjects opens over it, so the sheet knows its
+/// own width and switches to one column when narrow.
+#[derive(Debug, Clone, Copy)]
+pub struct SheetRoom {
+    pub on_thread: bool,
+    pub drawer_open: bool,
+    pub day_width: f32,
+    pub lab_width: f32,
+}
+
+impl SheetRoom {
+    /// Available width of the Subjects sheet inside a window of `viewport` pixels.
+    pub fn sheet_width(self, viewport: f32) -> f32 {
+        let mut pane = viewport;
+        if self.on_thread {
+            let narrow = viewport < 1000.;
+            let layout = model::layout(narrow, self.drawer_open);
+            if layout.day_column {
+                pane -= self.day_width;
+            }
+            if layout.drawer == Placement::Beside {
+                pane -= self.lab_width.min(viewport - 560.).max(0.);
+            }
+        }
+        (pane - 28.).max(0.)
+    }
+}
 
 pub struct Sheet<'a> {
     pub topics: &'a [MapTopic],
@@ -28,13 +57,17 @@ pub struct Sheet<'a> {
     /// Why resuming it failed, in opsi's words.
     pub resume_error: Option<String>,
     pub open: Option<&'a str>,
+    /// In one-column mode, show the open lesson detail instead of the lesson list.
+    pub showing_detail: bool,
     pub detail: Option<LessonDetail>,
     pub reading: &'a [Source],
     /// What the records say while there are none to list: still being read, could not
     /// be read, or none yet.
     pub no_records: String,
+    pub room: SheetRoom,
     pub on_topic: OnKey,
     pub on_lesson: OnKey,
+    pub on_back: OnClick,
     pub on_link: OnKey,
     pub on_close: OnClick,
     pub hold: crate::hold::Control,
@@ -52,16 +85,21 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         resuming,
         resume_error,
         open,
+        showing_detail,
         detail,
         reading,
         no_records,
+        room,
         on_topic,
         on_lesson,
+        on_back,
         on_link,
         on_close,
         hold,
     } = sheet;
     let tabs = h_flex()
+        .id("subject-tabs")
+        .role(Role::TabList)
         .flex_1()
         .min_w_0()
         .gap(px(4.))
@@ -69,8 +107,10 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
             let on = t.name == topic;
             let name = t.name.clone();
             let on_topic = on_topic.clone();
-            div()
+            let tab = div()
                 .id(SharedString::from(format!("subject-{}", t.name)))
+                .role(Role::Tab)
+                .aria_selected(on)
                 .min_w_0()
                 .truncate()
                 .px(px(12.))
@@ -78,45 +118,40 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 .rounded(px(7.))
                 .text_size(px(14.))
                 .line_height(px(14.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(if on {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .text_color(if on { p.ink } else { p.muted })
                 .when(on, |el| el.bg(p.selected))
                 .when(!on, |el| {
                     el.cursor_pointer()
                         .hover(|el| el.bg(p.hover).text_color(p.ink))
                         .active(|el| el.bg(p.selected).text_color(p.ink))
-                        .on_click(move |_, window, cx| on_topic(&name, window, cx))
                 })
-                .child(t.title.clone())
+                .child(t.title.clone());
+            controls::focusable(tab, false, p.accent).when(!on, |el| {
+                el.on_click(move |_, window, cx| on_topic(&name, window, cx))
+            })
         }));
+    let close = controls::with_shortcut(
+        controls::quiet_button("close-subjects", "Close", p),
+        "Close",
+        model::KEY_CLOSE,
+    )
+    .on_click(on_close);
+    let head_actions = h_flex().flex_none().items_center().gap(px(8.)).child(close);
     let head = h_flex()
         .gap(px(12.))
         .items_center()
-        .px(px(26.))
-        .pt(px(18.))
+        .px(px(24.))
+        .pt(px(16.))
         .pb(px(14.))
         .border_b_1()
         .border_color(p.rule)
         .child(tabs)
-        .child(
-            div()
-                .id("close-subjects")
-                .flex_none()
-                .size(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.rule2)
-                .text_size(px(16.))
-                .text_color(p.muted)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected).text_color(p.ink))
-                .on_click(on_close)
-                .child("×"),
-        );
+        .child(head_actions);
     let sheet = v_flex()
         .size_full()
         .rounded_t(px(14.))
@@ -142,62 +177,142 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         };
         return sheet.child(empty_pane(pane, frame));
     }
-    let list =
-        v_flex()
-            .id("lessons")
-            .w(relative(0.5))
-            .min_w(px(380.))
+    sheet.child(SubjectsBody {
+        parts,
+        open: open.map(str::to_string),
+        showing_detail,
+        detail,
+        reading: reading.to_vec(),
+        no_records,
+        room,
+        on_lesson,
+        on_back,
+        on_link,
+        palette: p,
+    })
+}
+
+#[derive(IntoElement)]
+struct SubjectsBody {
+    parts: Vec<Part>,
+    open: Option<String>,
+    showing_detail: bool,
+    detail: Option<LessonDetail>,
+    reading: Vec<Source>,
+    no_records: String,
+    room: SheetRoom,
+    on_lesson: OnKey,
+    on_back: OnClick,
+    on_link: OnKey,
+    palette: Palette,
+}
+
+impl RenderOnce for SubjectsBody {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        let sheet_width = self
+            .room
+            .sheet_width(f32::from(window.viewport_size().width));
+        let one_column = Part::single_column(sheet_width);
+        let open = self.open.as_deref();
+        if one_column {
+            if self.showing_detail
+                && let Some(detail) = self.detail
+            {
+                return v_flex()
+                    .id("lesson")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .px(px(24.))
+                    .py(px(18.))
+                    .child(
+                        h_flex().mb(px(14.)).child(
+                            controls::quiet_button("subjects-back", "← All lessons", p)
+                                .on_click(self.on_back),
+                        ),
+                    )
+                    .child(lesson_detail(
+                        detail,
+                        &self.reading,
+                        &self.no_records,
+                        &self.on_link,
+                        p,
+                    ))
+                    .into_any_element();
+            }
+            return lesson_list(&self.parts, open, &self.on_lesson, p)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(px(24.))
+                .pt(px(8.))
+                .pb(px(18.))
+                .into_any_element();
+        }
+        let list = lesson_list(&self.parts, open, &self.on_lesson, p)
+            .w(relative(0.46))
+            .min_w(px(360.))
             .max_w(px(470.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
-            .pl(px(26.))
+            .pl(px(24.))
             .pr(px(18.))
-            .pt(px(10.))
+            .pt(px(8.))
             .pb(px(16.))
             .border_r_1()
-            .border_color(p.rule)
-            .children(parts.iter().map(|part| {
-                v_flex()
-                    .child(
-                        div()
-                            .mt(px(16.))
-                            .mb(px(6.))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.muted)
-                            .child(part.title.clone()),
-                    )
-                    .children(part.lessons.iter().map(|lesson| {
-                        row(lesson, open == Some(lesson.key.as_str()), &on_lesson, p)
-                    }))
-            }));
-    let right = v_flex()
-        .id("lesson")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_y_scroll()
-        .px(px(28.))
-        .py(px(22.))
-        .child(match detail {
-            Some(detail) => {
-                lesson_detail(detail, reading, &no_records, &on_link, p).into_any_element()
-            }
-            None => div()
-                .text_size(px(14.))
-                .text_color(p.muted)
-                .child("Open a lesson to see its level and what it rests on.")
-                .into_any_element(),
-        });
-    sheet.child(
+            .border_color(p.rule);
+        let right = v_flex()
+            .id("lesson")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(px(28.))
+            .py(px(22.))
+            .child(match self.detail {
+                Some(detail) => {
+                    lesson_detail(detail, &self.reading, &self.no_records, &self.on_link, p)
+                        .into_any_element()
+                }
+                None => div()
+                    .text_size(px(14.))
+                    .text_color(p.muted)
+                    .child("Open a lesson to see its level and what it rests on.")
+                    .into_any_element(),
+            });
         h_flex()
             .flex_1()
             .min_h_0()
             .items_start()
             .child(list)
-            .child(right),
-    )
+            .child(right)
+            .into_any_element()
+    }
+}
+
+fn lesson_list(parts: &[Part], open: Option<&str>, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
+    v_flex()
+        .id("lessons")
+        .overflow_y_scroll()
+        .children(parts.iter().map(|part| {
+            v_flex()
+                .child(
+                    div()
+                        .mt(px(16.))
+                        .mb(px(6.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.muted)
+                        .child(part.title.clone()),
+                )
+                .children(
+                    part.lessons
+                        .iter()
+                        .map(|lesson| row(lesson, open == Some(lesson.key.as_str()), on_lesson, p)),
+                )
+        }))
 }
 
 /// What the pane of a subject with no lessons shows and does.
@@ -285,17 +400,20 @@ fn empty_pane(pane: Empty, frame: &Frame) -> Stateful<Div> {
                 .child(div().mt(px(20.)).h(px(1.)).bg(p.rule))
                 .child(action(
                     "The dean plans a subject's lessons. Ask the dean to plan this one.",
-                    quiet_button("ask-dean-to-plan", "Ask the dean", p).on_click(on_ask_dean),
+                    controls::quiet_button("ask-dean-to-plan", "Ask the dean", p)
+                        .on_click(on_ask_dean),
                 ))
                 .when_some(empty.held, |el, held| {
                     el.child(action(
                         &held,
-                        quiet_button(
+                        controls::quiet_button_state(
                             "resume-subject",
                             if resuming { "Resuming…" } else { "Resume" },
+                            false,
+                            resuming,
                             p,
                         )
-                        .on_click(on_resume),
+                        .when(!resuming, |el| el.on_click(on_resume)),
                     ))
                 })
                 .when_some(resume_error, |el, error| {
@@ -332,10 +450,13 @@ fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
 fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
     let key = lesson.key.clone();
     let on_lesson = on_lesson.clone();
-    h_flex()
+    let inline_waits = lesson.waits_inline();
+    let waits_below = !lesson.waits.is_empty() && !inline_waits;
+    let el = v_flex()
         .id(SharedString::from(format!("lesson-{}", lesson.key)))
-        .gap(px(10.))
-        .items_center()
+        .role(Role::Button)
+        .aria_selected(open)
+        .w_full()
         .px(px(10.))
         .py(px(8.))
         .mx(px(-10.))
@@ -346,13 +467,15 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
         .when(open, |el| el.bg(p.selected))
         .when(!open, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
         .active(|el| el.bg(p.selected).text_color(p.ink2))
-        .on_click(move |_, window, cx| on_lesson(&key, window, cx))
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(12.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(relative(1.3))
                         .text_color(p.ink)
@@ -360,26 +483,52 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                 )
                 .child(
                     div()
-                        .mt(px(2.))
+                        .flex_none()
+                        .mt(px(6.))
+                        .child(pips(lesson.level, lesson.fading, open, p)),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .mt(px(3.))
+                .items_baseline()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_1()
                         .min_w_0()
-                        .truncate()
                         .text_size(px(12.5))
                         .when(lesson.fading, |el| el.italic())
                         .child(lesson.standing.clone()),
-                ),
+                )
+                .when(inline_waits, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .when(lesson.now, |el| {
+                                el.text_color(p.ink).font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(lesson.waits.clone()),
+                    )
+                }),
         )
-        .child(pips(lesson.level, lesson.fading, open, p))
-        .child(
-            div()
-                .w(px(112.))
-                .flex_none()
-                .text_right()
-                .text_size(px(12.5))
-                .when(lesson.now, |el| {
-                    el.text_color(p.ink).font_weight(FontWeight::MEDIUM)
-                })
-                .child(lesson.waits.clone()),
-        )
+        .when(waits_below, |el| {
+            el.child(
+                div()
+                    .mt(px(2.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.35))
+                    .when(lesson.now, |el| {
+                        el.text_color(p.ink).font_weight(FontWeight::MEDIUM)
+                    })
+                    .child(lesson.waits.clone()),
+            )
+        });
+    controls::focusable(el, false, p.accent)
+        .on_click(move |_, window, cx| on_lesson(&key, window, cx))
 }
 
 fn lesson_detail(
@@ -389,21 +538,29 @@ fn lesson_detail(
     on_link: &OnKey,
     p: Palette,
 ) -> Div {
-    let links = reading.iter().enumerate().filter_map(|(index, source)| {
-        let url = source.url.clone().filter(|url| model::web_link(url))?;
-        let on_link = on_link.clone();
-        let tip = url.clone();
-        Some(
-            quiet_button(("reading", index), &format!("{} ↗", source.text), p)
-                .max_w(px(320.))
-                .truncate()
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
-                .text_color(p.ink2)
-                .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
-                .on_click(move |_, window, cx| on_link(&url, window, cx)),
-        )
-    });
+    let links: Vec<Stateful<Div>> = reading
+        .iter()
+        .enumerate()
+        .filter_map(|(index, source)| {
+            let url = source.url.clone().filter(|url| model::web_link(url))?;
+            let on_link = on_link.clone();
+            let tip = url.clone();
+            Some(
+                controls::external_link(("reading", index), &source.text, false, p)
+                    .max_w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.rule2)
+                    .bg(p.raised)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.5))
+                    .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
+                    .on_click(move |_, window, cx| on_link(&url, window, cx)),
+            )
+        })
+        .collect();
     let ladder = h_flex()
         .items_start()
         .gap(px(4.))
@@ -496,7 +653,9 @@ fn lesson_detail(
                         .child(line)
                 }),
         )
-        .child(h_flex().flex_wrap().gap(px(8.)).mt(px(12.)).children(links))
+        .when(!links.is_empty(), |el| {
+            el.child(h_flex().flex_wrap().gap(px(8.)).mt(px(12.)).children(links))
+        })
         .child(ladder)
         .child(
             div()

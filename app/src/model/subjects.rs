@@ -46,6 +46,15 @@ pub struct Part {
     pub lessons: Vec<Lesson>,
 }
 
+impl Part {
+    /// Below this sheet width, Subjects shows one column at a time (list or lesson).
+    pub const ONE_COLUMN_BELOW: f32 = 900.;
+
+    pub fn single_column(sheet_width: f32) -> bool {
+        sheet_width < Self::ONE_COLUMN_BELOW
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lesson {
     pub key: String,
@@ -58,6 +67,17 @@ pub struct Lesson {
     pub waits: String,
     /// It is the learner's to do now.
     pub now: bool,
+}
+
+impl Lesson {
+    /// Short statuses sit beside `standing`; longer lines such as "waits for …" take the
+    /// full row width below so they never wrap in a narrow column.
+    pub fn waits_inline(&self) -> bool {
+        !self.waits.is_empty()
+            && self.waits.len() <= 16
+            && !self.waits.starts_with("waits for ")
+            && !self.waits.contains(" · ")
+    }
 }
 
 /// A subject's parts, each with its lessons.
@@ -655,5 +675,34 @@ mod tests {
         let rust = &day(&plan, &seen, now()).subjects[1];
         assert_eq!(rust.progress, "1 lesson", "no target is made up");
         assert_eq!(rust.reached, None);
+    }
+
+    #[test]
+    fn long_waits_lines_take_full_width_and_narrow_sheets_use_one_column() {
+        let with_waits = |waits: &str| Lesson {
+            key: "rust/r9.1".into(),
+            title: "Result".into(),
+            level: 0,
+            standing: "not started".into(),
+            fading: false,
+            waits: waits.into(),
+            now: false,
+        };
+        assert!(!with_waits("").waits_inline());
+        assert!(with_waits("next").waits_inline());
+        assert!(with_waits("exam open").waits_inline());
+        assert!(with_waits("review due").waits_inline());
+        assert!(with_waits("locked").waits_inline());
+        assert!(with_waits("under appeal").waits_inline());
+        assert!(with_waits("at your target").waits_inline());
+        assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
+        assert!(!with_waits("review opens Tue 1 Dec").waits_inline());
+        assert!(!with_waits("at your target · review opens Tue 1 Dec").waits_inline());
+        assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
+        assert!(!with_waits("waits for X").waits_inline());
+
+        assert!(Part::single_column(872.));
+        assert!(!Part::single_column(972.));
+        assert!(!Part::single_column(1252.));
     }
 }
