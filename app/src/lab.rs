@@ -1,6 +1,7 @@
 //! Draws the lab drawer: the task with the lab folder and the check, the last check and
 //! what the checker printed, the reading, and the worked example.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -67,12 +68,6 @@ pub fn prepare(mut card: LabCard) -> Prepared {
     }
 }
 
-impl Prepared {
-    pub fn has_output(&self) -> bool {
-        self.output.is_some()
-    }
-}
-
 pub struct Drawer<'a> {
     /// None until `opsi lab` has answered.
     pub prepared: Option<&'a Prepared>,
@@ -94,6 +89,7 @@ pub struct Drawer<'a> {
     pub drawer_scroll: ScrollHandle,
     /// The output's scroll, which opens at its end, where test runners sum up.
     pub output_scroll: ScrollHandle,
+    pub output_scroll_bottom: Rc<Cell<bool>>,
     pub close_focus: FocusHandle,
     pub check_focus: FocusHandle,
     pub stop_focus: FocusHandle,
@@ -105,7 +101,7 @@ pub struct Drawer<'a> {
     pub on_close: OnClick,
 }
 
-pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
+pub fn drawer(d: Drawer, frame: &Frame) -> Div {
     let p = frame.palette;
     let inner = px(d.width - 2. * INSET);
     let head = h_flex()
@@ -126,29 +122,26 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
                 .on_click(d.on_close),
             )
         });
-    let drawer_scroll = d.drawer_scroll.clone();
+    let frame_shell = |scroll: ScrollHandle, content: Div| {
+        div()
+            .w(px(d.width))
+            .h_full()
+            .flex_none()
+            .bg(p.column)
+            .border_l_1()
+            .border_color(p.rule)
+            .font_family(SANS)
+            .text_size(px(14.))
+            .line_height(relative(1.45))
+            .text_color(p.ink)
+            .child(controls::scroll_y("lab-drawer", scroll, content))
+    };
     let mut col = v_flex()
-        .id("lab-drawer")
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if controls::scroll_by_key(&drawer_scroll, event, window) {
-                cx.stop_propagation();
-            }
-        })
-        .w(px(d.width))
-        .h_full()
-        .flex_none()
-        .overflow_y_scroll()
-        .bg(p.column)
-        .border_l_1()
-        .border_color(p.rule)
+        .w_full()
         .px(px(INSET))
         .pt(px(18.))
         .pb(px(24.))
         .gap(px(10.))
-        .font_family(SANS)
-        .text_size(px(14.))
-        .line_height(relative(1.45))
-        .text_color(p.ink)
         .child(head);
 
     let Some(prepared) = d.prepared else {
@@ -156,7 +149,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
             Some(error) => format!("The lab could not be read: {error}"),
             None => "Reading the lab…".to_string(),
         };
-        return controls::scroll_y(
+        return frame_shell(
             d.drawer_scroll,
             col.child(div().text_size(px(13.)).text_color(p.muted).child(words)),
         );
@@ -232,6 +225,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
             prepared.output.as_ref(),
             px(d.width - 2. * INSET - 34.),
             d.output_scroll,
+            d.output_scroll_bottom,
             d.output_focus,
             frame,
         ));
@@ -248,7 +242,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
         col = col.child(day::label(label, p).mt(px(14.)).mb_0());
         col = col.child(example(blocks, inner, frame));
     }
-    controls::scroll_y(d.drawer_scroll, col)
+    frame_shell(d.drawer_scroll, col)
 }
 
 /// The task, under its heading when `titled`, or why there is none yet, in the box the
@@ -294,6 +288,7 @@ fn last_check(
     output: Option<&Output>,
     inner: Pixels,
     scroll: ScrollHandle,
+    scroll_bottom: Rc<Cell<bool>>,
     output_focus: FocusHandle,
     frame: &Frame,
 ) -> Div {
@@ -342,6 +337,7 @@ fn last_check(
                 output,
                 inner,
                 scroll,
+                scroll_bottom,
                 output_focus,
                 frame,
             )))
@@ -353,6 +349,7 @@ fn output_figure(
     output: &Output,
     inner: Pixels,
     scroll: ScrollHandle,
+    scroll_bottom: Rc<Cell<bool>>,
     output_focus: FocusHandle,
     frame: &Frame,
 ) -> Div {
@@ -389,7 +386,9 @@ fn output_figure(
                         cx.stop_propagation();
                     }
                 })
-                .child(
+                .child(controls::scroll_to_bottom(
+                    scroll.clone(),
+                    scroll_bottom,
                     div()
                         .id("lab-output")
                         .track_scroll(&scroll)
@@ -417,7 +416,7 @@ fn output_figure(
                                     frame,
                                 )),
                         ),
-                ),
+                )),
         )
 }
 

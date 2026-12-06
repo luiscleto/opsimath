@@ -65,8 +65,7 @@ pub struct Home<'a> {
     pub banner: Option<String>,
     pub dean: Dean<'a>,
     pub aside: Option<Aside>,
-    /// Incremented whenever the in-flow reading sheet opens, to scroll Home back to the top.
-    pub reading_opened: u64,
+    pub scroll: ScrollHandle,
 }
 
 /// The box to the dean at the foot.
@@ -105,7 +104,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         banner,
         dean,
         aside,
-        reading_opened,
+        scroll,
     } = home;
     let two = width >= px(TWO_COLUMNS);
 
@@ -278,7 +277,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         div()
             .flex_1()
             .min_h_0()
-            .child(day::vertical_scroll("home", scroll_content, p).scroll_top(reading_opened)),
+            .child(controls::scroll_y("home", scroll, scroll_content)),
     );
     v_flex()
         .size_full()

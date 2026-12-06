@@ -1,6 +1,9 @@
 //! Draws the exam room: the band, the question on its card with the answer field, and
 //! under the card the learner's questions about it to the examiner.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -42,9 +45,13 @@ pub struct Parts<'a> {
     /// For an examiner waiting on a prompt in its own terminal.
     pub terminals: thread::Terminals,
     pub terminal_focus: &'a FocusHandle,
+    pub scroll: ScrollHandle,
+    pub suppress_autoscroll: Rc<Cell<bool>>,
+    pub reveal_answer: Rc<Cell<bool>>,
+    pub reveal_ask: Rc<Cell<bool>>,
 }
 
-pub fn draw(parts: Parts, frame: &Frame, width: Pixels, window: &mut Window, cx: &mut App) -> Div {
+pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
     let x = frame.palette.room;
     let column = px(COLUMN).min(width - px(32.));
     let Parts {
@@ -65,6 +72,10 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels, window: &mut Window, cx:
         on_ask,
         terminals,
         terminal_focus,
+        scroll,
+        suppress_autoscroll,
+        reveal_answer,
+        reveal_ask,
     } = parts;
 
     let stop = controls::focusable(
@@ -172,33 +183,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels, window: &mut Window, cx:
             frame,
         ))
     });
-    let focused_field = if answer_hint.is_some() {
-        Some(Which::Answer)
-    } else if ask_hint.is_some() {
-        Some(Which::Ask)
-    } else {
-        None
-    };
-    let has_ask_notice = !ask_notices.is_empty();
-    let question_id = room.question.as_ref().map(|q| q.id.clone());
-    let (scroll, reveal) = room_scroll(question_id, focused_field, has_ask_notice, window, cx);
-    let scroll_keys = scroll.clone();
-    let card = card(
-        room,
-        answer,
-        answer_notices,
-        reveal == Some(Which::Answer),
-        frame,
-        column,
-    );
-    let aside = aside(
-        room,
-        ask,
-        ask_notices,
-        reveal == Some(Which::Ask),
-        frame,
-        column,
-    );
+    let card = card(room, answer, answer_notices, reveal_answer, frame, column);
+    let aside = aside(room, ask, ask_notices, reveal_ask, frame, column);
     let content = v_flex()
         .w(column)
         .mx_auto()
@@ -212,94 +198,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels, window: &mut Window, cx:
         .bg(x.ground)
         .text_color(x.ground_ink)
         .font_family(SANS)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if controls::scroll_by_key(&scroll_keys, event, window) {
-                cx.stop_propagation();
-            }
-        })
         .child(band)
-        .child(controls::scroll_y(
-            scroll,
-            div()
-                .id("room")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(content),
-        ))
-}
-
-struct RoomScrollState {
-    scroll: ScrollHandle,
-    question_id: Option<String>,
-    initialized: bool,
-    awaiting_entry_focus: bool,
-    focused: Option<Which>,
-    has_ask_notice: bool,
-}
-
-fn room_scroll(
-    question_id: Option<String>,
-    focused: Option<Which>,
-    has_ask_notice: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> (ScrollHandle, Option<Which>) {
-    let state = window.use_keyed_state("room-scroll", cx, |_, _| RoomScrollState {
-        scroll: ScrollHandle::new(),
-        question_id: None,
-        initialized: false,
-        awaiting_entry_focus: false,
-        focused: None,
-        has_ask_notice: false,
-    });
-    let (scroll, was_question, initialized, awaiting_entry, was_focused, had_ask_notice) = {
-        let s = state.read(cx);
-        (
-            s.scroll.clone(),
-            s.question_id.clone(),
-            s.initialized,
-            s.awaiting_entry_focus,
-            s.focused,
-            s.has_ask_notice,
+        .child(
+            div().flex_1().min_h_0().w_full().child(
+                controls::scroll_y("room", scroll, content)
+                    .on(Ground::Room)
+                    .suppress_autoscroll(suppress_autoscroll),
+            ),
         )
-    };
-    let new_question = !initialized || question_id != was_question;
-    let next_awaiting = if new_question {
-        focused != Some(Which::Answer)
-    } else if focused.is_some() {
-        false
-    } else {
-        awaiting_entry
-    };
-    let target = if new_question {
-        if initialized {
-            scroll.set_offset(point(px(0.), px(0.)));
-        }
-        None
-    } else if awaiting_entry && focused == Some(Which::Answer) {
-        None
-    } else if focused != was_focused {
-        focused
-    } else if has_ask_notice && !had_ask_notice {
-        Some(Which::Ask)
-    } else {
-        None
-    };
-    if new_question
-        || next_awaiting != awaiting_entry
-        || focused != was_focused
-        || has_ask_notice != had_ask_notice
-    {
-        state.update(cx, |s, _| {
-            s.question_id = question_id;
-            s.initialized = true;
-            s.awaiting_entry_focus = next_awaiting;
-            s.focused = focused;
-            s.has_ask_notice = has_ask_notice;
-        });
-    }
-    (scroll, target)
 }
 
 /// A text field with its send button.
@@ -337,7 +243,7 @@ fn card(
     room: &Room,
     field: Field,
     notices: Vec<String>,
-    reveal_answer: bool,
+    reveal_answer: Rc<Cell<bool>>,
     frame: &Frame,
     column: Pixels,
 ) -> Div {
@@ -493,7 +399,6 @@ fn card(
                 v_flex()
                     .relative()
                     .w_full()
-                    .when(reveal_answer, |el| el.child(controls::reveal_in_scroll()))
                     .child(field)
                     .children(
                         tray.as_ref()
@@ -520,7 +425,8 @@ fn card(
                             .line_height(px(17.))
                             .text_color(x.muted)
                             .when_some(hint, |el, hint| el.child(hint)),
-                    ),
+                    )
+                    .child(controls::reveal_in_scroll(reveal_answer)),
             );
     } else if let Some(answer) = &room.answer {
         body = body.child(
@@ -677,7 +583,7 @@ fn aside(
     room: &Room,
     field: Field,
     notices: Vec<String>,
-    reveal_ask: bool,
+    reveal_ask: Rc<Cell<bool>>,
     frame: &Frame,
     column: Pixels,
 ) -> Div {
@@ -917,7 +823,6 @@ fn aside(
             v_flex()
                 .relative()
                 .w_full()
-                .when(reveal_ask, |el| el.child(controls::reveal_in_scroll()))
                 .child(asking)
                 .child(
                     div()
@@ -936,7 +841,8 @@ fn aside(
                         .text_size(px(13.))
                         .text_color(x.ground_ink)
                         .child(notice)
-                })),
+                }))
+                .child(controls::reveal_in_scroll(reveal_ask)),
         )
         .font_family(SANS)
         .text_color(x.ground_ink)

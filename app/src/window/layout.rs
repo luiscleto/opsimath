@@ -74,6 +74,10 @@ impl Render for Workspace {
             }
         } else {
             self.in_exam_room = false;
+            self.room_scroll_state.leave();
+            self.room_suppress_autoscroll.set(false);
+            self.room_reveal_answer.set(false);
+            self.room_reveal_ask.set(false);
         }
         let viewer = self.viewing.as_ref().map(|viewing| {
             let entity = cx.entity();
@@ -98,6 +102,8 @@ impl Render for Workspace {
         self.show_box_text(window, cx);
         self.keep_layers_focus(window, cx);
         if let Some(room) = room {
+            let room_scroll = self.room_scroll.clone();
+            let room_scroll_blocked = self.layers(window, cx).blocks_page_scroll();
             if self.settings.is_none() {
                 self.focus_room(&room, window, cx);
                 return page_root(div(), cx)
@@ -106,6 +112,13 @@ impl Render for Workspace {
                         div()
                             .size_full()
                             .track_focus(&self.room_focus)
+                            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                if !room_scroll_blocked
+                                    && controls::scroll_by_key(&room_scroll, event, window)
+                                {
+                                    cx.stop_propagation();
+                                }
+                            })
                             .child(self.room_view(&room, window, cx)),
                     )
                     .children(viewer)
@@ -189,6 +202,18 @@ impl Workspace {
             terminal_was_focused,
             has_draft: self.has_draft(Which::Answer, cx) || self.has_draft(Which::Ask, cx),
         });
+        let question_id = room.question.as_ref().map(|q| q.id.as_str());
+        let scroll_effect = self
+            .room_scroll_state
+            .sync_question(question_id, target == RoomFocus::Answer);
+        if scroll_effect.reset_top {
+            self.room_scroll.set_offset(point(px(0.), px(0.)));
+            self.room_reveal_answer.set(false);
+            self.room_reveal_ask.set(false);
+        }
+        if scroll_effect.suppress_autoscroll {
+            self.room_suppress_autoscroll.set(true);
+        }
         match target {
             RoomFocus::Stay => {}
             RoomFocus::Terminal => {
@@ -545,6 +570,7 @@ impl Workspace {
     fn overlay_subjects(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sheet = self.sheet_overlay(window, cx)?;
         let active_scroll = self.subjects_active_scroll(window);
+        let blocked = self.layers(window, cx).blocks_page_scroll();
         Some(
             div()
                 .absolute()
@@ -553,7 +579,7 @@ impl Workspace {
                 .size_full()
                 .when_some(active_scroll, |el, scroll| {
                     el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if controls::scroll_by_key(&scroll, event, window) {
+                        if !blocked && controls::scroll_by_key(&scroll, event, window) {
                             cx.stop_propagation();
                         }
                     })
@@ -842,18 +868,25 @@ impl Workspace {
                     .child(text),
             )
         });
+        let blocked = self.layers(window, cx).blocks_page_scroll();
         let pane_view = v_flex()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .bg(p.paper)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !blocked && this.scroll_thread_by_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.top_bar(&recipient, pane < px(NARROW), !layout.day_column, cx))
             .children(banner)
             .child(div().flex_1().min_h_0().child(list))
             .child(foot);
 
         let day_over = (!layout.day_column && self.day_open).then(|| {
+            let day_scroll = self.day_scroll.clone();
             over_page(
                 "scrim",
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -867,21 +900,39 @@ impl Workspace {
                     .left_0()
                     .h_full()
                     .occlude()
-                    .child(self.day_column(cx))
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if !blocked && controls::scroll_by_key(&day_scroll, event, window) {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(self.day_column(false, cx))
                     .focus_trap("day-trap", &self.day_focus),
                 p,
             )
         });
         let day_edge = layout.day_column.then(|| self.day_edge(cx));
         let lab_beside = match layout.drawer {
-            Placement::Beside => self.lab_drawer(lab_width, false, window, cx),
+            Placement::Beside => self.lab_drawer(lab_width, false, cx).map(|drawer| {
+                let drawer_scroll = self.lab_drawer_scroll();
+                div()
+                    .h_full()
+                    .flex_none()
+                    .when_some(drawer_scroll, |el, scroll| {
+                        el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if !blocked && controls::scroll_by_key(&scroll, event, window) {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .child(drawer)
+            }),
             _ => None,
         };
         let lab_edge = lab_beside
             .is_some()
             .then(|| self.lab_edge(window_width - lab_width, cx));
         let lab_over = match layout.drawer {
-            Placement::Sheet => self.lab_drawer(lab_width, true, window, cx).map(|drawer| {
+            Placement::Sheet => self.lab_drawer(lab_width, true, cx).map(|drawer| {
                 let drawer_scroll = self.lab_drawer_scroll();
                 over_page(
                     "lab-scrim",
@@ -898,7 +949,7 @@ impl Workspace {
                         .occlude()
                         .when_some(drawer_scroll, |el, scroll| {
                             el.on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                if controls::scroll_by_key(&scroll, event, window) {
+                                if !blocked && controls::scroll_by_key(&scroll, event, window) {
                                     cx.stop_propagation();
                                 }
                             })
@@ -944,7 +995,7 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| this.keep_lab_width(false, cx)),
                     )
             })
-            .when(layout.day_column, |el| el.child(self.day_column(cx)))
+            .when(layout.day_column, |el| el.child(self.day_column(true, cx)))
             .child(pane_view)
             .children(lab_beside)
             .children(day_over)
@@ -953,9 +1004,24 @@ impl Workspace {
             .children(lab_edge)
     }
 
-    fn room_view(&self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn room_view(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let width = window.viewport_size().width;
         let frame = page_frame(Local::now(), self.shelf(cx), cx);
+        let ask_notices: Vec<String> = self
+            .notices
+            .sent
+            .iter()
+            .filter(|(_, which)| *which == Which::Ask)
+            .filter_map(|(notice, _)| crate::send::notice_under(notice, None, false))
+            .collect();
+        if self
+            .room_scroll_state
+            .sync_ask_notice(!ask_notices.is_empty())
+            .is_some()
+        {
+            self.room_suppress_autoscroll.set(false);
+            self.room_reveal_ask.set(true);
+        }
         room::draw(
             room::Parts {
                 room,
@@ -971,13 +1037,7 @@ impl Workspace {
                     .sending_box
                     .filter(|box_kind| matches!(box_kind, Which::Answer | Which::Ask)),
                 answer_notices: self.notice_text(&[Which::Answer], false),
-                ask_notices: self
-                    .notices
-                    .sent
-                    .iter()
-                    .filter(|(_, which)| *which == Which::Ask)
-                    .filter_map(|(notice, _)| crate::send::notice_under(notice, None, false))
-                    .collect(),
+                ask_notices,
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.notices.sent = None;
                     this.room_blocked_auto = None;
@@ -990,15 +1050,17 @@ impl Workspace {
                 on_ask: Box::new(cx.listener(|this, _, window, cx| this.ask_examiner(window, cx))),
                 terminals: self.terminals_view(cx),
                 terminal_focus: &self.room_terminal_focus,
+                scroll: self.room_scroll.clone(),
+                suppress_autoscroll: self.room_suppress_autoscroll.clone(),
+                reveal_answer: self.room_reveal_answer.clone(),
+                reveal_ask: self.room_reveal_ask.clone(),
             },
             &frame,
             width,
-            window,
-            cx,
         )
     }
 
-    fn day_column(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn day_column(&self, handle_keys: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = Palette::get(cx);
         let day = self.day();
         let theme_entity = cx.entity();
@@ -1010,6 +1072,8 @@ impl Workspace {
             self.day_width,
             p,
             actions,
+            self.day_scroll.clone(),
+            handle_keys,
             Some(&self.day_first_focus),
             Box::new(move |_, window, cx| {
                 theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))

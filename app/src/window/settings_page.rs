@@ -301,31 +301,27 @@ impl Workspace {
             .text_color(p.ink)
             .font_family(SANS)
             .child(self.page_bar(topbar::Current::Settings, width < px(NARROW), cx))
-            .child(controls::scroll_y(
-                scroll,
-                div()
-                    .id("settings-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .items_center()
-                            .px(px(24.))
-                            .pt(px(28.))
-                            .pb(px(40.))
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .max_w(px(620.))
-                                    .child(settings.clone())
-                                    .child(themes)
-                                    .child(notifications)
-                                    .child(shortcuts),
-                            ),
-                    ),
-            ))
+            .child(
+                div().flex_1().min_h_0().w_full().child(controls::scroll_y(
+                    "settings-page",
+                    scroll,
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .px(px(24.))
+                        .pt(px(28.))
+                        .pb(px(40.))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(620.))
+                                .child(settings.clone())
+                                .child(themes)
+                                .child(notifications)
+                                .child(shortcuts),
+                        ),
+                )),
+            )
             .children(leave_overlay)
     }
 

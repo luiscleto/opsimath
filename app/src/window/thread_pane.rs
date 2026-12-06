@@ -774,6 +774,70 @@ impl Workspace {
         }
     }
 
+    /// Scrolls the thread list on PageUp or PageDown from anywhere in the thread pane.
+    pub(super) fn scroll_thread_by_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "pagedown" => true,
+            "pageup" => false,
+            _ => return false,
+        };
+        self.scroller.update(cx, |state, cx| {
+            let count = state.item_count();
+            if count == 0 {
+                return;
+            }
+            let top = state.logical_scroll_top();
+            if down {
+                if !state.is_scrolled_up() || top.item_ix + 2 >= count {
+                    state.scroll_to_end(cx);
+                } else {
+                    state.scroll_to_offset(
+                        ListOffset {
+                            item_ix: (top.item_ix + 2).min(count - 1),
+                            offset_in_item: px(0.),
+                        },
+                        cx,
+                    );
+                }
+            } else if top.offset_in_item > px(360.) {
+                state.scroll_to_offset(
+                    ListOffset {
+                        item_ix: top.item_ix.min(count - 1),
+                        offset_in_item: top.offset_in_item - px(360.),
+                    },
+                    cx,
+                );
+            } else if top.offset_in_item > px(40.) {
+                state.scroll_to_offset(
+                    ListOffset {
+                        item_ix: top.item_ix.min(count - 1),
+                        offset_in_item: px(0.),
+                    },
+                    cx,
+                );
+            } else {
+                let target = top.item_ix.min(count - 1).saturating_sub(2);
+                state.scroll_to_offset(
+                    ListOffset {
+                        item_ix: target,
+                        offset_in_item: px(0.),
+                    },
+                    cx,
+                );
+            }
+        });
+        window.refresh();
+        true
+    }
+
     /// Shows the next earlier day once the learner has scrolled up to its row.
     pub(super) fn reach_back(&mut self, cx: &mut Context<Self>) {
         let state = self.scroller.read(cx);

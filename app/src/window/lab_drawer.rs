@@ -177,7 +177,7 @@ impl Workspace {
                 };
                 let done = state.finish_read(began, lab);
                 if done.newer {
-                    this.scroll_output = 3;
+                    this.output_scroll_bottom.set(true);
                 }
                 let at = state.last_check_at();
                 let key = state.key.clone();
@@ -390,26 +390,10 @@ impl Workspace {
         &mut self,
         width: f32,
         sheet: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<controls::ScrollY> {
+    ) -> Option<Div> {
         let state = self.lab_state.as_mut()?;
         state.prepare(Local::now());
-        if state
-            .prepared
-            .as_ref()
-            .is_some_and(|(prepared, _)| prepared.has_output())
-            && self.scroll_output > 0
-        {
-            self.scroll_output -= 1;
-            let output_scroll = self.output_scroll.clone();
-            output_scroll.scroll_to_bottom();
-            cx.on_next_frame(window, move |_, window, cx| {
-                output_scroll.scroll_to_bottom();
-                window.refresh();
-                cx.notify();
-            });
-        }
         let state = self.lab_state.as_ref()?;
         let lab = state.lab.value.as_ref();
         let checking = self.checking.as_ref().filter(|c| c.key == state.key);
@@ -445,6 +429,7 @@ impl Workspace {
                 sheet,
                 drawer_scroll: state.scroll.clone(),
                 output_scroll: self.output_scroll.clone(),
+                output_scroll_bottom: self.output_scroll_bottom.clone(),
                 close_focus: self.lab_close_focus.clone(),
                 check_focus: self.lab_check_focus.clone(),
                 stop_focus: self.lab_stop_focus.clone(),

@@ -20,12 +20,11 @@ use super::{Workspace, page_frame};
 pub(super) struct HomeReading {
     /// The lesson whose sheet is open, as `topic/node`.
     pub(super) open: Option<String>,
-    /// Incremented whenever the in-flow reading sheet opens, to scroll Home back to the top.
-    pub(super) opened: u64,
     /// Where the press that closed the sheet from outside it was, and its lesson: when
     /// that press lands on the lesson's own link, its click leaves the sheet closed.
     closed_at: Option<(model::Press, String)>,
     reads: model::SheetReads,
+    scroll: ScrollHandle,
     /// The sheet's own focus, its Close button, and where keyboard focus was before it opened.
     pub(super) focus: FocusHandle,
     pub(super) close_focus: FocusHandle,
@@ -36,9 +35,9 @@ impl HomeReading {
     pub(super) fn new(focus: FocusHandle, close_focus: FocusHandle) -> HomeReading {
         HomeReading {
             open: None,
-            opened: 0,
             closed_at: None,
             reads: model::SheetReads::default(),
+            scroll: ScrollHandle::new(),
             focus,
             close_focus,
             focus_before: None,
@@ -89,8 +88,9 @@ impl Workspace {
             {
                 self.home_reading.focus_before = window.focused(cx);
             }
+            self.home_reading.scroll.set_offset(point(px(0.), px(0.)));
             if home::is_two_columns(f32::from(window.viewport_size().width)) {
-                self.home_reading.opened += 1;
+                self.home_scroll.set_offset(point(px(0.), px(0.)));
                 controls::focus_layer(
                     Some(&self.home_reading.close_focus),
                     &self.home_reading.focus,
@@ -222,7 +222,13 @@ impl Workspace {
 
     /// Home's page with the sheet open over it where the sheet covers the page. Beside the
     /// plan it stands in Home's middle: see `reading_beside`.
-    pub(super) fn with_reading_sheet(&self, page: Div, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn with_reading_sheet(
+        &self,
+        page: Div,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let Some((key, beside)) = self.shown_sheet(width) else {
             return page;
         };
@@ -230,9 +236,9 @@ impl Workspace {
             return page;
         }
         let p = Palette::get(cx);
-        let sheet = self
-            .reading_sheet(key, Some(self.lab_width.min(width - 48.)), cx)
-            .focus_trap("reading-trap", &self.home_reading.focus);
+        let reading_scroll = self.home_reading.scroll.clone();
+        let blocked = self.layers(window, cx).blocks_page_scroll();
+        let sheet = self.reading_sheet(key, Some(self.lab_width.min(width - 48.)), cx);
         page.child(over_page(
             "reading-scrim",
             Box::new(cx.listener(|this, _, window, cx| this.close_reading(None, window, cx))),
@@ -242,7 +248,13 @@ impl Workspace {
                 .right_0()
                 .h_full()
                 .occlude()
-                .child(sheet),
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if !blocked && controls::scroll_by_key(&reading_scroll, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(sheet)
+                .focus_trap("reading-trap", &self.home_reading.focus),
             p,
         ))
     }
@@ -297,6 +309,7 @@ impl Workspace {
                     .unwrap_or_default(),
                 unread: read.is_some_and(|read| read.failed),
                 width,
+                scroll: self.home_reading.scroll.clone(),
                 close_focus: self.home_reading.close_focus.clone(),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(

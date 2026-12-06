@@ -246,6 +246,85 @@ pub enum RoomFocus {
     Room,
 }
 
+/// The two text boxes in the exam room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomBox {
+    Answer,
+    Ask,
+}
+
+/// Tracks the exam room's scroll intent across question changes, learner focus moves, and
+/// Ask notices: a new question always opens at line 1 and suppresses `Textarea`'s entry
+/// autoscroll, while a learner focus move or new Ask notice reveals the box, hint, and
+/// send button together.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RoomScroll {
+    question_id: Option<String>,
+    initialized: bool,
+    programmatic: Option<RoomBox>,
+    has_ask_notice: bool,
+}
+
+/// What the room's scroll container should do on this event or frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoomScrollEffect {
+    pub reset_top: bool,
+    pub suppress_autoscroll: bool,
+    pub reveal: Option<RoomBox>,
+}
+
+impl RoomScroll {
+    /// Resets tracking when leaving the exam room so re-entry opens at line 1.
+    pub fn leave(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Notes the current question and whether the app just auto-focused the answer box.
+    pub fn sync_question(
+        &mut self,
+        question_id: Option<&str>,
+        auto_focused_answer: bool,
+    ) -> RoomScrollEffect {
+        let new_question = !self.initialized || self.question_id.as_deref() != question_id;
+        if auto_focused_answer {
+            self.programmatic = Some(RoomBox::Answer);
+        }
+        if new_question {
+            self.question_id = question_id.map(str::to_string);
+            self.initialized = true;
+            RoomScrollEffect {
+                reset_top: true,
+                suppress_autoscroll: auto_focused_answer,
+                reveal: None,
+            }
+        } else {
+            RoomScrollEffect::default()
+        }
+    }
+
+    /// Records a focus event on `target`: ignores the app's own entry focus, and reveals
+    /// the box, hint, and button when the learner moved focus there.
+    pub fn on_box_focus(&mut self, target: RoomBox) -> RoomScrollEffect {
+        if self.programmatic == Some(target) {
+            self.programmatic = None;
+            return RoomScrollEffect::default();
+        }
+        self.programmatic = None;
+        RoomScrollEffect {
+            reset_top: false,
+            suppress_autoscroll: false,
+            reveal: Some(target),
+        }
+    }
+
+    /// Reveals the Ask box when a new Ask notice appears beneath it.
+    pub fn sync_ask_notice(&mut self, has_notice: bool) -> Option<RoomBox> {
+        let appeared = has_notice && !self.has_ask_notice;
+        self.has_ask_notice = has_notice;
+        appeared.then_some(RoomBox::Ask)
+    }
+}
+
 /// The window's focus and draft state when deciding focus in the exam room.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoomFocusState {
@@ -915,5 +994,67 @@ mod tests {
             }),
             RoomFocus::Room
         );
+    }
+
+    #[test]
+    fn room_scroll_opens_new_questions_at_top_and_reveals_on_learner_focus() {
+        let mut scroll = RoomScroll::default();
+
+        // Entering a new question with programmatic Answer focus resets to top and
+        // suppresses Textarea's own autoscroll; the matching InputEvent::Focus does not reveal.
+        let entry = scroll.sync_question(Some("q1"), true);
+        assert!(entry.reset_top);
+        assert!(entry.suppress_autoscroll);
+        assert_eq!(entry.reveal, None);
+        assert_eq!(
+            scroll.on_box_focus(RoomBox::Answer),
+            RoomScrollEffect::default()
+        );
+
+        // Same question on later frames does not reset scroll.
+        assert_eq!(
+            scroll.sync_question(Some("q1"), false),
+            RoomScrollEffect::default()
+        );
+
+        // Learner tabs to Ask, then back to Answer: both reveal box + hint + button.
+        assert_eq!(
+            scroll.on_box_focus(RoomBox::Ask),
+            RoomScrollEffect {
+                reset_top: false,
+                suppress_autoscroll: false,
+                reveal: Some(RoomBox::Ask),
+            }
+        );
+        assert_eq!(
+            scroll.on_box_focus(RoomBox::Answer),
+            RoomScrollEffect {
+                reset_top: false,
+                suppress_autoscroll: false,
+                reveal: Some(RoomBox::Answer),
+            }
+        );
+
+        // A new Ask notice reveals Ask once, not on every subsequent frame.
+        assert_eq!(scroll.sync_ask_notice(true), Some(RoomBox::Ask));
+        assert_eq!(scroll.sync_ask_notice(true), None);
+        assert_eq!(scroll.sync_ask_notice(false), None);
+
+        // Next question resets to line 1 again; when blocked (no auto-focus), no suppression.
+        let next = scroll.sync_question(Some("q2"), false);
+        assert!(next.reset_top);
+        assert!(!next.suppress_autoscroll);
+        assert_eq!(next.reveal, None);
+        // Learner manually focusing Answer on a blocked question still reveals it.
+        assert_eq!(
+            scroll.on_box_focus(RoomBox::Answer).reveal,
+            Some(RoomBox::Answer)
+        );
+
+        // Leaving and re-entering the same question resets to top again.
+        scroll.leave();
+        let reenter = scroll.sync_question(Some("q2"), true);
+        assert!(reenter.reset_top);
+        assert!(reenter.suppress_autoscroll);
     }
 }

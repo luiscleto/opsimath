@@ -5,6 +5,7 @@ use std::rc::Rc;
 use chrono::Local;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::drafts::Which;
 use crate::home;
 use crate::model::{self, Event};
@@ -103,13 +104,23 @@ impl Workspace {
                     ),
                 },
                 aside: self.reading_beside(f32::from(width), cx),
-                reading_opened: self.home_reading.opened,
+                scroll: self.home_scroll.clone(),
             },
             width,
             &frame,
         );
-        let page = div().relative().size_full().child(page);
-        self.with_reading_sheet(page, f32::from(width), cx)
+        let home_scroll = self.home_scroll.clone();
+        let blocked = self.layers(window, cx).blocks_page_scroll() || self.reading_covers(window);
+        let page = div()
+            .relative()
+            .size_full()
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if !blocked && controls::scroll_by_key(&home_scroll, event, window) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(page);
+        self.with_reading_sheet(page, f32::from(width), window, cx)
     }
 
     /// Shows the home page, with Settings, Subjects, the day column and any reading sheet closed.

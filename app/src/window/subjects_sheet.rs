@@ -1,6 +1,7 @@
 //! The Subjects sheet: the subject and lesson it shows, the subject's records, and the
 //! sheet over the page.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -38,7 +39,9 @@ pub(super) struct SubjectsSheet {
     pub(super) hold_toggle_focus: FocusHandle,
     tab_handles: HashMap<String, FocusHandle>,
     lesson_handles: HashMap<String, FocusHandle>,
-    reveal_open: bool,
+    reveal_tab: Rc<Cell<bool>>,
+    reveal_lesson: Rc<Cell<bool>>,
+    last_width: Cell<Option<f32>>,
 }
 
 impl SubjectsSheet {
@@ -154,7 +157,9 @@ impl Workspace {
             hold_toggle_focus,
             tab_handles,
             lesson_handles,
-            reveal_open: true,
+            reveal_tab: Rc::new(Cell::new(true)),
+            reveal_lesson: Rc::new(Cell::new(true)),
+            last_width: Cell::new(None),
         });
         self.holding = None;
         self.hold_error = None;
@@ -245,7 +250,7 @@ impl Workspace {
     fn back_to_lessons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = if let Some(sheet) = &mut self.subjects {
             sheet.showing_detail = false;
-            sheet.reveal_open = true;
+            sheet.reveal_lesson.set(true);
             sheet
                 .open
                 .as_deref()
@@ -323,14 +328,11 @@ impl Workspace {
         let lesson_entity = cx.entity();
         let step_lesson_entity = cx.entity();
         let frame = page_frame(now, None, cx);
-        let one_column = model::single_column(self.subjects_sheet_width(window));
-        if sheet.reveal_open {
-            cx.on_next_frame(window, |this, _, _| {
-                if let Some(sheet) = &mut this.subjects {
-                    sheet.reveal_open = false;
-                }
-            });
+        let width = self.subjects_sheet_width(window);
+        if sheet.last_width.replace(Some(width)) != Some(width) {
+            sheet.reveal_tab.set(true);
         }
+        let one_column = model::single_column(width);
         Some(subjects::draw(
             subjects::Sheet {
                 topics,
@@ -354,7 +356,8 @@ impl Workspace {
                 open: sheet.open.as_deref(),
                 one_column,
                 showing_detail: sheet.showing_detail,
-                reveal_open: sheet.reveal_open,
+                reveal_tab: sheet.reveal_tab.clone(),
+                reveal_lesson: sheet.reveal_lesson.clone(),
                 detail,
                 reading,
                 no_records: match (&sheet.log.value, &sheet.log.error) {

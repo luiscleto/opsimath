@@ -8,15 +8,17 @@
 //! GPUI ignores `.tab_index` / disabled gating once `tracked_focus_handle` is set. Use
 //! [`with_focus`] or [`focusable_roving`] instead.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui_kit::component::h_flex;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model;
-use crate::theme::Palette;
+use crate::theme::{Ground, Palette};
 
 /// The handle most recently given focus programmatically by the app, cleared on any
 /// pointer press so the focus ring shows for keyboard or app-given focus only.
@@ -149,6 +151,7 @@ pub fn focusable_roving(
     el.track_focus(&handle)
         .focus_visible(move |style| style.shadow(focus_ring(accent)))
         .child(FocusReveal {
+            parent: Some(handle),
             accent,
             outer: false,
             radius: px(7.),
@@ -179,6 +182,7 @@ fn focusable_inner(
             })
         })
         .child(FocusReveal {
+            parent: None,
             accent,
             outer,
             radius,
@@ -198,10 +202,21 @@ pub fn tooltip(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div
     el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-/// Wraps a vertically scrollable container tracked by `handle` so any control inside it
-/// that takes focus by keyboard or requests [`reveal_in_scroll`] scrolls into view.
-pub fn scroll_y(handle: ScrollHandle, content: Stateful<Div>) -> ScrollY {
-    ScrollY { handle, content }
+/// Wraps `content` in a vertically scrollable container tracked by `handle` with a
+/// persistent scrollbar, scrolling keyboard-focused controls and [`reveal_in_scroll`]
+/// targets into view.
+pub fn scroll_y(
+    id: impl Into<SharedString>,
+    handle: ScrollHandle,
+    content: impl IntoElement,
+) -> ScrollY {
+    ScrollY {
+        id: id.into(),
+        handle,
+        content: content.into_any_element(),
+        on: Ground::Page,
+        suppress_autoscroll: None,
+    }
 }
 
 /// Wraps a horizontally scrollable container tracked by `handle` so any control inside it
@@ -211,9 +226,23 @@ pub fn scroll_x(handle: ScrollHandle, content: Stateful<Div>) -> ScrollX {
 }
 
 /// Requests that the enclosing [`scroll_y`] or [`scroll_x`] container scroll this element
-/// into view on the current frame.
-pub fn reveal_in_scroll() -> impl IntoElement {
-    RevealInScroll
+/// into view when `pending` is true, clearing `pending` in `prepaint`.
+pub fn reveal_in_scroll(pending: Rc<Cell<bool>>) -> impl IntoElement {
+    RevealInScroll { pending }
+}
+
+/// Wraps a scrollable element tracked by `handle` and scrolls it to the bottom once laid
+/// out whenever `pending` is true, clearing `pending` in `prepaint`.
+pub fn scroll_to_bottom(
+    handle: ScrollHandle,
+    pending: Rc<Cell<bool>>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    ScrollToBottom {
+        handle,
+        pending,
+        inner: content.into_any_element(),
+    }
 }
 
 fn scroll_by(handle: &ScrollHandle, dx: f32, dy: f32, window: &mut Window) {
@@ -536,6 +565,7 @@ pub fn radio_row(
 /// when its parent takes focus via Tab, and draws the focus ring when focus was given
 /// programmatically by the app before any key press.
 struct FocusReveal {
+    parent: Option<FocusHandle>,
     accent: Hsla,
     outer: bool,
     radius: Pixels,
@@ -589,27 +619,24 @@ impl Element for FocusReveal {
                 state.pending = false;
             }
         });
-        let (probe, fresh) =
-            window.with_element_state(global_id, |state: Option<FocusHandle>, _| match state {
-                Some(handle) => ((handle.clone(), false), handle),
-                None => {
-                    let handle = cx.focus_handle();
-                    ((handle.clone(), true), handle)
-                }
-            });
-        window.set_focus_handle(&probe, cx);
-        if !probe.within_focused(window, cx) {
-            if fresh {
-                let pending = (!keyboard
-                    && cx
-                        .try_global::<AppGivenFocus>()
-                        .and_then(|g| g.0.as_ref())
-                        .is_some())
-                    || TAB_SCROLL.with(|state| state.borrow().pending);
-                if pending {
-                    window.refresh();
-                }
+        let focused = match &self.parent {
+            Some(parent) => parent.is_focused(window),
+            None => {
+                let probe = window.with_element_state(
+                    global_id,
+                    |state: Option<FocusHandle>, _| match state {
+                        Some(handle) => (handle.clone(), handle),
+                        None => {
+                            let handle = cx.focus_handle();
+                            (handle.clone(), handle)
+                        }
+                    },
+                );
+                window.set_focus_handle(&probe, cx);
+                probe.within_focused(window, cx)
             }
+        };
+        if !focused {
             return None;
         }
         if keyboard {
@@ -670,25 +697,89 @@ impl Element for FocusReveal {
     }
 }
 
-/// Vertically scrollable wrapper created by [`scroll_y`] that brings keyboard-focused
-/// controls and [`reveal_in_scroll`] targets into view.
+/// Vertically scrollable wrapper created by [`scroll_y`] with a persistent scrollbar,
+/// bringing keyboard-focused controls and [`reveal_in_scroll`] targets into view.
 #[derive(IntoElement)]
 pub struct ScrollY {
+    id: SharedString,
     handle: ScrollHandle,
-    content: Stateful<Div>,
+    content: AnyElement,
+    on: Ground,
+    suppress_autoscroll: Option<Rc<Cell<bool>>>,
+}
+
+impl ScrollY {
+    /// Picks the scrollbar's contrast palette for the surface it sits on.
+    pub fn on(mut self, ground: Ground) -> Self {
+        self.on = ground;
+        self
+    }
+
+    /// Discards the next child autoscroll request while `flag` is true (clearing `flag`
+    /// once consumed), so entering a long exam question stays at line 1.
+    pub fn suppress_autoscroll(mut self, flag: Rc<Cell<bool>>) -> Self {
+        self.suppress_autoscroll = Some(flag);
+        self
+    }
 }
 
 impl RenderOnce for ScrollY {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        ScrollYElement {
-            handle: self.handle.clone(),
-            inner: self.content.track_scroll(&self.handle).into_any_element(),
-        }
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = Palette::get(cx);
+        let (thumb, thumb_hover, thumb_active) = match self.on {
+            Ground::Page => (p.muted, p.ink2, p.ink),
+            Ground::Room => (p.room.ground_muted, p.room.ground_ink, p.room.ground_ink),
+        };
+        let handle = self.handle;
+        let id = self.id;
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(ScrollYElement {
+                handle: handle.clone(),
+                suppress_autoscroll: self.suppress_autoscroll,
+                inner: div()
+                    .id(id.clone())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().flex_none().w_full().min_h_full().child(self.content))
+                    .into_any_element(),
+            })
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&handle)
+                        .id(SharedString::from(format!("{id}-scrollbar")))
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout()
+                        .styles(move |styles| {
+                            styles
+                                .track(|s| s.bg(transparent_black()))
+                                .thumb(|s| s.bg(thumb).width(px(6.)).inset(px(3.)).radius(px(3.)))
+                                .thumb_hover(|s| {
+                                    s.bg(thumb_hover)
+                                        .width(px(7.))
+                                        .inset(px(3.))
+                                        .radius(px(3.5))
+                                })
+                                .thumb_active(|s| {
+                                    s.bg(thumb_active)
+                                        .width(px(7.))
+                                        .inset(px(3.))
+                                        .radius(px(3.5))
+                                })
+                        }),
+                ),
+            )
     }
 }
 
 struct ScrollYElement {
     handle: ScrollHandle,
+    suppress_autoscroll: Option<Rc<Cell<bool>>>,
     inner: AnyElement,
 }
 
@@ -726,19 +817,25 @@ impl Element for ScrollYElement {
         let prior = window.take_autoscroll();
         self.inner.prepaint(window, cx);
         if let Some(target) = window.take_autoscroll() {
-            let offset = self.handle.offset();
-            if let Some(new_y) = model::scroll_into_view(
-                f32::from(offset.y),
-                f32::from(bounds.top()),
-                f32::from(bounds.bottom()),
-                f32::from(target.top()),
-                f32::from(target.bottom()),
-            ) {
-                let min_y = -f32::from(self.handle.max_offset().y).abs();
-                let clamped = new_y.clamp(min_y, 0.);
-                if (clamped - f32::from(offset.y)).abs() >= 0.5 {
-                    self.handle.set_offset(point(offset.x, px(clamped)));
-                    window.refresh();
+            let suppressed = self
+                .suppress_autoscroll
+                .as_ref()
+                .is_some_and(|flag| flag.replace(false));
+            if !suppressed {
+                let offset = self.handle.offset();
+                if let Some(new_y) = model::scroll_into_view(
+                    f32::from(offset.y),
+                    f32::from(bounds.top()),
+                    f32::from(bounds.bottom()),
+                    f32::from(target.top()),
+                    f32::from(target.bottom()),
+                ) {
+                    let min_y = -f32::from(self.handle.max_offset().y).abs();
+                    let clamped = new_y.clamp(min_y, 0.);
+                    if (clamped - f32::from(offset.y)).abs() >= 0.5 {
+                        self.handle.set_offset(point(offset.x, px(clamped)));
+                        window.refresh();
+                    }
                 }
             }
         }
@@ -853,8 +950,10 @@ impl Element for ScrollXElement {
 }
 
 /// Zero-size marker that requests the enclosing scroll wrapper to bring its parent bounds
-/// into view on this frame.
-struct RevealInScroll;
+/// into view when `pending` is true, clearing `pending` in `prepaint`.
+struct RevealInScroll {
+    pending: Rc<Cell<bool>>,
+}
 
 impl Element for RevealInScroll {
     type RequestLayoutState = ();
@@ -892,7 +991,9 @@ impl Element for RevealInScroll {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        window.request_autoscroll(bounds.dilate(px(12.)));
+        if self.pending.replace(false) {
+            window.request_autoscroll(bounds.dilate(px(12.)));
+        }
     }
 
     fn paint(
@@ -905,5 +1006,65 @@ impl Element for RevealInScroll {
         _window: &mut Window,
         _cx: &mut App,
     ) {
+    }
+}
+
+/// Scrolls `handle` to the bottom once its inner scrollable content has laid out.
+struct ScrollToBottom {
+    handle: ScrollHandle,
+    pending: Rc<Cell<bool>>,
+    inner: AnyElement,
+}
+
+impl Element for ScrollToBottom {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.prepaint(window, cx);
+        if self.pending.get() && f32::from(self.handle.max_offset().y).abs() > 0.5 {
+            self.pending.set(false);
+            self.handle.scroll_to_bottom();
+            window.refresh();
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner.paint(window, cx);
     }
 }

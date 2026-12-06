@@ -5,7 +5,6 @@
 use std::rc::Rc;
 
 use chrono::{DateTime, Local};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,97 +40,6 @@ pub struct Actions {
     pub exam_open: bool,
 }
 
-/// A vertically scrollable container that draws a persistent scrollbar whenever its
-/// content overflows.
-#[derive(IntoElement)]
-pub struct VerticalScroll {
-    id: SharedString,
-    content: Div,
-    p: Palette,
-    scroll_top: u64,
-}
-
-pub fn vertical_scroll(id: impl Into<SharedString>, content: Div, p: Palette) -> VerticalScroll {
-    VerticalScroll {
-        id: id.into(),
-        content,
-        p,
-        scroll_top: 0,
-    }
-}
-
-impl VerticalScroll {
-    /// Resets scroll position to the top whenever `generation` changes.
-    pub fn scroll_top(mut self, generation: u64) -> Self {
-        self.scroll_top = generation;
-        self
-    }
-}
-
-impl RenderOnce for VerticalScroll {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window
-            .use_keyed_state(
-                SharedString::from(format!("{}-scroll", self.id)),
-                cx,
-                |_, _| ScrollHandle::new(),
-            )
-            .read(cx)
-            .clone();
-        if self.scroll_top > 0 {
-            let seen = window.use_keyed_state(
-                SharedString::from(format!("{}-scroll-top", self.id)),
-                cx,
-                |_, _| 0u64,
-            );
-            if *seen.read(cx) != self.scroll_top {
-                seen.update(cx, |last, _| *last = self.scroll_top);
-                handle.set_offset(point(px(0.), px(0.)));
-            }
-        }
-        let p = self.p;
-        let scroll_keys = handle.clone();
-        div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if controls::scroll_by_key(&scroll_keys, event, window) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(controls::scroll_y(
-                handle.clone(),
-                div()
-                    .id(self.id.clone())
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .child(self.content.flex_none()),
-            ))
-            .child(
-                div().absolute().inset_0().child(
-                    Scrollbar::vertical(&handle)
-                        .id(SharedString::from(format!("{}-scrollbar", self.id)))
-                        .mode(ScrollbarMode::Always)
-                        .viewport_from_layout()
-                        .styles(move |styles| {
-                            styles
-                                .track(|s| s.bg(transparent_black()))
-                                .thumb(|s| s.bg(p.faint).width(px(6.)).inset(px(3.)).radius(px(3.)))
-                                .thumb_hover(|s| {
-                                    s.bg(p.muted).width(px(7.)).inset(px(3.)).radius(px(3.5))
-                                })
-                                .thumb_active(|s| {
-                                    s.bg(p.ink2).width(px(7.)).inset(px(3.)).radius(px(3.5))
-                                })
-                        }),
-                ),
-            )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn column(
     day: Option<&Day>,
@@ -140,6 +48,8 @@ pub fn column(
     width: f32,
     p: Palette,
     actions: Actions,
+    scroll: ScrollHandle,
+    handle_keys: bool,
     first_focus: Option<&FocusHandle>,
     on_theme: OnClick,
     theme_label: &'static str,
@@ -245,6 +155,7 @@ pub fn column(
             .child(theme),
     );
 
+    let scroll_keys = scroll.clone();
     div()
         .id("day-column")
         .w(px(width))
@@ -257,7 +168,14 @@ pub fn column(
         .text_size(px(14.))
         .line_height(relative(1.45))
         .text_color(p.ink)
-        .child(vertical_scroll("day", inner, p))
+        .when(handle_keys, |el| {
+            el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if controls::scroll_by_key(&scroll_keys, event, window) {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .child(controls::scroll_y("day", scroll, inner))
 }
 
 pub fn label(text: &str, p: Palette) -> Div {

@@ -33,7 +33,8 @@ use crate::controls;
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
 use crate::model::{
-    self, Boxed, Event, Pin, Place, Recipient, Room, Row, Show, Terminal, Views, World,
+    self, Boxed, Event, Pin, Place, Recipient, Room, RoomBox, RoomScroll, Row, Show, Terminal,
+    Views, World,
 };
 use crate::opsi::Opsi;
 use crate::settings::{self, Widths};
@@ -217,10 +218,17 @@ pub struct Workspace {
     /// The subject being put off or resumed, and why the last change failed.
     hold_busy: Option<String>,
     hold_error: Option<(String, String)>,
-    /// The day column's width, and whether the learner is dragging its edge.
+    /// The day column's width, scroll handle, and whether the learner is dragging its edge.
     day_width: f32,
     day_resizing: bool,
     day_open: bool,
+    day_scroll: ScrollHandle,
+    home_scroll: ScrollHandle,
+    room_scroll: ScrollHandle,
+    room_scroll_state: RoomScroll,
+    room_suppress_autoscroll: Rc<Cell<bool>>,
+    room_reveal_answer: Rc<Cell<bool>>,
+    room_reveal_ask: Rc<Cell<bool>>,
 
     /// The Settings page, as a layer over the current page while it is open.
     settings: Option<Entity<Settings>>,
@@ -250,8 +258,7 @@ pub struct Workspace {
     /// of reads begun when it said it.
     check_said: Option<(String, model::Said, u64)>,
     output_scroll: ScrollHandle,
-    /// Frames left to keep scrolling new output to the bottom as its code view lays out.
-    scroll_output: u8,
+    output_scroll_bottom: Rc<Cell<bool>>,
     /// The folders watched for the lab now, shared with the background that changes them.
     lab_watched: Arc<Mutex<Vec<PathBuf>>>,
 
@@ -314,7 +321,14 @@ impl Workspace {
                         secondary: true, ..
                     } => this.answer_question(window, cx),
                     InputEvent::Change => this.notices.wrote(),
-                    InputEvent::Focus => this.answer_focused = true,
+                    InputEvent::Focus => {
+                        this.answer_focused = true;
+                        let effect = this.room_scroll_state.on_box_focus(RoomBox::Answer);
+                        if effect.reveal == Some(RoomBox::Answer) {
+                            this.room_suppress_autoscroll.set(false);
+                            this.room_reveal_answer.set(true);
+                        }
+                    }
                     InputEvent::Blur => this.answer_focused = false,
                     _ => {}
                 }
@@ -324,7 +338,14 @@ impl Workspace {
                 match event {
                     InputEvent::PressEnter { shift: false, .. } => this.ask_examiner(window, cx),
                     InputEvent::Change => this.notices.wrote(),
-                    InputEvent::Focus => this.ask_focused = true,
+                    InputEvent::Focus => {
+                        this.ask_focused = true;
+                        let effect = this.room_scroll_state.on_box_focus(RoomBox::Ask);
+                        if effect.reveal == Some(RoomBox::Ask) {
+                            this.room_suppress_autoscroll.set(false);
+                            this.room_reveal_ask.set(true);
+                        }
+                    }
                     InputEvent::Blur => this.ask_focused = false,
                     _ => {}
                 }
@@ -444,6 +465,13 @@ impl Workspace {
             day_width: widths.day,
             day_resizing: false,
             day_open: false,
+            day_scroll: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            room_scroll: ScrollHandle::new(),
+            room_scroll_state: RoomScroll::default(),
+            room_suppress_autoscroll: Rc::new(Cell::new(false)),
+            room_reveal_answer: Rc::new(Cell::new(false)),
+            room_reveal_ask: Rc::new(Cell::new(false)),
             settings: None,
             subjects: None,
             theme,
@@ -459,7 +487,7 @@ impl Workspace {
             checking: None,
             check_said: None,
             output_scroll: ScrollHandle::new(),
-            scroll_output: 0,
+            output_scroll_bottom: Rc::new(Cell::new(false)),
             lab_watched: Arc::new(Mutex::new(Vec::new())),
             _subscriptions: subscriptions,
         };

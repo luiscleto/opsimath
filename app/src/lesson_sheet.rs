@@ -89,6 +89,7 @@ pub struct Sheet<'a> {
     /// Fixed width when covering the page as an overlay sheet; none when standing in the
     /// flow as Home's right column.
     pub width: Option<f32>,
+    pub scroll: ScrollHandle,
     pub close_focus: FocusHandle,
     pub on_link: OnLink,
     pub on_close: OnClick,
@@ -174,7 +175,11 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .child(day::vertical_scroll("reading-sheet-scroll", inner, p)),
+            .child(controls::scroll_y(
+                "reading-sheet-scroll",
+                sheet.scroll,
+                inner,
+            )),
         None => div()
             .id("reading-sheet")
             .w_full()
