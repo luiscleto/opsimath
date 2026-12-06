@@ -12,7 +12,7 @@ use crate::day;
 use crate::markdown::{self, Block, Part};
 use crate::model::{self, CheckWords, LabCard};
 use crate::theme::{Ground, MONO, SANS};
-use crate::thread::{self, CopyButton, FIGURE, Figure, Frame, OUTPUT_SIZE, OnClick, Voice};
+use crate::thread::{self, CopyButton, Figure, Frame, OUTPUT_SIZE, OnClick, Voice, figure_head};
 use crate::views::Source;
 
 /// Opens a reading's link.
@@ -353,29 +353,20 @@ fn output_figure(
 ) -> Div {
     let p = frame.palette;
     let scroll_keys = scroll.clone();
-    let header = h_flex()
-        .justify_between()
-        .items_center()
-        .px(px(12.))
-        .py(px(4.))
-        .border_b_1()
-        .border_color(p.rule)
-        .font_family(SANS)
-        .text_size(px(11.5))
-        .line_height(px(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.muted)
-        .child("Output")
-        .child(CopyButton {
+    let header = figure_head(
+        "Output",
+        p.rule,
+        p.muted,
+        CopyButton {
             id: "lab-output-copy".into(),
             text: output.copied.clone(),
             ground: p.output,
             ink: p.ink,
             hover: p.hover,
             on: Ground::Page,
-        });
+        },
+    );
     v_flex()
-        .group(FIGURE)
         .w(inner)
         .rounded(px(9.))
         .border_1()

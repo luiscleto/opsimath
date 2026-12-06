@@ -82,31 +82,21 @@ pub fn code_figure(id: &str, parts: &[Part], look: Figure, frame: &Frame) -> Any
     let sections = parts.iter().enumerate().map(|(index, part)| {
         let output = index > 0;
         let background = if output { look.output } else { look.code };
-        let label = part_label(&part.label).map(str::to_string);
+        let label = part_label(&part.label).unwrap_or("");
         let clipped = px(part_width(part, output)) > look.widest;
-        let head = h_flex()
-            .w_full()
-            .justify_between()
-            .items_center()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(5.))
-            .border_b_1()
-            .border_color(look.rule)
-            .font_family(SANS)
-            .text_size(px(11.5))
-            .line_height(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(look.label)
-            .child(div().min_w_0().truncate().child(label.unwrap_or_default()))
-            .child(CopyButton {
+        let head = figure_head(
+            label,
+            look.rule,
+            look.label,
+            CopyButton {
                 id: SharedString::from(format!("{id}-copy-{index}")),
                 text: copied_text(part).to_string().into(),
                 ground: background,
                 ink: look.ink,
                 hover: look.rule,
                 on: look.ground,
-            });
+            },
+        );
         let body = div()
             .relative()
             .w_full()
@@ -174,8 +164,26 @@ fn part_label(label: &str) -> Option<&str> {
     }
 }
 
-/// The group a figure's parts share.
-pub const FIGURE: &str = "code-figure";
+/// The head strip shared by code figures and lab output: a label on the left and a
+/// Copy button on the right, over a bottom rule.
+pub fn figure_head(label: &str, rule: Hsla, label_ink: Hsla, copy: CopyButton) -> Div {
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(5.))
+        .border_b_1()
+        .border_color(rule)
+        .font_family(SANS)
+        .text_size(px(11.5))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(label_ink)
+        .child(div().min_w_0().truncate().child(label.to_string()))
+        .child(copy)
+}
 
 /// How long "Copied" stays after a copy.
 const COPIED_FOR: Duration = Duration::from_millis(1500);

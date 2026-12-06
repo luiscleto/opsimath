@@ -17,7 +17,7 @@ pub use self::blocked::{NoteLook, Terminals, blocked_mark, blocked_note, blocked
 pub use self::cards::exam_card;
 pub use self::chapters::{EARLIER, writing_dots};
 pub use self::figures::{
-    CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
+    CopyButton, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, figure_head, part_width,
 };
 pub use self::formulas::{end_frame_once_drawn as end_formula_frame, formula_figure};
 pub use self::prose::{Voice, open_web, prose, typed, web_tooltip};
