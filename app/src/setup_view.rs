@@ -7,7 +7,10 @@ mod first_open;
 mod settings;
 
 pub use self::first_open::{Setup, SetupEvent};
-pub use self::settings::{Settings, SettingsEvent, notification_choice, theme_choices};
+pub use self::settings::{
+    LeaveTo, Settings, SettingsEvent, leave_prompt, notification_choice, shortcuts_section,
+    theme_choices,
+};
 
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Input, InputState};

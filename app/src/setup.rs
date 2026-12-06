@@ -396,12 +396,20 @@ pub fn step_enabled(current: Option<usize>, enabled: &[bool], delta: isize) -> O
     None
 }
 
+/// Whether the form's current agent choices differ from the vault's saved `now` choices.
+pub fn has_unsaved_changes(now: &Choices, form: Result<&Choices, &str>) -> bool {
+    match form {
+        Ok(wanted) => !changes(now, wanted).is_empty(),
+        Err(_) => now.every.is_some() || !now.own.is_empty(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Agent, Choices, Folder, Launch, Pick, after_init, changes, current, finish_steps,
-        first_choice, folder_kind, init_args, launch, role_args, shown, step_enabled, typed_folder,
-        warnings,
+        first_choice, folder_kind, has_unsaved_changes, init_args, launch, role_args, shown,
+        step_enabled, typed_folder, warnings,
     };
     use crate::views::{Config, parse};
     use std::collections::BTreeMap;
@@ -816,5 +824,38 @@ mod tests {
         assert_eq!(step_enabled(Some(0), &[false, false], 1), None);
         assert_eq!(step_enabled(Some(0), &[], 1), None);
         assert_eq!(step_enabled(Some(1), &[false, true, false], 1), Some(1));
+    }
+
+    #[test]
+    fn unsaved_changes_detects_edits_and_invalid_forms() {
+        let now = Choices {
+            every: Some(known("claude", "sonnet")),
+            own: BTreeMap::new(),
+        };
+        assert!(!has_unsaved_changes(&now, Ok(&now)));
+
+        let mut edited_model = now.clone();
+        edited_model.every = Some(known("claude", "opus"));
+        assert!(has_unsaved_changes(&now, Ok(&edited_model)));
+
+        let mut edited_role = now.clone();
+        edited_role
+            .own
+            .insert("examiner".into(), known("codex", ""));
+        assert!(has_unsaved_changes(&now, Ok(&edited_role)));
+
+        assert!(
+            has_unsaved_changes(&now, Err("Write the command, or choose an agent.")),
+            "switching to an empty command differs from the saved agent"
+        );
+
+        let unset = Choices {
+            every: None,
+            own: BTreeMap::new(),
+        };
+        assert!(
+            !has_unsaved_changes(&unset, Err("Write the command, or choose an agent.")),
+            "an unset vault with an empty form has nothing unsaved yet"
+        );
     }
 }

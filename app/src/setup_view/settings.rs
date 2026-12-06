@@ -8,13 +8,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
+use crate::model;
 use crate::opsi::Opsi;
 use crate::setup::{self, Choices};
-use crate::theme::{Choice, Palette};
+use crate::theme::{Callouts, Choice, MONO, Palette};
+use crate::thread::OnClick;
 use crate::views::Config;
 
 use super::agents::AgentsForm;
-use super::{failure, heading, hint, host_line, one_folder};
+use super::{FOLDER_PICKER_ERROR, failure, heading, hint, host_line, one_folder};
 
 fn section(text: &str, p: Palette) -> Div {
     div()
@@ -24,6 +26,16 @@ fn section(text: &str, p: Palette) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.ink)
         .child(text.to_string())
+}
+
+/// Where the learner asked to go while Settings has unsaved agent changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaveTo {
+    Back,
+    Home,
+    Thread,
+    ExamRoom,
+    AnotherVault(PathBuf, bool),
 }
 
 /// What the Settings page asks of the window around it.
@@ -41,8 +53,13 @@ pub struct Settings {
     form: Entity<AgentsForm>,
     busy: bool,
     error: Option<String>,
+    folder_error: Option<String>,
     /// What was last saved; "Saved." shows while the form still holds it.
     saved: Option<Choices>,
+    /// The destination waiting for confirmation while agent edits are unsaved.
+    pending_leave: Option<LeaveTo>,
+    stay_focus: FocusHandle,
+    discard_focus: FocusHandle,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -55,11 +72,59 @@ impl Settings {
             form: cx.new(|cx| AgentsForm::new(window, cx)),
             busy: false,
             error: None,
+            folder_error: None,
             saved: None,
+            pending_leave: None,
+            stay_focus: controls::tab_handle(cx),
+            discard_focus: controls::tab_handle(cx),
         };
         cx.observe(&settings.form, |_, _, cx| cx.notify()).detach();
         settings.read(true, window, cx);
         settings
+    }
+
+    /// Whether the agents form currently holds unsaved changes against the vault's config.
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        let Some(Ok(config)) = &self.config else {
+            return false;
+        };
+        let Some(now) = setup::current(config) else {
+            return false;
+        };
+        let form = self.form.read(cx).choices(cx);
+        setup::has_unsaved_changes(&now, form.as_ref().map_err(String::as_str))
+    }
+
+    pub fn pending_leave(&self) -> Option<&LeaveTo> {
+        self.pending_leave.as_ref()
+    }
+
+    pub fn ask_to_leave(&mut self, to: LeaveTo, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_leave = Some(to);
+        window.focus(&self.stay_focus, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_leave(&mut self, cx: &mut Context<Self>) {
+        if self.pending_leave.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_leave(&mut self, cx: &mut Context<Self>) -> Option<LeaveTo> {
+        let target = self.pending_leave.take();
+        if target.is_some() {
+            cx.notify();
+        }
+        target
+    }
+
+    pub fn stay_focus(&self) -> &FocusHandle {
+        &self.stay_focus
+    }
+
+    pub fn discard_focus(&self) -> &FocusHandle {
+        &self.discard_focus
     }
 
     /// Reads the vault's settings; with `form`, shows them in the form too, which
@@ -175,14 +240,15 @@ impl Settings {
 
     /// Readies the vault in `dir`, if it is one, away from the window, then asks for it
     /// to open; another folder goes to first open.
-    fn open_folder(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+    fn open_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // A save that started while the picker was open finishes first.
         if self.busy {
             return;
         }
         self.busy = true;
+        self.folder_error = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let looked = dir.clone();
             let ready = cx
                 .background_executor()
@@ -190,12 +256,24 @@ impl Settings {
                     async move { setup::is_vault(&looked).then(|| setup::ready_to_open(&looked)) },
                 )
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match ready {
-                    Some(Ok(())) => cx.emit(SettingsEvent::OpenAnother(dir, true)),
-                    Some(Err(error)) => this.error = Some(format!("{error:#}")),
-                    None => cx.emit(SettingsEvent::OpenAnother(dir, false)),
+                    Some(Ok(())) => {
+                        if this.has_unsaved_changes(cx) {
+                            this.ask_to_leave(LeaveTo::AnotherVault(dir, true), window, cx);
+                        } else {
+                            cx.emit(SettingsEvent::OpenAnother(dir, true));
+                        }
+                    }
+                    Some(Err(error)) => this.folder_error = Some(format!("{error:#}")),
+                    None => {
+                        if this.has_unsaved_changes(cx) {
+                            this.ask_to_leave(LeaveTo::AnotherVault(dir, false), window, cx);
+                        } else {
+                            cx.emit(SettingsEvent::OpenAnother(dir, false));
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -210,16 +288,17 @@ impl Settings {
         let picked = cx.prompt_for_paths(one_folder());
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match picked {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.open_folder(path, cx);
+                            this.open_folder(path, window, cx);
                         }
                     }
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(error)) => {
-                        this.error = Some(format!("The folder picker could not open: {error:#}"))
+                        eprintln!("folder picker failed: {error:#}");
+                        this.folder_error = Some(FOLDER_PICKER_ERROR.to_string());
                     }
                 }
                 cx.notify();
@@ -232,11 +311,13 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
+        let dark = p.paper.l < 0.5;
         let folder = self
             .opsi
             .vault()
             .map(|vault| setup::shown(vault, &setup::home()))
             .unwrap_or_default();
+        let dirty = !self.busy && self.has_unsaved_changes(cx);
         let agents = match &self.config {
             None => v_flex().child(hint("Reading the vault's settings…", p)),
             Some(Err(error)) => v_flex().child(failure(error, p)),
@@ -251,9 +332,9 @@ impl Render for Settings {
                             p,
                         )))
                         .child(
-                            controls::quiet_button("channel-on", "Turn it on", p).on_click(cx.listener(
-                                |this, _, window, cx| this.turn_channel_on(window, cx),
-                            )),
+                            controls::quiet_button("channel-on", "Turn it on", p).on_click(
+                                cx.listener(|this, _, window, cx| this.turn_channel_on(window, cx)),
+                            ),
                         ),
                     _ => h_flex().mt(px(16.)).child(hint(
                         "The learner channel is on: it is how the app shows what sessions say and sends your answers.",
@@ -276,8 +357,22 @@ impl Render for Settings {
                             .gap(px(12.))
                             .items_center()
                             .child(div().flex_1())
+                            .when(dirty, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(9.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .bg(p.callouts.warning.opacity(Callouts::tint(dark)))
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.callouts.warning)
+                                        .child("Unsaved changes"),
+                                )
+                            })
                             .when(
-                                !self.busy
+                                !dirty
+                                    && !self.busy
                                     && self.saved.is_some()
                                     && self.form.read(cx).choices(cx).ok() == self.saved,
                                 |el| el.child(hint("Saved.", p)),
@@ -320,6 +415,7 @@ impl Render for Settings {
                         ),
                     ),
             )
+            .children(self.folder_error.as_deref().map(|error| failure(error, p)))
             .child(section("Agents", p))
             .child(agents)
     }
@@ -390,6 +486,107 @@ pub fn notification_choice(on: bool, on_set: OnNotifications, p: Palette) -> Div
                             )
                             .on_click(move |_, window, cx| on_set(value, window, cx))
                         }),
+                ),
+        )
+}
+
+/// The global keyboard shortcuts the app binds, read from `model::SHORTCUTS`.
+pub fn shortcuts_section(p: Palette) -> Div {
+    v_flex()
+        .mt(px(8.))
+        .child(section("Keyboard shortcuts", p))
+        .child(
+            v_flex()
+                .border_t_1()
+                .border_color(p.rule)
+                .children(model::SHORTCUTS.iter().map(|shortcut| {
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(p.rule)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.5))
+                                .text_color(p.ink2)
+                                .child(shortcut.action),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(p.rule2)
+                                .bg(p.sunk)
+                                .font_family(MONO)
+                                .text_size(px(12.))
+                                .line_height(px(14.))
+                                .text_color(p.ink)
+                                .child(shortcut.keys),
+                        )
+                })),
+        )
+}
+
+/// The confirmation card shown when leaving Settings with unsaved agent edits.
+pub fn leave_prompt(
+    stay_focus: &FocusHandle,
+    discard_focus: &FocusHandle,
+    on_stay: OnClick,
+    on_discard: OnClick,
+    p: Palette,
+) -> Div {
+    v_flex()
+        .w(px(400.))
+        .max_w_full()
+        .p(px(22.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(p.rule2)
+        .bg(p.raised)
+        .shadow(vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.28),
+            offset: point(px(0.), px(16.)),
+            blur_radius: px(40.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(
+            div()
+                .text_size(px(17.))
+                .line_height(relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink)
+                .child("Leave without saving?"),
+        )
+        .child(
+            div()
+                .mt(px(8.))
+                .text_size(px(14.))
+                .line_height(relative(1.45))
+                .text_color(p.ink2)
+                .child("You have unsaved changes to your agents."),
+        )
+        .child(
+            h_flex()
+                .mt(px(20.))
+                .gap(px(8.))
+                .justify_end()
+                .child(
+                    controls::quiet_button("discard-settings", "Discard changes", p)
+                        .track_focus(discard_focus)
+                        .on_click(on_discard),
+                )
+                .child(
+                    controls::primary_button("stay-settings", "Keep editing", false, p)
+                        .track_focus(stay_focus)
+                        .on_click(on_stay),
                 ),
         )
 }
