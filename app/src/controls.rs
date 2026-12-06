@@ -10,14 +10,15 @@ use gpui_kit::*;
 
 use crate::theme::Palette;
 
-/// The app's single focus ring: 2 px solid in `accent`.
+/// The app's single focus ring: 2 px solid in `accent`, inset so transparent controls
+/// (tabs, links, icon buttons, radio rows) draw a crisp ring instead of a solid fill.
 pub fn focus_ring(accent: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: accent,
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(2.),
-        inset: false,
+        inset: true,
     }]
 }
 
