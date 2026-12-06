@@ -272,6 +272,14 @@ impl RoomScroll {
                 suppress_autoscroll: auto_focused_answer,
                 reveal: None,
             }
+        } else if auto_focused_answer {
+            // Returning focus to Answer on the same question (e.g. after unblock) reveals
+            // the full box, hint, and send button rather than only the caret.
+            RoomScrollEffect {
+                reset_top: false,
+                suppress_autoscroll: false,
+                reveal: Some(RoomBox::Answer),
+            }
         } else {
             RoomScrollEffect::default()
         }
@@ -292,9 +300,9 @@ impl RoomScroll {
         }
     }
 
-    /// Reveals the Ask box when a new Ask notice appears beneath it.
-    pub fn sync_ask_notice(&mut self, has_notice: bool) -> Option<RoomBox> {
-        let appeared = has_notice && !self.has_ask_notice;
+    /// Reveals the Ask box when a new Ask notice appears while the question is still open.
+    pub fn sync_ask_notice(&mut self, has_notice: bool, open_question: bool) -> Option<RoomBox> {
+        let appeared = open_question && has_notice && !self.has_ask_notice;
         self.has_ask_notice = has_notice;
         appeared.then_some(RoomBox::Ask)
     }
@@ -996,17 +1004,29 @@ mod tests {
             }
         );
 
-        // A new Ask notice reveals Ask once, not on every subsequent frame.
-        assert_eq!(scroll.sync_ask_notice(true), Some(RoomBox::Ask));
-        assert_eq!(scroll.sync_ask_notice(true), None);
-        assert_eq!(scroll.sync_ask_notice(false), None);
+        // A new Ask notice reveals Ask once while the question is open, and never when closed.
+        assert_eq!(scroll.sync_ask_notice(true, false), None);
+        assert_eq!(scroll.sync_ask_notice(false, false), None);
+        assert_eq!(scroll.sync_ask_notice(true, true), Some(RoomBox::Ask));
+        assert_eq!(scroll.sync_ask_notice(true, true), None);
+        assert_eq!(scroll.sync_ask_notice(false, true), None);
 
         // Next question resets to line 1 again; when blocked (no auto-focus), no suppression.
         let next = scroll.sync_question(Some("q2"), false);
         assert!(next.reset_top);
         assert!(!next.suppress_autoscroll);
         assert_eq!(next.reveal, None);
-        // Learner manually focusing Answer on a blocked question still reveals it.
+        // Same-question unblock auto-focusing Answer reveals the whole Answer box + button.
+        let unblocked = scroll.sync_question(Some("q2"), true);
+        assert!(!unblocked.reset_top);
+        assert!(!unblocked.suppress_autoscroll);
+        assert_eq!(unblocked.reveal, Some(RoomBox::Answer));
+        // The matching programmatic InputEvent::Focus does not emit a duplicate reveal.
+        assert_eq!(
+            scroll.on_box_focus(RoomBox::Answer),
+            RoomScrollEffect::default()
+        );
+        // Learner manually focusing Answer afterward still reveals it.
         assert_eq!(
             scroll.on_box_focus(RoomBox::Answer).reveal,
             Some(RoomBox::Answer)

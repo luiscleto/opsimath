@@ -88,6 +88,9 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         on_close,
         hold,
     } = sheet;
+    if !topics.iter().any(|t| t.name == topic) {
+        reveal_tab.set(false);
+    }
     let tabs_row = h_flex()
         .id("subject-tabs")
         .role(Role::TabList)
@@ -200,12 +203,22 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         .child(head)
         .child(crate::hold::head_bar(hold, p));
     if let Some(empty) = no_lessons {
+        reveal_lesson.set(false);
         let pane = Empty { empty, on_ask_dean };
         return sheet.child(div().flex_1().min_h_0().w_full().child(controls::scroll_y(
             "no-lessons",
             list_scroll,
             empty_pane(pane, frame),
         )));
+    }
+    let has_open_lesson = open.is_some_and(|key| {
+        parts
+            .iter()
+            .flat_map(|part| part.lessons.iter())
+            .any(|lesson| lesson.key == key)
+    });
+    if !has_open_lesson || (one_column && showing_detail && detail.is_some()) {
+        reveal_lesson.set(false);
     }
     let first_lesson_key = parts
         .iter()

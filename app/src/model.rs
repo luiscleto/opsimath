@@ -40,8 +40,8 @@ pub use self::home::{
 pub use self::keys::{
     Close, Effect, FocusLayer, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KeyAction,
     Layers, SHORTCUTS, SettingsBack, ShortcutContext, StandOut, back_action, bar_shows_exam,
-    bar_stand_out, box_takes_page_key, exam_label, on_escape, on_shortcut, scroll_into_view,
-    settings_back,
+    bar_stand_out, box_takes_page_key, exam_card_in_view, exam_label, on_escape, on_shortcut,
+    scroll_into_view, settings_back,
 };
 pub use self::lab::{CheckWords, LabCard, Placement, Said, lab_card, layout};
 pub use self::motion::wave;

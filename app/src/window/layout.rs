@@ -55,6 +55,7 @@ impl Render for Workspace {
         if room.is_some() {
             if !self.in_exam_room {
                 self.in_exam_room = true;
+                self.exam_card_visible.set(None);
                 // The exam ends on the thread, at its results, whatever page it began over.
                 self.home = Some(false);
                 self.drawer_run = None;
@@ -73,6 +74,9 @@ impl Render for Workspace {
                 self.settings_before = None;
             }
         } else {
+            if self.in_exam_room {
+                self.exam_card_visible.set(None);
+            }
             self.in_exam_room = false;
             self.room_scroll_state.leave();
             self.room_suppress_autoscroll.set(false);
@@ -209,6 +213,10 @@ impl Workspace {
         }
         if scroll_effect.suppress_autoscroll {
             self.room_suppress_autoscroll.set(true);
+        }
+        if scroll_effect.reveal == Some(model::RoomBox::Answer) {
+            self.room_suppress_autoscroll.set(false);
+            self.room_reveal_answer.set(true);
         }
         match target {
             RoomFocus::Stay => {}
@@ -988,7 +996,7 @@ impl Workspace {
             .collect();
         if self
             .room_scroll_state
-            .sync_ask_notice(!ask_notices.is_empty())
+            .sync_ask_notice(!ask_notices.is_empty(), room.open_question())
             .is_some()
         {
             self.room_suppress_autoscroll.set(false);

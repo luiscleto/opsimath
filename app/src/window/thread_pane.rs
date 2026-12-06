@@ -79,11 +79,11 @@ impl Workspace {
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
         let handoff_to_exam = self.place.stay.is_some() && open_room.is_some();
         let has_exam_row = self.rows.iter().any(|r| matches!(r, Row::Exam { .. }));
-        let exam_card_in_view = has_exam_row
-            && self
-                .exam_card_visible
-                .get()
-                .unwrap_or_else(|| !scrolled_up(self.scroller.read(cx)));
+        let exam_card_in_view = model::exam_card_in_view(
+            has_exam_row,
+            self.exam_card_visible.get(),
+            scrolled_up(self.scroller.read(cx)),
+        );
         let show_exam =
             model::bar_shows_exam(open_room.is_some(), handoff_to_exam, exam_card_in_view);
         let current = if self.subjects.is_some() {
@@ -871,6 +871,7 @@ impl Workspace {
 
     pub(super) fn land_at(&mut self, landing: Landing, cx: &mut Context<Self>) {
         self.relayout = true;
+        self.exam_card_visible.set(None);
         self.scroller.update(cx, |state, cx| match landing {
             Landing::End => state.scroll_to_end(cx),
             Landing::Row(index) => {

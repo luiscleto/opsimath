@@ -358,6 +358,9 @@ fn card(
         }
     }
     let open = room.open_question();
+    if !open {
+        reveal_answer.set(false);
+    }
     if open {
         let locked = gate.is_locked();
         let disabled = !gate.can_send(empty);
@@ -751,6 +754,7 @@ fn aside(
     });
     let open = room.open_question();
     if !open {
+        reveal_ask.set(false);
         if room.aside.is_empty() {
             return div();
         }

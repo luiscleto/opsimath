@@ -1054,26 +1054,26 @@ impl Element for ScrollYElement {
     ) {
         let prior = window.take_autoscroll();
         self.inner.prepaint(window, cx);
-        if let Some(target) = window.take_autoscroll() {
-            let suppressed = self
-                .suppress_autoscroll
-                .as_ref()
-                .is_some_and(|flag| flag.replace(false));
-            if !suppressed {
-                let offset = self.handle.offset();
-                if let Some(new_y) = model::scroll_into_view(
-                    f32::from(offset.y),
-                    f32::from(bounds.top()),
-                    f32::from(bounds.bottom()),
-                    f32::from(target.top()),
-                    f32::from(target.bottom()),
-                ) {
-                    let min_y = -f32::from(self.handle.max_offset().y).abs();
-                    let clamped = new_y.clamp(min_y, 0.);
-                    if (clamped - f32::from(offset.y)).abs() >= 0.5 {
-                        self.handle.set_offset(point(offset.x, px(clamped)));
-                        window.refresh();
-                    }
+        let suppressed = self
+            .suppress_autoscroll
+            .as_ref()
+            .is_some_and(|flag| flag.replace(false));
+        if let Some(target) = window.take_autoscroll()
+            && !suppressed
+        {
+            let offset = self.handle.offset();
+            if let Some(new_y) = model::scroll_into_view(
+                f32::from(offset.y),
+                f32::from(bounds.top()),
+                f32::from(bounds.bottom()),
+                f32::from(target.top()),
+                f32::from(target.bottom()),
+            ) {
+                let min_y = -f32::from(self.handle.max_offset().y).abs();
+                let clamped = new_y.clamp(min_y, 0.);
+                if (clamped - f32::from(offset.y)).abs() >= 0.5 {
+                    self.handle.set_offset(point(offset.x, px(clamped)));
+                    window.refresh();
                 }
             }
         }
@@ -1293,8 +1293,7 @@ impl Element for ScrollToBottom {
         cx: &mut App,
     ) {
         self.inner.prepaint(window, cx);
-        if self.pending.get() && f32::from(self.handle.max_offset().y).abs() > 0.5 {
-            self.pending.set(false);
+        if self.pending.replace(false) && f32::from(self.handle.max_offset().y).abs() > 0.5 {
             self.handle.scroll_to_bottom();
             window.refresh();
         }

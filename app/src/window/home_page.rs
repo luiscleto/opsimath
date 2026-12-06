@@ -115,6 +115,7 @@ impl Workspace {
     /// Shows the home page, with Settings, Subjects, the day column and any reading sheet closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
+        self.exam_card_visible.set(None);
         self.home_reading.open = None;
         self.settings = None;
         self.clear_subjects_state();
@@ -133,6 +134,7 @@ impl Workspace {
     /// Shows the thread or the exam room, optionally keeping Settings open over it.
     pub(super) fn enter_thread_keeping_settings(&mut self, keep_settings: bool) {
         self.home = Some(false);
+        self.exam_card_visible.set(None);
         self.home_reading.open = None;
         if !keep_settings {
             self.settings = None;

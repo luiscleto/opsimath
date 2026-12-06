@@ -325,6 +325,17 @@ pub fn bar_shows_exam(exam_open: bool, handoff_to_exam: bool, exam_card_in_view:
     exam_open && !handoff_to_exam && !exam_card_in_view
 }
 
+/// Whether the thread's exam card is currently on screen: uses the measured viewport
+/// intersection when present, falling back to `!scrolled_up` before the first frame after
+/// a page switch or landing.
+pub fn exam_card_in_view(
+    has_exam_row: bool,
+    cached_visible: Option<bool>,
+    scrolled_up: bool,
+) -> bool {
+    has_exam_row && cached_visible.unwrap_or(!scrolled_up)
+}
+
 /// What the top bar's right-side return button says on Home or Settings, and whether it
 /// enters the exam room.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -772,6 +783,12 @@ mod tests {
         assert!(!bar_shows_exam(true, true, false));
         assert!(!bar_shows_exam(true, false, true));
         assert!(!bar_shows_exam(false, false, false));
+
+        assert!(!exam_card_in_view(false, Some(true), false));
+        assert!(exam_card_in_view(true, Some(true), true));
+        assert!(!exam_card_in_view(true, Some(false), false));
+        assert!(exam_card_in_view(true, None, false));
+        assert!(!exam_card_in_view(true, None, true));
 
         assert_eq!(back_action(None, false, false), None);
         assert_eq!(
