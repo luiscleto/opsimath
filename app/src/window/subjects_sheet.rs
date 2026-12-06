@@ -53,6 +53,20 @@ impl Workspace {
             || sheet.lesson_handles.values().any(|h| h.is_focused(window))
     }
 
+    /// The scroll handle of whichever pane is currently shown in Subjects, so PageDown and
+    /// PageUp work immediately after opening the sheet.
+    pub(super) fn subjects_active_scroll(&self, window: &Window) -> Option<ScrollHandle> {
+        let sheet = self.subjects.as_ref()?;
+        let one_column = subjects::single_column(
+            self.subjects_sheet_width(f32::from(window.viewport_size().width)),
+        );
+        Some(if one_column && sheet.showing_detail {
+            sheet.detail_scroll.clone()
+        } else {
+            sheet.list_scroll.clone()
+        })
+    }
+
     /// Opens Subjects on the next step's subject, else the first.
     pub(super) fn open_any_subject(&mut self, cx: &mut Context<Self>) {
         let next = self

@@ -131,6 +131,10 @@ impl Workspace {
             || self.lab_output_focus.is_focused(window)
     }
 
+    pub(super) fn lab_drawer_scroll(&self) -> Option<ScrollHandle> {
+        self.lab_state.as_ref().map(|state| state.scroll.clone())
+    }
+
     /// Follows the lab of the lesson the box writes to: watched and read when the lesson
     /// changes.
     pub(super) fn want_lab(&mut self, key: Option<String>, cx: &mut Context<Self>) {

@@ -95,12 +95,19 @@ impl Render for Workspace {
                     .into_any_element();
             }
             let settings_layer = self.settings.clone().map(|settings| {
+                let scroll = settings.read(cx).scroll();
+                let blocked = settings.read(cx).pending_leave().is_some();
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .size_full()
                     .occlude()
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if !blocked && controls::scroll_by_key(&scroll, event, window) {
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(self.settings_view(&settings, width, cx))
                     .focus_trap("settings-trap", &self.settings_focus)
             });
@@ -130,12 +137,19 @@ impl Render for Workspace {
             self.thread_page(window, cx).into_any_element()
         };
         let settings_layer = self.settings.clone().map(|settings| {
+            let scroll = settings.read(cx).scroll();
+            let blocked = settings.read(cx).pending_leave().is_some();
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
                 .occlude()
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if !blocked && controls::scroll_by_key(&scroll, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(self.settings_view(&settings, width, cx))
                 .focus_trap("settings-trap", &self.settings_focus)
         });
@@ -445,12 +459,20 @@ impl Workspace {
     /// focus returns when it closes.
     fn overlay_subjects(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sheet = self.sheet_overlay(window, cx)?;
+        let active_scroll = self.subjects_active_scroll(window);
         Some(
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
+                .when_some(active_scroll, |el, scroll| {
+                    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if controls::scroll_by_key(&scroll, event, window) {
+                            cx.stop_propagation();
+                        }
+                    })
+                })
                 .child(sheet)
                 .focus_trap("subjects-trap", &self.subjects_focus)
                 .into_any_element(),
@@ -769,6 +791,7 @@ impl Workspace {
             .then(|| self.lab_edge(window_width - lab_width, cx));
         let lab_over = match layout.drawer {
             Placement::Sheet => self.lab_drawer(lab_width, true, window, cx).map(|drawer| {
+                let drawer_scroll = self.lab_drawer_scroll();
                 over_page(
                     "lab-scrim",
                     Box::new(cx.listener(|this, _, window, cx| {
@@ -782,6 +805,13 @@ impl Workspace {
                         .right_0()
                         .h_full()
                         .occlude()
+                        .when_some(drawer_scroll, |el, scroll| {
+                            el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                if controls::scroll_by_key(&scroll, event, window) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        })
                         .child(drawer)
                         .focus_trap("lab-trap", &self.lab_focus),
                     p,
