@@ -1,7 +1,7 @@
 //! The day: today's steps in the plan's order, what lies beyond today's time, dated work
 //! coming up, each subject's line, and the step a card proposes next.
 
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 
 use crate::views::{
     Focus, Graded, GradedResult, MapNode, MapTopic, Role, Step, StepKind, StepStatus, Takes, Time,
@@ -105,6 +105,70 @@ impl Day {
     pub fn target_summary(&self) -> Option<String> {
         let level = self.target_level?;
         Some(format!("target: level {level}, {}", level_words(level)))
+    }
+
+    /// The month or months shown in the four-week hold calendar.
+    pub fn hold_caption(now: DateTime<Local>) -> String {
+        let today = now.date_naive();
+        let last = hold_days(now).last().copied().unwrap_or(today);
+        if today.year() == last.year() && today.month() == last.month() {
+            today.format("%B %Y").to_string()
+        } else if today.year() == last.year() {
+            format!("{} – {}", today.format("%B"), last.format("%B %Y"))
+        } else {
+            format!("{} – {}", today.format("%B %Y"), last.format("%B %Y"))
+        }
+    }
+
+    /// The hold calendar's rows (Monday to Sunday), starting with today and running
+    /// through the next four weeks of pickable days.
+    pub fn hold_weeks(now: DateTime<Local>) -> Vec<Vec<Option<NaiveDate>>> {
+        let today = now.date_naive();
+        let lead = today.weekday().num_days_from_monday() as usize;
+        let mut cells: Vec<Option<NaiveDate>> = vec![None; lead];
+        cells.push(Some(today));
+        cells.extend(hold_days(now).into_iter().map(Some));
+        while !cells.len().is_multiple_of(7) {
+            cells.push(None);
+        }
+        cells.chunks(7).map(<[_]>::to_vec).collect()
+    }
+
+    /// The short text inside a hold calendar cell: labels the first of a new month.
+    pub fn hold_cell_label(day: NaiveDate, today: NaiveDate) -> String {
+        if day > today && day.day() == 1 {
+            day.format("%-d %b").to_string()
+        } else {
+            day.format("%-d").to_string()
+        }
+    }
+
+    /// The full date shown for the focused or hovered calendar day.
+    pub fn hold_date_label(day: NaiveDate, today: NaiveDate) -> String {
+        if day == today {
+            format!("Today · {}", day.format("%a %-d %b"))
+        } else if today.succ_opt() == Some(day) {
+            format!("Tomorrow · {}", day.format("%a %-d %b"))
+        } else {
+            day.format("%A %-d %B").to_string()
+        }
+    }
+
+    /// Moves from `current` by `delta` days within the pickable `days`: horizontal
+    /// steps clamp at the ends, and vertical steps stay put if a week away is out of range.
+    pub fn hold_move(days: &[NaiveDate], current: NaiveDate, delta: i64) -> NaiveDate {
+        let Some(index) = days.iter().position(|&d| d == current) else {
+            return days.first().copied().unwrap_or(current);
+        };
+        let next = index as i64 + delta;
+        if delta.abs() == 1 {
+            let clamped = next.clamp(0, (days.len().saturating_sub(1)) as i64) as usize;
+            days[clamped]
+        } else if next >= 0 && (next as usize) < days.len() {
+            days[next as usize]
+        } else {
+            current
+        }
     }
 }
 
@@ -1017,5 +1081,100 @@ mod tests {
         );
         assert_eq!(mixed.target_level, None);
         assert_eq!(mixed.target_summary(), None);
+
+        let mut with_untargeted = map.clone();
+        with_untargeted.push(crate::views::MapTopic {
+            name: "math".into(),
+            title: "Maths".into(),
+            modules: vec![crate::views::MapModule {
+                id: "m1".into(),
+                title: "Basics".into(),
+                nodes: vec![map_node("m1.1", "Limits", 2)],
+            }],
+            target_level: None,
+        });
+        let mut plan_untargeted = plan.clone();
+        plan_untargeted
+            .topic_titles
+            .insert("math".into(), "Maths".into());
+        let partial = super::day(
+            &plan_untargeted,
+            &Views {
+                map: &with_untargeted,
+                ..views(&[], &[], Some(&plan_untargeted))
+            },
+            now(),
+        );
+        assert_eq!(partial.target_level, Some(4));
+        let math = partial.subjects.iter().find(|s| s.topic == "math").unwrap();
+        assert_eq!(math.reached, None);
+        assert_eq!(math.home_count(true), "1 lesson");
+    }
+
+    #[test]
+    fn the_hold_calendar_captions_months_includes_today_labels_new_months_and_moves_by_arrows() {
+        // now() is Tue 24 Nov 2026 -> 28 pickable days: Wed 25 Nov .. Tue 22 Dec 2026.
+        let t = now();
+        let today_date = t.date_naive();
+        assert_eq!(Day::hold_caption(t), "November – December 2026");
+
+        let weeks = Day::hold_weeks(t);
+        // Tue is weekday index 1 (Mon=0, Tue=1), so row 0 starts with [None, Some(24 Nov), ...].
+        assert_eq!(weeks[0][0], None);
+        assert_eq!(weeks[0][1], Some(today_date));
+        assert_eq!(
+            weeks[0][2],
+            NaiveDate::from_ymd_opt(2026, 11, 25),
+            "tomorrow follows today in the first row"
+        );
+        let flat: Vec<NaiveDate> = weeks.into_iter().flatten().flatten().collect();
+        assert_eq!(flat.len(), 29, "today plus 28 pickable days");
+        assert_eq!(flat[0], today_date);
+        assert_eq!(flat[28], NaiveDate::from_ymd_opt(2026, 12, 22).unwrap());
+
+        assert_eq!(Day::hold_cell_label(today_date, today_date), "24");
+        assert_eq!(
+            Day::hold_cell_label(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(), today_date),
+            "25"
+        );
+        assert_eq!(
+            Day::hold_cell_label(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), today_date),
+            "1 Dec",
+            "the first of a new month names its month"
+        );
+
+        assert_eq!(
+            Day::hold_date_label(today_date, today_date),
+            "Today · Tue 24 Nov"
+        );
+        assert_eq!(
+            Day::hold_date_label(NaiveDate::from_ymd_opt(2026, 11, 25).unwrap(), today_date),
+            "Tomorrow · Wed 25 Nov"
+        );
+        assert_eq!(
+            Day::hold_date_label(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), today_date),
+            "Tuesday 1 December"
+        );
+
+        let dec = at("2026-12-06T12:00:00Z").with_timezone(&Local);
+        assert_eq!(Day::hold_caption(dec), "December 2026 – January 2027");
+        let early = at("2026-03-01T12:00:00Z").with_timezone(&Local);
+        assert_eq!(Day::hold_caption(early), "March 2026");
+
+        let days = hold_days(t);
+        let first = days[0];
+        let last = *days.last().unwrap();
+        assert_eq!(Day::hold_move(&days, first, -1), first, "clamps at start");
+        assert_eq!(Day::hold_move(&days, first, 1), days[1]);
+        assert_eq!(Day::hold_move(&days, first, 7), days[7]);
+        assert_eq!(
+            Day::hold_move(&days, first, -7),
+            first,
+            "no jump before start"
+        );
+        assert_eq!(Day::hold_move(&days, days[7], -7), first);
+        assert_eq!(Day::hold_move(&days, last, 1), last, "clamps at end");
+        assert_eq!(Day::hold_move(&days, last, 7), last, "no jump past end");
+        assert_eq!(Day::hold_move(&days, days[20], 7), days[27]);
     }
 }
