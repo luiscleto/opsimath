@@ -1018,11 +1018,12 @@ impl Workspace {
                 ask_empty: !self.has_draft(Which::Ask, cx),
                 answer_tray: self.tray(Which::Answer, "answer-files", cx),
                 ask_tray: self.tray(Which::Ask, "ask-files", cx),
-                answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
-                ask_hint: self.ask_focused.then_some(ENTER_SENDS),
-                sending: self
-                    .sending_box
-                    .filter(|box_kind| matches!(box_kind, Which::Answer | Which::Ask)),
+                answer_focused: self.answer_focused,
+                ask_focused: self.ask_focused,
+                answer_hint: CTRL_ENTER_SENDS,
+                ask_hint: ENTER_SENDS,
+                answer_gate: self.box_gate(Which::Answer, window, cx),
+                ask_gate: self.box_gate(Which::Ask, window, cx),
                 answer_notices: self.notice_text(&[Which::Answer], false),
                 ask_notices,
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {

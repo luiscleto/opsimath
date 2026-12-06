@@ -74,7 +74,6 @@ pub struct Dean<'a> {
     /// The files waiting to go; none from an opsi that cannot attach them.
     pub tray: Option<Tray>,
     pub focused: bool,
-    pub sending: bool,
     pub gate: crate::model::BoxGate,
     /// What the last send or start said, a line each.
     pub notices: Vec<String>,
@@ -626,18 +625,18 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
         empty,
         tray,
         focused,
-        sending,
         gate,
         notices,
         starts,
         hint,
         on_send,
     } = dean;
+    let locked = gate.is_locked();
     let send_disabled = !gate.can_send(empty);
     let attach_disabled = !gate.can_attach();
     let send = controls::primary_button(
         "home-send",
-        if sending { "Sending…" } else { "Send" },
+        if locked { "Sending…" } else { "Send" },
         send_disabled,
         p,
     )
@@ -647,7 +646,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
     .items_center()
     .when(!send_disabled, |el| el.on_click(on_send));
 
-    let header = if sending {
+    let header = if locked {
         h_flex()
             .mb(px(6.))
             .gap(px(8.))
@@ -698,7 +697,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                 .child(header)
                 .children(
                     tray.as_ref()
-                        .and_then(|tray| files::chips(tray, sending, files::ChipLook::paper(p))),
+                        .and_then(|tray| files::chips(tray, locked, files::ChipLook::paper(p))),
                 )
                 .child({
                     let row = controls::input_frame(
@@ -711,7 +710,7 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                             .py(px(9.))
                             .rounded(px(12.))
                             .bg(p.raised),
-                        focused && !sending,
+                        focused && !locked,
                         p.rule2,
                         p.ink2,
                         p.ink2.opacity(0.12),
@@ -726,8 +725,8 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                             .min_w_0()
                             .pb(px(1.))
                             .text_size(px(15.))
-                            .text_color(if sending { p.muted } else { p.ink })
-                            .child(Textarea::new(field).appearance(false).disabled(sending)),
+                            .text_color(if locked { p.muted } else { p.ink })
+                            .child(Textarea::new(field).appearance(false).disabled(locked)),
                     )
                     .child(files::beside_line(send, 1.));
                     match &tray {
@@ -744,15 +743,15 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .text_color(p.ink2)
                         .child(notice)
                 }))
-                .when(focused && !sending, |el| {
-                    el.child(
-                        div()
-                            .mt(px(5.))
-                            .px(px(4.))
-                            .text_size(px(11.5))
-                            .text_color(p.muted)
-                            .child(hint),
-                    )
-                }),
+                .child(
+                    div()
+                        .mt(px(5.))
+                        .px(px(4.))
+                        .min_h(px(16.))
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(p.muted)
+                        .when(gate.shows_send_hint(focused), |el| el.child(hint)),
+                ),
         )
 }

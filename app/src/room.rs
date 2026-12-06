@@ -11,10 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
-use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block};
-use crate::model::{Blocked, Room};
+use crate::model::{Blocked, BoxGate, Room};
 use crate::theme::{Ground, Palette, SANS, SERIF};
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
 use crate::views::{Kind, Message};
@@ -31,11 +30,15 @@ pub struct Parts<'a> {
     /// Each field's files; none from an opsi that cannot attach them.
     pub answer_tray: Option<Tray>,
     pub ask_tray: Option<Tray>,
-    /// The keys each field takes, while it has focus.
-    pub answer_hint: Option<&'static str>,
-    pub ask_hint: Option<&'static str>,
-    /// Which room box currently has a send in flight, if any.
-    pub sending: Option<Which>,
+    /// Whether each field holds focus.
+    pub answer_focused: bool,
+    pub ask_focused: bool,
+    /// The key-hint words for each field when it can send.
+    pub answer_hint: &'static str,
+    pub ask_hint: &'static str,
+    /// Shared send/attach/lock gate for each field.
+    pub answer_gate: BoxGate,
+    pub ask_gate: BoxGate,
     /// What the last answer send or start said, a line each.
     pub answer_notices: Vec<String>,
     /// What the last clarifying-question send said, a line each.
@@ -63,9 +66,12 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         ask_empty,
         answer_tray,
         ask_tray,
+        answer_focused,
+        ask_focused,
         answer_hint,
         ask_hint,
-        sending,
+        answer_gate,
+        ask_gate,
         answer_notices,
         ask_notices,
         on_stop,
@@ -125,12 +131,11 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 .child("The examiner"),
         );
 
-    let sending_any = sending.is_some();
     let answer = Field {
         state: answer,
         empty: answer_empty,
-        sending_this: sending == Some(Which::Answer),
-        sending_any,
+        focused: answer_focused,
+        gate: answer_gate,
         hint: answer_hint,
         on_send: on_answer,
         tray: answer_tray,
@@ -138,8 +143,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
     let ask = Field {
         state: ask,
         empty: ask_empty,
-        sending_this: sending == Some(Which::Ask),
-        sending_any,
+        focused: ask_focused,
+        gate: ask_gate,
         hint: ask_hint,
         on_send: on_ask,
         tray: ask_tray,
@@ -199,9 +204,9 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
 struct Field<'a> {
     state: &'a Entity<TextareaState>,
     empty: bool,
-    sending_this: bool,
-    sending_any: bool,
-    hint: Option<&'static str>,
+    focused: bool,
+    gate: BoxGate,
+    hint: &'static str,
     on_send: OnClick,
     tray: Option<Tray>,
 }
@@ -301,8 +306,8 @@ fn card(
     let Field {
         state: answer,
         empty,
-        sending_this,
-        sending_any,
+        focused,
+        gate,
         hint,
         on_send: on_answer,
         tray,
@@ -354,8 +359,9 @@ fn card(
     }
     let open = room.open_question();
     if open {
-        let disabled = !room.can_send(empty, sending_any);
-        let attach_disabled = !room.can_attach(sending_any);
+        let locked = gate.is_locked();
+        let disabled = !gate.can_send(empty);
+        let attach_disabled = !gate.can_attach();
         let send_palette = Palette {
             ink: x.action,
             paper: x.action_ink,
@@ -366,7 +372,7 @@ fn card(
         };
         let send = controls::primary_button_on(
             "send-answer",
-            room.send_answer_label(sending_this),
+            room.send_answer_label(locked),
             disabled,
             x.card,
             send_palette,
@@ -375,13 +381,12 @@ fn card(
         .py(px(9.))
         .when(!disabled, |el| el.on_click(on_answer));
 
-        let focused = hint.is_some();
         let accent_focus = room.answer_takes_accent();
         let focus_border = if accent_focus { p.accent } else { x.muted };
         let halo = focus_border.opacity(if accent_focus { 0.16 } else { 0.12 });
         let field = controls::input_frame(
             v_flex().w_full().mt(px(16.)).rounded(px(12.)).bg(x.field),
-            focused,
+            focused && !locked,
             x.rule,
             focus_border,
             halo,
@@ -399,8 +404,8 @@ fn card(
                 .child(
                     Textarea::new(answer)
                         .appearance(false)
-                        .text_color(x.ink)
-                        .disabled(sending_this),
+                        .text_color(if locked { x.muted } else { x.ink })
+                        .disabled(locked),
                 ),
         )
         .children(tray.as_ref().map(|tray| {
@@ -443,7 +448,7 @@ fn card(
                     .child(field)
                     .children(
                         tray.as_ref()
-                            .and_then(|tray| files::chips(tray, sending_this, chip_look))
+                            .and_then(|tray| files::chips(tray, locked, chip_look))
                             .map(|chips| chips.mt(px(10.))),
                     )
                     .child(
@@ -465,7 +470,7 @@ fn card(
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(x.muted)
-                            .when_some(hint, |el, hint| el.child(hint)),
+                            .when(gate.shows_send_hint(focused), |el| el.child(hint)),
                     )
                     .child(controls::reveal_in_scroll(reveal_answer)),
             );
@@ -633,8 +638,8 @@ fn aside(
     let Field {
         state: ask,
         empty,
-        sending_this,
-        sending_any,
+        focused,
+        gate,
         hint,
         on_send: on_ask,
         tray,
@@ -765,11 +770,12 @@ fn aside(
             .font_family(SANS)
             .text_color(x.ground_ink);
     }
-    let disabled = !room.can_send(empty, sending_any);
-    let attach_disabled = !room.can_attach(sending_any);
+    let locked = gate.is_locked();
+    let disabled = !gate.can_send(empty);
+    let attach_disabled = !gate.can_attach();
     let button = controls::room_button(
         "ask-examiner",
-        room.ask_label(sending_this),
+        room.ask_label(locked),
         x.ground,
         x.ground_ink,
         disabled,
@@ -778,7 +784,6 @@ fn aside(
     .h(px(files::CONTROL))
     .pt(px(files::LABEL_DROP))
     .when(!disabled, |el| el.on_click(on_ask));
-    let focused = hint.is_some();
     let asking = controls::input_frame(
         h_flex()
             .mt(px(2.))
@@ -789,7 +794,7 @@ fn aside(
             .py(px(8.))
             .rounded(px(10.))
             .bg(x.ground_field),
-        focused,
+        focused && !locked,
         x.ground_rule,
         x.ground_ink,
         x.ground_ink.opacity(0.14),
@@ -812,8 +817,8 @@ fn aside(
             .child(DarkGroundTextarea {
                 inner: Textarea::new(ask)
                     .appearance(false)
-                    .text_color(x.ground_ink)
-                    .disabled(sending_this)
+                    .text_color(if locked { x.ground_muted } else { x.ground_ink })
+                    .disabled(locked)
                     .into_any_element(),
                 ink: x.ground_ink,
                 muted: x.ground_muted,
@@ -861,7 +866,7 @@ fn aside(
         .children(exchange)
         .children(
             tray.as_ref()
-                .and_then(|tray| files::chips(tray, sending_this, chip_look)),
+                .and_then(|tray| files::chips(tray, locked, chip_look)),
         )
         .child(
             v_flex()
@@ -876,7 +881,7 @@ fn aside(
                         .text_size(px(12.))
                         .line_height(px(17.))
                         .text_color(x.ground_muted)
-                        .when_some(hint, |el, hint| el.child(hint)),
+                        .when(gate.shows_send_hint(focused), |el| el.child(hint)),
                 )
                 .children(notices.into_iter().map(|notice| {
                     div()

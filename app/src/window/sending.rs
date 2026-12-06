@@ -103,12 +103,14 @@ impl Workspace {
         self.focus_reply_box(window, cx);
     }
 
-    /// Whether `which` can currently send or attach files.
+    /// The single source of truth for whether `which` is free, editable-but-held, or locked
+    /// during its own send.
     pub(super) fn box_gate(&self, which: Which, window: &Window, cx: &App) -> model::BoxGate {
+        let recipient = (which == Which::Thread).then(|| self.recipient());
         let blocked = match which {
-            Which::Thread => self
-                .recipient()
-                .session()
+            Which::Thread => recipient
+                .as_ref()
+                .and_then(Recipient::session)
                 .is_some_and(crate::views::Session::blocked),
             Which::Dean => self
                 .sessions()
@@ -116,13 +118,18 @@ impl Workspace {
                 .any(|s| s.role == Role::Dean && s.blocked()),
             Which::Answer | Which::Ask => self.room().is_some_and(|room| room.examiner.blocked()),
         };
+        let closed = matches!(recipient, Some(Recipient::Closed(_)));
         let starting = match which {
             Which::Thread | Which::Dean => self.place.starting,
             Which::Answer | Which::Ask => false,
         };
+        let sending_this = self.sending_box == Some(which);
+        let sending_other = self.sending.is_some() && !sending_this;
         model::BoxGate {
             blocked,
-            sending: self.sending.is_some(),
+            closed,
+            sending_this,
+            sending_other,
             starting,
             covered: self.layers(window, cx).any_covering(),
         }

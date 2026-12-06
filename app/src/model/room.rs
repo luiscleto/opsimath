@@ -160,26 +160,6 @@ impl Room {
         self.examiner.blocked()
     }
 
-    /// Whether a box can send: non-empty, no send in flight, and the examiner is not blocked.
-    pub fn can_send(&self, empty: bool, sending_any: bool) -> bool {
-        super::reply::BoxGate {
-            blocked: self.examiner.blocked(),
-            sending: sending_any,
-            ..Default::default()
-        }
-        .can_send(empty)
-    }
-
-    /// Whether files can be attached to a box: no send in flight, and the examiner is not blocked.
-    pub fn can_attach(&self, sending_any: bool) -> bool {
-        super::reply::BoxGate {
-            blocked: self.examiner.blocked(),
-            sending: sending_any,
-            ..Default::default()
-        }
-        .can_attach()
-    }
-
     pub fn send_answer_label(&self, sending_this: bool) -> &'static str {
         if sending_this {
             "Sending…"
@@ -857,11 +837,6 @@ mod tests {
 
         assert!(open.answer_takes_accent());
         assert!(!open.focus_terminal_on_entry());
-        assert!(open.can_send(false, false));
-        assert!(!open.can_send(true, false));
-        assert!(!open.can_send(false, true));
-        assert!(open.can_attach(false));
-        assert!(!open.can_attach(true));
         assert_eq!(open.send_answer_label(false), "Send answer");
         assert_eq!(open.send_answer_label(true), "Sending…");
         assert_eq!(open.ask_label(false), "Ask");
@@ -871,9 +846,6 @@ mod tests {
         let blocked = room(views(&messages, &[examiner], Some(&plan))).unwrap();
         assert!(!blocked.answer_takes_accent());
         assert!(blocked.focus_terminal_on_entry());
-        assert!(!blocked.can_send(false, false));
-        assert!(!blocked.can_attach(false));
-        assert!(!blocked.can_attach(true));
     }
 
     #[test]

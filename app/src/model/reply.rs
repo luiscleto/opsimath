@@ -11,17 +11,29 @@ use super::recipient::{
     Pin, Recipient, Stay, after_send, appeal_text, owns, pin_after_change, still_appealing,
 };
 
-/// Whether a message box can send or accept new attachments right now.
-///
-/// While its session is blocked, a send is on its way, a step start is on its way, or an
-/// overlay covers the box, nothing sends and nothing attaches, while the learner can still
-/// write and remove waiting files (except files of an in-flight send).
+/// Which of the three interactive states a message box is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxMode {
+    /// Editable, can send and attach, and shows the send-key hint while focused.
+    Free,
+    /// Editable with waiting files still removable, but nothing sends or attaches
+    /// (blocked, closed, another box's send in flight, starting, or covered).
+    EditableHeld,
+    /// This box's own send is in flight: text field, waiting chips, and focus style are locked.
+    Locked,
+}
+
+/// Whether a message box is free, editable-but-held, or locked during its own send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BoxGate {
     /// The box's target session is waiting on a prompt in its own terminal.
     pub blocked: bool,
-    /// Any send is currently on its way.
-    pub sending: bool,
+    /// The box's target session has closed.
+    pub closed: bool,
+    /// This box's own send is currently on its way.
+    pub sending_this: bool,
+    /// Another box's send is currently on its way.
+    pub sending_other: bool,
     /// A step start is currently on its way.
     pub starting: bool,
     /// An overlay or picture viewer covers the box.
@@ -29,14 +41,41 @@ pub struct BoxGate {
 }
 
 impl BoxGate {
+    /// Whether the box is free, editable-but-held, or locked for its own send.
+    pub fn mode(self) -> BoxMode {
+        if self.sending_this {
+            BoxMode::Locked
+        } else if self.blocked || self.closed || self.sending_other || self.starting || self.covered
+        {
+            BoxMode::EditableHeld
+        } else {
+            BoxMode::Free
+        }
+    }
+
+    /// Whether the text field, waiting-file chips, and focus style are locked during this
+    /// box's own send.
+    pub fn is_locked(self) -> bool {
+        self.mode() == BoxMode::Locked
+    }
+
     /// Whether the box can send (button, Enter, or Ctrl+Enter) given whether it is `empty`.
     pub fn can_send(self, empty: bool) -> bool {
-        !empty && !self.blocked && !self.sending && !self.starting && !self.covered
+        !empty && self.mode() == BoxMode::Free
     }
 
     /// Whether files can be added to the box (button, paste, or drop).
     pub fn can_attach(self) -> bool {
-        !self.blocked && !self.sending && !self.starting && !self.covered
+        !self.blocked
+            && !self.sending_this
+            && !self.sending_other
+            && !self.starting
+            && !self.covered
+    }
+
+    /// Whether the box shows the send-key hint while `focused`.
+    pub fn shows_send_hint(self, focused: bool) -> bool {
+        focused && self.mode() == BoxMode::Free
     }
 }
 
@@ -155,7 +194,7 @@ impl ReplyBox<'_> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Appealed, Back, BoxGate, ReplyBox, Settled};
+    use super::{Appealed, Back, BoxGate, BoxMode, ReplyBox, Settled};
     use crate::drafts::{Attached, Draft, Which};
     use crate::model::fixtures::{session, tutor};
     use crate::model::recipient::{Pin, Recipient};
@@ -352,11 +391,32 @@ mod tests {
     }
 
     #[test]
-    fn a_box_blocks_sending_and_attaching_when_blocked_sending_starting_or_covered() {
+    fn a_box_distinguishes_free_editable_held_and_locked_modes() {
         let free = BoxGate::default();
+        assert_eq!(free.mode(), BoxMode::Free);
+        assert!(!free.is_locked());
         assert!(free.can_send(false));
         assert!(!free.can_send(true));
         assert!(free.can_attach());
+        assert!(free.shows_send_hint(true));
+        assert!(!free.shows_send_hint(false));
+
+        let locked = BoxGate {
+            sending_this: true,
+            ..free
+        };
+        assert_eq!(locked.mode(), BoxMode::Locked);
+        assert!(locked.is_locked());
+        assert!(!locked.can_send(false));
+        assert!(!locked.can_attach());
+        assert!(!locked.shows_send_hint(true));
+
+        let locked_even_when_blocked = BoxGate {
+            sending_this: true,
+            blocked: true,
+            ..free
+        };
+        assert_eq!(locked_even_when_blocked.mode(), BoxMode::Locked);
 
         for gate in [
             BoxGate {
@@ -364,7 +424,7 @@ mod tests {
                 ..free
             },
             BoxGate {
-                sending: true,
+                sending_other: true,
                 ..free
             },
             BoxGate {
@@ -376,8 +436,20 @@ mod tests {
                 ..free
             },
         ] {
+            assert_eq!(gate.mode(), BoxMode::EditableHeld, "{gate:?}");
+            assert!(!gate.is_locked(), "{gate:?}");
             assert!(!gate.can_send(false), "{gate:?}");
             assert!(!gate.can_attach(), "{gate:?}");
+            assert!(!gate.shows_send_hint(true), "{gate:?}");
         }
+
+        let closed = BoxGate {
+            closed: true,
+            ..free
+        };
+        assert_eq!(closed.mode(), BoxMode::EditableHeld);
+        assert!(!closed.is_locked());
+        assert!(!closed.can_send(false));
+        assert!(!closed.shows_send_hint(true));
     }
 }

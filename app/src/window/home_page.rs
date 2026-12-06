@@ -34,16 +34,7 @@ impl Workspace {
             .with_drafts(&drafts)
             .with_unsaid(model::unsaid(views, &drafted, now));
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
-        let dean_blocked = self
-            .sessions()
-            .iter()
-            .any(|s| s.role == Role::Dean && s.blocked());
-        let dean_gate = model::BoxGate {
-            blocked: dean_blocked,
-            sending: self.sending.is_some(),
-            starting: self.place.starting,
-            covered: false,
-        };
+        let dean_gate = self.box_gate(Which::Dean, window, cx);
         let frame = page_frame(now, None, cx);
         let conversation = cx.entity();
         let ended = cx.entity();
@@ -94,7 +85,6 @@ impl Workspace {
                     empty: !self.has_draft(Which::Dean, cx),
                     tray: self.tray(Which::Dean, "dean-files", cx),
                     focused: self.dean_focused,
-                    sending: self.sending_box == Some(Which::Dean),
                     gate: dean_gate,
                     notices: self.notice_text(&[Which::Dean], false),
                     starts: !dean_open,

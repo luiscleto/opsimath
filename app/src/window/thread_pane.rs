@@ -28,14 +28,16 @@ use super::{ENTER_SENDS, Workspace, scrolled_up};
 /// What the empty reply box says while its session is blocked on its own terminal.
 const BLOCKED_PLACEHOLDER: &str = "Waiting for the prompt in its terminal…";
 
-/// The keys a text field takes, shown under it while it has focus.
-fn enter_hint(text: &'static str, p: Palette) -> Div {
+/// The keys a text field takes, reserving its height even while hidden so nothing shifts.
+fn enter_hint(text: Option<&'static str>, p: Palette) -> Div {
     div()
         .mt(px(6.))
         .px(px(4.))
+        .min_h(px(16.))
         .text_size(px(11.5))
+        .line_height(px(16.))
         .text_color(p.muted)
-        .child(text)
+        .when_some(text, |el, text| el.child(text))
 }
 
 impl Workspace {
@@ -461,15 +463,9 @@ impl Workspace {
             RowFocus::RestoreBox => self.focus_reply_box(window, cx),
             RowFocus::Keep => {}
         }
-        let starting = self.place.starting;
-        let busy = self.sending.is_some();
-        let sending = self.sending_box == Some(Which::Thread);
-        let gate = model::BoxGate {
-            blocked,
-            sending: busy,
-            starting,
-            covered: false,
-        };
+        let gate = self.box_gate(Which::Thread, window, cx);
+        let starting = gate.starting;
+        let locked = gate.is_locked();
         let question_active = question && !blocked && !starting;
         let wanted = if starting {
             send::STARTING
@@ -525,7 +521,7 @@ impl Workspace {
         let attach_disabled = !gate.can_attach();
         let send = controls::primary_button(
             "send",
-            if sending { "Sending…" } else { "Send" },
+            if locked { "Sending…" } else { "Send" },
             send_disabled,
             p,
         )
@@ -536,7 +532,7 @@ impl Workspace {
         .when(!send_disabled, |el| {
             el.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         });
-        let focused = self.reply_focused;
+        let focused = self.reply_focused && !locked;
         let focus_border = if question_active { p.accent } else { p.ink2 };
         let halo = if question_active {
             p.accent_soft
@@ -570,12 +566,16 @@ impl Workspace {
                 .min_w_0()
                 .pb(px(1.))
                 .text_size(px(15.5))
-                .text_color(p.ink)
-                .child(Textarea::new(&self.reply_box).appearance(false)),
+                .text_color(if locked { p.muted } else { p.ink })
+                .child(
+                    Textarea::new(&self.reply_box)
+                        .appearance(false)
+                        .disabled(locked),
+                ),
         )
         .child(files::beside_line(send, 1.));
         let chips = tray.as_ref().and_then(|tray| {
-            files::chips(tray, sending, files::ChipLook::paper(p).without_refused())
+            files::chips(tray, locked, files::ChipLook::paper(p).without_refused())
         });
         let field = match &tray {
             Some(tray) if !attach_disabled => {
@@ -636,7 +636,11 @@ impl Workspace {
                         .child(note),
                 )
             })
-            .when(focused, |el| el.child(enter_hint(ENTER_SENDS, p)))
+            .child(enter_hint(
+                gate.shows_send_hint(self.reply_focused)
+                    .then_some(ENTER_SENDS),
+                p,
+            ))
     }
 
     /// The thread's rows, with the cards' buttons and the chapters' toggles.

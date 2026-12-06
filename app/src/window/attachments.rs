@@ -206,8 +206,12 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
-            let _ = this.update(cx, |this, cx| match picked {
-                Ok(Ok(Some(paths))) => this.attach(which, paths, Vec::new(), to, cx),
+            let _ = this.update_in(cx, |this, window, cx| match picked {
+                Ok(Ok(Some(paths))) => {
+                    if this.can_attach(which, window, cx) {
+                        this.attach(which, paths, Vec::new(), to, cx);
+                    }
+                }
                 Ok(Err(error)) => {
                     eprintln!("file picker failed: {error:#}");
                     this.drafts.entry(which).or_default().refused = Some(
@@ -252,9 +256,6 @@ impl Workspace {
         let Some(which) = self.focused_box(window, cx) else {
             return false;
         };
-        if !self.can_attach(which, window, cx) {
-            return false;
-        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
@@ -273,6 +274,9 @@ impl Workspace {
         // files are what was copied. Words alone paste as words.
         if pictures.is_empty() && paths.is_empty() {
             return false;
+        }
+        if !self.can_attach(which, window, cx) {
+            return true;
         }
         let to = self.files_for(which);
         self.attach(which, paths, pictures, to, cx);
