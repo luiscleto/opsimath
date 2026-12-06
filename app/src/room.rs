@@ -2,11 +2,7 @@
 //! under the card the learner's questions about it to the examiner.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,11 +10,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
-use crate::drafts::{self, Attached, Which};
-use crate::files::{self, Tray};
+use crate::drafts::Which;
+use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block, Part};
 use crate::model::{Blocked, Room, Terminal};
-use crate::picture::{self, Kept, Kind as PictureKind, Stamp, Verdict};
 use crate::theme::{Ground, Palette, SANS, SERIF};
 #[allow(unused_imports)]
 use crate::thread::blocked_note as _;
@@ -27,8 +22,6 @@ use crate::views::{Kind, Message, Time};
 
 const COLUMN: f32 = 780.;
 const NOTE_INSET: f32 = 16.;
-const ARM: f32 = 12.;
-const STROKE: f32 = 2.;
 
 /// The room's state beside the room itself.
 pub struct Parts<'a> {
@@ -101,7 +94,6 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         x.accent,
     )
     .on_click(move |event, window, cx| {
-        drop_chip_pictures(window, cx);
         clear_blocked_focus();
         on_stop(event, window, cx);
     });
@@ -226,7 +218,6 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         .bg(x.ground)
         .text_color(x.ground_ink)
         .font_family(SANS)
-        .child(EndChipFrame)
         .child(band)
         .child(RoomScroll {
             question_id,
@@ -600,326 +591,6 @@ fn room_blocked_note(
         .children(outcome)
 }
 
-fn attach_button(tray: &Tray, look: files::Look, disabled: bool) -> Stateful<Div> {
-    let arm = |wide: f32, high: f32| {
-        div()
-            .absolute()
-            .left(px((files::CONTROL - wide) / 2.))
-            .top(px((files::CONTROL - high) / 2.))
-            .w(px(wide))
-            .h(px(high))
-            .rounded(px(1.))
-            .bg(look.ink)
-    };
-    let on_pick = tray.on_pick.clone();
-    let el = div()
-        .id(SharedString::from(format!("{}-attach", tray.id)))
-        .role(Role::Button)
-        .aria_label("Attach files")
-        .relative()
-        .flex_none()
-        .size(px(files::CONTROL))
-        .rounded_full()
-        .bg(look.fill)
-        .map(|el| {
-            if disabled {
-                el.opacity(0.5)
-            } else {
-                el.cursor_pointer()
-                    .hover(move |el| el.bg(look.hover))
-                    .active(move |el| el.bg(look.hover))
-            }
-        })
-        .child(arm(ARM, STROKE))
-        .child(arm(STROKE, ARM));
-    let el = controls::focusable(el, disabled, look.ring);
-    controls::tooltip(el, "Attach files").when(!disabled, |el| {
-        el.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_pick(window, cx)
-        })
-    })
-}
-
-#[derive(Clone, Copy)]
-struct ChipLook {
-    bg: Hsla,
-    border: Hsla,
-    ink: Hsla,
-    muted: Hsla,
-    hover: Hsla,
-    ring: Hsla,
-}
-
-fn room_chips(tray: &Tray, look: ChipLook) -> Option<Div> {
-    let draft = &tray.draft;
-    if draft.files.is_empty() && draft.refused.is_none() {
-        return None;
-    }
-    let chips = draft
-        .files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| RoomChip {
-            id: SharedString::from(format!("{}-remove-{index}", tray.id)),
-            index,
-            file: file.clone(),
-            sending: draft.sending(index),
-            on_remove: tray.on_remove.clone(),
-            look,
-        });
-    Some(
-        v_flex()
-            .mb(px(8.))
-            .gap(px(6.))
-            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
-            .when_some(draft.refused.clone(), |el, why| {
-                el.child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.4))
-                        .text_color(look.ink)
-                        .child(format!("Not attached: {why}")),
-                )
-            }),
-    )
-}
-
-#[derive(IntoElement)]
-struct RoomChip {
-    id: SharedString,
-    index: usize,
-    file: Attached,
-    sending: bool,
-    on_remove: files::OnIndex,
-    look: ChipLook,
-}
-
-impl RenderOnce for RoomChip {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let RoomChip {
-            id,
-            index,
-            file,
-            sending,
-            on_remove,
-            look,
-        } = self;
-        let picture = chip_picture(&file.path, window, cx);
-        let remove = if sending {
-            None
-        } else {
-            let label = format!("Remove {}", file.name);
-            let el = div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .flex_none()
-                .size(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
-                .text_size(px(14.))
-                .text_color(look.muted)
-                .cursor_pointer()
-                .hover(move |el| el.bg(look.hover).text_color(look.ink))
-                .active(move |el| el.bg(look.hover).text_color(look.ink))
-                .child("×");
-            let el = controls::focusable(el, false, look.ring);
-            Some(
-                controls::tooltip(el, "Remove file").on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_remove(index, window, cx)
-                }),
-            )
-        };
-        h_flex()
-            .max_w(px(260.))
-            .gap(px(8.))
-            .items_center()
-            .pl(px(if picture.is_some() { 4. } else { 10. }))
-            .pr(px(4.))
-            .py(px(4.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(look.border)
-            .bg(look.bg)
-            .when_some(picture, |el, image| {
-                el.child(
-                    img(image)
-                        .flex_none()
-                        .size(px(32.))
-                        .rounded(px(5.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(16.))
-                            .text_color(look.ink)
-                            .child(file.name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(14.))
-                            .text_color(look.muted)
-                            .child(drafts::size_words(file.size)),
-                    ),
-            )
-            .children(remove)
-    }
-}
-
-type ChipRead = Result<Arc<RenderImage>, Verdict>;
-
-const KEPT_CHIP_PICTURES: usize = 16;
-const KEPT_CHIP_BYTES: u64 = 64 * 1024 * 1024;
-const CHIP_LOOK_AGAIN: Duration = Duration::from_secs(1);
-
-thread_local! {
-    static CHIP_PICTURES: RefCell<Kept<PathBuf, (ChipRead, Option<Stamp>)>> =
-        RefCell::new(Kept::new(KEPT_CHIP_PICTURES, KEPT_CHIP_BYTES));
-    static CHIP_READING: RefCell<HashSet<PathBuf>> = RefCell::default();
-    static CHIP_LOOKED: RefCell<HashMap<PathBuf, Instant>> = RefCell::default();
-}
-
-#[derive(IntoElement)]
-struct EndChipFrame;
-
-impl RenderOnce for EndChipFrame {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        end_chip_frame(window, cx);
-        div()
-    }
-}
-
-fn end_chip_frame(window: &mut Window, cx: &mut App) {
-    if CHIP_PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {
-        window.defer(cx, |window, cx| {
-            let gone = CHIP_PICTURES.with(|all| all.borrow_mut().end_frame());
-            for image in gone.into_iter().filter_map(|(read, _)| read.ok()) {
-                cx.drop_image(image, Some(window));
-            }
-        });
-    }
-}
-
-fn drop_chip_pictures(window: &mut Window, cx: &mut App) {
-    let gone = CHIP_PICTURES.with(|all| {
-        let mut all = all.borrow_mut();
-        let _ = all.frame_needs_ending();
-        all.end_frame()
-    });
-    for image in gone.into_iter().filter_map(|(read, _)| read.ok()) {
-        cx.drop_image(image, Some(window));
-    }
-}
-
-fn chip_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    end_chip_frame(window, cx);
-    let key = path.to_path_buf();
-    let cached = CHIP_PICTURES.with(|all| all.borrow_mut().get(&key));
-    let image = match cached {
-        Some((Ok(image), _)) => Some(image),
-        Some((Err(_), _)) => None,
-        None => {
-            if CHIP_READING.with(|reading| reading.borrow_mut().insert(key.clone())) {
-                let renderer = cx.svg_renderer();
-                let path = key.clone();
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { decode_chip(&path, renderer) });
-                window
-                    .spawn(cx, async move |cx| {
-                        let read = read.await;
-                        let weight = read.0.as_ref().map_or(0, |image| {
-                            (0..image.frame_count())
-                                .filter_map(|f| image.as_bytes(f))
-                                .map(|b| b.len() as u64)
-                                .sum()
-                        });
-                        CHIP_READING.with(|reading| reading.borrow_mut().remove(&key));
-                        CHIP_PICTURES.with(|all| all.borrow_mut().keep(key, read, weight));
-                        let _ = cx.update(|window, _| window.refresh());
-                    })
-                    .detach();
-            }
-            return None;
-        }
-    };
-    let now = Instant::now();
-    let due = CHIP_LOOKED.with(|looked| {
-        let mut looked = looked.borrow_mut();
-        if looked
-            .get(path)
-            .is_some_and(|at| now.duration_since(*at) < CHIP_LOOK_AGAIN)
-        {
-            return false;
-        }
-        looked.retain(|_, at| now.duration_since(*at) < CHIP_LOOK_AGAIN);
-        looked.insert(key.clone(), now);
-        true
-    });
-    if due {
-        let path = key.clone();
-        let stamp = cx
-            .background_executor()
-            .spawn(async move { picture::stamp(&path) });
-        window
-            .spawn(cx, async move |cx| {
-                let stamp = stamp.await;
-                let _ = cx.update(|window, cx| {
-                    let stale = CHIP_PICTURES.with(|all| {
-                        let mut all = all.borrow_mut();
-                        match all.get(&key) {
-                            Some((_, kept)) if kept != stamp => all.forget(&key),
-                            _ => None,
-                        }
-                    });
-                    if let Some((read, _)) = stale {
-                        if let Ok(image) = read {
-                            cx.drop_image(image, Some(window));
-                        }
-                        window.refresh();
-                    }
-                });
-            })
-            .detach();
-    }
-    image
-}
-
-fn decode_chip(path: &Path, renderer: SvgRenderer) -> (ChipRead, Option<Stamp>) {
-    let checked = picture::read(path);
-    let stamp = checked.stamp;
-    let read = (|| {
-        let (kind, bytes) = checked.picture.ok_or(checked.verdict)?;
-        let format = match kind {
-            PictureKind::Png => ImageFormat::Png,
-            PictureKind::Jpeg => ImageFormat::Jpeg,
-            PictureKind::Gif => ImageFormat::Gif,
-            PictureKind::Webp => ImageFormat::Webp,
-        };
-        let image = Image::from_bytes(format, bytes)
-            .to_image_data(renderer)
-            .map_err(|_| Verdict::Unreadable)?;
-        let size = image.size(0);
-        if size.width.0 <= 0 || size.height.0 <= 0 {
-            return Err(Verdict::Unreadable);
-        }
-        Ok(image)
-    })();
-    (read, stamp)
-}
-
 fn card(
     room: &Room,
     field: Field,
@@ -1065,7 +736,7 @@ fn card(
                     .py(px(8.))
                     .border_t_1()
                     .border_color(x.rule)
-                    .child(attach_button(tray, look, attach_disabled))
+                    .child(files::attach_button(tray, look, attach_disabled))
             }));
         let field = match &tray {
             Some(tray) => files::takes_drops(field, tray, p),
@@ -1078,6 +749,8 @@ fn card(
             muted: x.muted,
             hover: x.rule,
             ring: p.accent,
+            refused: x.ink,
+            show_refused: true,
         };
         body =
             body.child(
@@ -1088,7 +761,7 @@ fn card(
                     .child(field)
                     .children(
                         tray.as_ref()
-                            .and_then(|tray| room_chips(tray, chip_look))
+                            .and_then(|tray| files::chips(tray, attach_disabled, chip_look))
                             .map(|chips| chips.mt(px(10.))),
                     )
                     .child(
@@ -1447,7 +1120,7 @@ fn aside(
                 ink: x.ground_ink,
                 ring: x.accent,
             };
-            files::beside_line(attach_button(tray, look, attach_disabled), 2.)
+            files::beside_line(files::attach_button(tray, look, attach_disabled), 2.)
         }))
         .child(
             div()
@@ -1473,6 +1146,8 @@ fn aside(
         muted: x.ground_muted,
         hover: x.ground_rule,
         ring: x.accent,
+        refused: x.ground_ink,
+        show_refused: true,
     };
     v_flex()
         .mt(px(20.))
@@ -1498,7 +1173,10 @@ fn aside(
                 ),
         )
         .children(exchange)
-        .children(tray.as_ref().and_then(|tray| room_chips(tray, chip_look)))
+        .children(
+            tray.as_ref()
+                .and_then(|tray| files::chips(tray, attach_disabled, chip_look)),
+        )
         .child(
             v_flex()
                 .relative()

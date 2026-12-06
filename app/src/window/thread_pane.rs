@@ -490,7 +490,7 @@ impl Workspace {
             })
             .children(tray.as_ref().map(|tray| {
                 files::beside_line(
-                    files::attach_button(tray, files::Look::reply(p)).disabled(disabled),
+                    files::attach_button(tray, files::Look::reply(p), disabled),
                     1.,
                 )
             }))
@@ -508,9 +508,9 @@ impl Workspace {
                     ),
             )
             .child(files::beside_line(send, 1.));
-        let chips = tray
-            .as_ref()
-            .and_then(|tray| files::thread_chips(tray, disabled, p));
+        let chips = tray.as_ref().and_then(|tray| {
+            files::chips(tray, disabled, files::ChipLook::paper(p).without_refused())
+        });
         let field = match &tray {
             Some(tray) if !disabled => files::takes_drops(field, tray, p),
             _ => field,

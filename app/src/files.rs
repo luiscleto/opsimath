@@ -13,8 +13,6 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use gpui_kit::component::tooltip::Tooltip;
-
 use crate::confine::{self, FoundFile};
 use crate::controls;
 use crate::drafts::{self, Attached, Draft};
@@ -38,21 +36,47 @@ pub struct Tray {
     pub on_drop: OnPaths,
 }
 
-/// The files waiting in a box, each with its name, size and a remove button, a picture
-/// shown small; and why the last one was refused. None for a box with neither.
-pub fn chips(tray: &Tray, p: Palette) -> Option<Div> {
-    chips_with(tray, false, true, p)
+/// How waiting file chips and their refusal line look on their ground.
+#[derive(Clone, Copy)]
+pub struct ChipLook {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub ink: Hsla,
+    pub muted: Hsla,
+    pub hover: Hsla,
+    pub ring: Hsla,
+    pub refused: Hsla,
+    pub show_refused: bool,
 }
 
-/// The files waiting in the thread box, disabling remove buttons when the box is disabled
-/// and leaving refusal notices for the notice stack under the box.
-pub fn thread_chips(tray: &Tray, disabled: bool, p: Palette) -> Option<Div> {
-    chips_with(tray, disabled, false, p)
+impl ChipLook {
+    /// On the paper of the home page or the thread.
+    pub fn paper(p: Palette) -> ChipLook {
+        ChipLook {
+            bg: p.raised,
+            border: p.rule2,
+            ink: p.ink,
+            muted: p.muted,
+            hover: p.hover,
+            ring: p.accent,
+            refused: p.ink2,
+            show_refused: true,
+        }
+    }
+
+    /// Leaves refusal notices for a separate notice stack below the box.
+    pub fn without_refused(mut self) -> ChipLook {
+        self.show_refused = false;
+        self
+    }
 }
 
-fn chips_with(tray: &Tray, disabled: bool, show_refused: bool, p: Palette) -> Option<Div> {
+/// The files waiting in a box, each with its name, size and a focusable remove button, a
+/// picture shown small; and why the last one was refused when `look.show_refused` is set.
+/// None for a box with neither.
+pub fn chips(tray: &Tray, disabled: bool, look: ChipLook) -> Option<Div> {
     let draft = &tray.draft;
-    let refused = show_refused.then(|| draft.refused.clone()).flatten();
+    let refused = look.show_refused.then(|| draft.refused.clone()).flatten();
     if draft.files.is_empty() && refused.is_none() {
         return None;
     }
@@ -67,7 +91,7 @@ fn chips_with(tray: &Tray, disabled: bool, show_refused: bool, p: Palette) -> Op
             sending: draft.sending(index),
             disabled,
             on_remove: tray.on_remove.clone(),
-            p,
+            look,
         });
     Some(
         v_flex()
@@ -81,7 +105,7 @@ fn chips_with(tray: &Tray, disabled: bool, show_refused: bool, p: Palette) -> Op
                     div()
                         .text_size(px(12.5))
                         .line_height(relative(1.4))
-                        .text_color(p.ink2)
+                        .text_color(look.refused)
                         .child(format!("Not attached: {why}")),
                 )
             }),
@@ -98,7 +122,7 @@ struct DraftChip {
     sending: bool,
     disabled: bool,
     on_remove: OnIndex,
-    p: Palette,
+    look: ChipLook,
 }
 
 impl RenderOnce for DraftChip {
@@ -110,7 +134,7 @@ impl RenderOnce for DraftChip {
             sending,
             disabled,
             on_remove,
-            p,
+            look,
         } = self;
         let picture = match current(&file.path, window, cx) {
             Shown::Drawn(image) => Some(image),
@@ -125,8 +149,8 @@ impl RenderOnce for DraftChip {
             .py(px(4.))
             .rounded(px(8.))
             .border_1()
-            .border_color(p.rule2)
-            .bg(p.raised)
+            .border_color(look.border)
+            .bg(look.bg)
             .when_some(picture, |el, image| {
                 el.child(
                     img(image)
@@ -145,29 +169,50 @@ impl RenderOnce for DraftChip {
                             .truncate()
                             .text_size(px(13.))
                             .line_height(px(16.))
-                            .text_color(p.ink)
+                            .text_color(look.ink)
                             .child(file.name.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .line_height(px(14.))
-                            .text_color(p.muted)
+                            .text_color(look.muted)
                             .child(drafts::size_words(file.size)),
                     ),
             )
             // A file on its way to opsi stays until the send is done.
             .when(!sending, |el| {
+                let remove = div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(format!("Remove {}", file.name))
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_size(px(14.))
+                    .line_height(px(14.))
+                    .map(|el| {
+                        if disabled {
+                            el.text_color(look.muted).opacity(0.45)
+                        } else {
+                            el.text_color(look.muted)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(look.hover).text_color(look.ink))
+                                .active(move |el| el.bg(look.hover).text_color(look.ink))
+                        }
+                    })
+                    .child("×");
+                let remove = controls::focusable(remove, disabled, look.ring);
                 el.child(
-                    controls::icon_button(id, "×", &format!("Remove {}", file.name), disabled, p)
-                        .size(px(22.))
-                        .rounded(px(5.))
-                        .when(!disabled, |el| {
-                            el.on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                on_remove(index, window, cx)
-                            })
-                        }),
+                    controls::tooltip(remove, "Remove file").when(!disabled, |el| {
+                        el.on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_remove(index, window, cx)
+                        })
+                    }),
                 )
             })
     }
@@ -389,19 +434,12 @@ pub struct AttachButton {
     disabled: bool,
 }
 
-impl AttachButton {
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-pub fn attach_button(tray: &Tray, look: Look) -> AttachButton {
+pub fn attach_button(tray: &Tray, look: Look, disabled: bool) -> AttachButton {
     AttachButton {
         id: SharedString::from(format!("{}-attach", tray.id)),
         on_pick: tray.on_pick.clone(),
         look,
-        disabled: false,
+        disabled,
     }
 }
 
@@ -438,14 +476,18 @@ impl RenderOnce for AttachButton {
                     el.opacity(0.45)
                 } else {
                     el.cursor_pointer()
-                        .hover(|el| el.bg(look.hover))
-                        .tooltip(|window, cx| Tooltip::new("Attach files").build(window, cx))
+                        .hover(move |el| el.bg(look.hover))
+                        .active(move |el| el.bg(look.hover))
                 }
             })
             .child(arm(ARM, STROKE))
             .child(arm(STROKE, ARM));
-        controls::focusable(el, disabled, look.ring).when(!disabled, |el| {
-            el.on_click(move |_, window, cx| on_click(window, cx))
+        let el = controls::focusable(el, disabled, look.ring);
+        controls::tooltip(el, "Attach files").when(!disabled, |el| {
+            el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx)
+            })
         })
     }
 }

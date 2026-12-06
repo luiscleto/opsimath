@@ -366,13 +366,7 @@ fn left_off_section(
                     .hover(|el| el.bg(p.hover).text_color(p.ink2))
                     .active(|el| el.bg(p.selected).text_color(p.ink2))
                     .on_click(move |_, window, cx| on_note(&topic, window, cx))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(12.))
-                            .text_size(px(12.))
-                            .child("▾"),
-                    )
+                    .child(div().flex_none().w(px(12.)).text_size(px(12.)).child("▾"))
                     .child(
                         div()
                             .min_w_0()
@@ -705,7 +699,10 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                 .w_full()
                 .max_w(px(if two { TWO_WIDEST } else { COLUMN }))
                 .child(header)
-                .children(tray.as_ref().and_then(|tray| files::chips(tray, p)))
+                .children(
+                    tray.as_ref()
+                        .and_then(|tray| files::chips(tray, sending, files::ChipLook::paper(p))),
+                )
                 .child({
                     let row = h_flex()
                         .items_end()
@@ -719,26 +716,8 @@ fn dean_box(dean: Dean, two: bool, p: Palette) -> Div {
                         .border_color(if focused && !sending { p.ink2 } else { p.rule2 })
                         .bg(p.raised)
                         .children(tray.as_ref().map(|tray| {
-                            if sending {
-                                files::beside_line(
-                                    div()
-                                        .flex_none()
-                                        .size(px(files::CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .bg(p.sunk)
-                                        .text_size(px(16.))
-                                        .text_color(p.muted)
-                                        .opacity(0.5)
-                                        .child("+"),
-                                    1.,
-                                )
-                            } else {
-                                let look = files::Look::reply(p);
-                                files::beside_line(files::attach_button(tray, look), 1.)
-                            }
+                            let look = files::Look::reply(p);
+                            files::beside_line(files::attach_button(tray, look, sending), 1.)
                         }))
                         .child(
                             div()
