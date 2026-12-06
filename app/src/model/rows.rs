@@ -521,8 +521,8 @@ impl Place<'_, '_> {
         let what = match chapter.role {
             Role::Tutor => "The lesson",
             Role::Examiner => "The exam",
-            Role::Dean => "The session with the dean",
-            Role::Other => "The session",
+            Role::Dean => "The conversation with the dean",
+            Role::Other => "The conversation",
         };
         format!(
             "{what} ended at {}.",

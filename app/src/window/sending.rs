@@ -293,7 +293,7 @@ impl Workspace {
                         send::warned(Role::Dean, warnings)
                     }
                     Some(Delivery { reason, .. }) => {
-                        let reason = reason.unwrap_or_else(|| "opsi gave no reason".into());
+                        let reason = reason.unwrap_or_else(|| model::NO_REASON.into());
                         // The run has closed whether or not the reload of sessions says so.
                         if model::says_closed(&reason, role)
                             && let Some((id, run)) = sent_to.as_ref()

@@ -71,7 +71,7 @@ impl Role {
 }
 
 pub fn parse<T: serde::de::DeserializeOwned>(what: &str, json: &str) -> Result<T> {
-    serde_json::from_str(json).with_context(|| format!("reading what `opsi {what}` printed"))
+    serde_json::from_str(json).with_context(|| format!("could not read the {what} data"))
 }
 
 /// The last good value of a view, and why the latest read failed, if it did.

@@ -32,7 +32,7 @@ pub fn launch(
     if let Some(dir) = given {
         if !is_vault(&dir) {
             bail!(
-                "{} is not an opsimath vault: it has no opsimath.toml",
+                "{} is not a study folder: it has no opsimath.toml",
                 dir.display()
             );
         }
@@ -522,10 +522,7 @@ mod tests {
             "a remembered folder that is no longer a vault, which first open names"
         );
         let error = launch(Some("/notes".into()), b(), is_vault).unwrap_err();
-        assert!(
-            format!("{error}").contains("not an opsimath vault"),
-            "{error}"
-        );
+        assert!(format!("{error}").contains("not a study folder"), "{error}");
     }
 
     #[test]

@@ -28,7 +28,7 @@ mod walk;
 
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
 pub use self::aside::{Boxed, same};
-pub use self::chapters::{Head, Row};
+pub use self::chapters::{Head, NO_REASON, Row};
 pub use self::day::{Coming, Day, DayStep, Next, StepState, Subject, day, hold_days, next_step};
 pub use self::home::{
     Conversation, Conversations, ENDED_AT_ONCE, LeftOff, Note, conversation_session, conversations,

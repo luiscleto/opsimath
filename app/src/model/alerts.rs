@@ -109,7 +109,7 @@ pub fn after_focus(focused: &Focused, can_open: bool) -> Terminal {
             focused
                 .reason
                 .clone()
-                .unwrap_or_else(|| "opsi did not say why it could not show it".into()),
+                .unwrap_or_else(|| super::NO_REASON.into()),
         ),
     }
 }

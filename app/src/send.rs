@@ -75,7 +75,7 @@ pub fn notice_words(notice: &Notice, drafted: bool) -> String {
             role.name()
         ),
         Notice::Warned { role, warnings } => format!(
-            "The {} is open, but opsi says: {}.",
+            "The {} is open, with a note: {}.",
             role.name(),
             warnings.join("; ")
         ),
@@ -409,10 +409,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             outcome.reason.as_deref(),
-            Some(
-                "a dean was opened, but this opsi is too old to send a message to one \
-                 session's run only; update opsi, then send it again"
-            )
+            Some(format!("a dean was opened, but {}", crate::opsi::TOO_OLD).as_str())
         );
         assert_eq!(told(), "", "no tell without its run");
 
@@ -593,7 +590,7 @@ mod tests {
         assert!(shown(&notice, Some(Role::Tutor)));
         assert_eq!(
             notice_words(&notice, true),
-            "The tutor is open, but opsi says: could not close t4, which stays open: \
+            "The tutor is open, with a note: could not close t4, which stays open: \
              no such tab; could not close t2: gone."
         );
     }
@@ -604,7 +601,7 @@ mod tests {
 
     const WARNED: &str = r#"{"id":"t9","role":"dean","started":false,"shown":true,
         "warnings":["the dean did not get your request: the dean was still working after 15 s; press Start again shortly"]}"#;
-    const WARNING: &str = "The dean is open, but opsi says: the dean did not get your request: \
+    const WARNING: &str = "The dean is open, with a note: the dean did not get your request: \
         the dean was still working after 15 s; press Start again shortly.";
 
     #[test]

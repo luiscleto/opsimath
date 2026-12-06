@@ -74,7 +74,7 @@ fn given() -> Result<Option<PathBuf>> {
     match (args.next(), args.next()) {
         (None, _) => Ok(None),
         (Some(dir), None) => Ok(Some(PathBuf::from(dir))),
-        (Some(_), Some(_)) => bail!("usage: opsimath [vault]"),
+        (Some(_), Some(_)) => bail!("usage: opsimath [study-folder]"),
     }
 }
 

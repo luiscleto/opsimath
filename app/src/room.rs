@@ -772,7 +772,7 @@ fn aside(
                                 .text_color(x.ground_muted)
                                 .child(format!(
                                     "Not delivered: {}",
-                                    message.reason.as_deref().unwrap_or("opsi gave no reason")
+                                    message.reason.as_deref().unwrap_or(crate::model::NO_REASON)
                                 )),
                         )
                     }),

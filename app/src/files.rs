@@ -681,7 +681,7 @@ fn file_row(
             drafts::type_words(&file.media),
             drafts::size_words(file.size),
             match (lost, note) {
-                (true, _) => " · not found in the vault".to_string(),
+                (true, _) => " · not found in the study folder".to_string(),
                 (false, Some(note)) => format!(" · {note}"),
                 (false, None) => String::new(),
             }

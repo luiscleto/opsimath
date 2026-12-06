@@ -605,7 +605,7 @@ pub fn start_outcome(started: &Started) -> Result<Option<Role>, String> {
     match &started.reason {
         Some(reason) => Err(reason.clone()),
         None if started.started || started.shown || started.id.is_some() => Ok(started.role),
-        None => Err("opsi did not say why".into()),
+        None => Err(super::NO_REASON.into()),
     }
 }
 
@@ -1646,7 +1646,7 @@ mod tests {
         };
         assert_eq!(
             start_outcome(&silent),
-            Err("opsi did not say why".to_string())
+            Err(crate::model::NO_REASON.to_string())
         );
     }
 

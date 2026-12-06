@@ -10,6 +10,9 @@ use super::alerts::Blocked;
 use super::day::Next;
 use super::results::Results;
 
+/// Fallback shown when an operation fails without giving a reason.
+pub const NO_REASON: &str = "no reason given";
+
 /// One row of the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
@@ -73,7 +76,7 @@ impl Row {
             crate::send::Notice::Refused { role, reason } => {
                 last.role == *role
                     && last.delivered == Some(false)
-                    && last.reason.as_deref().unwrap_or("opsi gave no reason") == reason.as_str()
+                    && last.reason.as_deref().unwrap_or(NO_REASON) == reason.as_str()
             }
             crate::send::Notice::Unconfirmed(role) => {
                 last.role == *role && last.delivered.is_none()
@@ -564,7 +567,7 @@ mod tests {
         let rows = vec![Row::Message(no_reason)];
         let fallback = crate::send::Notice::Refused {
             role: Role::Tutor,
-            reason: "opsi gave no reason".into(),
+            reason: NO_REASON.into(),
         };
         assert_eq!(
             Row::covered_by_notice(&rows, Some(&fallback)).as_deref(),

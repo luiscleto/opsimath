@@ -127,7 +127,7 @@ pub(super) fn learner(message: &Message, quiet_note: bool, frame: &Frame) -> Any
         match message.delivered {
             Some(false) => Some(format!(
                 "Not delivered: {}",
-                message.reason.as_deref().unwrap_or("opsi gave no reason")
+                message.reason.as_deref().unwrap_or(crate::model::NO_REASON)
             )),
             None => Some("Could not confirm that it arrived.".to_string()),
             Some(true) => None,

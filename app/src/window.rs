@@ -692,11 +692,11 @@ impl Workspace {
             .as_ref()
             .or(self.sessions.error.as_ref())
         {
-            return Some(format!("opsi could not be read: {error}"));
+            return Some(format!("Could not read your study folder: {error}"));
         }
         match &self.today.value {
             Some(today) if !today.channel => Some(
-                "This vault does not pass messages between the learner and its sessions. Turn it on with `channel = true` under `[learner]` in opsimath.toml.".into(),
+                "In-app messages are turned off for this study folder. Turn them on in Settings, or set `channel = true` under `[learner]` in opsimath.toml.".into(),
             ),
             _ => None,
         }

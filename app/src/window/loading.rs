@@ -116,7 +116,7 @@ impl Workspace {
                         this.follow_changes(events, root, cx);
                     });
                 }
-                Err(error) => eprintln!("the vault is not watched: {error}"),
+                Err(error) => eprintln!("the study folder is not watched: {error}"),
             }
         })
         .detach();
@@ -432,9 +432,11 @@ impl PastRuns {
 
 /// What a read on its own thread gave, or why it gave nothing.
 fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, anyhow::Result<T>>) -> anyhow::Result<T> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("reading opsi stopped unexpectedly")))
+    handle.join().unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "reading your study folder stopped unexpectedly"
+        ))
+    })
 }
 
 /// How many past runs a read asks for while the thread reaches `days_back` earlier days.

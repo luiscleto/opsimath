@@ -30,8 +30,8 @@ const AFTER_EXIT: Duration = Duration::from_millis(500);
 const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Why a message was not sent through an opsi that cannot name the run it is for.
-pub const TOO_OLD: &str = "this opsi is too old to send a message to one session's run only; \
-update opsi, then send it again";
+pub const TOO_OLD: &str = "your installed opsimath command (opsi) is too old to send this \
+message safely; update it, then send it again";
 
 /// What a send is: an answer to a question, or words for one run of a session.
 #[derive(Clone, Copy)]
@@ -249,7 +249,7 @@ impl Opsi {
             .spawn()
             .map_err(|error| match error.kind() {
                 ErrorKind::NotFound => anyhow!(INSTALL),
-                _ => anyhow!("opsi could not be run: {error}"),
+                _ => anyhow!("could not run opsimath: {error}"),
             })?;
         if let Some(stop) = stop {
             stop.begin(&mut child)?;
@@ -297,14 +297,14 @@ impl Opsi {
                     end(&mut child, stop.is_some());
                     forget();
                     bail!(
-                        "opsi did not answer within {} and was stopped",
+                        "opsimath did not answer within {} and was stopped",
                         how_long(limit)
                     );
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(error) => {
                     forget();
-                    bail!("opsi could not be run: {error}");
+                    bail!("could not run opsimath: {error}");
                 }
             }
         };
@@ -453,7 +453,7 @@ impl Opsi {
         let reason = last_error(&ran.stderr);
         bail!(
             "{}",
-            reason.unwrap_or("opsi stopped before the check finished and gave no reason")
+            reason.unwrap_or("the check stopped before it finished and gave no reason")
         )
     }
 
@@ -550,8 +550,8 @@ fn checked(stdout: &str, stderr: &str) -> Result<()> {
     }
     match (last_error(stderr), verdict) {
         (Some(reason), _) => bail!("{reason}"),
-        (None, Some(_)) => bail!("opsi ran the check but did not say how it was recorded"),
-        (None, None) => bail!("opsi stopped before the check finished and gave no reason"),
+        (None, Some(_)) => bail!("the check ran but did not say whether it was recorded"),
+        (None, None) => bail!("the check stopped before it finished and gave no reason"),
     }
 }
 

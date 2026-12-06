@@ -146,6 +146,12 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         Some(day) => format!("on {} at {clock}", day.format("%a %-d %b")),
         None => format!("today at {clock}"),
     };
+    let what = match head.role {
+        Role::Tutor => "A lesson",
+        Role::Examiner => "An exam",
+        Role::Dean => "A conversation with the dean",
+        Role::Other => "A conversation",
+    };
     h_flex()
         .w(frame.measure)
         .mt(px(12.))
@@ -153,10 +159,7 @@ pub(super) fn struck(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .items_center()
         .text_size(px(12.5))
         .text_color(p.muted)
-        .child(format!(
-            "A {} session {when} was struck from the record.",
-            head.role.name()
-        ))
+        .child(format!("{what} {when} was struck from the record."))
         .child(
             controls::focusable(
                 div()
