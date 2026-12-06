@@ -35,9 +35,9 @@ pub use self::home::{
     left_off, past_covers, unsaid,
 };
 pub use self::keys::{
-    Close, Effect, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KeyAction, Layers,
+    Close, Effect, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KeyAction, Layers, SettingsBack,
     ShortcutContext, StandOut, Where, back_action, bar_shows_exam, bar_stand_out, on_escape,
-    on_shortcut,
+    on_shortcut, scroll_into_view, settings_back,
 };
 #[allow(unused_imports)]
 pub use self::keys::{KEY_CLOSE, KEY_THEME, SHORTCUTS, Shortcut};

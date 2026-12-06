@@ -258,9 +258,10 @@ pub fn step(place: &mut Place, event: Event, world: &World, boxed: &mut Boxed) -
                 }
             }
         }
-        Event::Home | Event::Settings | Event::Subjects => {
+        Event::Home | Event::Subjects => {
             go(place, Leave::Home, world, false, boxed);
         }
+        Event::Settings => {}
         Event::Send => {
             let to = Pin::from(&place.recipient(views));
             let free = place.on_the_way.is_none() && !place.starting && !boxed.is_empty();
@@ -1561,7 +1562,7 @@ mod tests {
         let goes = |name: &str| {
             !matches!(
                 name,
-                "stop for now" | "start" | "a lesson started" | "an exam started"
+                "stop for now" | "start" | "a lesson started" | "an exam started" | "settings"
             ) && !name.starts_with("the examiner")
                 && !name.starts_with("an examiner")
                 && !name.starts_with("another")
@@ -1776,5 +1777,28 @@ mod tests {
             (true, None, Role::Dean, false),
             "back in"
         );
+    }
+
+    #[test]
+    fn a_visit_to_settings_keeps_a_stay() {
+        let tut = lesson();
+        let messages = vec![message("m1", &tut, Kind::Say, "2026-11-24T17:10:00Z")];
+        let mut place = Place::default();
+        let look = Event::Look {
+            at_end: true,
+            away: None,
+        };
+        after(
+            &mut place,
+            look.clone(),
+            std::slice::from_ref(&tut),
+            &messages,
+            false,
+        );
+        after(&mut place, look, &[], &messages, false);
+        assert!(place.stay.is_some(), "closing the tutor starts a stay");
+        let stay = place.stay.clone();
+        after(&mut place, Event::Settings, &[], &messages, false);
+        assert_eq!(place.stay, stay, "opening Settings keeps the stay intact");
     }
 }

@@ -72,20 +72,21 @@ pub enum Close {
     Settings,
 }
 
-/// Which topmost layer Escape closes, or nothing when nothing is on top.
+/// Which topmost layer Escape closes, in exact paint order (top to bottom), or nothing
+/// when nothing is on top.
 pub fn on_escape(layers: Layers) -> Option<Close> {
     if layers.viewer {
         Some(Close::Viewer)
+    } else if layers.subjects {
+        Some(Close::Subjects)
+    } else if layers.settings {
+        Some(Close::Settings)
     } else if layers.lab_sheet {
         Some(Close::LabSheet)
     } else if layers.day_sheet {
         Some(Close::DaySheet)
-    } else if layers.subjects {
-        Some(Close::Subjects)
     } else if layers.reading {
         Some(Close::Reading)
-    } else if layers.settings {
-        Some(Close::Settings)
     } else {
         None
     }
@@ -94,6 +95,7 @@ pub fn on_escape(layers: Layers) -> Option<Close> {
 /// Which page holds the window when a global shortcut is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Where {
+    Loading,
     Home,
     Thread,
     Settings,
@@ -132,10 +134,10 @@ pub enum Effect {
     SwitchTheme,
 }
 
-/// What a global shortcut does in `ctx`: nothing inside the exam room, and Ctrl+3 only
-/// when a lesson with a lab is in view.
+/// What a global shortcut does in `ctx`: nothing before the first read or inside the exam
+/// room, and Ctrl+3 only when a lesson with a lab is in view.
 pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
-    if ctx.place == Where::ExamRoom {
+    if matches!(ctx.place, Where::Loading | Where::ExamRoom) {
         return None;
     }
     match action {
@@ -218,33 +220,99 @@ pub fn back_action(
     }
 }
 
+/// What the top bar's right-side return button does on Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsBack {
+    /// Enters an open exam (filled primary button).
+    Exam(String),
+    /// Returns to an open conversation on the thread (quiet button).
+    Conversation(String),
+    /// Returns to a thread with no open session (quiet "Back" button).
+    Back,
+}
+
+/// The return button on Settings: an open exam, an open conversation, or a quiet "Back"
+/// when Settings was opened from a thread with no open session.
+pub fn settings_back(
+    from_thread: bool,
+    open_role: Option<Role>,
+    exam_open: bool,
+    stepped_out: bool,
+) -> Option<SettingsBack> {
+    match back_action(open_role, exam_open, stepped_out) {
+        Some(action) if action.enters_exam => Some(SettingsBack::Exam(action.label)),
+        Some(action) => Some(SettingsBack::Conversation(action.label)),
+        None if from_thread => Some(SettingsBack::Back),
+        None => None,
+    }
+}
+
+/// The new vertical scroll offset (<= 0) needed to bring `target_top..target_bottom`
+/// inside `viewport_top..viewport_bottom`, or `None` when it already fits.
+pub fn scroll_into_view(
+    offset_y: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    target_top: f32,
+    target_bottom: f32,
+) -> Option<f32> {
+    let next = if target_top < viewport_top {
+        (offset_y + (viewport_top - target_top)).min(0.)
+    } else if target_bottom > viewport_bottom {
+        let shift = (target_bottom - viewport_bottom).min(target_top - viewport_top);
+        offset_y - shift
+    } else {
+        return None;
+    };
+    ((next - offset_y).abs() >= 0.5).then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn escape_closes_the_topmost_layer_in_order() {
+    fn escape_closes_the_topmost_layer_in_paint_order() {
         let mut layers = Layers {
             viewer: true,
+            subjects: true,
+            settings: true,
             lab_sheet: true,
             day_sheet: true,
-            subjects: true,
             reading: true,
-            settings: true,
         };
         assert_eq!(on_escape(layers), Some(Close::Viewer));
         layers.viewer = false;
+        assert_eq!(on_escape(layers), Some(Close::Subjects));
+        layers.subjects = false;
+        assert_eq!(on_escape(layers), Some(Close::Settings));
+        layers.settings = false;
         assert_eq!(on_escape(layers), Some(Close::LabSheet));
         layers.lab_sheet = false;
         assert_eq!(on_escape(layers), Some(Close::DaySheet));
         layers.day_sheet = false;
-        assert_eq!(on_escape(layers), Some(Close::Subjects));
-        layers.subjects = false;
         assert_eq!(on_escape(layers), Some(Close::Reading));
         layers.reading = false;
-        assert_eq!(on_escape(layers), Some(Close::Settings));
-        layers.settings = false;
         assert_eq!(on_escape(layers), None);
+    }
+
+    #[test]
+    fn no_global_shortcut_acts_before_the_first_read() {
+        let ctx = ShortcutContext {
+            place: Where::Loading,
+            subjects: false,
+            has_lab: true,
+            lab_open: false,
+        };
+        for action in [
+            KeyAction::Home,
+            KeyAction::Subjects,
+            KeyAction::Lab,
+            KeyAction::Settings,
+            KeyAction::SwitchTheme,
+        ] {
+            assert_eq!(on_shortcut(action, ctx), None);
+        }
     }
 
     #[test]
@@ -430,6 +498,44 @@ mod tests {
                 label: "Back to the exam".into(),
                 enters_exam: true,
             })
+        );
+    }
+
+    #[test]
+    fn settings_from_a_sessionless_thread_offers_a_quiet_back() {
+        assert_eq!(settings_back(false, None, false, false), None);
+        assert_eq!(
+            settings_back(true, None, false, false),
+            Some(SettingsBack::Back)
+        );
+        assert_eq!(
+            settings_back(true, Some(Role::Tutor), false, false),
+            Some(SettingsBack::Conversation("Back to the tutor".into()))
+        );
+        assert_eq!(
+            settings_back(true, Some(Role::Tutor), true, false),
+            Some(SettingsBack::Exam("Go to the exam".into()))
+        );
+        assert_eq!(
+            settings_back(false, None, true, true),
+            Some(SettingsBack::Exam("Back to the exam".into()))
+        );
+    }
+
+    #[test]
+    fn scroll_into_view_moves_only_when_outside_the_viewport() {
+        assert_eq!(scroll_into_view(0., 46., 500., 100., 140.), None);
+        assert_eq!(scroll_into_view(0., 46., 500., 520., 560.), Some(-60.));
+        assert_eq!(scroll_into_view(-200., 46., 500., 10., 40.), Some(-164.));
+        assert_eq!(
+            scroll_into_view(-20., 46., 500., 0., 30.),
+            Some(0.),
+            "never scrolls past the top"
+        );
+        assert_eq!(
+            scroll_into_view(0., 46., 200., 30., 260.),
+            None,
+            "an oversized element at the top stays aligned with the top"
         );
     }
 }
