@@ -561,8 +561,8 @@ terminal, where `opsi` prints plain text; a herdr-app panel in
 on, the conversation with a reply box; and the desktop app in `app/`, a
 window over the same views and channel, for a learner who never opens a
 terminal. It starts no agents. Its sessions run under the host, as
-the panel's do, and it shows a terminal inside its window only during first
-setup or when a session is blocked on its own prompt.
+the panel's do, and when a session is blocked on its own prompt it brings that
+terminal forward, opens a terminal emulator on it, or shows the command to run.
 [The opsimath app](APP.md) gives its design.
 The engine owns levels, the schedule, roles and the list of live sessions. It
 reaches sessions only through the session host interface (start, list, close,
@@ -1008,15 +1008,17 @@ makes the blocks and decides what `say` and `ask` refuse, so a surface never
 reads a message's text for its structure. `opsi lab --json` gives the worked
 example's `example_blocks` the same way.
 
-A surface draws a `code` block with the info string `math` as a formula, and
-any other `code` block as plain code, whatever its info string. It draws a
+A surface draws a `code` block with the info string `math` as a formula, a
+`code` block with the info string `hint` as a hint (in lessons only, since a
+grade cannot show whether the learner opened one), and any other `code` block
+as code, with syntax colouring where the surface knows its language. It draws a
 `file` block by its type, and a block of a kind it does not know as its
 `source`, in prose. Beyond `$$` formulas, opsi treats no language or tool
 specially, so a new kind of material needs no change to opsi to show. Within
-prose, sessions write a formula as `$…$`, a callout as a quote starting
-`> [!note]`, `> [!tip]` or `> [!warning]`, and a hint as a fenced block tagged
-`hint`, in lessons only, since a grade cannot show whether the learner opened
-one. A surface that does not draw one of these shows its source.
+prose, sessions write a formula as `$…$` and a callout as a quote starting
+`> [!note]`, `> [!tip]` or `> [!warning]`; a surface also reads `[!important]`
+as a note and `[!caution]` as a warning. A surface that does not draw one of
+these shows its source.
 `opsi poke`, the learner's button for a session they hear nothing from, types
 a `[poke]` line into it when it is idle, asking it to say where things stand
 and to end with an ask if it needs an answer. When opsi stays busy with
