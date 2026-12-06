@@ -1,22 +1,21 @@
 //! Draws the day: the day's minutes, its steps with a Start on each that can be started,
-//! the dates coming up, and the subjects, which can be put off. The day column beside the
-//! thread and the home page are made of these pieces.
+//! the dates coming up, and the subjects. The day column beside the thread and the home
+//! page are made of these pieces.
 
 use std::rc::Rc;
 
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
+use chrono::{DateTime, Local};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::lesson_sheet;
 use crate::model::{self, Coming, Day, DayStep, StepState, Subject};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, OnClick};
-
-/// The day lengths offered, in minutes.
-pub const MINUTES: [u32; 4] = [30, 45, 60, 120];
 
 pub fn minutes_label(minutes: u32) -> String {
     match minutes {
@@ -29,9 +28,6 @@ pub fn minutes_label(minutes: u32) -> String {
 pub type OnMinutes = Rc<dyn Fn(u32, &mut Window, &mut App) + 'static>;
 /// Starts a step by its `opsi start` arguments.
 pub type OnStart = Rc<dyn Fn(&[String], &mut Window, &mut App) + 'static>;
-/// Puts a subject off with these `opsi topic hold` arguments, or with none, resumes it.
-pub type OnHold = Rc<dyn Fn(&str, Option<Vec<String>>, &mut Window, &mut App) + 'static>;
-pub type OnPick = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// What the day's buttons do, and the state they show.
 #[derive(Clone)]
@@ -45,25 +41,74 @@ pub struct Actions {
     pub on_subject: OnKey,
     /// The subject open on the sheet, if it is open.
     pub open_subject: Option<String>,
-    pub hold: Hold,
     /// For a step whose session waits on its own terminal.
     pub terminals: thread::Terminals,
     /// The links to the lessons' reading, on Home.
     pub reading: Option<lesson_sheet::Links>,
 }
 
-/// Putting a subject off: whose choices are open, and what is under way.
-#[derive(Clone)]
-pub struct Hold {
-    /// The subject whose choices show, and whether its days to pick from show too.
-    pub open: Option<(String, bool)>,
-    pub busy: Option<String>,
-    pub error: Option<(String, String)>,
-    /// Opens or closes a subject's choices.
-    pub on_choices: OnKey,
-    /// Shows or hides the days to pick from.
-    pub on_pick: OnPick,
-    pub on_hold: OnHold,
+/// A vertically scrollable container that draws a persistent scrollbar whenever its
+/// content overflows.
+#[derive(IntoElement)]
+pub struct VerticalScroll {
+    id: SharedString,
+    content: Div,
+    p: Palette,
+}
+
+pub fn vertical_scroll(id: impl Into<SharedString>, content: Div, p: Palette) -> VerticalScroll {
+    VerticalScroll {
+        id: id.into(),
+        content,
+        p,
+    }
+}
+
+impl RenderOnce for VerticalScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window
+            .use_keyed_state(
+                SharedString::from(format!("{}-scroll", self.id)),
+                cx,
+                |_, _| ScrollHandle::new(),
+            )
+            .read(cx)
+            .clone();
+        let p = self.p;
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(self.id.clone())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(self.content),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&handle)
+                        .id(SharedString::from(format!("{}-scrollbar", self.id)))
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout()
+                        .styles(move |styles| {
+                            styles
+                                .track(|s| s.bg(transparent_black()))
+                                .thumb(|s| s.bg(p.faint).width(px(6.)).inset(px(3.)).radius(px(3.)))
+                                .thumb_hover(|s| {
+                                    s.bg(p.muted).width(px(7.)).inset(px(3.)).radius(px(3.5))
+                                })
+                                .thumb_active(|s| {
+                                    s.bg(p.ink2).width(px(7.)).inset(px(3.)).radius(px(3.5))
+                                })
+                        }),
+                ),
+            )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -77,25 +122,15 @@ pub fn column(
     on_theme: OnClick,
     theme_label: &'static str,
 ) -> Stateful<Div> {
-    let mut col = v_flex()
-        .id("day")
-        .w(px(width))
-        .h_full()
-        .flex_none()
-        .overflow_y_scroll()
-        .bg(p.column)
-        .border_r_1()
-        .border_color(p.rule)
+    let mut inner = v_flex()
+        .w_full()
+        .min_h_full()
         .px(px(22.))
         .pt(px(22.))
         .pb(px(18.))
-        .gap(px(22.))
-        .font_family(SANS)
-        .text_size(px(14.))
-        .line_height(relative(1.45))
-        .text_color(p.ink);
+        .gap(px(22.));
 
-    col = col.child(
+    inner = inner.child(
         v_flex()
             .flex_none()
             .child(
@@ -112,11 +147,11 @@ pub fn column(
                     .text_color(p.muted)
                     .child(now.format("%A %-d %B").to_string()),
             )
-            .child(chips(day, &actions.on_minutes, p).mt(px(12.))),
+            .child(time_today(day, &actions.on_minutes, p, false).mt(px(12.))),
     );
 
     if let Some(error) = error {
-        col = col.child(
+        inner = inner.child(
             div()
                 .flex_none()
                 .text_size(px(13.))
@@ -126,14 +161,14 @@ pub fn column(
     }
 
     if let Some(day) = day {
-        col = col.child(
+        inner = inner.child(
             v_flex()
                 .flex_none()
                 .child(label("In this order", p))
                 .child(steps(day, &actions, p, false)),
         );
         if !day.more.is_empty() {
-            col = col.child(
+            inner = inner.child(
                 v_flex()
                     .flex_none()
                     .child(label("If you have more time", p))
@@ -141,7 +176,7 @@ pub fn column(
             );
         }
         if !day.coming.is_empty() {
-            col = col.child(
+            inner = inner.child(
                 v_flex()
                     .flex_none()
                     .child(label("Coming up", p))
@@ -150,7 +185,30 @@ pub fn column(
         }
     }
     let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
-    col.child(
+    let theme = controls::with_shortcut(
+        controls::focusable(
+            div()
+                .id("theme")
+                .role(Role::Button)
+                .mt(px(8.))
+                .px(px(6.))
+                .mx(px(-6.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink))
+                .active(|el| el.bg(p.selected).text_color(p.ink))
+                .on_click(on_theme)
+                .child(theme_label),
+            false,
+            p.accent,
+        ),
+        theme_label,
+        model::KEY_THEME,
+    );
+    inner = inner.child(
         v_flex()
             .flex_none()
             .mt_auto()
@@ -159,24 +217,23 @@ pub fn column(
             .border_color(p.rule)
             .gap(px(2.))
             .when(!subjects.is_empty(), |el| el.child(label("Subjects", p)))
-            .child(subject_list(subjects, &actions, now, p, false))
-            .child(
-                div()
-                    .id("theme")
-                    .mt(px(8.))
-                    .px(px(6.))
-                    .mx(px(-6.))
-                    .py(px(3.))
-                    .rounded(px(5.))
-                    .text_size(px(12.5))
-                    .text_color(p.muted)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(p.hover).text_color(p.ink))
-                    .active(|el| el.bg(p.selected).text_color(p.ink))
-                    .on_click(on_theme)
-                    .child(theme_label),
-            ),
-    )
+            .child(column_subjects(subjects, &actions, p))
+            .child(theme),
+    );
+
+    div()
+        .id("day-column")
+        .w(px(width))
+        .h_full()
+        .flex_none()
+        .bg(p.column)
+        .border_r_1()
+        .border_color(p.rule)
+        .font_family(SANS)
+        .text_size(px(14.))
+        .line_height(relative(1.45))
+        .text_color(p.ink)
+        .child(vertical_scroll("day", inner, p))
 }
 
 pub fn label(text: &str, p: Palette) -> Div {
@@ -189,42 +246,52 @@ pub fn label(text: &str, p: Palette) -> Div {
         .child(text.to_string())
 }
 
-/// The day lengths to pick from, the chosen one filled.
+/// "Time today" with the day-length chips; `inline` places the label beside the chips.
+pub fn time_today(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette, inline: bool) -> Div {
+    let caption = div()
+        .flex_none()
+        .text_size(px(12.))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.muted)
+        .child("Time today");
+    let row = chips(day, on_minutes, p);
+    if inline {
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(10.))
+            .gap_y(px(6.))
+            .child(caption)
+            .child(row)
+    } else {
+        v_flex().gap(px(6.)).child(caption).child(row)
+    }
+}
+
+/// The day lengths to pick from, including the day's own minutes when they are none of
+/// the four standard lengths.
 pub fn chips(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette) -> Div {
+    let choices = Day::minute_choices(day.map(|d| d.budget_minutes));
     h_flex()
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded(px(8.))
-        .bg(p.sunk)
-        .children(MINUTES.iter().map(|&minutes| {
+        .flex_wrap()
+        .gap(px(4.))
+        .children(choices.into_iter().map(|minutes| {
             let on = day.is_some_and(|d| d.budget_minutes == minutes);
             let handler = on_minutes.clone();
-            div()
-                .id(("minutes", minutes as usize))
-                .flex_1()
-                .py(px(7.))
-                .rounded(px(6.))
-                .text_center()
-                .text_size(px(13.))
-                .line_height(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if on { p.ink } else { p.muted })
-                .when(on, |el| {
-                    el.bg(p.selected).shadow(vec![BoxShadow {
-                        color: p.shadow,
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(2.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                })
-                .when(!on, |el| {
-                    el.cursor_pointer()
-                        .hover(|el| el.bg(p.hover).text_color(p.ink))
-                        .active(|el| el.bg(p.selected).text_color(p.ink))
-                        .on_click(move |_, window, cx| handler(minutes, window, cx))
-                })
-                .child(minutes_label(minutes))
+            controls::choice_chip(
+                ("minutes", minutes as usize),
+                &minutes_label(minutes),
+                on,
+                false,
+                p,
+            )
+            .px(px(9.))
+            .py(px(5.))
+            .line_height(px(14.))
+            .when(!on, |el| {
+                el.on_click(move |_, window, cx| handler(minutes, window, cx))
+            })
         }))
 }
 
@@ -243,7 +310,7 @@ pub fn steps(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
         .position(|s| s.state != StepState::Done && s.start.is_some() && !s.live);
     let gutter = Some(gutter(day.steps.len()));
     v_flex()
-        .gap(px(if wide { 6. } else { 10. }))
+        .gap(px(if wide { 4. } else { 10. }))
         .children(day.steps.iter().enumerate().map(|(i, s)| {
             let lead = wide && Some(i) == next;
             let mark = if s.state == StepState::Done {
@@ -278,7 +345,7 @@ pub fn more(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
             .iter()
             .all(|s| s.state == StepState::Done || s.start.is_none());
     v_flex()
-        .gap(px(10.))
+        .gap(px(if wide { 4. } else { 10. }))
         .children(day.more.iter().enumerate().map(|(i, s)| {
             let first = lead && i == 0 && s.start.is_some();
             step(("more", i), None, s, actions, p, wide, first)
@@ -304,38 +371,25 @@ fn step(
     let start = step.start.clone().filter(|_| startable).map(|args| {
         let on_start = actions.on_start.clone();
         let word = if now { "Continue" } else { "Start" };
-        div()
-            .id((id.0, id.1 + 1000))
-            .flex_none()
-            .px(px(if lead { 14. } else { 9. }))
-            .py(px(if lead { 8. } else { 4. }))
-            .rounded(px(7.))
-            .border_1()
-            .text_size(px(13.))
-            .line_height(px(15.))
-            .font_weight(FontWeight::MEDIUM)
-            .map(|el| {
-                if lead {
-                    el.border_color(p.ink).bg(p.ink).text_color(p.paper)
-                } else {
-                    el.border_color(p.rule2)
-                        .text_color(p.ink2)
-                        .hover(|el| el.bg(p.hover).text_color(p.ink))
-                        .active(|el| el.bg(p.selected))
-                }
+        let button = if lead {
+            controls::primary_button((id.0, id.1 + 1000), word, actions.starting, p)
+                .px(px(14.))
+                .py(px(7.))
+        } else {
+            controls::quiet_button_state((id.0, id.1 + 1000), word, false, actions.starting, p)
+                .px(px(10.))
+                .py(px(5.))
+        };
+        button.when(!actions.starting, |el| {
+            el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_start(&args, window, cx)
             })
-            .when(actions.starting, |el| el.opacity(0.6))
-            .when(!actions.starting, |el| {
-                el.cursor_pointer().on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_start(&args, window, cx)
-                })
-            })
-            .child(word)
+        })
     });
     let title_line = if big { 22. } else { 20. };
     // Centres the title's first line on the button beside it.
-    let button = if lead { 33. } else { 25. };
+    let button = if lead { 29. } else { 25. };
     let lift = if start.is_some() {
         (button - title_line) / 2.
     } else {
@@ -349,20 +403,20 @@ fn step(
         .as_ref()
         .zip(step.lesson.as_deref())
         .and_then(|(links, lesson)| links.link(lesson, p));
-    v_flex()
+    let row = v_flex()
         .id(id)
         .px(px(8.))
         .mx(px(-8.))
-        .py(px(if wide { 8. } else { 4. }))
+        .py(px(if big {
+            7.
+        } else if wide {
+            5.
+        } else {
+            4.
+        }))
         .rounded(px(7.))
         .text_color(p.muted)
         .when(big, |el| el.bg(p.raised).border_1().border_color(p.rule2))
-        .when_some(chapter, |el, key| {
-            el.cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink2))
-                .active(|el| el.bg(p.selected).text_color(p.ink2))
-                .on_click(move |_, window, cx| on_chapter(&key, window, cx))
-        })
         .child(
             h_flex()
                 .items_start()
@@ -385,7 +439,7 @@ fn step(
                         .flex_1()
                         .min_w_0()
                         .mt(px(lift))
-                        .text_size(px(if big { 16. } else { 14. }))
+                        .text_size(px(if big { 15.5 } else { 14. }))
                         .line_height(px(title_line))
                         .font_weight(if done || more {
                             FontWeight::NORMAL
@@ -426,15 +480,11 @@ fn step(
                         .flex_1()
                         .min_w_0()
                         .flex_wrap()
+                        .items_center()
+                        .gap_x(px(8.))
+                        .gap_y(px(2.))
                         .child(div().min_w_0().child(unbroken(&step.detail)))
-                        .when_some(link, |el, link| {
-                            el.child(
-                                h_flex()
-                                    .flex_none()
-                                    .child(div().px(px(5.)).child("·"))
-                                    .child(link),
-                            )
-                        }),
+                        .when_some(link, |el, link| el.child(link)),
                 ),
         )
         .when_some(step.held_back.clone(), |el, why| {
@@ -453,7 +503,19 @@ fn step(
                 "needs you in its terminal".into(),
                 p.accent,
             )))
-        })
+        });
+    match chapter {
+        Some(key) => controls::focusable(
+            row.role(Role::Button)
+                .cursor_pointer()
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                .active(|el| el.bg(p.selected).text_color(p.ink2))
+                .on_click(move |_, window, cx| on_chapter(&key, window, cx)),
+            false,
+            p.accent,
+        ),
+        None => row,
+    }
 }
 
 /// A duration such as "15 min" kept on one line when the detail wraps.
@@ -493,313 +555,116 @@ pub fn coming(coming: &[Coming], p: Palette) -> Div {
         )
 }
 
-/// The subjects, each opening the Subjects sheet, each with "Not today…" to put it off or
-/// Resume when it is put off. `progress` adds each subject's progress line, for the home
-/// page.
-pub fn subject_list(
-    subjects: &[Subject],
-    actions: &Actions,
-    now: DateTime<Local>,
-    p: Palette,
-    progress: bool,
-) -> Div {
+/// The day column's subject rows: name, next step or hold status, and a chevron opening
+/// the Subjects sheet on that subject.
+fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
     v_flex().gap(px(2.)).children(subjects.iter().map(|s| {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
         let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
-        let hold = &actions.hold;
-        let busy = hold.busy.as_deref() == Some(s.topic.as_str());
-        let choosing = hold
-            .open
-            .as_ref()
-            .filter(|(topic, _)| *topic == s.topic)
-            .map(|(_, picking)| *picking);
-        let side = if s.held {
-            let on_hold = hold.on_hold.clone();
-            let topic = s.topic.clone();
-            small_button(
-                SharedString::from(format!("resume-{}", s.topic)),
-                if busy { "Resuming…" } else { "Resume" },
-                p,
-            )
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_hold(&topic, None, window, cx)
-            })
-        } else {
-            let on_choices = hold.on_choices.clone();
-            let topic = s.topic.clone();
-            small_button(
-                SharedString::from(format!("put-off-{}", s.topic)),
-                "Not today…",
-                p,
-            )
-            .when(choosing.is_some(), |el| el.bg(p.selected).text_color(p.ink))
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_choices(&topic, window, cx)
-            })
-        };
-        let error = hold
-            .error
-            .as_ref()
-            .filter(|(topic, _)| *topic == s.topic)
-            .map(|(_, error)| error.clone());
-        v_flex()
+        let row = h_flex()
+            .id(SharedString::from(format!("open-{}", s.topic)))
+            .role(Role::Button)
+            .gap(px(8.))
+            .items_center()
+            .py(px(6.))
+            .px(px(8.))
+            .mx(px(-8.))
+            .rounded(px(6.))
+            .text_size(px(13.5))
+            .line_height(relative(1.35))
+            .text_color(if on { p.ink2 } else { p.muted })
+            .cursor_pointer()
+            .when(on, |el| el.bg(p.selected))
+            .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+            .active(|el| el.bg(p.selected).text_color(p.ink2))
+            .on_click(move |_, window, cx| on_subject(&topic, window, cx))
             .child(
-                h_flex()
-                    .id(SharedString::from(format!("open-{}", s.topic)))
-                    .gap(px(8.))
-                    .items_center()
-                    .py(px(6.))
-                    .px(px(8.))
-                    .mx(px(-8.))
-                    .rounded(px(6.))
-                    .text_size(px(13.5))
-                    .line_height(relative(1.35))
-                    .text_color(if on { p.ink2 } else { p.muted })
-                    .cursor_pointer()
-                    .when(on, |el| el.bg(p.selected))
-                    .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
-                    .active(|el| el.bg(p.selected).text_color(p.ink2))
-                    .on_click(move |_, window, cx| on_subject(&topic, window, cx))
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink)
-                                    .child(s.title.clone()),
-                            )
-                            .when(progress, |el| el.child(progress_line(s, p)))
-                            .when(!progress || s.lessons > 0, |el| {
-                                el.child(div().text_size(px(12.5)).child(s.next.clone()))
-                            }),
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .child(s.title.clone()),
                     )
-                    .child(side)
-                    .when(progress, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(15.))
-                                .text_color(p.faint)
-                                .child("›"),
-                        )
-                    }),
+                    .child(div().text_size(px(12.5)).child(s.next.clone())),
             )
-            .when_some(choosing, |el, picking| {
-                el.child(hold_choices(&s.topic, picking, busy, hold, now, p))
-            })
-            .when_some(error, |el, error| {
-                el.child(
-                    div()
-                        .mt(px(4.))
-                        .text_size(px(12.5))
-                        .text_color(p.ink2)
-                        .child(format!("Could not change it: {error}")),
-                )
-            })
+            .child(chevron(if on { p.ink2 } else { p.faint }));
+        controls::focusable(row, false, p.accent)
     }))
 }
 
-/// How far a subject has come: a thin bar and "2 of 5 lessons at your target", or that it
-/// has no lessons yet.
-fn progress_line(s: &Subject, p: Palette) -> Div {
-    if s.lessons == 0 {
-        return div()
-            .text_size(px(12.5))
-            .text_color(p.ink2)
-            .child("no lessons yet");
-    }
-    let Some(reached) = s.reached else {
-        return div()
-            .text_size(px(12.5))
-            .text_color(p.ink2)
-            .child(s.progress.clone());
-    };
-    let share = reached as f32 / s.lessons as f32;
-    h_flex()
-        .gap(px(8.))
-        .items_center()
-        .child(
+/// Home's subjects, one line each: name, lessons at the target (with a thin bar when it
+/// has lessons and a target), hold status when held, and a chevron opening Subjects.
+pub fn home_subjects(
+    subjects: &[Subject],
+    shared_target: bool,
+    actions: &Actions,
+    p: Palette,
+) -> Div {
+    v_flex().gap(px(1.)).children(subjects.iter().map(|s| {
+        let topic = s.topic.clone();
+        let on_subject = actions.on_subject.clone();
+        let on = actions.open_subject.as_deref() == Some(s.topic.as_str());
+        let count = s.home_count(shared_target);
+        let hold = s.hold_line().map(str::to_string);
+        let bar = s.reached.filter(|_| s.lessons > 0).map(|reached| {
+            let share = reached as f32 / s.lessons as f32;
             div()
                 .flex_none()
-                .w(px(72.))
+                .w(px(48.))
                 .h(px(4.))
                 .rounded_full()
                 .bg(p.rule2)
-                .child(div().h_full().w(relative(share)).rounded_full().bg(p.ink2)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(p.ink2)
-                .child(s.progress.clone()),
-        )
-}
-
-fn small_button(id: SharedString, text: &str, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(7.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .line_height(px(14.))
-        .cursor_pointer()
-        .hover(|el| el.bg(p.hover).text_color(p.ink))
-        .active(|el| el.bg(p.selected).text_color(p.ink))
-        .child(text.to_string())
-}
-
-/// How long to put a subject off: today, a week, a picked day, or until it is resumed.
-fn hold_choices(
-    topic: &str,
-    picking: bool,
-    busy: bool,
-    hold: &Hold,
-    now: DateTime<Local>,
-    p: Palette,
-) -> Div {
-    let week = now.date_naive().checked_add_days(Days::new(7));
-    let chip = |id: &str, text: &str, on: bool| {
-        div()
-            .id(SharedString::from(format!("hold-{topic}-{id}")))
-            .flex_none()
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.rule2)
-            .text_size(px(12.))
-            .line_height(px(14.))
-            .text_color(p.ink)
-            .when(on, |el| el.bg(p.selected))
+                .child(div().h_full().w(relative(share)).rounded_full().bg(p.ink2))
+        });
+        let row = h_flex()
+            .id(SharedString::from(format!("open-{}", s.topic)))
+            .role(Role::Button)
+            .gap(px(10.))
+            .items_center()
+            .py(px(5.))
+            .px(px(10.))
+            .mx(px(-10.))
+            .rounded(px(7.))
+            .text_size(px(14.))
+            .line_height(px(19.))
+            .text_color(if on { p.ink2 } else { p.muted })
             .cursor_pointer()
-            .hover(|el| el.bg(p.hover))
-            .active(|el| el.bg(p.selected))
-            .child(text.to_string())
-    };
-    let put = |until: Vec<String>| {
-        let on_hold = hold.on_hold.clone();
-        let topic = topic.to_string();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_hold(&topic, Some(until.clone()), window, cx)
-        }
-    };
-    let on_pick = hold.on_pick.clone();
-    v_flex()
-        .mt(px(4.))
-        .mb(px(6.))
-        .gap(px(6.))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap(px(5.))
-                .child(chip("today", "Not today", false).on_click(put(vec!["--today".into()])))
-                .when_some(week, |el, week| {
-                    el.child(
-                        chip("week", "Next week", false)
-                            .on_click(put(vec!["--until".into(), iso(week)])),
-                    )
-                })
-                .child(
-                    chip("pick", "Pick a date…", picking)
-                        .on_click(move |_, window, cx| on_pick(window, cx)),
-                )
-                .child(chip("hold", "On hold", false).on_click(put(Vec::new()))),
-        )
-        .when(picking, |el| el.child(calendar(topic, hold, now, p)))
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(relative(1.4))
-                .text_color(p.muted)
-                .child(if busy {
-                    "Putting it off…"
-                } else {
-                    "Nothing is lost: its reviews show again when it comes back."
-                }),
-        )
+            .when(on, |el| el.bg(p.selected))
+            .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+            .active(|el| el.bg(p.selected).text_color(p.ink2))
+            .on_click(move |_, window, cx| on_subject(&topic, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink)
+                    .child(s.title.clone()),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.5))
+                    .children(bar)
+                    .child(div().text_color(p.ink2).child(count))
+                    .when_some(hold, |el, hold| el.child("·").child(hold)),
+            )
+            .child(chevron(if on { p.ink2 } else { p.faint }));
+        controls::focusable(row, false, p.accent)
+    }))
 }
 
-/// The next four weeks, by weekday, to pick the day a subject comes back.
-fn calendar(topic: &str, hold: &Hold, now: DateTime<Local>, p: Palette) -> Div {
-    let days = model::hold_days(now);
-    let first = days.first().copied();
-    let lead = first.map_or(0, |d| d.weekday().num_days_from_monday() as usize);
-    let mut cells: Vec<Option<NaiveDate>> = vec![None; lead];
-    cells.extend(days.into_iter().map(Some));
-    let week_rows: Vec<Vec<Option<NaiveDate>>> = cells.chunks(7).map(<[_]>::to_vec).collect();
-    let head = h_flex().children(["M", "T", "W", "T", "F", "S", "S"].map(|d| {
-        div()
-            .flex_1()
-            .text_center()
-            .text_size(px(11.))
-            .text_color(p.muted)
-            .child(d)
-    }));
-    v_flex()
-        .p(px(6.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(p.rule)
-        .bg(p.raised)
-        .gap(px(2.))
-        .child(head)
-        .children(week_rows.into_iter().map(|week| {
-            h_flex().children((0..7).map(|i| {
-                let cell = div().flex_1().h(px(26.));
-                match week.get(i).copied().flatten() {
-                    None => cell,
-                    Some(day) => {
-                        let on_hold = hold.on_hold.clone();
-                        let topic = topic.to_string();
-                        cell.child(
-                            div()
-                                .id(SharedString::from(format!("hold-{topic}-{day}")))
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(5.))
-                                .text_size(px(12.))
-                                .text_color(p.ink)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(p.hover))
-                                .active(|el| el.bg(p.selected))
-                                .on_click(move |_, window, cx| {
-                                    on_hold(
-                                        &topic,
-                                        Some(vec!["--until".into(), iso(day)]),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .child(day.format("%-d").to_string()),
-                        )
-                    }
-                }
-            }))
-        }))
-}
-
-fn iso(day: NaiveDate) -> String {
-    day.format("%Y-%m-%d").to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::minutes_label;
-
-    #[test]
-    fn day_lengths_read_as_minutes_or_hours() {
-        let labels: Vec<String> = [30, 45, 60, 90, 120].map(minutes_label).into();
-        assert_eq!(labels, ["30 min", "45 min", "1 h", "1 h 30 min", "2 h"]);
-    }
+fn chevron(color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(15.))
+        .text_color(color)
+        .child("›")
 }

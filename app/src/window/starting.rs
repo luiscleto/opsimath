@@ -215,9 +215,6 @@ impl Workspace {
         let start = cx.entity();
         let chapter = cx.entity();
         let subject = cx.entity();
-        let choices = cx.entity();
-        let pick = cx.entity();
-        let hold = cx.entity();
         day::Actions {
             on_minutes: Rc::new(move |value, _, cx| {
                 minutes.update(cx, |this, cx| this.set_minutes(value, cx))
@@ -236,34 +233,6 @@ impl Workspace {
             open_subject: self.subjects.as_ref().map(|s| s.topic.clone()),
             terminals: self.terminals_view(cx),
             reading: None,
-            hold: day::Hold {
-                open: self.holding.as_ref().map(|h| (h.topic.clone(), h.picking)),
-                busy: self.hold_busy.clone(),
-                error: self.hold_error.clone(),
-                on_choices: Rc::new(move |topic, _, cx| {
-                    choices.update(cx, |this, cx| {
-                        let same = this.holding.as_ref().is_some_and(|h| h.topic == topic);
-                        this.holding = (!same).then(|| Holding {
-                            topic: topic.to_string(),
-                            picking: false,
-                        });
-                        this.hold_error = None;
-                        cx.notify();
-                    })
-                }),
-                on_pick: Rc::new(move |_, cx| {
-                    pick.update(cx, |this, cx| {
-                        if let Some(holding) = &mut this.holding {
-                            holding.picking = !holding.picking;
-                        }
-                        cx.notify();
-                    })
-                }),
-                on_hold: Rc::new(move |topic, until, _, cx| {
-                    let topic = topic.to_string();
-                    hold.update(cx, |this, cx| this.hold(topic, until, cx))
-                }),
-            },
         }
     }
 }

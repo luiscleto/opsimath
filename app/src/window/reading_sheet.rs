@@ -204,7 +204,7 @@ impl Workspace {
         }
         let p = Palette::get(cx);
         let sheet = self
-            .reading_sheet(key, self.lab_width.min(width - 48.), cx)
+            .reading_sheet(key, Some(self.lab_width.min(width - 48.)), cx)
             .focus_trap("reading-trap", &self.home_reading.focus);
         page.child(over_page(
             "reading-scrim",
@@ -220,21 +220,27 @@ impl Workspace {
         ))
     }
 
-    /// The sheet beside the plan, which stands between the top bar and the box to the dean
-    /// so both stay in sight and work: a press on the page around it closes it, and one in
-    /// the box leaves it open.
+    /// The sheet in Home's right column beside the plan, so nothing is covered or cut and
+    /// every Start and the dean's box stay usable: a press on the page around it closes it,
+    /// and one in the box leaves it open.
     pub(super) fn reading_beside(&self, width: f32, cx: &mut Context<Self>) -> Option<home::Aside> {
         let (key, beside) = self.shown_sheet(width)?;
-        let sheet = self.reading_sheet(key, beside?, cx);
+        beside?;
+        let sheet = self.reading_sheet(key, None, cx);
         Some(home::Aside {
-            sheet: div().h_full().occlude().child(sheet).into_any_element(),
+            sheet: div().w_full().occlude().child(sheet).into_any_element(),
             on_press_around: Box::new(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.close_reading(Some(event.position), window, cx)
             })),
         })
     }
 
-    fn reading_sheet(&self, key: &str, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn reading_sheet(
+        &self,
+        key: &str,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let now = Local::now();
         let title = self
             .today

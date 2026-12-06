@@ -1,17 +1,20 @@
-//! Draws a lesson's reading from Home: the quiet link that ends a lesson step's detail
-//! line, and the sheet it opens with the lesson's lab task and reading under its title.
+//! Draws a lesson's reading from Home: the underlined link beside a lesson step's detail,
+//! and the reading panel (in-flow beside the plan at two columns, or a sheet over the
+//! page below two columns) with the lesson's lab task and reading under its title.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::day;
 use crate::lab::{self, OnLink};
-use crate::model::LabCard;
+use crate::model::{self, LabCard};
 use crate::theme::{Palette, SANS};
-use crate::thread::{self, Frame, OnClick};
+use crate::thread::{Frame, OnClick};
 use crate::views::Source;
 
 /// Opens or closes a lesson's sheet by its `topic/node`, with where the mouse was pressed
@@ -42,8 +45,8 @@ impl Links {
     }
 }
 
-/// A link that reads as part of its line: no outline and no icon. It takes the keyboard's
-/// focus with Tab, and Enter or Space opens it.
+/// An inline underlined link that takes Tab focus, activates on Enter and Space, and
+/// keeps focus where it was on pointer press.
 #[derive(IntoElement)]
 pub struct Link {
     lesson: String,
@@ -58,27 +61,20 @@ impl RenderOnce for Link {
         let id = SharedString::from(format!("reading-{}", self.lesson));
         let focus = window
             .use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
+                controls::tab_handle(cx)
             })
             .read(cx)
             .clone();
         let p = self.palette;
         let lesson = self.lesson;
         let on_press = self.on_press;
-        div()
-            .id(id)
+        controls::text_link(id, self.words, false, p)
             .role(Role::Button)
             .aria_label(self.words)
             .aria_expanded(self.open)
             .track_focus(&focus)
             .flex_none()
-            .rounded(px(3.))
-            .text_color(if self.open { p.ink } else { p.ink2 })
-            .cursor_pointer()
-            .hover(|el| el.text_color(p.ink).underline())
-            .focus_visible(move |el| el.text_color(p.accent).underline())
-            // A click leaves the keyboard's focus where it was, in the box to the dean.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(self.open, |el| el.bg(p.selected).text_color(p.ink))
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 let at = match event {
@@ -87,7 +83,6 @@ impl RenderOnce for Link {
                 };
                 on_press(&lesson, at, window, cx)
             })
-            .child(self.words)
     }
 }
 
@@ -98,7 +93,9 @@ pub struct Sheet<'a> {
     pub readings: &'a [Source],
     /// A read of the lesson's sources or lab failed.
     pub unread: bool,
-    pub width: f32,
+    /// Fixed width when covering the page as an overlay sheet; none when standing in the
+    /// flow as Home's right column.
+    pub width: Option<f32>,
     pub on_link: OnLink,
     pub on_close: OnClick,
 }
@@ -107,6 +104,12 @@ pub struct Sheet<'a> {
 /// site, and a quiet line when part of it could not be read.
 pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
     let p = frame.palette;
+    let close = controls::with_shortcut(
+        controls::quiet_button("reading-close", "Close", p),
+        "Close",
+        model::KEY_CLOSE,
+    )
+    .on_click(sheet.on_close);
     let head = h_flex()
         .justify_between()
         .items_start()
@@ -120,26 +123,12 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(sheet.title.to_string()),
         )
-        .child(thread::quiet_button("reading-close", "Close", p).on_click(sheet.on_close));
-    let mut col = v_flex()
-        .id("reading-sheet")
-        .w(px(sheet.width))
-        .h_full()
-        .flex_none()
-        .overflow_y_scroll()
-        .bg(p.column)
-        .border_l_1()
-        .border_color(p.rule)
-        .shadow(vec![BoxShadow {
-            color: p.shadow,
-            offset: point(px(-8.), px(0.)),
-            blur_radius: px(24.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .child(close);
+    let mut inner = v_flex()
+        .w_full()
         .px(px(20.))
         .pt(px(18.))
-        .pb(px(24.))
+        .pb(px(22.))
         .gap(px(10.))
         .font_family(SANS)
         .text_size(px(14.))
@@ -147,7 +136,7 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
         .text_color(p.ink)
         .child(head);
     if sheet.unread {
-        col = col.child(
+        inner = inner.child(
             div()
                 .text_size(px(13.))
                 .text_color(p.muted)
@@ -155,15 +144,46 @@ pub fn sheet(sheet: Sheet, frame: &Frame) -> Stateful<Div> {
         );
     }
     if let Some(card) = &sheet.lab {
-        col = col
+        inner = inner
             .child(day::label("Lab", p).mt(px(8.)).mb_0())
             .child(lab::task_box(card, card.title != sheet.title, frame));
     }
     if !sheet.readings.is_empty() {
-        col = col.child(day::label("Reading", p).mt(px(8.)).mb_0());
+        inner = inner.child(day::label("Reading", p).mt(px(8.)).mb_0());
         for (index, source) in sheet.readings.iter().enumerate() {
-            col = col.child(lab::reading(index, source, sheet.on_link.clone(), frame));
+            let card = lab::reading(index, source, sheet.on_link.clone(), frame);
+            let card = if source.url.as_deref().is_some_and(model::web_link) {
+                controls::focusable(card.role(Role::Link), false, p.accent)
+            } else {
+                card
+            };
+            inner = inner.child(card);
         }
     }
-    col
+    match sheet.width {
+        Some(width) => div()
+            .id("reading-sheet")
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .bg(p.column)
+            .border_l_1()
+            .border_color(p.rule)
+            .shadow(vec![BoxShadow {
+                color: p.shadow,
+                offset: point(px(-8.), px(0.)),
+                blur_radius: px(24.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(day::vertical_scroll("reading-sheet-scroll", inner, p)),
+        None => div()
+            .id("reading-sheet")
+            .w_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.rule)
+            .bg(p.column)
+            .child(inner),
+    }
 }

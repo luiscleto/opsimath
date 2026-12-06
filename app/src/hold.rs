@@ -183,7 +183,9 @@ fn choices(
                     .when(!busy, |el| el.on_click(put(Vec::new()))),
                 ),
         )
-        .when(picking, |el| el.child(calendar(topic, busy, on_hold, now, p)))
+        .when(picking, |el| {
+            el.child(calendar(topic, busy, on_hold, now, p))
+        })
         .child(
             div()
                 .text_size(px(12.))
@@ -198,13 +200,7 @@ fn choices(
 }
 
 /// The next four weeks, by weekday, to pick the day a subject comes back.
-fn calendar(
-    topic: &str,
-    busy: bool,
-    on_hold: &OnHold,
-    now: DateTime<Local>,
-    p: Palette,
-) -> Div {
+fn calendar(topic: &str, busy: bool, on_hold: &OnHold, now: DateTime<Local>, p: Palette) -> Div {
     let days = model::hold_days(now);
     let first = days.first().copied();
     let lead = first.map_or(0, |d| d.weekday().num_days_from_monday() as usize);
