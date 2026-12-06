@@ -249,31 +249,26 @@ impl Render for AgentsForm {
                     .mx(px(-8.))
                     .py(px(6.))
                     .rounded(px(7.))
+                    .text_color(p.muted)
                     .cursor_pointer()
-                    .hover(|el| el.bg(p.hover))
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open = !this.open;
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .text_size(px(12.))
-                            .text_color(p.muted)
-                            .child(if self.open { "▾" } else { "▸" }),
-                    )
+                    .child(div().w(px(12.)).text_size(px(12.)).child(if self.open {
+                        "▾"
+                    } else {
+                        "▸"
+                    }))
                     .child(
                         div()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
                             .child("Give a role its own agent or model"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .child("optional"),
-                    ),
+                    .child(div().text_size(px(12.5)).child("optional")),
             )
             .children(roles)
     }
@@ -421,7 +416,6 @@ fn choice_row(
     note: Option<&str>,
     p: Palette,
 ) -> Stateful<Div> {
-    let secondary = if on { p.ink2 } else { p.muted };
     h_flex()
         .id(id)
         .gap(px(10.))
@@ -430,11 +424,12 @@ fn choice_row(
         .mx(px(-10.))
         .py(px(7.))
         .rounded(px(8.))
+        .text_color(if on { p.ink2 } else { p.muted })
         .when(on, |el| el.bg(p.selected))
         .when(enabled && !on, |el| {
             el.cursor_pointer()
-                .hover(|el| el.bg(p.hover))
-                .active(|el| el.bg(p.selected))
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                .active(|el| el.bg(p.selected).text_color(p.ink2))
         })
         .child(
             div()
@@ -455,7 +450,7 @@ fn choice_row(
                 .min_w_0()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if enabled { p.ink } else { secondary })
+                .when(enabled, |el| el.text_color(p.ink))
                 .child(label.to_string()),
         )
         .when_some(program, |el, program| {
@@ -464,7 +459,6 @@ fn choice_row(
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
-                    .text_color(secondary)
                     .child(program.to_string()),
             )
         })
@@ -474,7 +468,6 @@ fn choice_row(
                 div()
                     .flex_none()
                     .text_size(px(12.5))
-                    .text_color(secondary)
                     .child(note.to_string()),
             )
         })

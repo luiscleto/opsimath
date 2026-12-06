@@ -80,7 +80,6 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
     let key = head.key.clone();
     let on_toggle = on_toggle.clone();
     let count = messages(head.count);
-    let secondary = if head.open { p.ink2 } else { p.muted };
     h_flex()
         .id(SharedString::from(format!("chapter-{}", head.key)))
         .w(frame.measure)
@@ -95,17 +94,17 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
         .font_family(SANS)
         .text_size(px(13.5))
         .line_height(px(17.))
+        .text_color(if head.open { p.ink2 } else { p.muted })
         .cursor_pointer()
         .when(head.open, |el| el.bg(p.selected).border_color(p.rule2))
-        .hover(|el| el.bg(p.hover).border_color(p.rule2))
-        .active(|el| el.bg(p.selected))
+        .hover(|el| el.bg(p.hover).border_color(p.rule2).text_color(p.ink2))
+        .active(|el| el.bg(p.selected).text_color(p.ink2))
         .on_click(move |_, window, cx| on_toggle(&key, window, cx))
         .child(
             div()
                 .w(px(10.))
                 .flex_none()
                 .text_size(px(11.))
-                .text_color(secondary)
                 .child(if head.open { "▾" } else { "▸" }),
         )
         .child(
@@ -121,29 +120,12 @@ pub(super) fn folded(head: &Head, frame: &Frame, on_toggle: &OnKey) -> AnyElemen
                         .text_color(p.ink)
                         .child(head.what.clone()),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(secondary)
-                        .child(format!("· {}", head.who())),
-                )
+                .child(div().flex_none().child(format!("· {}", head.who())))
                 .when_some(head.continues(), |el, continues| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(secondary)
-                            .child(format!("· {continues}")),
-                    )
+                    el.child(div().min_w_0().truncate().child(format!("· {continues}")))
                 }),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(12.5))
-                .text_color(secondary)
-                .child(count),
-        )
+        .child(div().flex_none().text_size(px(12.5)).child(count))
         .into_any_element()
 }
 
@@ -229,7 +211,7 @@ pub(super) fn earlier(day: NaiveDate, frame: &Frame, on_toggle: &OnKey) -> AnyEl
                 .text_color(p.muted)
                 .cursor_pointer()
                 .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected))
+                .active(|el| el.bg(p.selected).text_color(p.ink))
                 .on_click(move |_, window, cx| on_toggle(EARLIER, window, cx))
                 .child(format!("↑ {}", day.format("%A %-d %B"))),
         )

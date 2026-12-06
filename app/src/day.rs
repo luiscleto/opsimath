@@ -172,7 +172,7 @@ pub fn column(
                     .text_color(p.muted)
                     .cursor_pointer()
                     .hover(|el| el.bg(p.hover).text_color(p.ink))
-                    .active(|el| el.bg(p.selected))
+                    .active(|el| el.bg(p.selected).text_color(p.ink))
                     .on_click(on_theme)
                     .child(theme_label),
             ),
@@ -221,7 +221,7 @@ pub fn chips(day: Option<&Day>, on_minutes: &OnMinutes, p: Palette) -> Div {
                 .when(!on, |el| {
                     el.cursor_pointer()
                         .hover(|el| el.bg(p.hover).text_color(p.ink))
-                        .active(|el| el.bg(p.selected))
+                        .active(|el| el.bg(p.selected).text_color(p.ink))
                         .on_click(move |_, window, cx| handler(minutes, window, cx))
                 })
                 .child(minutes_label(minutes))
@@ -355,11 +355,12 @@ fn step(
         .mx(px(-8.))
         .py(px(if wide { 8. } else { 4. }))
         .rounded(px(7.))
+        .text_color(p.muted)
         .when(big, |el| el.bg(p.raised).border_1().border_color(p.rule2))
         .when_some(chapter, |el, key| {
             el.cursor_pointer()
-                .hover(|el| el.bg(p.hover))
-                .active(|el| el.bg(p.selected))
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                .active(|el| el.bg(p.selected).text_color(p.ink2))
                 .on_click(move |_, window, cx| on_chapter(&key, window, cx))
         })
         .child(
@@ -375,7 +376,7 @@ fn step(
                             .text_size(px(12.))
                             .line_height(px(title_line))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if now { p.accent } else { p.muted })
+                            .when(now, |el| el.text_color(p.accent))
                             .child(mark),
                     )
                 })
@@ -391,13 +392,7 @@ fn step(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if done {
-                            p.muted
-                        } else if more {
-                            p.ink2
-                        } else {
-                            p.ink
-                        })
+                        .when(!done, |el| el.text_color(if more { p.ink2 } else { p.ink }))
                         .child(step.title.clone()),
                 )
                 .children(start),
@@ -409,7 +404,6 @@ fn step(
                 .mt(px(1.))
                 .text_size(px(13.))
                 .line_height(relative(1.4))
-                .text_color(p.muted)
                 .when(now, |el| {
                     el.child(
                         div()
@@ -528,7 +522,6 @@ pub fn subject_list(
                 if busy { "Resuming…" } else { "Resume" },
                 p,
             )
-            .when(on, |el| el.text_color(p.ink2))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_hold(&topic, None, window, cx)
@@ -541,7 +534,6 @@ pub fn subject_list(
                 "Not today…",
                 p,
             )
-            .when(on, |el| el.text_color(p.ink2))
             .when(choosing.is_some(), |el| el.bg(p.selected).text_color(p.ink))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -565,24 +557,25 @@ pub fn subject_list(
                     .rounded(px(6.))
                     .text_size(px(13.5))
                     .line_height(relative(1.35))
+                    .text_color(if on { p.ink2 } else { p.muted })
                     .cursor_pointer()
                     .when(on, |el| el.bg(p.selected))
-                    .when(!on, |el| el.hover(|el| el.bg(p.hover)))
-                    .active(|el| el.bg(p.selected))
+                    .when(!on, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
                     .on_click(move |_, window, cx| on_subject(&topic, window, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(s.title.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child(s.title.clone()),
+                            )
                             .when(progress, |el| el.child(progress_line(s, p)))
                             .when(!progress || s.lessons > 0, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(if on { p.ink2 } else { p.muted })
-                                        .child(s.next.clone()),
-                                )
+                                el.child(div().text_size(px(12.5)).child(s.next.clone()))
                             }),
                     )
                     .child(side)
@@ -658,10 +651,9 @@ fn small_button(id: SharedString, text: &str, p: Palette) -> Stateful<Div> {
         .rounded(px(6.))
         .text_size(px(12.))
         .line_height(px(14.))
-        .text_color(p.muted)
         .cursor_pointer()
         .hover(|el| el.bg(p.hover).text_color(p.ink))
-        .active(|el| el.bg(p.selected))
+        .active(|el| el.bg(p.selected).text_color(p.ink))
         .child(text.to_string())
 }
 

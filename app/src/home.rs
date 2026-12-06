@@ -291,16 +291,16 @@ fn left_off_section(
                     .mx(px(-10.))
                     .py(px(7.))
                     .rounded(px(8.))
+                    .text_color(p.muted)
                     .cursor_pointer()
-                    .hover(|el| el.bg(p.hover))
-                    .active(|el| el.bg(p.selected))
+                    .hover(|el| el.bg(p.hover).text_color(p.ink2))
+                    .active(|el| el.bg(p.selected).text_color(p.ink2))
                     .on_click(move |_, window, cx| on_note(&topic, window, cx))
                     .child(
                         div()
                             .flex_none()
                             .w(px(12.))
                             .text_size(px(12.))
-                            .text_color(p.muted)
                             .child(if shown { "▾" } else { "▸" }),
                     )
                     .child(
@@ -309,6 +309,7 @@ fn left_off_section(
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
                             .child(note.subject.clone()),
                     )
                     .when_some(note.from.clone(), |el, from| {
@@ -318,7 +319,6 @@ fn left_off_section(
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.5))
-                                .text_color(p.muted)
                                 .child(from),
                         )
                     }),
@@ -444,7 +444,6 @@ fn conversation_list(
                             .flex_none()
                             .w(px(12.))
                             .text_size(px(12.))
-                            .text_color(p.muted)
                             .child(if unfolded { "▾" } else { "▸" }),
                     )
                     .child(
@@ -490,6 +489,7 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
                         .truncate()
                         .child(c.what.clone()),
                 )
@@ -498,7 +498,6 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                         .min_w_0()
                         .gap(px(6.))
                         .text_size(px(12.5))
-                        .text_color(p.muted)
                         .when(c.waiting, |el| {
                             el.child(div().flex_none().size(px(7.)).rounded_full().bg(p.accent))
                                 .child(
@@ -516,7 +515,6 @@ fn conversation_row(c: &Conversation, ended: bool, on_open: &OnKey, p: Palette) 
                 .flex_none()
                 .gap(px(4.))
                 .text_size(px(12.5))
-                .text_color(p.muted)
                 .when(c.draft, |el| {
                     el.child(div().text_color(p.ink2).child("draft")).child("·")
                 })
@@ -535,9 +533,10 @@ fn row(id: SharedString, p: Palette) -> Stateful<Div> {
         .mx(px(-10.))
         .py(px(8.))
         .rounded(px(8.))
+        .text_color(p.muted)
         .cursor_pointer()
-        .hover(|el| el.bg(p.hover))
-        .active(|el| el.bg(p.selected))
+        .hover(|el| el.bg(p.hover).text_color(p.ink2))
+        .active(|el| el.bg(p.selected).text_color(p.ink2))
 }
 
 fn chevron(p: Palette) -> Div {

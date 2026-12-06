@@ -617,9 +617,10 @@ fn file_row(
         .border_color(p.rule2)
         .bg(p.raised)
         .font_family(SANS)
+        .text_color(p.muted)
         .when_some(opens, |el, (path, on_open)| {
             el.cursor_pointer()
-                .hover(|el| el.bg(p.hover))
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
                 .on_click(move |_, window, cx| on_open(&path, window, cx))
         })
         .child(
@@ -630,22 +631,16 @@ fn file_row(
                 .text_color(p.ink)
                 .child(file.name.clone()),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(12.))
-                .text_color(p.muted)
-                .child(format!(
-                    "{} · {}{}",
-                    drafts::type_words(&file.media),
-                    drafts::size_words(file.size),
-                    match (lost, note) {
-                        (true, _) => " · not found in the vault".to_string(),
-                        (false, Some(note)) => format!(" · {note}"),
-                        (false, None) => String::new(),
-                    }
-                )),
-        )
+        .child(div().flex_none().text_size(px(12.)).child(format!(
+            "{} · {}{}",
+            drafts::type_words(&file.media),
+            drafts::size_words(file.size),
+            match (lost, note) {
+                (true, _) => " · not found in the vault".to_string(),
+                (false, Some(note)) => format!(" · {note}"),
+                (false, None) => String::new(),
+            }
+        )))
 }
 
 /// How wide what a message shows may be: its text column, and how far a picture may run.

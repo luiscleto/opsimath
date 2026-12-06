@@ -82,7 +82,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 .when(!on, |el| {
                     el.cursor_pointer()
                         .hover(|el| el.bg(p.hover).text_color(p.ink))
-                        .active(|el| el.bg(p.selected))
+                        .active(|el| el.bg(p.selected).text_color(p.ink))
                         .on_click(move |_, window, cx| on_topic(&name, window, cx))
                 })
                 .child(t.title.clone())
@@ -111,7 +111,7 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                 .text_color(p.muted)
                 .cursor_pointer()
                 .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected))
+                .active(|el| el.bg(p.selected).text_color(p.ink))
                 .on_click(on_close)
                 .child("×"),
         );
@@ -329,7 +329,6 @@ fn pips(level: u8, fading: bool, open: bool, p: Palette) -> Div {
 fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<Div> {
     let key = lesson.key.clone();
     let on_lesson = on_lesson.clone();
-    let secondary = if open { p.ink2 } else { p.muted };
     h_flex()
         .id(SharedString::from(format!("lesson-{}", lesson.key)))
         .gap(px(10.))
@@ -339,10 +338,11 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
         .mx(px(-10.))
         .rounded(px(8.))
         .text_size(px(14.))
+        .text_color(if open { p.ink2 } else { p.muted })
         .cursor_pointer()
         .when(open, |el| el.bg(p.selected))
-        .when(!open, |el| el.hover(|el| el.bg(p.hover)))
-        .active(|el| el.bg(p.selected))
+        .when(!open, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+        .active(|el| el.bg(p.selected).text_color(p.ink2))
         .on_click(move |_, window, cx| on_lesson(&key, window, cx))
         .child(
             v_flex()
@@ -352,6 +352,7 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(relative(1.3))
+                        .text_color(p.ink)
                         .child(lesson.title.clone()),
                 )
                 .child(
@@ -360,7 +361,6 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                         .min_w_0()
                         .truncate()
                         .text_size(px(12.5))
-                        .text_color(secondary)
                         .when(lesson.fading, |el| el.italic())
                         .child(lesson.standing.clone()),
                 ),
@@ -372,8 +372,9 @@ fn row(lesson: &Lesson, open: bool, on_lesson: &OnKey, p: Palette) -> Stateful<D
                 .flex_none()
                 .text_right()
                 .text_size(px(12.5))
-                .text_color(if lesson.now { p.ink } else { secondary })
-                .when(lesson.now, |el| el.font_weight(FontWeight::MEDIUM))
+                .when(lesson.now, |el| {
+                    el.text_color(p.ink).font_weight(FontWeight::MEDIUM)
+                })
                 .child(lesson.waits.clone()),
         )
 }

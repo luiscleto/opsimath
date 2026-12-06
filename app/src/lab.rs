@@ -381,6 +381,7 @@ pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) ->
         .border_1()
         .border_color(p.rule)
         .bg(p.raised)
+        .text_color(p.muted)
         .child(
             v_flex()
                 .flex_1()
@@ -388,24 +389,20 @@ pub fn reading(index: usize, source: &Source, on_link: OnLink, frame: &Frame) ->
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.ink)
                         .child(source.text.clone()),
                 )
                 .when_some(site, |el, site| {
-                    el.child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .child(site.to_string()),
-                    )
+                    el.child(div().text_size(px(12.5)).child(site.to_string()))
                 }),
         )
         .when_some(url.filter(|url| model::web_link(url)), |el, url| {
             let tip = url.clone();
             el.cursor_pointer()
-                .hover(|el| el.bg(p.hover))
+                .hover(|el| el.bg(p.hover).text_color(p.ink2))
                 .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
                 .on_click(move |_, window, cx| on_link(&url, window, cx))
-                .child(div().flex_none().text_color(p.muted).child("↗"))
+                .child(div().flex_none().child("↗"))
         })
 }
 
