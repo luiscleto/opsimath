@@ -75,8 +75,10 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/send.rs          what a send does through opsi, and what the boxes show when a
                          send did not arrive or a start did not simply work
     src/watch.rs         what the app watches in the vault, and which writes matter
-    src/thread.rs        draws the thread's rows: what every row needs, the plain
-                         button the whole app uses, and which module below draws each kind
+    src/controls.rs      the app's controls: buttons, links, icon buttons, choices, and
+                         the shared focus ring
+    src/thread.rs        draws the thread's rows: what every row needs, and which module
+                         below draws each kind
     src/thread/          one kind of row each:
       messages.rs        what sessions and the learner said
       chapters.rs        chapter heads, date lines, end lines, the writing row

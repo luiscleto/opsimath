@@ -21,6 +21,7 @@ pub use self::figures::{
 };
 pub use self::formulas::{end_frame_once_drawn as end_formula_frame, formula_figure};
 pub use self::prose::{Voice, open_web, prose, typed, web_tooltip};
+pub use crate::controls::quiet_button;
 
 use std::rc::Rc;
 
@@ -68,27 +69,6 @@ pub struct Card {
     pub starting: bool,
     pub on_start: OnClick,
     pub on_appeal: OnAppeal,
-}
-
-/// A plain bordered button, such as "Appeal this result".
-pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(p.rule2)
-        .bg(p.raised)
-        .text_size(px(13.))
-        .line_height(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.ink)
-        .cursor_pointer()
-        .hover(|el| el.bg(p.hover))
-        .active(|el| el.bg(p.selected))
-        .child(label.to_string())
 }
 
 /// Draws one row. `on_toggle` opens or folds a chapter by its key.

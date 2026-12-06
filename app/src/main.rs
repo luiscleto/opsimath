@@ -6,6 +6,7 @@
 
 mod alert;
 mod confine;
+mod controls;
 mod day;
 mod drafts;
 mod files;
