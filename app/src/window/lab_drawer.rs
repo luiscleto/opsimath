@@ -10,6 +10,7 @@ use chrono::{DateTime, Local, NaiveDate};
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
+use crate::controls;
 use crate::model::{self, Recipient};
 use crate::opsi::Stop;
 use crate::settings;
@@ -122,6 +123,14 @@ impl Drop for Checking {
 }
 
 impl Workspace {
+    /// Whether focus is on a managed handle owned by the lab drawer, including one about
+    /// to mount when Run the check and Stop swap places.
+    pub(super) fn lab_control_focused(&self, window: &Window) -> bool {
+        self.lab_check_focus.is_focused(window)
+            || self.lab_stop_focus.is_focused(window)
+            || self.lab_output_focus.is_focused(window)
+    }
+
     /// Follows the lab of the lesson the box writes to: watched and read when the lesson
     /// changes.
     pub(super) fn want_lab(&mut self, key: Option<String>, cx: &mut Context<Self>) {
@@ -222,7 +231,7 @@ impl Workspace {
 
     /// Runs the lab's check with `opsi check`, then reads the lab again for its result.
     /// One check runs at a time.
-    fn run_check(&mut self, cx: &mut Context<Self>) {
+    fn run_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &self.lab_state else {
             return;
         };
@@ -242,15 +251,16 @@ impl Workspace {
             stop: stop.clone(),
         });
         self.check_said = None;
+        controls::give_focus(&self.lab_stop_focus, window, cx);
         cx.notify();
         let opsi = self.opsi.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let asked = key.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move { opsi.check(&asked, stop) })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.checking = None;
                 let lines = match result {
                     Ok(notes) => notes,
@@ -260,6 +270,13 @@ impl Workspace {
                     let lines = lines.iter().map(|l| model::capitalise_keep_article(l));
                     let said = model::Said::new(lines.collect());
                     this.check_said = Some((key, said, this.lab_reads));
+                }
+                if this.drawer_open(&this.recipient())
+                    && (this.lab_stop_focus.is_focused(window)
+                        || this.lab_focus.is_focused(window)
+                        || !this.page_focus.contains_focused(window, cx))
+                {
+                    controls::give_focus(&this.lab_check_focus, window, cx);
                 }
                 this.read_lab(cx);
                 cx.notify();
@@ -285,8 +302,8 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match found {
                 Some(folder) => cx.open_with_system(&folder),
                 None => {
-                    let said = "The lab folder is not a folder inside your vault, so it is not \
-                                opened."
+                    let said = "The lab folder is not a folder inside your study folder, so it is \
+                                not opened."
                         .to_string();
                     this.check_said = Some((key, model::Said::new(vec![said]), this.lab_reads));
                     cx.notify();
@@ -367,14 +384,23 @@ impl Workspace {
         &mut self,
         width: f32,
         sheet: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<controls::ScrollY> {
         let state = self.lab_state.as_mut()?;
         state.prepare(Local::now());
-        // Asked as the frame is drawn, so the scroll lands at the end of the output this
-        // frame lays out.
-        if std::mem::take(&mut self.scroll_output) {
+        if state
+            .prepared
+            .as_ref()
+            .is_some_and(|(prepared, _)| prepared.has_output())
+            && std::mem::take(&mut self.scroll_output)
+        {
             self.output_scroll.scroll_to_bottom();
+            let output_scroll = self.output_scroll.clone();
+            cx.on_next_frame(window, move |_, window, _| {
+                output_scroll.scroll_to_bottom();
+                window.refresh();
+            });
         }
         let state = self.lab_state.as_ref()?;
         let lab = state.lab.value.as_ref();
@@ -411,12 +437,15 @@ impl Workspace {
                 sheet,
                 drawer_scroll: state.scroll.clone(),
                 output_scroll: self.output_scroll.clone(),
+                check_focus: self.lab_check_focus.clone(),
+                stop_focus: self.lab_stop_focus.clone(),
+                output_focus: self.lab_output_focus.clone(),
                 on_folder: Box::new(cx.listener(move |this, _, _, cx| {
                     if let Some(folder) = folder.clone() {
                         this.open_lab_folder(folder, cx);
                     }
                 })),
-                on_check: Box::new(cx.listener(|this, _, _, cx| this.run_check(cx))),
+                on_check: Box::new(cx.listener(|this, _, window, cx| this.run_check(window, cx))),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| this.stop_check(cx))),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
                 on_close: Box::new(cx.listener(|this, _, window, cx| {

@@ -41,6 +41,18 @@ pub(super) struct SubjectsSheet {
 }
 
 impl Workspace {
+    /// Whether focus is on a managed handle owned by the open Subjects sheet, including
+    /// one that is about to mount on this frame.
+    pub(super) fn subjects_control_focused(&self, window: &Window) -> bool {
+        let Some(sheet) = &self.subjects else {
+            return false;
+        };
+        sheet.back_focus.is_focused(window)
+            || sheet.detail_focus.is_focused(window)
+            || sheet.tab_handles.values().any(|h| h.is_focused(window))
+            || sheet.lesson_handles.values().any(|h| h.is_focused(window))
+    }
+
     /// Opens Subjects on the next step's subject, else the first.
     pub(super) fn open_any_subject(&mut self, cx: &mut Context<Self>) {
         let next = self

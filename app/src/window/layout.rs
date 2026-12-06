@@ -231,6 +231,9 @@ impl Workspace {
         if self.overlay_covers(window) {
             return;
         }
+        if self.drawer_open(&self.recipient()) && self.lab_control_focused(window) {
+            return;
+        }
         let unmounted = !self.page_focus.contains_focused(window, cx);
         if matches!(
             self.box_with_focus(window, cx),
@@ -343,7 +346,9 @@ impl Workspace {
         ];
 
         for (slot, (covers, focus)) in layers.into_iter().enumerate() {
-            let inside = focus.contains_focused(window, cx);
+            let inside = focus.contains_focused(window, cx)
+                || (slot == 1 && self.subjects_control_focused(window))
+                || (slot == 3 && self.lab_control_focused(window));
             let nowhere = !self.page_focus.contains_focused(window, cx);
             let has_before = self.layer_before_mut(slot).is_some();
             match model::sheet_focus(covers, inside, nowhere, has_before) {
@@ -756,14 +761,14 @@ impl Workspace {
         });
         let day_edge = layout.day_column.then(|| self.day_edge(cx));
         let lab_beside = match layout.drawer {
-            Placement::Beside => self.lab_drawer(lab_width, false, cx),
+            Placement::Beside => self.lab_drawer(lab_width, false, window, cx),
             _ => None,
         };
         let lab_edge = lab_beside
             .is_some()
             .then(|| self.lab_edge(window_width - lab_width, cx));
         let lab_over = match layout.drawer {
-            Placement::Sheet => self.lab_drawer(lab_width, true, cx).map(|drawer| {
+            Placement::Sheet => self.lab_drawer(lab_width, true, window, cx).map(|drawer| {
                 over_page(
                     "lab-scrim",
                     Box::new(cx.listener(|this, _, window, cx| {

@@ -67,6 +67,12 @@ pub fn prepare(mut card: LabCard) -> Prepared {
     }
 }
 
+impl Prepared {
+    pub fn has_output(&self) -> bool {
+        self.output.is_some()
+    }
+}
+
 pub struct Drawer<'a> {
     /// None until `opsi lab` has answered.
     pub prepared: Option<&'a Prepared>,
@@ -88,6 +94,9 @@ pub struct Drawer<'a> {
     pub drawer_scroll: ScrollHandle,
     /// The output's scroll, which opens at its end, where test runners sum up.
     pub output_scroll: ScrollHandle,
+    pub check_focus: FocusHandle,
+    pub stop_focus: FocusHandle,
+    pub output_focus: FocusHandle,
     pub on_folder: OnClick,
     pub on_check: OnClick,
     pub on_stop: OnClick,
@@ -95,7 +104,7 @@ pub struct Drawer<'a> {
     pub on_close: OnClick,
 }
 
-pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
+pub fn drawer(d: Drawer, frame: &Frame) -> controls::ScrollY {
     let p = frame.palette;
     let inner = px(d.width - 2. * INSET);
     let head = h_flex()
@@ -115,7 +124,6 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
     let drawer_scroll = d.drawer_scroll.clone();
     let mut col = v_flex()
         .id("lab-drawer")
-        .track_scroll(&d.drawer_scroll)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if controls::scroll_by_key(&drawer_scroll, event, window) {
                 cx.stop_propagation();
@@ -143,7 +151,10 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
             Some(error) => format!("The lab could not be read: {error}"),
             None => "Reading the lab…".to_string(),
         };
-        return col.child(div().text_size(px(13.)).text_color(p.muted).child(words));
+        return controls::scroll_y_with(
+            d.drawer_scroll,
+            col.child(div().text_size(px(13.)).text_color(p.muted).child(words)),
+        );
     };
     if let Some(error) = d.error {
         col = col.child(div().text_size(px(13.)).text_color(p.ink2).child(format!(
@@ -165,7 +176,12 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
             card.can_check && !d.checking && d.elsewhere.is_none(),
             |el| {
                 el.child(
-                    controls::quiet_button("lab-check", "Run the check", p).on_click(d.on_check),
+                    controls::with_focus(
+                        controls::quiet_button("lab-check", "Run the check", p),
+                        &d.check_focus,
+                        false,
+                    )
+                    .on_click(d.on_check),
                 )
             },
         )
@@ -188,7 +204,14 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
                 "lab-busy", label, false, true, p,
             ))
             .when(!d.stopping, |el| {
-                el.child(controls::quiet_button("lab-stop", "Stop", p).on_click(d.on_stop))
+                el.child(
+                    controls::with_focus(
+                        controls::quiet_button("lab-stop", "Stop", p),
+                        &d.stop_focus,
+                        false,
+                    )
+                    .on_click(d.on_stop),
+                )
             })
         });
     let task = task_box(card, true, frame)
@@ -204,6 +227,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
             prepared.output.as_ref(),
             px(d.width - 2. * INSET - 34.),
             d.output_scroll,
+            d.output_focus,
             frame,
         ));
     col = col.child(task);
@@ -219,7 +243,7 @@ pub fn drawer(d: Drawer, frame: &Frame) -> Stateful<Div> {
         col = col.child(day::label(label, p).mt(px(14.)).mb_0());
         col = col.child(example(blocks, inner, frame));
     }
-    col
+    controls::scroll_y_with(d.drawer_scroll, col)
 }
 
 /// The task, under its heading when `titled`, or why there is none yet, in the box the
@@ -265,6 +289,7 @@ fn last_check(
     output: Option<&Output>,
     inner: Pixels,
     scroll: ScrollHandle,
+    output_focus: FocusHandle,
     frame: &Frame,
 ) -> Div {
     let p = frame.palette;
@@ -308,18 +333,26 @@ fn last_check(
                 .child(last.how),
         )
         .when_some(output, |el, output| {
-            el.child(
-                div()
-                    .mt(px(6.))
-                    .child(output_figure(output, inner, scroll, frame)),
-            )
+            el.child(div().mt(px(6.)).child(output_figure(
+                output,
+                inner,
+                scroll,
+                output_focus,
+                frame,
+            )))
         })
 }
 
-/// What the checker printed, under a dedicated header bar so output lines never collide
-/// with Copy.
-fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &Frame) -> Div {
+/// What the checker printed, under its Output header and Copy button.
+fn output_figure(
+    output: &Output,
+    inner: Pixels,
+    scroll: ScrollHandle,
+    output_focus: FocusHandle,
+    frame: &Frame,
+) -> Div {
     let p = frame.palette;
+    let scroll_keys = scroll.clone();
     let header = h_flex()
         .justify_between()
         .items_center()
@@ -352,31 +385,42 @@ fn output_figure(output: &Output, inner: Pixels, scroll: ScrollHandle, frame: &F
         .child(header)
         .child(
             div()
-                .id("lab-output")
-                .track_scroll(&scroll)
-                .max_h(px(OUTPUT_HEIGHT))
-                .overflow_scroll()
+                .id("lab-output-pane")
+                .track_focus(&output_focus)
+                .focus_visible(move |s| s.shadow(controls::focus_ring(p.accent)))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if controls::scroll_area_by_key(&scroll_keys, event, window) {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(
                     div()
-                        .flex_none()
-                        .w(px(output.width - 2.))
-                        .min_w(relative(1.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .whitespace_nowrap()
-                        .font_family(MONO)
-                        .font_features(FontFeatures::disable_ligatures())
-                        .text_size(px(OUTPUT_SIZE))
-                        .line_height(relative(1.5))
-                        .text_color(p.ink2)
-                        .child(thread::fenced_view(
-                            "lab-output-code",
-                            output.fenced.clone(),
-                            "",
-                            p.ink2,
-                            OUTPUT_SIZE,
-                            frame,
-                        )),
+                        .id("lab-output")
+                        .track_scroll(&scroll)
+                        .max_h(px(OUTPUT_HEIGHT))
+                        .overflow_scroll()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(output.width - 2.))
+                                .min_w(relative(1.))
+                                .px(px(14.))
+                                .py(px(10.))
+                                .whitespace_nowrap()
+                                .font_family(MONO)
+                                .font_features(FontFeatures::disable_ligatures())
+                                .text_size(px(OUTPUT_SIZE))
+                                .line_height(relative(1.5))
+                                .text_color(p.ink2)
+                                .child(thread::fenced_view(
+                                    "lab-output-code",
+                                    output.fenced.clone(),
+                                    "",
+                                    p.ink2,
+                                    OUTPUT_SIZE,
+                                    frame,
+                                )),
+                        ),
                 ),
         )
 }
