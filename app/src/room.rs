@@ -13,7 +13,7 @@ use crate::controls;
 use crate::drafts::Which;
 use crate::files::{self, ChipLook, Tray};
 use crate::markdown::{self, Block};
-use crate::model::{Blocked, Room};
+use crate::model::{self, Blocked, Room};
 use crate::theme::{Ground, Palette, SANS, SERIF};
 use crate::thread::{self, Figure, Frame, NoteLook, OnClick, Voice};
 use crate::views::{Kind, Message};
@@ -319,30 +319,32 @@ impl RenderOnce for RoomScroll {
                     };
                     let view = scroll.bounds();
                     let offset = scroll.offset();
-                    let max = scroll.max_offset();
-                    let next_y = Room::scroll_into_view(
-                        f32::from(view.top()),
-                        f32::from(view.bottom()),
+                    let max = f32::from(scroll.max_offset().y).abs();
+                    if let Some(next_y) = model::scroll_into_view(
+                        f32::from(offset.y),
+                        f32::from(view.top()) + 16.,
+                        f32::from(view.bottom()) - 16.,
                         f32::from(bounds.top()),
                         f32::from(bounds.bottom()),
-                        f32::from(offset.y),
-                        f32::from(max.y).abs(),
-                        16.,
-                    );
-                    if (next_y - f32::from(offset.y)).abs() > 0.5 {
-                        scroll.set_offset(point(offset.x, px(next_y)));
-                        window.refresh();
+                    ) {
+                        let clamped = next_y.clamp(-max, 0.);
+                        if (clamped - f32::from(offset.y)).abs() >= 0.5 {
+                            scroll.set_offset(point(offset.x, px(clamped)));
+                            window.refresh();
+                        }
                     }
                 });
             }
         }
-        div()
-            .id("room")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .child(self.content)
+        controls::scroll_y_with_handle(
+            scroll,
+            div()
+                .id("room")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.content),
+        )
     }
 }
 

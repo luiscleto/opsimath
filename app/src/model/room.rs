@@ -226,29 +226,6 @@ impl Room {
         }
         RoomFocus::Stay
     }
-
-    /// Vertical scroll offset (`<= 0`) that keeps `[target_top, target_bottom]` within
-    /// `[viewport_top + margin, viewport_bottom - margin]`, clamped to `[-max_y, 0]`.
-    pub fn scroll_into_view(
-        viewport_top: f32,
-        viewport_bottom: f32,
-        target_top: f32,
-        target_bottom: f32,
-        offset_y: f32,
-        max_y: f32,
-        margin: f32,
-    ) -> f32 {
-        let top_edge = viewport_top + margin;
-        let bottom_edge = viewport_bottom - margin;
-        let next = if target_top < top_edge {
-            offset_y + (top_edge - target_top)
-        } else if target_bottom > bottom_edge {
-            offset_y - (target_bottom - bottom_edge)
-        } else {
-            offset_y
-        };
-        next.clamp(-max_y.max(0.), 0.)
-    }
 }
 
 /// Where keyboard focus should move in the exam room.
@@ -820,34 +797,6 @@ mod tests {
         assert!(!blocked.can_send(false, false));
         assert!(blocked.can_attach(false));
         assert!(!blocked.can_attach(true));
-    }
-
-    #[test]
-    fn scroll_into_view_moves_only_when_target_is_outside_the_viewport() {
-        // Already visible: unchanged.
-        assert_eq!(
-            Room::scroll_into_view(48., 800., 200., 500., 0., 600., 16.),
-            0.
-        );
-        // Below the fold: scroll down just enough to bring bottom + margin into view.
-        assert_eq!(
-            Room::scroll_into_view(48., 800., 620., 860., 0., 600., 16.),
-            -76.
-        );
-        // Above the fold: scroll up to bring top - margin into view.
-        assert_eq!(
-            Room::scroll_into_view(48., 800., -20., 180., -300., 600., 16.),
-            -216.
-        );
-        // Clamps to valid range [-max_y, 0.0].
-        assert_eq!(
-            Room::scroll_into_view(48., 800., 700., 950., -500., 600., 16.),
-            -600.
-        );
-        assert_eq!(
-            Room::scroll_into_view(48., 800., -200., 40., -50., 600., 16.),
-            0.
-        );
     }
 
     #[test]

@@ -100,16 +100,16 @@ impl RenderOnce for VerticalScroll {
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(
+            .child(controls::scroll_y_with_handle(
+                handle.clone(),
                 div()
                     .id(self.id.clone())
                     .size_full()
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
-                    .track_scroll(&handle)
                     .child(self.content.flex_none()),
-            )
+            ))
             .child(
                 div().absolute().inset_0().child(
                     Scrollbar::vertical(&handle)

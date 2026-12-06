@@ -179,6 +179,16 @@ pub fn scroll_y(id: impl Into<ElementId>, content: Stateful<Div>) -> ScrollY {
     }
 }
 
+/// Like [`scroll_y`], tracking an existing [`ScrollHandle`] so callers can also attach a
+/// scrollbar or reset the scroll position.
+pub fn scroll_y_with_handle(handle: ScrollHandle, content: Stateful<Div>) -> AnyElement {
+    ScrollYElement {
+        handle: handle.clone(),
+        inner: content.track_scroll(&handle).into_any_element(),
+    }
+    .into_any_element()
+}
+
 /// A plain bordered button, such as "Appeal this result" or "Close".
 pub fn quiet_button(id: impl Into<ElementId>, label: &str, p: Palette) -> Stateful<Div> {
     quiet_button_state(id, label, false, false, p)
@@ -637,10 +647,7 @@ impl RenderOnce for ScrollY {
             .use_keyed_state(self.id, cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
-        ScrollYElement {
-            handle: handle.clone(),
-            inner: self.content.track_scroll(&handle).into_any_element(),
-        }
+        scroll_y_with_handle(handle, self.content)
     }
 }
 
