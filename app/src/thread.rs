@@ -16,6 +16,7 @@ pub use self::asides::hint;
 pub use self::blocked::{
     NoteLook, Terminals, blocked_focus, blocked_mark, blocked_note, blocked_row,
 };
+pub use self::cards::{exam_card, exam_focus};
 pub use self::chapters::{EARLIER, writing_dots};
 pub use self::figures::{
     CopyButton, FIGURE, Figure, OUTPUT_SIZE, code_figure, fenced, fenced_view, part_width,
@@ -114,7 +115,7 @@ pub fn row(
             },
             _,
         ) => blocked_line(blocked, frame),
-        (Row::Blocked { full: true, .. }, _) => div().into_any_element(),
+        (Row::Blocked { full: true, .. } | Row::Exam { .. }, _) => div().into_any_element(),
     };
     let dim = matches!(row, Row::Message(message) if message.struck);
     h_flex()

@@ -192,6 +192,7 @@ pub(super) fn labels(rows: &[Row]) -> Vec<String> {
             Row::Ended(_) => "ended".into(),
             Row::Next(_) => "next".into(),
             Row::Results(_) => "results".into(),
+            Row::Exam { .. } => "exam".into(),
         })
         .collect()
 }

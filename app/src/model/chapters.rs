@@ -42,6 +42,15 @@ pub enum Row {
     Next(Next),
     /// What an examiner's run graded, after its last message.
     Results(Results),
+    /// An exam is open and the learner is outside its room.
+    Exam {
+        /// Names the open exam in the top bar when no open chapter is in view.
+        head: Head,
+        /// Which question waits, or where the exam stands.
+        status: String,
+        /// The examiner is blocked on a prompt in its own terminal.
+        blocked: bool,
+    },
 }
 
 impl Row {

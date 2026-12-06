@@ -10,7 +10,88 @@ use crate::model::{Appeal, Next, Outcome, Results};
 use crate::theme::SANS;
 
 use super::prose::{Voice, prose};
-use super::{Card, Frame, OnAppeal, quiet_button};
+use super::{Card, Frame, OnAppeal, OnClick, quiet_button};
+
+/// The focus handle of the "Exam in progress" card's button in the thread.
+pub fn exam_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state("exam-card-focus", cx, |_, cx| controls::tab_handle(cx))
+        .read(cx)
+        .clone()
+}
+
+/// The unmistakable card shown in the thread when an exam is open and the learner is
+/// outside its room.
+pub fn exam_card(
+    status: &str,
+    blocked: bool,
+    focus: &FocusHandle,
+    on_enter: OnClick,
+    frame: &Frame,
+) -> AnyElement {
+    let p = frame.palette;
+    let button = controls::primary_button("enter-exam-card", "Go to the exam", false, p)
+        .px(px(16.))
+        .py(px(10.))
+        .text_size(px(14.))
+        .line_height(px(16.))
+        .track_focus(focus)
+        .on_click(on_enter);
+    let content = v_flex()
+        .flex_1()
+        .min_w_0()
+        .px(px(24.))
+        .py(px(22.))
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.accent)
+                .child(div().size(px(7.)).rounded_full().bg(p.accent))
+                .child("Exam in progress"),
+        )
+        .child(
+            div()
+                .text_size(px(18.))
+                .line_height(relative(1.35))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink)
+                .child(status.to_string()),
+        )
+        .when(blocked, |el| {
+            el.child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(relative(1.4))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.accent)
+                    .child("The examiner is also waiting on a prompt in its own terminal."),
+            )
+        })
+        .child(
+            div()
+                .text_size(px(13.5))
+                .line_height(relative(1.45))
+                .text_color(p.muted)
+                .child("No hints, and feedback at the end. Nothing you write in the box below goes to the examiner."),
+        )
+        .child(h_flex().mt(px(6.)).child(button));
+    let card = raised_card(frame).mt(px(28.)).overflow_hidden().child(
+        h_flex()
+            .w_full()
+            .items_stretch()
+            .child(div().w(px(4.)).flex_none().bg(p.accent))
+            .child(content),
+    );
+    h_flex()
+        .w_full()
+        .justify_center()
+        .child(card)
+        .into_any_element()
+}
 
 /// The step to take next, one compact row under a chapter's end line: title and detail on
 /// the left, one filled Start button on the right.

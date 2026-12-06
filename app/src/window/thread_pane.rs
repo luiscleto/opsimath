@@ -309,6 +309,28 @@ impl Workspace {
             let reply = self.reply_box_inner(recipient, measure, window, cx);
             return frame(v_flex().child(panel).child(reply));
         }
+        let open_room = model::room(self.views()).filter(|_| self.room().is_none());
+        let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
+        let exam_auto = window.use_keyed_state("exam-card-auto", cx, |_, _| {
+            Option::<(String, Time, bool)>::None
+        });
+        if let Some(room) = &open_room {
+            let key = (room.examiner.id.clone(), room.examiner.run, stepped_out);
+            let first = exam_auto.read(cx).as_ref() != Some(&key);
+            let focus = thread::exam_focus(window, cx);
+            let reply = self.reply_box.read(cx).focus_handle(cx);
+            let on_reply_or_none = window.focused(cx).is_none_or(|focused| focused == reply);
+            if !self.covered(window)
+                && (first || window.focused(cx).is_none())
+                && on_reply_or_none
+                && !focus.is_focused(window)
+            {
+                exam_auto.update(cx, |state, _| *state = Some(key));
+                window.focus(&focus, cx);
+            }
+        } else if exam_auto.read(cx).is_some() {
+            exam_auto.update(cx, |state, _| *state = None);
+        }
         let inner = self.reply_box_inner(recipient, measure, window, cx);
         h_flex()
             .flex_none()
@@ -603,6 +625,24 @@ impl Workspace {
             {
                 let focus = thread::blocked_focus(&blocked.id, window, cx);
                 return thread::blocked_row(blocked, &terminals, &focus, &frame);
+            }
+            if let Row::Exam {
+                status, blocked, ..
+            } = row
+            {
+                let focus = thread::exam_focus(window, cx);
+                let entity = entity.clone();
+                let exam_auto = window.use_keyed_state("exam-card-auto", cx, |_, _| {
+                    Option::<(String, Time, bool)>::None
+                });
+                let on_enter = Box::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    exam_auto.update(cx, |state, _| *state = None);
+                    entity.update(cx, |this, cx| {
+                        this.notices.sent = None;
+                        this.go(Event::EnterRoom, cx);
+                    });
+                });
+                return thread::exam_card(status, *blocked, &focus, on_enter, &frame);
             }
             let look = RowLook {
                 quiet_note: matches!(

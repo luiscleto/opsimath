@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Local, NaiveDate};
 
-use crate::views::{GradedResult, Role, Session, Time};
+use crate::views::{GradedResult, Message, Role, Session, Time};
 
 use super::Views;
 use super::alerts::Blocked;
@@ -16,7 +16,7 @@ use super::chapters::{
 use super::day::next_step;
 use super::recipient::{Pin, Recipient, Stay};
 use super::results::{Results, results};
-use super::room::examining;
+use super::room::{Room, examining, room};
 
 /// How the thread is shown: to whom the box writes, and what the learner opened.
 #[derive(Debug, Clone, Copy)]
@@ -118,10 +118,20 @@ pub fn thread(views: Views, show: Show) -> Thread {
     for (index, how) in order {
         place.chapter(&mut rows, &all[index], None, how);
     }
+    let open_exam = room(views);
     // A session the box held to that has closed has its own chapter, which ended; there
-    // is no one new to write to.
-    if current.is_none() && !matches!(show.recipient, Recipient::Closed(_)) {
+    // is no one new to write to. While an exam is open and the dean has said nothing, the
+    // exam card takes the thread instead of an empty dean divider.
+    if current.is_none()
+        && !matches!(show.recipient, Recipient::Closed(_))
+        && (open_exam.is_none() || show.sending)
+    {
         rows.push(Row::Chapter(empty_head(&views, show.recipient)));
+    }
+    if let Some(exam) = &open_exam
+        && show.stay.is_none()
+    {
+        rows.push(exam_row(exam));
     }
     let working = show.recipient.session().is_some_and(Session::working);
     if show.sending || working {
@@ -139,7 +149,11 @@ pub fn thread(views: Views, show: Show) -> Thread {
                     .position(|row| {
                         matches!(
                             row,
-                            Row::Chapter(_) | Row::Struck(_) | Row::Date(_) | Row::Earlier(_)
+                            Row::Chapter(_)
+                                | Row::Struck(_)
+                                | Row::Date(_)
+                                | Row::Earlier(_)
+                                | Row::Exam { .. }
                         )
                     })
                     .map_or(rows.len(), |after| head + 1 + after);
@@ -200,6 +214,44 @@ fn earlier_days(views: &Views, all: &[Chapter], today: NaiveDate) -> Vec<NaiveDa
     earlier.sort_unstable_by(|a, b| b.cmp(a));
     earlier.dedup();
     earlier
+}
+
+/// The card row for an exam that is open while the learner is outside its room.
+fn exam_row(exam: &Room) -> Row {
+    let status = if exam
+        .question
+        .as_ref()
+        .is_some_and(Message::is_open_question)
+        && exam.number > 0
+    {
+        format!("Question {} is waiting for your answer.", exam.number)
+    } else if exam.answer.is_some() && exam.number > 0 {
+        format!(
+            "Question {} answered. Waiting for the examiner.",
+            exam.number
+        )
+    } else if exam.number == 0 {
+        "The examiner is starting the first question.".to_string()
+    } else {
+        format!("Question {} is in progress.", exam.number)
+    };
+    Row::Exam {
+        head: Head {
+            key: chapter_key(&exam.examiner.id, exam.examiner.run, false),
+            what: "Exam in progress".to_string(),
+            role: Role::Examiner,
+            at: Some(exam.examiner.run),
+            day: None,
+            count: 0,
+            open: true,
+            current: false,
+            live: true,
+            until: None,
+            follows: None,
+        },
+        status,
+        blocked: exam.examiner.blocked(),
+    }
 }
 
 /// The head of the chapter the box writes to before its session has said anything.
@@ -549,7 +601,12 @@ pub fn heading(rows: &[Row], index: usize) -> Option<&Head> {
             }
         }
     }
-    rows[index..].iter().find_map(open_head)
+    rows[index..].iter().find_map(open_head).or_else(|| {
+        rows[index..].iter().find_map(|row| match row {
+            Row::Exam { head, .. } => Some(head),
+            _ => None,
+        })
+    })
 }
 
 /// Whether the learner reads the thread's end: the thread is on screen, `in_thread`, and
@@ -598,6 +655,12 @@ pub fn same_place(old: &[Row], new: &[Row], top: usize) -> Option<Kept> {
             return found(was)
                 .map(same)
                 .or_else(|| found(&Row::Date(*day)).map(instead));
+        }
+        Row::Exam { .. } => {
+            return new
+                .iter()
+                .position(|row| matches!(row, Row::Exam { .. }))
+                .map(same);
         }
         Row::Message(said) => {
             let kept = new
@@ -714,7 +777,7 @@ fn ended_results(rows: &[Row]) -> Option<usize> {
     let spoke_after = rows[after..].iter().any(|row| {
         matches!(
             row,
-            Row::Message(_) | Row::OnTheWay { .. } | Row::Writing(_)
+            Row::Message(_) | Row::OnTheWay { .. } | Row::Writing(_) | Row::Exam { .. }
         )
     });
     (!spoke_after).then_some(card)
@@ -1940,5 +2003,67 @@ mod tests {
             "found by what it is, wherever it moved"
         );
         assert_eq!(same_place(&before, &after, 9), None);
+    }
+
+    #[test]
+    fn an_open_exam_outside_the_room_shows_its_card_without_an_empty_dean_divider() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:45:00Z");
+        let examiner = Session {
+            examining: Some(true),
+            ..session("t2", Role::Examiner, "2026-11-24T17:00:00Z")
+        };
+        let messages = exam_run(&examiner);
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [dean.clone(), examiner.clone()];
+        let rows = rows_of(
+            views(&messages, &sessions, Some(&plan)),
+            &Recipient::Session(dean.clone()),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows),
+            ["> Exam", "exam"],
+            "no empty Planning divider behind an open exam"
+        );
+        let Row::Exam {
+            head,
+            status,
+            blocked,
+        } = &rows[1]
+        else {
+            panic!("expected exam card row: {:?}", labels(&rows));
+        };
+        assert_eq!(head.what, "Exam in progress");
+        assert_eq!(status, "Question 2 is waiting for your answer.");
+        assert!(!blocked);
+        assert_eq!(
+            heading(&rows, 0).map(|h| h.what.as_str()),
+            Some("Exam in progress"),
+            "the top bar names the open exam when no open chapter is in view"
+        );
+
+        let mut with_dean = messages.clone();
+        with_dean.push(message("d1", &dean, Kind::Say, "2026-11-24T16:50:00Z"));
+        let rows_with_dean = rows_of(
+            views(&with_dean, &sessions, Some(&plan)),
+            &Recipient::Session(dean),
+            &HashSet::new(),
+            0,
+        );
+        assert_eq!(
+            labels(&rows_with_dean),
+            ["> Exam", "== Planning", "d1", "exam"],
+            "a dean conversation with words stays, with the exam card below it"
+        );
+        assert_eq!(
+            heading(&rows_with_dean, 0).map(|h| h.what.as_str()),
+            Some("Planning")
+        );
     }
 }
