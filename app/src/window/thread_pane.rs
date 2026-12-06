@@ -10,11 +10,13 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::controls;
 use crate::drafts::Which;
 use crate::files;
 use crate::model::{self, Event, Go, Handoff, Landing, Recipient, Row};
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, Card, Frame, OnAppeal};
+use crate::topbar;
 use crate::views::{Kind, Role, Session};
 use crate::{day, send, subjects};
 
@@ -32,8 +34,9 @@ fn enter_hint(text: &'static str, p: Palette) -> Div {
 }
 
 impl Workspace {
-    /// The bar over the thread: where the thread is, the lab or the reading, and the ways
-    /// to other pages. `today`: the day column is folded, so its button stands in the bar.
+    /// The bar over the thread: navigation tabs, the current open chapter's heading, the
+    /// lab or reading link, and the secondary actions. `today`: the day column is folded, so
+    /// its button stands in the bar.
     pub(super) fn top_bar(
         &self,
         recipient: &Recipient,
@@ -47,25 +50,6 @@ impl Workspace {
         let (place, detail) = match model::heading(&self.rows, top) {
             Some(head) => (head.what.clone(), (!narrow).then(|| head.who())),
             None => (format!("The {}", recipient.role().name()), None),
-        };
-        let button = |id: &'static str, label: String, on: bool| {
-            thread::quiet_button(id, &label, p).when(on, |el| el.bg(p.selected))
-        };
-        let quiet = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(6.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .line_height(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.muted)
-                .cursor_pointer()
-                .hover(|el| el.bg(p.hover).text_color(p.ink))
-                .active(|el| el.bg(p.selected))
-                .child(label)
         };
         let reading = recipient
             .session()
@@ -81,120 +65,76 @@ impl Workspace {
                     .cloned()
             });
         let minutes = plan.map(|t| t.budget_minutes).unwrap_or(0);
-        let lab = self.current_lab().is_some();
+        let has_lab = self.current_lab().is_some();
         let drawer_open = self.drawer_open(recipient);
         let run = recipient.run();
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
-        h_flex()
-            .h(px(46.))
-            .flex_none()
-            .px(px(16.))
-            .gap(px(10.))
-            .items_center()
-            .border_b_1()
-            .border_color(p.rule)
-            .bg(p.paper)
-            .text_size(px(13.5))
-            .child(
-                button("home", "Home".into(), false)
-                    .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
-            )
-            .child(
-                button("subjects", "Subjects".into(), self.subjects.is_some()).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if this.subjects.is_some() {
-                            this.subjects = None;
-                            cx.notify();
-                        } else {
-                            this.open_any_subject(cx);
-                        }
-                    }),
+        let handoff_to_exam = self.place.stay.is_some() && open_room.is_some();
+        let show_exam = model::bar_shows_exam(open_room.is_some(), handoff_to_exam);
+        let current = if self.subjects.is_some() {
+            topbar::Current::Subjects
+        } else {
+            topbar::Current::Thread
+        };
+        topbar::draw(
+            topbar::TopBar {
+                current,
+                narrow,
+                focus: &self.bar_focus,
+                on_home: Box::new(cx.listener(|this, _, _, cx| this.go_home(cx))),
+                on_subjects: Box::new(
+                    cx.listener(|this, _, window, cx| this.toggle_subjects(window, cx)),
                 ),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_baseline()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(place),
-                    )
-                    .when_some(detail, |el, detail| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(13.))
-                                .text_color(p.muted)
-                                .child(detail),
-                        )
-                    }),
-            )
-            .when(lab, |el| {
-                el.child(
-                    button("lab", "Lab and reading".into(), drawer_open).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.drawer_run = if drawer_open { None } else { run.clone() };
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
-            .when_some(reading.filter(|_| !lab), |el, source| {
-                let url = source.url.clone().unwrap_or_default();
-                let tip = url.clone();
-                el.child(
-                    quiet("reading", format!("{} ↗", source.text))
-                        .max_w(px(if narrow { 150. } else { 260. }))
-                        .truncate()
-                        .tooltip(move |window, cx| thread::web_tooltip(&tip, window, cx))
-                        .on_click(move |_, _, cx| thread::open_web(&url, cx)),
-                )
-            })
-            .when(open_room.is_some(), |el| {
-                let label = if stepped_out {
-                    "Back to the exam"
-                } else {
-                    "Go to the exam"
-                };
-                el.child(
-                    button("back-to-exam", label.into(), false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.notices.sent = None;
-                            this.go(Event::EnterRoom, cx);
-                        },
-                    )),
-                )
-            })
-            .when(today, |el| {
-                el.child(
-                    button(
-                        "today",
-                        format!("Today · {}", day::minutes_label(minutes)),
-                        self.day_open,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.day_open = !this.day_open;
+                on_settings: Box::new(
+                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                ),
+                heading: Some(topbar::Heading { place, detail }),
+                exam: show_exam.then(|| topbar::Action {
+                    label: if stepped_out {
+                        "Back to the exam".into()
+                    } else {
+                        "Go to the exam".into()
+                    },
+                    active: false,
+                    on_click: Box::new(cx.listener(|this, _, _, cx| {
+                        this.notices.sent = None;
+                        this.go(Event::EnterRoom, cx);
+                    })),
+                }),
+                lab: has_lab.then(|| topbar::LabAction {
+                    open: drawer_open,
+                    on_click: Box::new(cx.listener(move |this, _, window, cx| {
+                        this.drawer_run = if drawer_open { None } else { run.clone() };
+                        this.keep_overlay_focus(window, cx);
                         cx.notify();
                     })),
-                )
-            })
-            .when(
-                recipient.role() != Role::Dean || matches!(recipient, Recipient::Closed(_)),
-                |el| {
-                    el.child(button("ask-dean", "Ask the dean".into(), false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            let takes = this.takes_along(window);
-                            this.ask_the_dean(takes, window, cx)
-                        }),
-                    ))
-                },
-            )
+                }),
+                reading: reading.map(|source| topbar::ReadingLink {
+                    text: source.text,
+                    url: source.url.unwrap_or_default(),
+                }),
+                today: today.then(|| topbar::Action {
+                    label: format!("Today · {}", day::minutes_label(minutes)),
+                    active: self.day_open,
+                    on_click: Box::new(cx.listener(|this, _, window, cx| {
+                        this.day_open = !this.day_open;
+                        this.keep_overlay_focus(window, cx);
+                        cx.notify();
+                    })),
+                }),
+                ask_dean: (recipient.role() != Role::Dean
+                    || matches!(recipient, Recipient::Closed(_)))
+                .then(|| {
+                    Box::new(cx.listener(|this, _, window, cx| {
+                        let takes = this.takes_along(window);
+                        this.ask_the_dean(takes, window, cx)
+                    })) as thread::OnClick
+                }),
+                back: None,
+            },
+            p,
+        )
     }
 
     /// What the box's area says while the run the learner was with has closed and they have
@@ -282,42 +222,15 @@ impl Workspace {
             window.focus(&self.handoff_focus, cx);
         }
         let on_click = handoff.go.clone();
-        let on_key = handoff.go.clone();
-        let button = div()
-            .id("go-on")
-            .role(gpui_kit::Role::Button)
-            .track_focus(&self.handoff_focus)
-            .flex_none()
+        let button = controls::primary_button("go-on", &handoff.label, false, p)
             .px(px(14.))
             .py(px(9.))
-            .rounded(px(7.))
-            .bg(p.ink)
-            .text_color(p.paper)
             .text_size(px(13.5))
             .line_height(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .focus_visible(move |el| {
-                el.shadow(vec![BoxShadow {
-                    color: p.accent,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(2.),
-                    inset: false,
-                }])
-            })
+            .track_focus(&self.handoff_focus)
             .on_click(
                 cx.listener(move |this, _, window, cx| this.go_on(on_click.clone(), window, cx)),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !this.covered(window)
-                {
-                    cx.stop_propagation();
-                    this.go_on(on_key.clone(), window, cx);
-                }
-            }))
-            .child(handoff.label);
+            );
         h_flex()
             .w_full()
             .mb(px(10.))

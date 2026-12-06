@@ -77,6 +77,7 @@ code and holds no rules. Design: `../docs/APP.md`.
     src/watch.rs         what the app watches in the vault, and which writes matter
     src/controls.rs      the app's controls: buttons, links, icon buttons, choices, and
                          the shared focus ring
+    src/topbar.rs        the one top bar shared by Home, the thread, and Settings
     src/thread.rs        draws the thread's rows: what every row needs, and which module
                          below draws each kind
     src/thread/          one kind of row each:

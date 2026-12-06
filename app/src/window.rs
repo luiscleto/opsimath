@@ -28,6 +28,7 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use notify::RecommendedWatcher;
 
+use crate::controls;
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
 use crate::model::{
@@ -38,6 +39,7 @@ use crate::settings::{self, Widths};
 use crate::setup_view::Settings;
 use crate::theme::{self, Choice, Palette};
 use crate::thread::{Frame, MEASURE, WIDE};
+use crate::topbar::BarFocus;
 use crate::views::{
     Attachment, Limits, Loaded, MapTopic, Message, Role, Session, Source, Time, Today,
 };
@@ -166,6 +168,15 @@ pub struct Workspace {
     room_focus: FocusHandle,
     /// The hand-off's button, which has focus while it shows, so Enter goes on.
     handoff_focus: FocusHandle,
+    /// Persistent focus handles for the top bar's controls.
+    bar_focus: BarFocus,
+    /// Holds focus on the active overlay (viewer, lab sheet, day column, Subjects) and
+    /// remembers where focus was before it opened.
+    overlay_focus: FocusHandle,
+    overlay_focus_before: Option<FocusHandle>,
+    /// Holds focus on Settings and remembers where focus was before Settings opened.
+    settings_focus: FocusHandle,
+    settings_focus_before: Option<FocusHandle>,
 
     /// A change of the day's minutes is on its way, and the one chosen since.
     minutes_busy: bool,
@@ -361,7 +372,12 @@ impl Workspace {
             away: None,
             focused_question: None,
             room_focus: cx.focus_handle(),
-            handoff_focus: cx.focus_handle(),
+            handoff_focus: controls::tab_handle(cx),
+            bar_focus: BarFocus::new(cx),
+            overlay_focus: cx.focus_handle(),
+            overlay_focus_before: None,
+            settings_focus: cx.focus_handle(),
+            settings_focus_before: None,
             minutes_busy: false,
             minutes_next: None,
             holding: None,

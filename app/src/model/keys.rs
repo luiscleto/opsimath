@@ -6,10 +6,13 @@ pub const KEY_HOME: &str = "Ctrl+1";
 pub const KEY_SUBJECTS: &str = "Ctrl+2";
 pub const KEY_LAB: &str = "Ctrl+3";
 pub const KEY_SETTINGS: &str = "Ctrl+,";
+#[allow(dead_code)]
 pub const KEY_THEME: &str = "Ctrl+Shift+T";
+#[allow(dead_code)]
 pub const KEY_CLOSE: &str = "Esc";
 
 /// One shortcut in the app's list, shown in Settings and tooltips.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shortcut {
     pub keys: &'static str,
@@ -17,6 +20,7 @@ pub struct Shortcut {
 }
 
 /// Every global keyboard shortcut the app binds, in display order.
+#[allow(dead_code)]
 pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: KEY_HOME,
@@ -135,9 +139,7 @@ pub fn on_shortcut(action: KeyAction, ctx: ShortcutContext) -> Option<Effect> {
         return None;
     }
     match action {
-        KeyAction::Home => {
-            (ctx.place != Where::Home || ctx.subjects).then_some(Effect::GoHome)
-        }
+        KeyAction::Home => (ctx.place != Where::Home || ctx.subjects).then_some(Effect::GoHome),
         KeyAction::Subjects => Some(if ctx.subjects {
             Effect::CloseSubjects
         } else {
@@ -310,8 +312,14 @@ mod tests {
             has_lab: true,
             lab_open: false,
         };
-        assert_eq!(on_shortcut(KeyAction::Home, thread_lab), Some(Effect::GoHome));
-        assert_eq!(on_shortcut(KeyAction::Lab, thread_lab), Some(Effect::OpenLab));
+        assert_eq!(
+            on_shortcut(KeyAction::Home, thread_lab),
+            Some(Effect::GoHome)
+        );
+        assert_eq!(
+            on_shortcut(KeyAction::Lab, thread_lab),
+            Some(Effect::OpenLab)
+        );
         assert_eq!(
             on_shortcut(
                 KeyAction::Lab,

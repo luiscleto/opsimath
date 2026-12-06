@@ -35,10 +35,12 @@ pub use self::home::{
     left_off, past_covers, unsaid,
 };
 pub use self::keys::{
-    BackAction, Close, Effect, KEY_CLOSE, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KEY_THEME,
-    KeyAction, Layers, SHORTCUTS, Shortcut, ShortcutContext, StandOut, Where, back_action,
-    bar_shows_exam, bar_stand_out, on_escape, on_shortcut,
+    Close, Effect, KEY_HOME, KEY_LAB, KEY_SETTINGS, KEY_SUBJECTS, KeyAction, Layers,
+    ShortcutContext, StandOut, Where, back_action, bar_shows_exam, bar_stand_out, on_escape,
+    on_shortcut,
 };
+#[allow(unused_imports)]
+pub use self::keys::{KEY_CLOSE, KEY_THEME, SHORTCUTS, Shortcut};
 pub use self::lab::{CheckWords, LabCard, Placement, Said, covered, lab_card, layout};
 pub use self::motion::wave;
 pub use self::pictures::fit;

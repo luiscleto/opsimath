@@ -16,6 +16,7 @@ use crate::model::{Conversation, Conversations, Day, LeftOff, Note};
 use crate::subjects::OnKey;
 use crate::theme::{Palette, SANS};
 use crate::thread::{self, OnClick, Voice};
+use crate::topbar;
 
 /// From this width the plan and the rest stand side by side.
 const TWO_COLUMNS: f32 = 1100.;
@@ -27,7 +28,7 @@ const PLAN: f32 = 400.;
 /// The page's margin on each side.
 const MARGIN: f32 = 24.;
 /// The top bar's height.
-pub const BAR: f32 = 46.;
+pub const BAR: f32 = topbar::HEIGHT;
 
 /// Where the plan ends from the window's left edge, in a window `width` wide that sets
 /// the plan beside the rest; none where it stands in one column.
@@ -63,15 +64,9 @@ pub struct Home<'a> {
     pub on_older: OnClick,
     /// Opens an ended conversation by its chapter's key.
     pub on_ended: OnKey,
-    pub on_subjects: OnClick,
-    pub on_settings: OnClick,
+    pub bar: Div,
     /// Why the views could not be read, or that the learner channel is off.
     pub banner: Option<String>,
-    /// A session is open, so the thread has a conversation to go back to.
-    pub back: Option<String>,
-    pub on_back: OnClick,
-    pub on_theme: OnClick,
-    pub theme_label: &'static str,
     pub dean: Dean<'a>,
     pub aside: Option<Aside>,
 }
@@ -107,13 +102,8 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
         on_earlier,
         on_older,
         on_ended,
-        on_subjects,
-        on_settings,
+        bar,
         banner,
-        back,
-        on_back,
-        on_theme,
-        theme_label,
         dean,
         aside,
     } = home;
@@ -206,28 +196,6 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
             .child(rest)
     };
 
-    let bar = h_flex()
-        .h(px(BAR))
-        .flex_none()
-        .px(px(16.))
-        .gap(px(10.))
-        .items_center()
-        .border_b_1()
-        .border_color(p.rule)
-        .bg(p.paper)
-        .child(
-            div()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::MEDIUM)
-                .child("Home"),
-        )
-        .child(thread::quiet_button("subjects", "Subjects", p).on_click(on_subjects))
-        .child(thread::quiet_button("settings", "Settings", p).on_click(on_settings))
-        .child(div().flex_1())
-        .when_some(back, |el, back| {
-            el.child(thread::quiet_button("back-to-thread", &back, p).on_click(on_back))
-        });
-
     let (aside, on_press_around) = match aside {
         Some(aside) => (Some(aside.sheet), Some(aside.on_press_around)),
         None => (None, None),
@@ -269,22 +237,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                                     .child(banner),
                             )
                         })
-                        .child(body)
-                        .child(
-                            div()
-                                .id("theme")
-                                .mt(px(28.))
-                                .px(px(6.))
-                                .py(px(3.))
-                                .rounded(px(5.))
-                                .text_size(px(12.5))
-                                .text_color(p.muted)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(p.hover).text_color(p.ink))
-                                .active(|el| el.bg(p.selected))
-                                .on_click(on_theme)
-                                .child(theme_label),
-                        ),
+                        .child(body),
                 ),
         )
         .when_some(aside, |el, sheet| {

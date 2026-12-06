@@ -2,20 +2,32 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
 use crate::model::Event;
 use crate::settings;
 use crate::setup_view::{self, Settings, SettingsEvent};
 use crate::theme::{self, Choice, Palette, SANS};
-use crate::thread;
+use crate::topbar;
 
+use super::layout::NARROW;
 use super::{OpenVault, Workspace, remember};
 
 impl Workspace {
-    /// Opens Settings in place of the home page, with its own reads of opsi.
+    /// Opens Settings from Home or the thread, remembering where focus was so Escape
+    /// returns there.
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            if self.subjects.is_some() {
+                self.close_subjects(window, cx);
+            }
+            return;
+        }
+        self.settings_focus_before = self
+            .overlay_focus_before
+            .take()
+            .or_else(|| window.focused(cx));
         let opsi = self.opsi.clone();
         let settings = cx.new(|cx| Settings::new(opsi, window, cx));
         cx.subscribe(&settings, |_, _, event: &SettingsEvent, cx| match event {
@@ -24,11 +36,29 @@ impl Workspace {
         .detach();
         self.settings = Some(settings);
         self.subjects = None;
+        self.day_open = false;
+        self.viewing = None;
+        self.home_reading.open = None;
         self.go(Event::Settings, cx);
+        window.focus(&self.settings_focus, cx);
+    }
+
+    /// Closes Settings and returns focus to where the learner came from.
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            let before = self.settings_focus_before.take();
+            self.restore_focus(before, window, cx);
+            cx.notify();
+        }
     }
 
     /// The Settings page: the vault, its agents, the theme and notifications.
-    pub(super) fn settings_view(&self, settings: &Entity<Settings>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_view(
+        &self,
+        settings: &Entity<Settings>,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = Palette::get(cx);
         let theme_entity = cx.entity();
         let themes = setup_view::theme_choices(
@@ -47,30 +77,13 @@ impl Workspace {
             p,
         );
         v_flex()
+            .relative()
             .size_full()
+            .track_focus(&self.settings_focus)
             .bg(p.paper)
             .text_color(p.ink)
             .font_family(SANS)
-            .child(
-                h_flex()
-                    .h(px(46.))
-                    .flex_none()
-                    .px(px(16.))
-                    .gap(px(10.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(p.rule)
-                    .child(
-                        thread::quiet_button("settings-home", "Home", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.go_home(cx))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Settings"),
-                    ),
-            )
+            .child(self.page_bar(topbar::Current::Settings, width < px(NARROW), cx))
             .child(
                 div()
                     .id("settings-page")
@@ -94,6 +107,7 @@ impl Workspace {
                             ),
                     ),
             )
+            .children(self.overlay_subjects(cx))
     }
 
     /// Moves to the next theme, and keeps it.

@@ -993,10 +993,7 @@ mod tests {
             LESSON,
             "a date line skips folded chapters to the first open chapter in view"
         );
-        assert_eq!(
-            heading(rows, 0).unwrap().who(),
-            "the tutor · 10:00 · now"
-        );
+        assert_eq!(heading(rows, 0).unwrap().who(), "the tutor · 10:00 · now");
         assert_eq!(heading(rows, 999).unwrap().what, LESSON);
         assert!(heading(&[], 0).is_none());
     }
@@ -1016,13 +1013,19 @@ mod tests {
             &HashSet::new(),
             0,
         );
-        assert_eq!(labels(&folded_rows), [&format!("> {LESSON}"), "== Planning", "m2"]);
+        assert_eq!(
+            labels(&folded_rows),
+            [&format!("> {LESSON}"), "== Planning", "m2"]
+        );
         assert_eq!(
             heading(&folded_rows, 0).unwrap().what,
             "Planning",
             "a folded ended row at the top never names the bar"
         );
-        assert_eq!(heading(&folded_rows, 0).unwrap().who(), "the dean · 10:00 · now");
+        assert_eq!(
+            heading(&folded_rows, 0).unwrap().who(),
+            "the dean · 10:00 · now"
+        );
 
         let opened = HashSet::from([chapter_key("t1", old.run, false)]);
         let open_rows = rows_of(

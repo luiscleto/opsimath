@@ -30,6 +30,7 @@ mod syntax;
 mod terminal;
 mod theme;
 mod thread;
+mod topbar;
 mod viewed;
 mod views;
 mod watch;
@@ -49,6 +50,22 @@ use crate::window::{OpenVault, Workspace};
 #[derive(Clone, PartialEq, Default, Debug, Action)]
 #[action(namespace = opsimath)]
 pub struct SwitchTheme;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = opsimath)]
+pub struct GoHome;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = opsimath)]
+pub struct ToggleSubjects;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = opsimath)]
+pub struct ToggleLab;
+
+#[derive(Clone, PartialEq, Default, Debug, Action)]
+#[action(namespace = opsimath)]
+pub struct ToggleSettings;
 
 /// The folder named on the command line, if one is.
 fn given() -> Result<Option<PathBuf>> {
@@ -222,7 +239,13 @@ fn main() -> ExitCode {
             if let Err(error) = theme::load(cx) {
                 eprintln!("{error:#}");
             }
-            cx.bind_keys([KeyBinding::new("ctrl-shift-t", SwitchTheme, None)]);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-shift-t", SwitchTheme, None),
+                KeyBinding::new("ctrl-1", GoHome, None),
+                KeyBinding::new("ctrl-2", ToggleSubjects, None),
+                KeyBinding::new("ctrl-3", ToggleLab, None),
+                KeyBinding::new("ctrl-,", ToggleSettings, None),
+            ]);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),

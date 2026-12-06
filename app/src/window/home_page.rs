@@ -8,8 +8,10 @@ use gpui_kit::*;
 use crate::drafts::Which;
 use crate::home;
 use crate::model::{self, Event};
+use crate::topbar;
 use crate::views::Role;
 
+use super::layout::NARROW;
 use super::{ENTER_SENDS, Workspace, page_frame};
 
 impl Workspace {
@@ -30,17 +32,14 @@ impl Workspace {
         let conversations = model::conversations(views, now, self.earlier_shown)
             .with_drafts(&drafts)
             .with_unsaid(model::unsaid(views, &drafted, now));
-        let open = self.recipient().session().map(|s| s.role);
-        let stepped_out =
-            model::stepped_out(model::room(self.views()).as_ref(), self.place.exam.as_ref());
         let dean_open = self.sessions().iter().any(|s| s.role == Role::Dean);
         let frame = page_frame(now, None, cx);
         let conversation = cx.entity();
         let ended = cx.entity();
-        let theme_entity = cx.entity();
         let note_entity = cx.entity();
         let mut actions = self.day_actions(cx);
         actions.reading = Some(self.reading_links(cx));
+        let bar = self.page_bar(topbar::Current::Home, width < px(NARROW), cx);
         let page = home::draw(
             home::Home {
                 day: day.as_ref(),
@@ -77,30 +76,8 @@ impl Workspace {
                 on_ended: Rc::new(move |key, window, cx| {
                     ended.update(cx, |this, cx| this.open_ended(key, window, cx))
                 }),
-                on_subjects: Box::new(cx.listener(|this, _, _, cx| this.open_any_subject(cx))),
+                bar,
                 banner: self.banner(),
-                on_settings: Box::new(
-                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                ),
-                back: Some(match (open, stepped_out) {
-                    (_, true) => "Back to the exam".to_string(),
-                    (Some(role), false) => format!("Back to the {}", role.name()),
-                    (None, false) => "Conversation".to_string(),
-                }),
-                on_back: Box::new(cx.listener(move |this, _, window, cx| {
-                    this.leave_home();
-                    if stepped_out {
-                        this.go(Event::EnterRoom, cx);
-                    } else {
-                        this.rebuild(cx);
-                    }
-                    this.land(None, cx);
-                    this.focus_reply_box(window, cx);
-                })),
-                on_theme: Box::new(move |_, window, cx| {
-                    theme_entity.update(cx, |this, cx| this.switch_theme(window, cx))
-                }),
-                theme_label: self.theme.label(),
                 dean: home::Dean {
                     field: &self.dean_box,
                     empty: !self.has_draft(Which::Dean, cx),
@@ -121,15 +98,17 @@ impl Workspace {
         );
         let page = div().relative().size_full().child(page);
         self.with_reading_sheet(page, f32::from(width), cx)
-            .children(self.sheet_overlay(cx))
+            .children(self.overlay_subjects(cx))
     }
 
     /// Shows the home page, with Settings, Subjects and the day column closed.
     pub(super) fn go_home(&mut self, cx: &mut Context<Self>) {
         self.home = Some(true);
         self.settings = None;
+        self.settings_focus_before = None;
         self.subjects = None;
         self.day_open = false;
+        self.viewing = None;
         self.go(Event::Home, cx);
     }
 
@@ -139,8 +118,10 @@ impl Workspace {
         self.home = Some(false);
         self.home_reading.open = None;
         self.settings = None;
+        self.settings_focus_before = None;
         self.subjects = None;
         self.day_open = false;
+        self.viewing = None;
     }
 
     /// Opens an open session's conversation: the box writes to it and the thread lands at
