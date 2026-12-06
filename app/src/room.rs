@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls;
-use crate::drafts::{self, Attached};
+use crate::drafts::{self, Attached, Which};
 use crate::files::{self, Tray};
 use crate::markdown::{self, Block, Part};
 use crate::model::{Blocked, Room, Terminal};
@@ -42,9 +42,12 @@ pub struct Parts<'a> {
     /// The keys each field takes, while it has focus.
     pub answer_hint: Option<&'static str>,
     pub ask_hint: Option<&'static str>,
-    pub sending: bool,
-    /// What the last send or start said, a line each.
-    pub notices: Vec<String>,
+    /// Which room box currently has a send in flight, if any.
+    pub sending: Option<Which>,
+    /// What the last answer send or start said, a line each.
+    pub answer_notices: Vec<String>,
+    /// What the last clarifying-question send said, a line each.
+    pub ask_notices: Vec<String>,
     pub on_stop: OnClick,
     pub on_answer: OnClick,
     pub on_ask: OnClick,
@@ -66,7 +69,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         answer_hint,
         ask_hint,
         sending,
-        notices,
+        answer_notices,
+        ask_notices,
         on_stop,
         on_answer,
         on_ask,
@@ -95,7 +99,10 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
         false,
         x.accent,
     )
-    .on_click(on_stop);
+    .on_click(move |event, window, cx| {
+        drop_chip_pictures(window, cx);
+        on_stop(event, window, cx);
+    });
 
     let band = h_flex()
         .h(px(48.))
@@ -133,10 +140,12 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 .child("The examiner"),
         );
 
+    let sending_any = sending.is_some();
     let answer = Field {
         state: answer,
         empty: answer_empty,
-        sending,
+        sending_this: sending == Some(Which::Answer),
+        sending_any,
         hint: answer_hint,
         on_send: on_answer,
         tray: answer_tray,
@@ -144,7 +153,8 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
     let ask = Field {
         state: ask,
         empty: ask_empty,
-        sending,
+        sending_this: sending == Some(Which::Ask),
+        sending_any,
         hint: ask_hint,
         on_send: on_ask,
         tray: ask_tray,
@@ -171,20 +181,14 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
             .mb(px(18.))
             .child(room_blocked_note(&blocked, &terminals, look, frame))
     });
-    let card = card(room, answer, notices, frame, column);
-    let aside = aside(room, ask, frame, column);
+    let card = card(room, answer, answer_notices, frame, column);
+    let aside = aside(room, ask, ask_notices, frame, column);
     v_flex()
         .size_full()
         .bg(x.ground)
         .text_color(x.ground_ink)
         .font_family(SANS)
-        // Escape closes a picture viewer on top, handled at page_root, and never leaves
-        // the room or discards what the learner wrote.
-        .capture_key_down(|event, _, cx| {
-            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                cx.stop_propagation();
-            }
-        })
+        .child(EndChipFrame)
         .child(band)
         .child(
             div()
@@ -209,10 +213,32 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
 struct Field<'a> {
     state: &'a Entity<TextareaState>,
     empty: bool,
-    sending: bool,
+    sending_this: bool,
+    sending_any: bool,
     hint: Option<&'static str>,
     on_send: OnClick,
     tray: Option<Tray>,
+}
+
+/// Outer focus ring for filled buttons, separated from the button fill by a thin gap
+/// against `card` so focus stays unmistakable on light and dark fills alike.
+fn outer_focus_ring(ring: Hsla, card: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: ring,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(4.),
+            inset: false,
+        },
+        BoxShadow {
+            color: card,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        },
+    ]
 }
 
 /// Focused field border: crisp 2 px border with zero layout shift plus a soft outer halo.
@@ -350,7 +376,7 @@ fn room_blocked_note(
         .children(outcome)
 }
 
-fn attach_button(tray: &Tray, look: files::Look) -> Stateful<Div> {
+fn attach_button(tray: &Tray, look: files::Look, disabled: bool) -> Stateful<Div> {
     let arm = |wide: f32, high: f32| {
         div()
             .absolute()
@@ -371,15 +397,23 @@ fn attach_button(tray: &Tray, look: files::Look) -> Stateful<Div> {
         .size(px(files::CONTROL))
         .rounded_full()
         .bg(look.fill)
-        .cursor_pointer()
-        .hover(move |el| el.bg(look.hover))
-        .active(move |el| el.bg(look.hover))
+        .map(|el| {
+            if disabled {
+                el.opacity(0.5)
+            } else {
+                el.cursor_pointer()
+                    .hover(move |el| el.bg(look.hover))
+                    .active(move |el| el.bg(look.hover))
+            }
+        })
         .child(arm(ARM, STROKE))
         .child(arm(STROKE, ARM));
-    let el = controls::focusable(el, false, look.ring);
-    controls::tooltip(el, "Attach files").on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        on_pick(window, cx)
+    let el = controls::focusable(el, disabled, look.ring);
+    controls::tooltip(el, "Attach files").when(!disabled, |el| {
+        el.on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_pick(window, cx)
+        })
     })
 }
 
@@ -533,7 +567,17 @@ thread_local! {
     static CHIP_LOOKED: RefCell<HashMap<PathBuf, Instant>> = RefCell::default();
 }
 
-fn chip_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+#[derive(IntoElement)]
+struct EndChipFrame;
+
+impl RenderOnce for EndChipFrame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        end_chip_frame(window, cx);
+        div()
+    }
+}
+
+fn end_chip_frame(window: &mut Window, cx: &mut App) {
     if CHIP_PICTURES.with(|all| all.borrow_mut().frame_needs_ending()) {
         window.defer(cx, |window, cx| {
             let gone = CHIP_PICTURES.with(|all| all.borrow_mut().end_frame());
@@ -542,6 +586,21 @@ fn chip_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<Re
             }
         });
     }
+}
+
+fn drop_chip_pictures(window: &mut Window, cx: &mut App) {
+    let gone = CHIP_PICTURES.with(|all| {
+        let mut all = all.borrow_mut();
+        let _ = all.frame_needs_ending();
+        all.end_frame()
+    });
+    for image in gone.into_iter().filter_map(|(read, _)| read.ok()) {
+        cx.drop_image(image, Some(window));
+    }
+}
+
+fn chip_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    end_chip_frame(window, cx);
     let key = path.to_path_buf();
     let cached = CHIP_PICTURES.with(|all| all.borrow_mut().get(&key));
     let image = match cached {
@@ -643,7 +702,8 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
     let Field {
         state: answer,
         empty,
-        sending,
+        sending_this,
+        sending_any,
         hint,
         on_send: on_answer,
         tray,
@@ -695,7 +755,8 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
     }
     let open = room.open_question();
     if open {
-        let disabled = empty || sending;
+        let disabled = !room.can_send(empty, sending_any);
+        let attach_disabled = !room.can_attach(sending_any);
         let send = div()
             .id("send-answer")
             .role(Role::Button)
@@ -719,9 +780,11 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                         .active(|el| el.opacity(0.76))
                 }
             })
-            .child(if sending { "Sending…" } else { "Send answer" });
-        let send = controls::focusable(send, disabled, x.accent)
-            .when(!disabled, |el| el.on_click(on_answer));
+            .child(room.send_answer_label(sending_this));
+        let send = controls::focusable(send, disabled, p.accent).when(!disabled, |el| {
+            el.focus(move |style| style.shadow(outer_focus_ring(p.accent, x.card)))
+                .on_click(on_answer)
+        });
 
         let focused = hint.is_some();
         let field = v_flex()
@@ -758,7 +821,7 @@ fn card(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: 
                     .py(px(8.))
                     .border_t_1()
                     .border_color(x.rule)
-                    .child(attach_button(tray, look))
+                    .child(attach_button(tray, look, attach_disabled))
             }));
         let field = match &tray {
             Some(tray) => files::takes_drops(field, tray, p),
@@ -953,14 +1016,15 @@ fn said(
 
 /// Under the card: what the learner asked about the question and the examiner's answers,
 /// and, while the question is open, the box to ask. Otherwise only what was said.
-fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
+fn aside(room: &Room, field: Field, notices: Vec<String>, frame: &Frame, column: Pixels) -> Div {
     let p = frame.palette;
     let x = p.room;
     let dark_frame = dark_ground_frame(frame);
     let Field {
         state: ask,
         empty,
-        sending,
+        sending_this,
+        sending_any,
         hint,
         on_send: on_ask,
         tray,
@@ -1077,7 +1141,8 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
             .font_family(SANS)
             .text_color(x.ground_ink);
     }
-    let disabled = empty || sending;
+    let disabled = !room.can_send(empty, sending_any);
+    let attach_disabled = !room.can_attach(sending_any);
     let button = h_flex()
         .id("ask-examiner")
         .role(Role::Button)
@@ -1102,7 +1167,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     .active(|el| el.bg(x.ground_muted.opacity(0.35)))
             }
         })
-        .child("Ask");
+        .child(room.ask_label(sending_this));
     let button =
         controls::focusable(button, disabled, x.accent).when(!disabled, |el| el.on_click(on_ask));
     let focused = hint.is_some();
@@ -1127,7 +1192,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                 ink: x.ground_ink,
                 ring: x.accent,
             };
-            files::beside_line(attach_button(tray, look), 2.)
+            files::beside_line(attach_button(tray, look, attach_disabled), 2.)
         }))
         .child(
             div()
@@ -1168,10 +1233,7 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(x.ground_ink)
-                        .child(
-                            room.aside_heading()
-                                .unwrap_or("Ask the examiner about this question"),
-                        ),
+                        .child("Ask the examiner about this question"),
                 )
                 .child(
                     div()
@@ -1193,6 +1255,14 @@ fn aside(room: &Room, field: Field, frame: &Frame, column: Pixels) -> Div {
                     .child(hint),
             )
         })
+        .children(notices.into_iter().map(|notice| {
+            div()
+                .mt(px(8.))
+                .px(px(4.))
+                .text_size(px(13.))
+                .text_color(x.ground_ink)
+                .child(notice)
+        }))
         .font_family(SANS)
         .text_color(x.ground_ink)
 }

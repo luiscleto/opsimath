@@ -771,8 +771,17 @@ impl Workspace {
                 ask_tray: self.tray(Which::Ask, "ask-files", cx),
                 answer_hint: self.answer_focused.then_some(CTRL_ENTER_SENDS),
                 ask_hint: self.ask_focused.then_some(ENTER_SENDS),
-                sending: matches!(self.sending_box, Some(Which::Answer | Which::Ask)),
-                notices: self.notice_text(&[Which::Answer, Which::Ask], false),
+                sending: self
+                    .sending_box
+                    .filter(|box_kind| matches!(box_kind, Which::Answer | Which::Ask)),
+                answer_notices: self.notice_text(&[Which::Answer], false),
+                ask_notices: self
+                    .notices
+                    .sent
+                    .iter()
+                    .filter(|(_, which)| *which == Which::Ask)
+                    .filter_map(|(notice, _)| crate::send::notice_under(notice, None, false))
+                    .collect(),
                 on_stop: Box::new(cx.listener(|this, _, _, cx| {
                     this.notices.sent = None;
                     this.go(Event::StepOut, cx);
