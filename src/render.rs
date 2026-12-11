@@ -77,6 +77,8 @@ pub struct NodeView {
     /// When the gate opens, for a node at level 3.
     pub gate_opens: Option<Time>,
     pub gate_ready: bool,
+    #[serde(skip)]
+    pub needs_recap: bool,
     pub unlocked: bool,
     pub focus: bool,
     /// Its latest exam, review or teach-back is under appeal.
@@ -134,6 +136,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                     .gate_opens
                     .map(|opens| opens.with_timezone(now.offset())),
                 gate_ready: node_state.gate_ready,
+                needs_recap: node_state.needs_recap(),
                 unlocked: node_state.unlocked,
                 focus: focus_key.as_deref() == Some(key.as_str()),
                 appeal_open: node_state.appeal_open,
@@ -198,7 +201,7 @@ fn annotation(node: &NodeView) -> Option<Annotation> {
         Some(Annotation::UnderAppeal)
     } else if node.focus {
         Some(Annotation::Focus)
-    } else if node.gate_ready {
+    } else if node.gate_ready && !node.needs_recap {
         Some(Annotation::GateReady)
     } else if node.review_due {
         Some(Annotation::ReviewDue)
@@ -224,12 +227,12 @@ fn map_note(node: &NodeView) -> String {
         parts.push("under appeal");
     } else if node.focus {
         if node.capstone {
-            parts.push("part project");
+            parts.push("build part project");
         }
         parts.push("<- next");
-    } else if node.gate_ready {
+    } else if node.gate_ready && !node.needs_recap {
         if node.capstone {
-            parts.push("part project ready");
+            parts.push("talk through part project");
         } else {
             parts.push("exam ready");
         }
@@ -402,7 +405,7 @@ pub fn today_text(today: &Today) -> String {
     for step in &next {
         if step.kind == StepKind::Gate && step.capstone {
             out.push_str(&format!(
-                "  {}  part project, {} min\n",
+                "  {}  talk through part project, {} min\n",
                 step_label(today, step),
                 step.minutes
             ));
@@ -433,7 +436,7 @@ pub fn today_text(today: &Today) -> String {
                 step_label(today, step)
             )),
             None if step.capstone => out.push_str(&format!(
-                "  {}  part project, {}{}\n",
+                "  {}  build part project, {}{}\n",
                 step_label(today, step),
                 estimate_text(step),
                 if step.started { ", started" } else { "" }
@@ -449,7 +452,7 @@ pub fn today_text(today: &Today) -> String {
     if !has_today_focus && let Some(beyond_next) = beyond_next {
         if beyond_next.kind == StepKind::Gate && beyond_next.capstone {
             out.push_str(&format!(
-                "  {}  part project, {} min, beyond today's time\n",
+                "  {}  talk through part project, {} min, beyond today's time\n",
                 step_label(today, beyond_next),
                 beyond_next.minutes
             ));
@@ -468,7 +471,7 @@ pub fn today_text(today: &Today) -> String {
                     beyond_next.minutes
                 )),
                 None if beyond_next.capstone => out.push_str(&format!(
-                    "  {}  part project, {}, beyond today's time\n",
+                    "  {}  build part project, {}, beyond today's time\n",
                     step_label(today, beyond_next),
                     estimate_text(beyond_next),
                 )),
@@ -550,8 +553,10 @@ pub fn today_text(today: &Today) -> String {
             }
             let word = if step.recap {
                 "recap"
-            } else if step.capstone {
-                "part project"
+            } else if step.capstone && step.kind == StepKind::Gate {
+                "talk through part project"
+            } else if step.capstone && step.kind == StepKind::Lesson {
+                "build part project"
             } else {
                 step_word(step.kind)
             };
@@ -577,7 +582,7 @@ pub fn today_text(today: &Today) -> String {
                 format!("{title} ({topic})")
             };
             out.push_str(&format!(
-                "  {name}  two or more finished parts have faded; offer a short refresher sitting\n"
+                "  {name}  two or more finished parts have faded — a short refresher sitting is available\n"
             ));
         }
     }
@@ -602,7 +607,7 @@ pub fn today_text(today: &Today) -> String {
         for item in today.upcoming.iter().take(UPCOMING_LINES) {
             let when = item.opens.format("%a %Y-%m-%d %H:%M").to_string();
             let label = if item.capstone {
-                "part project"
+                "talk through part project"
             } else {
                 item.kind.name()
             };
@@ -620,7 +625,7 @@ pub fn today_text(today: &Today) -> String {
         }
         for item in &today.coming_next {
             let label = if item.capstone {
-                "part project"
+                "build part project"
             } else {
                 "next lesson"
             };
@@ -784,14 +789,9 @@ pub fn week_text(week: &Week) -> String {
     let mut out = String::new();
     for slot in &week.slots {
         let status = match slot.status {
-            SlotStatus::Done => "done".to_string(),
-            SlotStatus::Missed => "missed".to_string(),
-            SlotStatus::Upcoming => {
-                format!(
-                    "{} due by then",
-                    count(slot.reviews_due.unwrap_or(0), "review")
-                )
-            }
+            SlotStatus::Done => "done",
+            SlotStatus::Missed => "missed",
+            SlotStatus::Upcoming => "upcoming",
         };
         out.push_str(&format!(
             "{} {}  {}  {:>4}  {status}\n",
@@ -1144,6 +1144,7 @@ mod tests {
             freshness: None,
             gate_opens: None,
             gate_ready: false,
+            needs_recap: false,
             unlocked: true,
             focus: false,
             appeal_open: false,
@@ -1320,8 +1321,8 @@ mod tests {
         };
         assert_eq!(
             week_text(&week),
-            "Fri 2026-11-13  19:00   45m  1 review due by then\n\
-             Fri 2026-11-13  19:00   45m  2 reviews due by then\n\
+            "Fri 2026-11-13  19:00   45m  upcoming\n\
+             Fri 2026-11-13  19:00   45m  upcoming\n\
              Streak: 1 slot in a row\n"
         );
         assert_eq!(count(0, "error"), "0 errors");
@@ -1499,7 +1500,7 @@ covers = { a = 0.6 }
         assert!(!map.contains("review due"), "{map}");
         assert!(!map.contains("locked"), "{map}");
         assert!(!map.contains("capstone"), "{map}");
-        assert!(map.contains("part project ready"), "{map}");
+        assert!(map.contains("talk through part project"), "{map}");
         assert!(map.contains("confirmed       fading\n"), "{map}");
 
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-20T09:00:00+00:00").unwrap();
@@ -1601,7 +1602,7 @@ covers = { a = 0.6 }
         assert!(!shown.contains("  reviews  "), "{shown}");
         assert!(
             shown.contains(
-                "nothing more fits today's time\n  rust/r1.3 Mini-project  part project, 10 min, beyond today's time\n"
+                "nothing more fits today's time\n  rust/r1.3 Mini-project  talk through part project, 10 min, beyond today's time\n"
             ),
             "{shown}"
         );
@@ -1618,10 +1619,230 @@ covers = { a = 0.6 }
             "{shown}"
         );
         assert!(
-            shown.contains("  part project  rust/r1.3 Mini-project  10 min\n"),
+            shown.contains("  talk through part project  rust/r1.3 Mini-project  10 min\n"),
             "{shown}"
         );
         assert!(shown.contains("Re-entry"), "{shown}");
         assert!(shown.contains("Rust programming (rust)"), "{shown}");
+    }
+
+    #[test]
+    fn map_hides_gate_ready_during_recap_part_project_distinguishes_build_from_walkthrough_and_week_drops_reviews()
+     {
+        // After a failed capstone walkthrough, map shows faded without talk-through ready.
+        let graph: crate::graph::Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m"
+title = "Part 1"
+[[node]]
+id = "a"
+title = "Lesson A"
+module = "m"
+[[node]]
+id = "cap"
+title = "Mini-project"
+module = "m"
+capstone = true
+requires = ["a"]
+covers = { a = 0.6 }
+"#,
+        )
+        .unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        let make = |ts: &str, node_id: &str, kind: Kind, grade: Option<Grade>| Record {
+            ts: at(ts),
+            node: node_id.to_string(),
+            kind,
+            grade,
+            level: None,
+            assisted: false,
+            grader: Grader::Examiner,
+            session: "s1".to_string(),
+            role: None,
+            question: None,
+            note: None,
+            of: None,
+            ruling: None,
+            struck: None,
+            message: None,
+            since: None,
+            until: None,
+            run: None,
+        };
+        let mut ov_a = make("2026-11-01T09:00:00+00:00", "a", Kind::Override, None);
+        ov_a.level = Some(3);
+        ov_a.note = Some("done".to_string());
+        let mut ov_cap = make("2026-11-01T09:00:00+00:00", "cap", Kind::Override, None);
+        ov_cap.level = Some(3);
+        ov_cap.note = Some("done".to_string());
+        let gate_fail = make(
+            "2026-11-02T09:00:00+00:00",
+            "cap",
+            Kind::Gate,
+            Some(Grade::Again),
+        );
+        let log = vec![ov_a, ov_cap, gate_fail];
+        let topic = Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::new(),
+            graph,
+            records: log.clone(),
+            log,
+        };
+        let now = at("2026-11-03T06:00:00+00:00");
+        let config = Config::default();
+        let state = crate::state::derive(std::slice::from_ref(&topic), &config, now);
+        assert!(state.node("t/cap").unwrap().gate_ready);
+        assert!(state.node("t/cap").unwrap().needs_recap());
+        let view = topic_view(&topic, &state, &config, now);
+        let map = map_text(&view);
+        assert!(map.contains("faded"), "{map}");
+        assert!(
+            !map.contains("part project ready")
+                && !map.contains("talk through part project")
+                && !map.contains("exam ready"),
+            "map must not show gate ready while a recap is pending:\n{map}"
+        );
+
+        // Map and today distinguish building a part project from talking it through.
+        let mut build_cap = node("r1.3", 1);
+        build_cap.capstone = true;
+        build_cap.focus = true;
+        let mut walk_cap = node("r2.3", 3);
+        walk_cap.capstone = true;
+        walk_cap.gate_ready = true;
+        let cap_view = TopicView {
+            name: "rust".to_string(),
+            title: "Rust".to_string(),
+            hold: None,
+            keep_fresh: false,
+            percent: 40,
+            target_level: 4,
+            modules: vec![ModuleView {
+                id: "r1".to_string(),
+                title: "Parts".to_string(),
+                started: true,
+                nodes: vec![build_cap, walk_cap],
+            }],
+        };
+        let cap_map = map_text(&cap_view);
+        assert!(cap_map.contains("build part project, <- next"), "{cap_map}");
+        assert!(cap_map.contains("talk through part project"), "{cap_map}");
+
+        let make_step = |kind: StepKind, status: StepStatus, key: &str, minutes: u32| Step {
+            kind,
+            status,
+            minutes,
+            nodes: vec![key.to_string()],
+            topic: Some("rust".to_string()),
+            module: None,
+            start: None,
+            started: false,
+            daily_limit: false,
+            takes: None,
+            spent_minutes: None,
+            unmeasured_sittings: None,
+            estimate_minutes: None,
+            recap: false,
+            absorbed: 0,
+            optional: false,
+            capstone: true,
+            sources: None,
+            has_lab: None,
+        };
+        let mut titles = BTreeMap::new();
+        titles.insert("rust/r1.3".to_string(), "First project".to_string());
+        titles.insert("rust/r2.3".to_string(), "Second project".to_string());
+        let mut topic_titles = BTreeMap::new();
+        topic_titles.insert("rust".to_string(), "Rust".to_string());
+        let today = Today {
+            budget_minutes: 60,
+            resumes: Vec::new(),
+            held_resumes: Vec::new(),
+            reviews: Vec::new(),
+            review_minutes: 0,
+            reviews_left: 0,
+            gates: vec!["rust/r2.3".to_string()],
+            teach_checks: Vec::new(),
+            focus: Vec::new(),
+            new_today: 0,
+            new_per_day: 2,
+            warnings: Vec::new(),
+            warning_items: Vec::new(),
+            upcoming: vec![plan::Upcoming {
+                node: "rust/r2.3".to_string(),
+                kind: plan::UpcomingKind::Gate,
+                opens: now,
+                capstone: true,
+            }],
+            coming_next: vec![plan::ComingNext {
+                node: "rust/r1.3".to_string(),
+                capstone: true,
+            }],
+            reentry: vec!["rust".to_string()],
+            agenda: vec![
+                make_step(StepKind::Lesson, StepStatus::Today, "rust/r1.3", 45),
+                make_step(StepKind::Gate, StepStatus::Today, "rust/r2.3", 10),
+                make_step(StepKind::Lesson, StepStatus::Beyond, "rust/r1.3", 45),
+                make_step(StepKind::Gate, StepStatus::Beyond, "rust/r2.3", 10),
+            ],
+            minutes_done: 0,
+            minutes_under_way: 0,
+            titles,
+            held: Vec::new(),
+            topic_titles,
+            channel: false,
+            appeals: Vec::new(),
+            results: Vec::new(),
+        };
+        let shown = today_text(&today);
+        assert!(
+            shown.contains("rust/r1.3 First project  build part project, 45 min"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("rust/r2.3 Second project  talk through part project, 10 min"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  build part project  rust/r1.3 First project  45 min\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  talk through part project  rust/r2.3 Second project  10 min\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("build part project    rust/r1.3 First project\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("talk through part project  rust/r2.3 Second project\n"),
+            "{shown}"
+        );
+        // Re-entry line is reader-facing, not an imperative to an agent.
+        assert!(!shown.contains("offer a short refresher"), "{shown}");
+        assert!(
+            shown.contains("two or more finished parts have faded"),
+            "{shown}"
+        );
+
+        // Week text says nothing of reviews due.
+        let week = Week {
+            fixed: true,
+            slots: vec![crate::plan::WeekSlot {
+                date: chrono::NaiveDate::from_ymd_opt(2026, 11, 13).unwrap(),
+                start: chrono::NaiveTime::from_hms_opt(19, 0, 0).unwrap(),
+                minutes: 45,
+                status: SlotStatus::Upcoming,
+                reviews_due: Some(5),
+            }],
+            streak: Some(2),
+        };
+        let week_out = week_text(&week);
+        assert!(!week_out.contains("review"), "{week_out}");
+        assert!(!week_out.contains("due"), "{week_out}");
+        assert!(week_out.contains("upcoming"), "{week_out}");
     }
 }

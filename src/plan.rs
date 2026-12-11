@@ -4370,7 +4370,7 @@ covers = { c1 = 0.6, c2 = 0.6 }
         assert!(shown.contains("Coming up\n"), "{shown}");
         assert!(shown.contains("next lesson           t/c2 C2\n"), "{shown}");
         assert!(
-            shown.contains("part project          t/c3 Part 3 capstone\n"),
+            shown.contains("build part project    t/c3 Part 3 capstone\n"),
             "{shown}"
         );
     }

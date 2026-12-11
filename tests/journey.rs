@@ -174,8 +174,10 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
             ),
             "{view}"
         ),
-        "<- next" => assert_eq!(view["annotation"], "focus", "{view}"),
-        "exam ready" | "part project ready" => {
+        "<- next" | "build part project, <- next" => {
+            assert_eq!(view["annotation"], "focus", "{view}")
+        }
+        "exam ready" | "talk through part project" => {
             assert_eq!(view["annotation"], "gate_ready", "{view}");
         }
         "fading" | "faded" => assert!(
