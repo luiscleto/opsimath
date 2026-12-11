@@ -62,8 +62,8 @@ pub use self::rows::{
     thread, with_on_the_way,
 };
 pub use self::subjects::{
-    Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, parts, sheet_width, single_column,
-    step_list,
+    Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, open_lesson_session, parts,
+    sheet_width, single_column, step_list,
 };
 pub use self::words::{
     capitalise_keep_article, clock_words, date_heading, level_words, message_count, site, web_link,

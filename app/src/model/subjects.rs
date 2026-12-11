@@ -3,8 +3,12 @@
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Evidence, LogEntry, MapNode, MapTopic, Today, find_node};
+use crate::views::{
+    Evidence, LogEntry, MapNode, MapTopic, Role, Session, StepKind, Today, find_node,
+};
 
+use super::Views;
+use super::alerts::Blocked;
 use super::home::{Note, note};
 use super::results::ruling_words;
 use super::words::{join_and, level_words, on_day};
@@ -66,6 +70,62 @@ pub fn step_list(current: Option<usize>, len: usize, delta: isize) -> Option<usi
     })
 }
 
+/// Starting a lesson's tutor from a row in Subjects or Home, or going to one already open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LessonStart {
+    /// Arguments of `opsi start`: `["tutor", topic, node]`.
+    pub args: Vec<String>,
+    /// The lesson is already under way: its tutor is open or it was begun today.
+    pub underway: bool,
+    /// The id of a live tutor session already open on this lesson, if any.
+    pub session: Option<String>,
+    /// That live session waits on a prompt in its own terminal.
+    pub blocked: Option<Blocked>,
+}
+
+/// The live tutor session already open for `args` (`["tutor", topic, node]`), if any.
+pub fn open_lesson_session<'a>(sessions: &'a [Session], args: &[String]) -> Option<&'a Session> {
+    let [role, topic, node] = args else {
+        return None;
+    };
+    if role != "tutor" {
+        return None;
+    }
+    sessions.iter().find(|s| {
+        s.role == Role::Tutor
+            && s.topic.as_deref() == Some(topic.as_str())
+            && s.node.as_deref() == Some(node.as_str())
+    })
+}
+
+/// How to start `topic/node_id` as a tutor lesson, noting if one is already under way.
+pub(super) fn lesson_start(
+    topic: &str,
+    node_id: &str,
+    today: Option<&Today>,
+    sessions: &[Session],
+) -> LessonStart {
+    let key = format!("{topic}/{node_id}");
+    let live = sessions.iter().find(|s| {
+        s.role == Role::Tutor
+            && s.topic.as_deref() == Some(topic)
+            && s.node.as_deref() == Some(node_id)
+    });
+    let started_today = today.is_some_and(|t| {
+        t.agenda.iter().any(|step| {
+            step.kind == StepKind::Lesson
+                && step.started
+                && step.nodes.first().map(String::as_str) == Some(key.as_str())
+        })
+    });
+    LessonStart {
+        args: vec!["tutor".into(), topic.into(), node_id.into()],
+        underway: live.is_some() || started_today,
+        session: live.map(|s| s.id.clone()),
+        blocked: live.and_then(Blocked::of),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lesson {
     pub key: String,
@@ -74,10 +134,12 @@ pub struct Lesson {
     /// Its level in words: "can do alone · fading".
     pub standing: String,
     pub fading: bool,
-    /// What it waits for: "review due", "exam opens Tue 24 Nov".
+    /// What it waits for or builds on: "review due", "exam opens Tue 24 Nov", "builds on ...".
     pub waits: String,
     /// It is the learner's to do now.
     pub now: bool,
+    /// How to start this lesson from its row; none when the subject is on hold.
+    pub start: Option<LessonStart>,
 }
 
 impl Lesson {
@@ -85,13 +147,16 @@ impl Lesson {
     pub fn waits_inline(&self) -> bool {
         !self.waits.is_empty()
             && self.waits.chars().count() <= 16
-            && !self.waits.starts_with("waits for ")
+            && !self.waits.starts_with("builds on ")
             && !self.waits.contains(" · ")
     }
 }
 
 /// A subject's parts, each with its lessons.
-pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
+pub fn parts(topic: &MapTopic, views: &Views, now: DateTime<Local>) -> Vec<Part> {
+    let held = views
+        .today
+        .is_some_and(|t| t.held.iter().any(|h| h.topic == topic.name));
     topic
         .modules
         .iter()
@@ -100,13 +165,19 @@ pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Pa
             lessons: module
                 .nodes
                 .iter()
-                .map(|node| lesson(topic, node, map, now))
+                .map(|node| lesson(topic, node, views, held, now))
                 .collect(),
         })
         .collect()
 }
 
-fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
+fn lesson(
+    topic: &MapTopic,
+    node: &MapNode,
+    views: &Views,
+    held: bool,
+    now: DateTime<Local>,
+) -> Lesson {
     let mut standing = if node.provisional {
         format!("{} · placed, unconfirmed", level_words(node.level))
     } else {
@@ -115,7 +186,7 @@ fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Loca
     if node.stale {
         standing.push_str(" · fading");
     }
-    let (waits, urgent) = waits(topic, node, map, now);
+    let (waits, urgent) = waits(topic, node, views.map, now);
     Lesson {
         key: format!("{}/{}", topic.name, node.id),
         title: node.title.clone(),
@@ -124,6 +195,7 @@ fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Loca
         fading: node.stale,
         waits,
         now: urgent,
+        start: (!held).then(|| lesson_start(&topic.name, &node.id, views.today, views.sessions)),
     }
 }
 
@@ -174,11 +246,19 @@ fn waits(
         }
         return (opens, false);
     }
-    if !node.unlocked && !node.waits_for.is_empty() {
-        return (format!("waits for {}", titles(map, &node.waits_for)), false);
-    }
-    if !node.unlocked {
-        return ("locked".into(), false);
+    let unmet: Vec<String> = if !node.waits_for.is_empty() {
+        node.waits_for.clone()
+    } else if node.level == 0 {
+        node.requires
+            .iter()
+            .filter(|req| find_node(map, req).is_none_or(|n| n.level < 3))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !unmet.is_empty() {
+        return (format!("builds on {}", titles(map, &unmet)), false);
     }
     if at_target(topic, node) {
         return ("at your target".into(), false);
@@ -408,7 +488,11 @@ mod tests {
         let mut locked = map_node("r9.4", "Errors in main", 0);
         locked.unlocked = false;
         let map = rust_map(vec![due, gate, later, locked]);
-        let parts = parts(&map[0], &map, now());
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], None)
+        };
+        let parts = parts(&map[0], &seen, now());
         assert_eq!(parts[0].title, "Errors");
         let lessons = &parts[0].lessons;
         assert_eq!(lessons[0].standing, "can do alone · fading");
@@ -421,7 +505,7 @@ mod tests {
         assert_eq!(lessons[2].waits, "at your target · review opens Tue 1 Dec");
         assert_eq!(
             (lessons[3].standing.as_str(), lessons[3].waits.as_str()),
-            ("not started", "locked")
+            ("not started", "")
         );
     }
 
@@ -635,8 +719,12 @@ mod tests {
         done.due = NaiveDate::from_ymd_opt(2026, 12, 1);
         done.provisional = true;
         let map = rust_map(vec![first, second, done]);
-        let lessons = &parts(&map[0], &map, now())[0].lessons;
-        assert_eq!(lessons[1].waits, "waits for Recoverable errors with Result");
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], None)
+        };
+        let lessons = &parts(&map[0], &seen, now())[0].lessons;
+        assert_eq!(lessons[1].waits, "builds on Recoverable errors with Result");
         assert_eq!(
             lessons[2].waits, "at your target · review opens Tue 1 Dec",
             "a lesson at the target has a review card, and a provisional level counts"
@@ -660,8 +748,12 @@ mod tests {
         node.gate_opens = Some(at("2026-11-30T10:00:00Z"));
         node.due = NaiveDate::from_ymd_opt(2026, 11, 26);
         let map = rust_map(vec![node]);
+        let seen = Views {
+            map: &map,
+            ..views(&[], &[], None)
+        };
         assert_eq!(
-            parts(&map[0], &map, now())[0].lessons[0].waits,
+            parts(&map[0], &seen, now())[0].lessons[0].waits,
             "review opens Thu 26 Nov"
         );
         let mut untargeted = map.clone();
@@ -686,12 +778,12 @@ mod tests {
             fading: false,
             waits: waits.into(),
             now: false,
+            start: None,
         };
         assert!(!with_waits("").waits_inline());
         assert!(with_waits("next").waits_inline());
         assert!(with_waits("exam open").waits_inline());
         assert!(with_waits("review due").waits_inline());
-        assert!(with_waits("locked").waits_inline());
         assert!(with_waits("under appeal").waits_inline());
         assert!(with_waits("at your target").waits_inline());
         assert!(
@@ -701,8 +793,8 @@ mod tests {
         assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("review opens Tue 1 Dec").waits_inline());
         assert!(!with_waits("at your target · review opens Tue 1 Dec").waits_inline());
-        assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
-        assert!(!with_waits("waits for X").waits_inline());
+        assert!(!with_waits("builds on Recoverable errors with Result").waits_inline());
+        assert!(!with_waits("builds on X").waits_inline());
 
         assert_eq!(step_list(None, 0, 1), None);
         assert_eq!(step_list(None, 3, 1), Some(0));
@@ -721,5 +813,79 @@ mod tests {
         assert!(single_column(899.));
         assert!(!single_column(900.));
         assert_eq!(sheet_width(20., 14.), 0.);
+    }
+
+    #[test]
+    fn every_lesson_of_an_unheld_subject_can_be_started_and_nothing_says_locked() {
+        let mut first = map_node("r9.1", "Shared and mutable references", 2);
+        first.due = None;
+        let mut second = map_node("r9.2", "Result and the ? operator", 0);
+        second.unlocked = false;
+        second.requires = vec!["rust/r9.1".into()];
+        second.waits_for = vec!["rust/r9.1".into()];
+        let mut third = map_node("r9.3", "Custom error types", 4);
+        third.unlocked = false;
+        let map = rust_map(vec![first, second, third]);
+        let mut step = crate::model::fixtures::lesson_step();
+        step.started = true;
+        let plan = today(vec![step]);
+        let mut open_tutor = crate::model::fixtures::tutor("t4", "2026-11-24T17:00:00Z");
+        open_tutor.node = Some("r9.1".into());
+        open_tutor.status = Some(crate::views::Status::Blocked);
+        let sessions = [open_tutor.clone()];
+        let seen = Views {
+            map: &map,
+            ..views(&[], &sessions, Some(&plan))
+        };
+        let lessons = &parts(&map[0], &seen, now())[0].lessons;
+
+        // Lesson with a live tutor session is under way, names the session, and carries its blocked mark.
+        let s0 = lessons[0].start.as_ref().unwrap();
+        assert_eq!(s0.args, ["tutor", "rust", "r9.1"]);
+        assert!(s0.underway);
+        assert_eq!(s0.session.as_deref(), Some("t4"));
+        assert!(s0.blocked.is_some());
+
+        // Lesson whose earlier lessons are not done shows "builds on ..." and can still be started.
+        assert_eq!(lessons[1].waits, "builds on Shared and mutable references");
+        assert!(!lessons[1].waits_inline());
+        let s1 = lessons[1].start.as_ref().unwrap();
+        assert_eq!(s1.args, ["tutor", "rust", "r9.2"]);
+        assert!(s1.underway, "started today in the plan");
+        assert_eq!(s1.session, None);
+
+        // Lesson marked !unlocked with no waits_for never says "locked" and can still be started.
+        assert_ne!(lessons[2].waits, "locked");
+        let s2 = lessons[2].start.as_ref().unwrap();
+        assert_eq!(s2.args, ["tutor", "rust", "r9.3"]);
+        assert!(!s2.underway);
+
+        // open_lesson_session finds the live tutor for its lesson args and ignores other roles.
+        assert_eq!(
+            open_lesson_session(&sessions, &s0.args).map(|s| s.id.as_str()),
+            Some("t4")
+        );
+        assert_eq!(open_lesson_session(&sessions, &s1.args), None);
+        assert_eq!(
+            open_lesson_session(&sessions, &["dean".into(), "rust".into(), "r9.1".into()]),
+            None
+        );
+
+        // A held subject offers no Start on any lesson row.
+        let mut held_plan = plan.clone();
+        held_plan.held.push(crate::views::Held {
+            topic: "rust".into(),
+            until: None,
+        });
+        let held_seen = Views {
+            map: &map,
+            ..views(&[], &sessions, Some(&held_plan))
+        };
+        assert!(
+            parts(&map[0], &held_seen, now())[0]
+                .lessons
+                .iter()
+                .all(|l| l.start.is_none())
+        );
     }
 }

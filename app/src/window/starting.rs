@@ -26,6 +26,26 @@ pub(super) struct Holding {
 }
 
 impl Workspace {
+    /// Starts a step, or goes directly to the open tutor session when a lesson is already
+    /// open.
+    pub(super) fn start_step(
+        &mut self,
+        args: Vec<String>,
+        takes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = model::open_lesson_session(self.sessions(), &args).cloned() {
+            self.enter_thread();
+            self.taking = takes;
+            self.go(Event::GoTo(session), cx);
+            self.land_at(model::Landing::End, cx);
+            self.focus_reply_box(window, cx);
+            return;
+        }
+        self.start(args, takes, cx);
+    }
+
     /// Starts a step with `opsi start`; the box then writes to the session it started. Why
     /// it did not start, or what opsi warned of when it did, shows under the box on screen.
     /// `takes`: the learner pressed Start in the thread, with nothing over the box, so a
@@ -254,9 +274,9 @@ impl Workspace {
             on_minutes: Rc::new(move |value, _, cx| {
                 minutes.update(cx, |this, cx| this.set_minutes(value, cx))
             }),
-            on_start: Rc::new(move |args, _, cx| {
+            on_start: Rc::new(move |args, window, cx| {
                 let args = args.to_vec();
-                start.update(cx, |this, cx| this.start(args, false, cx))
+                start.update(cx, |this, cx| this.start_step(args, false, window, cx))
             }),
             starting: self.place.starting,
             on_chapter: Rc::new(move |key, _, cx| {

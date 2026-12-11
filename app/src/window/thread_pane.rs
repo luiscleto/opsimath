@@ -206,7 +206,7 @@ impl Workspace {
                 self.focus_reply_box(window, cx);
             }
             Go::Start(args) => {
-                self.start(args, takes, cx);
+                self.start_step(args, takes, window, cx);
                 self.focus_reply_box(window, cx);
             }
             Go::Dean => self.ask_the_dean(takes, window, cx),
@@ -721,7 +721,7 @@ impl Workspace {
                             if let Some(args) = args.clone() {
                                 entity.update(cx, |this, cx| {
                                     let takes = this.takes_along(window, cx);
-                                    this.start(args, takes, cx)
+                                    this.start_step(args, takes, window, cx)
                                 });
                             }
                         }),

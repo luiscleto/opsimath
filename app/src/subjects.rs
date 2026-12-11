@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls::{self, OnKey};
+use crate::day;
 use crate::home;
 use crate::model::{self, Lesson, LessonDetail, NoLessons, Part};
 use crate::theme::{Palette, SANS};
@@ -49,6 +50,8 @@ pub struct Sheet<'a> {
     pub on_topic: OnKey,
     pub on_step_topic: OnStep,
     pub on_lesson: OnKey,
+    pub on_start: day::OnStart,
+    pub starting: bool,
     pub on_step_lesson: OnStep,
     pub on_back: OnClick,
     pub on_link: OnKey,
@@ -82,6 +85,8 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         on_topic,
         on_step_topic,
         on_lesson,
+        on_start,
+        starting,
         on_step_lesson,
         on_back,
         on_link,
@@ -270,6 +275,8 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                         &reveal_lesson,
                         lesson_handles,
                         &on_lesson,
+                        &on_start,
+                        starting,
                         &on_step_lesson,
                         p,
                     )
@@ -299,6 +306,8 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                     &reveal_lesson,
                     lesson_handles,
                     &on_lesson,
+                    &on_start,
+                    starting,
                     &on_step_lesson,
                     p,
                 )
@@ -362,6 +371,8 @@ fn lesson_list(
     reveal_lesson: &Rc<Cell<bool>>,
     lesson_handles: &HashMap<String, FocusHandle>,
     on_lesson: &OnKey,
+    on_start: &day::OnStart,
+    starting: bool,
     on_step_lesson: &OnStep,
     p: Palette,
 ) -> Div {
@@ -387,6 +398,8 @@ fn lesson_list(
                     is_open.then(|| reveal_lesson.clone()),
                     lesson_handles.get(&lesson.key),
                     on_lesson,
+                    on_start,
+                    starting,
                     on_step_lesson,
                     p,
                 )
@@ -491,6 +504,8 @@ fn row(
     reveal: Option<Rc<Cell<bool>>>,
     handle: Option<&FocusHandle>,
     on_lesson: &OnKey,
+    on_start: &day::OnStart,
+    starting: bool,
     on_step_lesson: &OnStep,
     p: Palette,
 ) -> Stateful<Div> {
@@ -500,50 +515,32 @@ fn row(
     let row_id = SharedString::from(format!("lesson-{}", lesson.key));
     let inline_waits = lesson.waits_inline();
     let waits_below = !lesson.waits.is_empty() && !inline_waits;
-    let el = v_flex()
-        .id(row_id.clone())
-        .group(row_id.clone())
+    let blocked = lesson
+        .start
+        .as_ref()
+        .is_some_and(|start| start.blocked.is_some());
+    let select = v_flex()
+        .id(SharedString::from(format!("lesson-select-{}", lesson.key)))
         .role(Role::Button)
         .aria_selected(open)
-        .w_full()
-        .px(px(10.))
-        .py(px(8.))
-        .rounded(px(8.))
-        .text_size(px(14.))
-        .text_color(if open { p.ink2 } else { p.muted })
+        .flex_1()
+        .min_w_0()
+        .rounded(px(6.))
         .cursor_pointer()
-        .when(open, |el| el.bg(p.selected))
-        .when(!open, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
-        .active(|el| el.bg(p.selected).text_color(p.ink2))
         .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .line_height(relative(1.3))
-                        .text_color(p.ink)
-                        .child(lesson.title.clone()),
-                )
-                .child(div().flex_none().mt(px(6.)).child(pips(
-                    lesson.level,
-                    lesson.fading,
-                    open,
-                    row_id.clone(),
-                    p,
-                ))),
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(relative(1.3))
+                .text_color(p.ink)
+                .child(lesson.title.clone()),
         )
         .child(
             h_flex()
                 .w_full()
-                .mt(px(3.))
-                .items_baseline()
-                .justify_between()
-                .gap(px(10.))
+                .mt(px(4.))
+                .items_center()
+                .gap(px(8.))
+                .child(pips(lesson.level, lesson.fading, open, row_id.clone(), p))
                 .child(
                     div()
                         .flex_1()
@@ -576,14 +573,20 @@ fn row(
                     .child(lesson.waits.clone()),
             )
         })
+        .when(blocked, |el| {
+            el.child(div().mt(px(4.)).child(thread::blocked_mark(
+                "needs you in its terminal".into(),
+                p.accent,
+            )))
+        })
         .when_some(reveal, |el, flag| {
             el.child(controls::reveal_in_scroll(flag))
         });
-    let el = match handle {
-        Some(handle) => controls::focusable_roving(el, handle, tab_stop, p.accent),
-        None => controls::focusable(el, false, p.accent),
-    };
-    el.on_key_down(move |event: &KeyDownEvent, window, cx| {
+    let select = match handle {
+        Some(handle) => controls::focusable_roving(select, handle, tab_stop, p.accent),
+        None => controls::focusable(select, false, p.accent),
+    }
+    .on_key_down(move |event: &KeyDownEvent, window, cx| {
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -599,7 +602,43 @@ fn row(
             _ => {}
         }
     })
-    .on_click(move |_, window, cx| on_lesson(&key, window, cx))
+    .on_click(move |_, window, cx| on_lesson(&key, window, cx));
+    let start_button = lesson.start.as_ref().map(|start| {
+        let args = start.args.clone();
+        let on_start = on_start.clone();
+        let word = if start.underway { "Continue" } else { "Start" };
+        let disabled = starting && start.session.is_none();
+        controls::quiet_button_state(
+            SharedString::from(format!("lesson-start-{}", lesson.key)),
+            word,
+            false,
+            disabled,
+            p,
+        )
+        .px(px(10.))
+        .py(px(5.))
+        .when(!disabled, |el| {
+            el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_start(&args, window, cx)
+            })
+        })
+    });
+    h_flex()
+        .id(row_id.clone())
+        .group(row_id)
+        .w_full()
+        .items_start()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .text_size(px(14.))
+        .text_color(if open { p.ink2 } else { p.muted })
+        .when(open, |el| el.bg(p.selected))
+        .when(!open, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
+        .child(select)
+        .children(start_button)
 }
 
 fn lesson_detail(

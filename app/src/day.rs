@@ -534,15 +534,15 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
 
 const SUBJECT_TOOLTIP: &str = "Lessons and levels, and putting the subject off";
 
-/// Home's subjects, one line each: name, lessons at the target (with a thin bar when it
-/// has lessons and a target), hold status when held, and a chevron opening Subjects.
+/// Home's subjects: each subject line opens Subjects, and below it its next lesson has a
+/// quiet Start of its own so a lesson in any subject is one press away.
 pub fn home_subjects(
     subjects: &[Subject],
     shared_target: bool,
     actions: &Actions,
     p: Palette,
 ) -> Div {
-    v_flex().gap(px(1.)).children(subjects.iter().map(|s| {
+    v_flex().gap(px(4.)).children(subjects.iter().map(|s| {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
         let group = SharedString::from(format!("home-subject-{}", s.topic));
@@ -559,7 +559,7 @@ pub fn home_subjects(
                 .group_hover(group.clone(), |el| el.bg(p.paper))
                 .child(div().h_full().w(relative(share)).rounded_full().bg(p.ink2))
         });
-        let row = h_flex()
+        let head = h_flex()
             .id(SharedString::from(format!("open-{}", s.topic)))
             .group(group.clone())
             .role(Role::Button)
@@ -596,7 +596,58 @@ pub fn home_subjects(
                     .when_some(hold, |el, hold| el.child("·").child(hold)),
             )
             .child(chevron(p.muted).group_hover(group, |el| el.text_color(p.ink2)));
-        controls::tooltip(controls::focusable(row, false, p.accent), SUBJECT_TOOLTIP)
+        let head = controls::tooltip(controls::focusable(head, false, p.accent), SUBJECT_TOOLTIP);
+        let next_row = s.next_lesson.as_ref().map(|next| {
+            let args = next.start.args.clone();
+            let on_start = actions.on_start.clone();
+            let word = if next.start.underway {
+                "Continue"
+            } else {
+                "Start"
+            };
+            let disabled = actions.starting && next.start.session.is_none();
+            let button = controls::quiet_button_state(
+                SharedString::from(format!("home-subject-start-{}", s.topic)),
+                word,
+                false,
+                disabled,
+                p,
+            )
+            .px(px(10.))
+            .py(px(5.))
+            .when(!disabled, |el| {
+                el.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_start(&args, window, cx)
+                })
+            });
+            v_flex()
+                .pl(px(12.))
+                .pb(px(4.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .line_height(relative(1.35))
+                                .text_color(p.ink2)
+                                .child(next.title.clone()),
+                        )
+                        .child(button),
+                )
+                .when(next.start.blocked.is_some(), |el| {
+                    el.child(div().mt(px(3.)).child(thread::blocked_mark(
+                        "needs you in its terminal".into(),
+                        p.accent,
+                    )))
+                })
+        });
+        v_flex().child(head).children(next_row)
     }))
 }
 

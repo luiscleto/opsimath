@@ -12,7 +12,7 @@ use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{chapter_key, lesson_title};
 use super::results::counts_as;
-use super::subjects::at_target;
+use super::subjects::{LessonStart, at_target, lesson_start};
 use super::words::{
     capitalise, capitalise_keep_article, examined_title, join_and, level_words, number,
 };
@@ -222,11 +222,20 @@ pub struct Coming {
     pub text: String,
 }
 
+/// The next lesson a subject offers to start from Home.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubjectNext {
+    pub title: String,
+    pub start: LessonStart,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Subject {
     pub topic: String,
     pub title: String,
     pub next: String,
+    /// The next lesson to start from Home; none when held, empty, or all at target.
+    pub next_lesson: Option<SubjectNext>,
     /// "2 of 5 lessons at your target".
     pub progress: String,
     /// How many of its lessons are at the target, of how many; none without a target or
@@ -306,7 +315,7 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
         steps,
         more,
         coming: coming(today, &today.upcoming),
-        subjects: subjects(today, views.map, now),
+        subjects: subjects(today, views, now),
         target_level: shared_target_level(views.map),
     }
 }
@@ -579,7 +588,7 @@ fn coming(today: &Today, upcoming: &[Upcoming]) -> Vec<Coming> {
         .collect()
 }
 
-fn subjects(today: &Today, map: &[MapTopic], now: DateTime<Local>) -> Vec<Subject> {
+fn subjects(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<Subject> {
     today
         .topic_titles
         .iter()
@@ -589,7 +598,7 @@ fn subjects(today: &Today, map: &[MapTopic], now: DateTime<Local>) -> Vec<Subjec
                 .focus
                 .iter()
                 .find(|f| f.node().split('/').next() == Some(topic.as_str()));
-            let found = map.iter().find(|t| &t.name == topic);
+            let found = views.map.iter().find(|t| &t.name == topic);
             let (reached, lessons) = found.map_or((None, 0), counts);
             let next = match (held, focus) {
                 (Some(held), _) => hold_words(held.until, now),
@@ -598,10 +607,16 @@ fn subjects(today: &Today, map: &[MapTopic], now: DateTime<Local>) -> Vec<Subjec
                 (None, None) if lessons == 0 => "no lessons yet".to_string(),
                 (None, None) => "nothing open".to_string(),
             };
+            let next_lesson = if held.is_some() {
+                None
+            } else {
+                subject_next(topic, focus, found, today, views)
+            };
             Subject {
                 topic: topic.clone(),
                 title: title.clone(),
                 next,
+                next_lesson,
                 progress: found.map(progress).unwrap_or_default(),
                 reached,
                 lessons,
@@ -609,6 +624,36 @@ fn subjects(today: &Today, map: &[MapTopic], now: DateTime<Local>) -> Vec<Subjec
             }
         })
         .collect()
+}
+
+fn subject_next(
+    topic: &str,
+    focus: Option<&Focus>,
+    found: Option<&MapTopic>,
+    today: &Today,
+    views: &Views,
+) -> Option<SubjectNext> {
+    if let Some(focus) = focus {
+        let key = focus.node();
+        let (t, id) = key.split_once('/')?;
+        let title = find_node(views.map, key)
+            .map(|n| n.title.clone())
+            .unwrap_or_else(|| today.title(key).to_string());
+        return Some(SubjectNext {
+            title,
+            start: lesson_start(t, id, Some(today), views.sessions),
+        });
+    }
+    let found = found?;
+    let node = found
+        .modules
+        .iter()
+        .flat_map(|m| &m.nodes)
+        .find(|n| !at_target(found, n))?;
+    Some(SubjectNext {
+        title: node.title.clone(),
+        start: lesson_start(topic, &node.id, Some(today), views.sessions),
+    })
 }
 
 /// How many of a subject's lessons are at the target, of how many.
@@ -1276,5 +1321,75 @@ mod tests {
         let beyond = super::day(&all_done, &views(&[], &[], Some(&all_done)), now());
         assert_eq!(beyond.home_lead(false), Some(HomeLead::More(0)));
         assert_eq!(beyond.home_lead(true), None);
+    }
+
+    #[test]
+    fn each_unheld_subject_on_home_shows_its_next_lesson_with_a_start() {
+        let mut map = rust_map(vec![
+            map_node("r9.1", "Recoverable errors with Result", 4),
+            map_node("r9.2", "Result and the ? operator", 2),
+        ]);
+        map.push(crate::views::MapTopic {
+            name: "go".into(),
+            title: "Go".into(),
+            modules: vec![crate::views::MapModule {
+                id: "g3".into(),
+                title: "Errors".into(),
+                nodes: vec![map_node("g3.1", "Errors as values", 0)],
+            }],
+            target_level: Some(4),
+        });
+        let mut plan = today(vec![lesson_step()]);
+        plan.focus = vec![
+            Focus::Diagnostic {
+                node: "go/g3.1".into(),
+                module: "go/g3".into(),
+            },
+            Focus::Continue {
+                node: "rust/r9.2".into(),
+            },
+        ];
+        let live_rust = tutor("t3", "2026-11-24T17:00:00Z");
+        let sessions = [live_rust];
+        let seen = Views {
+            map: &map,
+            ..views(&[], &sessions, Some(&plan))
+        };
+        let day = super::day(&plan, &seen, now());
+
+        let go = day.subjects.iter().find(|s| s.topic == "go").unwrap();
+        let go_next = go.next_lesson.as_ref().unwrap();
+        assert_eq!(go_next.title, "Errors as values");
+        assert_eq!(go_next.start.args, ["tutor", "go", "g3.1"]);
+        assert!(!go_next.start.underway);
+        assert_eq!(go_next.start.session, None);
+
+        let rust = day.subjects.iter().find(|s| s.topic == "rust").unwrap();
+        let rust_next = rust.next_lesson.as_ref().unwrap();
+        assert_eq!(rust_next.title, "Result and the ? operator");
+        assert_eq!(rust_next.start.args, ["tutor", "rust", "r9.2"]);
+        assert!(rust_next.start.underway);
+        assert_eq!(rust_next.start.session.as_deref(), Some("t3"));
+
+        // Putting a subject on hold removes its next-lesson Start.
+        let mut held_plan = plan.clone();
+        held_plan.held.push(Held {
+            topic: "go".into(),
+            until: None,
+        });
+        let held_seen = Views {
+            map: &map,
+            ..views(&[], &sessions, Some(&held_plan))
+        };
+        let held_day = super::day(&held_plan, &held_seen, now());
+        assert_eq!(
+            held_day
+                .subjects
+                .iter()
+                .find(|s| s.topic == "go")
+                .unwrap()
+                .next_lesson,
+            None
+        );
     }
 }
