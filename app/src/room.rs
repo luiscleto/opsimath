@@ -175,8 +175,17 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
             frame,
         ))
     });
+    let answer_sending = answer.gate.is_locked();
     let card = card(room, answer, answer_notices, reveal_answer, frame, column);
-    let aside = aside(room, ask, ask_notices, reveal_ask, frame, column);
+    let aside = aside(
+        room,
+        ask,
+        ask_notices,
+        answer_sending,
+        reveal_ask,
+        frame,
+        column,
+    );
     let content = v_flex()
         .w(column)
         .mx_auto()
@@ -384,7 +393,7 @@ fn card(
             );
         }
     }
-    let open = room.open_question() || gate.is_locked();
+    let open = room.answer_open(gate.is_locked());
     if !open {
         reveal_answer.set(false);
     }
@@ -544,7 +553,7 @@ fn card(
     }
     if let Some(line) = room.working_line() {
         body = body.child(writing(line, x.muted));
-    } else if let Some(line) = room.waiting_line() {
+    } else if let Some(line) = room.waiting_line_while(gate.is_locked()) {
         body = body.child(
             div()
                 .mt(px(14.))
@@ -658,6 +667,7 @@ fn aside(
     room: &Room,
     field: Field,
     notices: Vec<String>,
+    answer_sending: bool,
     reveal_ask: Rc<Cell<bool>>,
     frame: &Frame,
     column: Pixels,
@@ -778,7 +788,7 @@ fn aside(
                     }),
             )
     });
-    let open = room.open_question() || gate.is_locked();
+    let open = room.ask_open(answer_sending, gate.is_locked());
     if !open {
         reveal_ask.set(false);
         if room.aside.is_empty() {

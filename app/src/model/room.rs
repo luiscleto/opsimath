@@ -119,6 +119,16 @@ impl Room {
             .is_some_and(Message::is_open_question)
     }
 
+    /// Whether the Answer box stays open, including while an answer send is still landing.
+    pub fn answer_open(&self, answer_sending: bool) -> bool {
+        self.open_question() || answer_sending
+    }
+
+    /// Whether the Ask box stays open, including while an Answer or Ask send is landing.
+    pub fn ask_open(&self, answer_sending: bool, ask_sending: bool) -> bool {
+        self.open_question() || answer_sending || ask_sending
+    }
+
     /// What shows beside the writing dots while the examiner is actively working.
     pub fn working_line(&self) -> Option<&'static str> {
         self.examiner
@@ -141,6 +151,11 @@ impl Room {
             && !self.examiner.working()
             && !self.examiner.blocked())
         .then_some("Waiting for the examiner…")
+    }
+
+    /// Same as `waiting_line`, also omitted while the Answer box's send is still landing.
+    pub fn waiting_line_while(&self, answer_sending: bool) -> Option<&'static str> {
+        (!answer_sending).then(|| self.waiting_line()).flatten()
     }
 
     /// The heading above the past clarifying exchange under a closed question, if any.
@@ -1109,8 +1124,17 @@ mod tests {
         let filtered = without_in_flight(&with_answer, &sessions, Some(&answer_sent));
         let shown = room(views(&filtered, &sessions, Some(&plan))).unwrap();
         assert_eq!(shown.answer, None);
+        assert!(shown.answer_open(true));
+        assert!(shown.ask_open(true, false));
+        assert_eq!(shown.waiting_line_while(true), None);
         let settled = without_in_flight(&with_answer, &sessions, None);
         let shown = room(views(&settled, &sessions, Some(&plan))).unwrap();
         assert_eq!(shown.answer.as_ref().map(|m| m.id.as_str()), Some("m7"));
+        assert!(!shown.answer_open(false));
+        assert!(!shown.ask_open(false, false));
+        assert_eq!(
+            shown.waiting_line_while(false),
+            Some("Waiting for the examiner…")
+        );
     }
 }

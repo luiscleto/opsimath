@@ -889,7 +889,9 @@ export default class Opsimath extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await this.deliver(sent, how, session, text);
+        const landed = await this.deliver(sent, how, session, text);
+        this.sending = null;
+        if (landed && this.pick?.id === session.id) this.pick.after = this.shownMessages().length;
       } finally {
         this.sending = null;
         this.sync();
@@ -926,13 +928,14 @@ export default class Opsimath extends View {
     if (answer?.delivered) {
       // Only text still held to the run it went to can be what was sent.
       this.took(sent, session);
-      if (this.pick?.id === session.id) this.pick.after = list(this.views.messages.value).length;
       this.toEnd();
+      return true;
     } else if (failed || answer) {
       const reason = failed ?? answer.reason ?? "opsi did not say why";
       this.refused = { role: session.role, reason, text };
       if (saysClosed(reason, session.role)) this.forget(session);
     } else this.unconfirmed = { role: session.role, sent };
+    return false;
   }
 
   // What a send that arrived took from the box: the files it carried and its text, from a
@@ -1001,7 +1004,7 @@ export default class Opsimath extends View {
   write(id, cx, { repin = false } = {}) {
     const session = this.speakers().find((s) => s.id === id);
     this.reached(session);
-    this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
+    this.pick = { id, run: session ? startOf(session) : undefined, after: this.shownMessages().length };
     if (repin && session && this.holds()) this.pin = pinOf({ session }, { appeal: this.pin?.appeal ?? null });
     this.refused = null;
     this.dropUnconfirmed();
@@ -1025,7 +1028,7 @@ export default class Opsimath extends View {
       this.write(id, cx);
       return;
     }
-    this.pick = { id, run: session ? startOf(session) : undefined, after: list(this.views.messages.value).length };
+    this.pick = { id, run: session ? startOf(session) : undefined, after: this.shownMessages().length };
     this.refused = null;
     this.dropUnconfirmed();
     this.occupied = this.holding(to, `write to the ${session?.role ?? "session"}`);
@@ -1055,7 +1058,7 @@ export default class Opsimath extends View {
     const appeal = this.pin?.appeal ?? null;
     if (dean && stranded) {
       this.reached(dean);
-      this.pick = { id: dean.id, run: startOf(dean), after: list(this.views.messages.value).length };
+      this.pick = { id: dean.id, run: startOf(dean), after: this.shownMessages().length };
       this.pin = pinOf({ session: dean }, { appeal });
       this.refused = null;
       this.dropUnconfirmed();
@@ -2115,7 +2118,7 @@ export default class Opsimath extends View {
     if (this.stay.run) this.endStay("press");
     if (session) {
       this.reached(session);
-      this.pick = { id: session.id, run: startOf(session), after: list(this.views.messages.value).length };
+      this.pick = { id: session.id, run: startOf(session), after: this.shownMessages().length };
       this.pin = pinOf({ session }, { appeal: [draft] });
       this.show(cx);
       return;
