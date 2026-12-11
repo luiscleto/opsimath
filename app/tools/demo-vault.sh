@@ -62,8 +62,10 @@
 #   price in it, and a hint with formulas in it.
 # exam-math: an examiner's question holds formulas, and so does its answer to the
 #   learner's question about it.
-# capstone-ready: a part whose lessons are worked through and whose capstone is ready.
-# capstone-confirmed: a capstone just confirmed, with its examiner results card and next step.
+# part-project-build: a part whose lessons are worked through and whose part project is ready to build.
+# capstone-ready: a part project built and waiting for its walkthrough with the examiner.
+# capstone-confirmed: a part project walkthrough just confirmed, with its results card and next step.
+# walkthrough-partial: a part project walkthrough that passed with one idea missed and left for a short recap.
 # recap: a recap step after a missed quick check, alongside the next lesson.
 # quick-check: a week-old optional quick check quietly at the end of today's plan.
 # faded: a subject with fading and faded lessons, for the Subjects sheet and Go over.
@@ -290,7 +292,7 @@ if [ "$scene" = ten-subjects ]; then
   done
 fi
 case $scene in
-capstone-ready | capstone-confirmed | recap | quick-check | faded | reentry)
+part-project-build | capstone-ready | capstone-confirmed | walkthrough-partial | recap | quick-check | faded | reentry)
   if [ "$scene" = reentry ]; then
     cat >"$dir/rust/graph.toml" <<EOF
 title = "$rust"
@@ -469,10 +471,20 @@ EOF
     keep "$ex" $((at_min - 2))
   }
   case $scene in
+  part-project-build)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    as t5 30 say "Ownership's lessons are worked through. Next is building the Ownership part project with the tutor."
+    register ""
+    live ""
+    keep "$dean" 28
+    ;;
   capstone-ready)
     OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
-    as t5 30 say "Ownership is worked through. Its part project is open whenever you are ready."
+    OPSI_NOW=$(ago 2800) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
+    as t5 30 say "Your Ownership part project is built. Its walkthrough with the examiner is open whenever you are ready."
     register ""
     live ""
     keep "$dean" 28
@@ -481,16 +493,42 @@ EOF
     "$opsi" --vault "$dir" topic hold go >/dev/null
     OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
-    OPSI_NOW=$(ago 2900) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 2800) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
+    OPSI_NOW=$(ago 2700) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
     exam=$(entry t2 opsi-examiner examiner "" 30)
     register "$dean,$exam"
     live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
-    as t2 28 say "Part project on Ownership. One scenario covering moves, borrows and slices. No hints, and feedback at the end."
+    as t2 28 say "Part project walkthrough on Ownership. Walk me through what you built. No hints, and feedback at the end."
     q=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 26) "$opsi" --vault "$dir" ask "Walk through why returning a \`&str\` slice into a local \`String\` fails to compile, and show how moving ownership or borrowing from the caller fixes it.")
     as "" 15 reply "$q" "The local String is dropped when the function returns, so a slice into it would dangle. Either return the owned String or take a &str borrowed from the caller so the slice lives as long as the input."
-    as t2 11 record rust r4.3 gate pass --question "ownership capstone" \
+    as t2 11 record rust r4.3 gate pass --question "ownership part project walkthrough" \
       --note "Clear on ownership transfer, borrowed slices and lifetime tie-back to the caller."
     as t2 9 say --results "Part “Ownership” is confirmed: Moves and copies, and Borrowing and slices. Next is Recoverable errors with Result."
+    register "$dean"
+    live "$(term t5 opsi-dean idle)"
+    keep "$dean"
+    keep "$exam" 5
+    "$opsi" --vault "$dir" today --minutes 60 >/dev/null
+    ;;
+  walkthrough-partial)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 2800) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
+    OPSI_NOW=$(ago 2700) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    exam=$(entry t2 opsi-examiner examiner "" 30)
+    register "$dean,$exam"
+    live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+    as t2 28 say "Part project walkthrough on Ownership. Walk me through what you built. No hints, and feedback at the end."
+    q1=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 26) "$opsi" --vault "$dir" ask "When does a mutable borrow block another reader in your parser?")
+    as "" 20 reply "$q1" "I think a mutable borrow and an immutable borrow can overlap as long as you do not write through the mutable one."
+    as t2 18 record rust r4.2 review fail --question "mutable vs shared borrows" \
+      --note "A mutable borrow is exclusive for its active span, even if you have not written through it yet."
+    q2=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 16) "$opsi" --vault "$dir" ask "Why can your parser return slices into the caller's input without allocating, and what happens if it tried to return a slice into a local \`String\`?")
+    as "" 13 reply "$q2" "The slices borrow from the caller's buffer so their lifetime is tied to the input; a local String is dropped on return, so returning a slice into it would dangle and fails to compile."
+    as t2 11 record rust r4.3 gate pass --question "ownership part project walkthrough" \
+      --note "Your project and move semantics are solid; one borrowing rule needs a short recap."
+    as t2 9 say --results "Walkthrough passed. Moves and copies is confirmed; Borrowing and slices stays worked through for a short recap."
     register "$dean"
     live "$(term t5 opsi-dean idle)"
     keep "$dean"
@@ -502,6 +540,7 @@ EOF
     "$opsi" --vault "$dir" today --minutes 60 >/dev/null
     OPSI_NOW=$(ago 20000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 19000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 18000) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
     exam_record 14400 record rust r4.3 gate pass --question "ownership capstone"
     OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
     exam=$(entry t2 opsi-examiner examiner "" 30)
@@ -522,6 +561,7 @@ EOF
     "$opsi" --vault "$dir" topic hold go >/dev/null
     OPSI_NOW=$(ago 50000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 49000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 48000) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
     exam_record 45000 record rust r4.3 gate pass --question "ownership capstone"
     exam_record 14400 record rust r4.2 review good --question "borrowing and slices"
     OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
@@ -534,6 +574,7 @@ EOF
     "$opsi" --vault "$dir" topic hold go >/dev/null
     OPSI_NOW=$(ago 400000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 399000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 398000) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
     exam_record 395000 record rust r4.3 gate pass --question "ownership capstone"
     exam_record 180000 record rust r4.2 review good --question "borrowing and slices"
     OPSI_NOW=$(ago 45000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
@@ -545,10 +586,12 @@ EOF
     ;;
   reentry)
     "$opsi" --vault "$dir" topic hold go >/dev/null
-    OPSI_NOW=$(ago 140000) "$opsi" --vault "$dir" override rust r1.1 3 --note "placed by hand" >/dev/null
-    exam_record 138000 record rust r1.2 gate pass --question "basics capstone"
-    OPSI_NOW=$(ago 135000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
-    exam_record 130000 record rust r4.2 gate pass --question "ownership capstone"
+    OPSI_NOW=$(ago 430000) "$opsi" --vault "$dir" override rust r1.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 429000) "$opsi" --vault "$dir" override rust r1.2 3 --note "built and checked" >/dev/null
+    exam_record 425000 record rust r1.2 gate pass --question "basics capstone"
+    OPSI_NOW=$(ago 405000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 404000) "$opsi" --vault "$dir" override rust r4.2 3 --note "built and checked" >/dev/null
+    exam_record 400000 record rust r4.2 gate pass --question "ownership capstone"
     OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
     as t5 30 say "Welcome back. You can pick up with Recoverable errors with Result, or start with a sitting to see what has slipped."
     register ""
