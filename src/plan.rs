@@ -268,7 +268,7 @@ pub struct Step {
     /// An optional mixed quick check offered at most once a week per subject.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
-    /// A part capstone conversation rather than a per-lesson exam.
+    /// A part project step or a quick check that finishes confirming a part.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub capstone: bool,
     /// For a lesson: how many sources `resources.md` lists under it, as `opsi resources`
@@ -425,7 +425,16 @@ fn module_finished(topic: &Topic, module: &str, state: &State, config: &Config) 
         return nodes
             .iter()
             .filter(|node| node.id != capstone.id)
-            .all(|node| state.level(&node_key(&topic.name, &node.id)) >= 3);
+            .all(|node| {
+                let needed = if graph::cover_weight(&topic.name, capstone, &node.id)
+                    >= graph::CAPSTONE_COVER_MIN
+                {
+                    4
+                } else {
+                    3
+                };
+                state.level(&node_key(&topic.name, &node.id)) >= needed
+            });
     }
     for node in nodes {
         if state.level(&node_key(&topic.name, &node.id)) < config.target_level {
@@ -433,6 +442,34 @@ fn module_finished(topic: &Topic, module: &str, state: &State, config: &Config) 
         }
     }
     true
+}
+
+/// Whether `node` is a covered lesson in a capstone module whose walkthrough passed
+/// (`cap >= 4`) yet `node` stayed at level 3 (for instance, after a miss in the walkthrough)
+/// and now waits on a one-item examiner quick check to confirm the part once its recap and
+/// hold are done.
+fn is_part_confirm_check(topic: &Topic, node: &Node, state: &State) -> bool {
+    if node.capstone {
+        return false;
+    }
+    let Some(cap) = topic.graph.module_capstone(&node.module) else {
+        return false;
+    };
+    if state.level(&node_key(&topic.name, &cap.id)) < 4 {
+        return false;
+    }
+    if graph::cover_weight(&topic.name, cap, &node.id) < graph::CAPSTONE_COVER_MIN {
+        return false;
+    }
+    let key = node_key(&topic.name, &node.id);
+    let Some(node_state) = state.node(&key) else {
+        return false;
+    };
+    node_state.level == 3
+        && node_state.card.is_some()
+        && !node_state.needs_recap()
+        && !node_state.tutor_held
+        && !node_state.appeal_open
 }
 
 /// Up to three due, non-provisional one-hop foundations of `lesson_key` that leave the
@@ -443,9 +480,9 @@ pub fn absorbed_foundations(topics: &[Topic], state: &State, lesson_key: &str) -
     };
     let mut eligible: Vec<(bool, f64, f64, String)> = Vec::new();
     for foundation in graph::foundations(&topic.name, node) {
-        if find_node(topics, &foundation.key).is_none() {
+        let Some((f_topic, f_node)) = find_node(topics, &foundation.key) else {
             continue;
-        }
+        };
         let Some(f_state) = state.node(&foundation.key) else {
             continue;
         };
@@ -453,6 +490,8 @@ pub fn absorbed_foundations(topics: &[Topic], state: &State, lesson_key: &str) -
             || f_state.tutor_held
             || f_state.progress.provisional
             || f_state.appeal_open
+            || (f_state.gate_ready && !f_state.needs_recap())
+            || is_part_confirm_check(f_topic, f_node, state)
             || !(f_state.review_due() || f_state.freshness == Some(Freshness::Faded))
         {
             continue;
@@ -906,6 +945,19 @@ pub fn today_with_requests(
         absorbed_set.extend(absorbed);
     }
 
+    // Part-confirming checks: covered lessons left at level 3 after a passing walkthrough,
+    // once their recap is done and the hold has passed, outside the weekly limit.
+    let mut confirm_checks: Vec<String> = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            if is_part_confirm_check(topic, node, state) {
+                confirm_checks.push(node_key(&topic.name, &node.id));
+            }
+        }
+    }
+    sort_in_graph_order(topics, &mut confirm_checks);
+    let confirm_set: BTreeSet<String> = confirm_checks.iter().cloned().collect();
+
     // Optional weekly mixed check: active (or keep_fresh) subjects, >= 7 days since last
     // examiner review, unabsorbed due or faded items, at most 5, best remembered first.
     let mut due: Vec<String> = Vec::new();
@@ -916,7 +968,7 @@ pub fn today_with_requests(
         }
         for node in &topic.graph.nodes {
             let key = node_key(&topic.name, &node.id);
-            if absorbed_set.contains(&key) {
+            if absorbed_set.contains(&key) || confirm_set.contains(&key) {
                 continue;
             }
             let Some(node_state) = state.node(&key) else {
@@ -1032,6 +1084,19 @@ pub fn today_with_requests(
         gate.capstone = true;
         open.push(gate);
     }
+    for key in &confirm_checks {
+        if requested_nodes.contains(key) {
+            continue;
+        }
+        let mut check = step(
+            StepKind::Reviews,
+            config.schedule.review_minutes_each,
+            vec![key.clone()],
+        );
+        check.topic = Some(topic_of(key).to_string());
+        check.capstone = true;
+        open.push(check);
+    }
     open.extend(other_lessons);
 
     let mut recaps = Vec::new();
@@ -1071,21 +1136,12 @@ pub fn today_with_requests(
         open.push(check);
     }
 
-    let fading = kept
-        .iter()
-        .filter(|item| item.freshness == Some(Freshness::Fading))
-        .count();
-    let faded = kept
-        .iter()
-        .filter(|item| item.freshness == Some(Freshness::Faded))
-        .count();
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
     let mut agenda = agenda(
         done,
         open,
         budget_minutes.saturating_sub(minutes_done),
-        fading,
-        faded,
+        state,
     );
     for step in agenda
         .iter_mut()
@@ -1485,13 +1541,7 @@ fn done_today(
 /// then the new lessons that wait for tomorrow. A started step always fits, and its
 /// minutes come out of `left` first; a waiting one uses none and starts nothing. The
 /// first open examiner step starts the one examiner session that takes them all.
-fn agenda(
-    done: Vec<Step>,
-    open: Vec<Step>,
-    mut left: u32,
-    fading: usize,
-    faded: usize,
-) -> Vec<Step> {
+fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32, state: &State) -> Vec<Step> {
     for step in &open {
         if step.started {
             left = left.saturating_sub(step.minutes);
@@ -1555,8 +1605,13 @@ fn agenda(
             match step.kind {
                 StepKind::Reviews => {
                     takes.reviews += step.nodes.len();
-                    takes.fading += fading;
-                    takes.faded += faded;
+                    for key in &step.nodes {
+                        match state.node(key).and_then(|n| n.freshness) {
+                            Some(Freshness::Fading) => takes.fading += 1,
+                            Some(Freshness::Faded) => takes.faded += 1,
+                            None => {}
+                        }
+                    }
                 }
                 StepKind::Gate => takes.gates += 1,
                 _ => takes.teach_checks += 1,
@@ -4698,5 +4753,212 @@ module = "m2"
                 },
             ]
         );
+    }
+
+    #[test]
+    fn unconfirmed_part_lesson_gets_one_item_confirming_check_after_recap_and_hold() {
+        let graph = r#"
+title = "Signals"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a1"
+title = "Fourier Series"
+module = "m1"
+[[node]]
+id = "a2"
+title = "Side Note"
+module = "m1"
+requires = ["a1"]
+[[node]]
+id = "cap1"
+title = "Filter Build"
+module = "m1"
+capstone = true
+requires = ["a1", "a2"]
+covers = { a1 = 0.6, a2 = 0.3 }
+"#;
+        let config = Config::default();
+        let mut records = Vec::new();
+        for id in ["a1", "a2", "cap1"] {
+            let mut ov = rec("2026-11-01T09:00:00+00:00", id, Kind::Override, None);
+            ov.level = Some(3);
+            ov.note = Some("done".to_string());
+            records.push(ov);
+        }
+        // Day 10: walkthrough passes on cap1, but examiner records a miss on a1.
+        records.push(rec(
+            "2026-11-10T09:00:00+00:00",
+            "a1",
+            Kind::Review,
+            Some(Grade::Again),
+        ));
+        records.push(rec(
+            "2026-11-10T09:05:00+00:00",
+            "cap1",
+            Kind::Gate,
+            Some(Grade::Good),
+        ));
+
+        // Right after walkthrough: a1 needs a recap, no confirming check yet.
+        let now1 = at("2026-11-10T10:00:00+00:00");
+        let topics1 = vec![topic(graph, records.clone())];
+        let state1 = derive(&topics1, &config, now1);
+        assert_eq!(state1.level("t/cap1"), 4);
+        assert_eq!(state1.level("t/a1"), 3);
+        let plan1 = today(&topics1, &state1, &config, now1, 45, &BTreeMap::new(), None).unwrap();
+        assert!(
+            plan1
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Lesson && s.recap && s.nodes == ["t/a1"])
+        );
+        assert!(
+            !plan1
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today)
+        );
+
+        // Day 11 09:00: tutor recaps a1.
+        records.push(rec("2026-11-11T09:00:00+00:00", "a1", Kind::Lesson, None));
+        let hold_now = at("2026-11-11T15:00:00+00:00");
+        let topics2 = vec![topic(graph, records.clone())];
+        let state2 = derive(&topics2, &config, hold_now);
+        let plan2 = today(
+            &topics2,
+            &state2,
+            &config,
+            hold_now,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !plan2
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today),
+            "confirming check must wait for the 20h tutor hold"
+        );
+
+        // Day 12 09:00: 24h after recap (hold passed), only 2 days after the walkthrough's
+        // examiner review (inside the 7-day weekly limit) and well before a1's card.due, in
+        // the only/last part with keep_fresh=false.
+        let ready_now = at("2026-11-12T09:00:00+00:00");
+        let state3 = derive(&topics2, &config, ready_now);
+        let plan3 = today(
+            &topics2,
+            &state3,
+            &config,
+            ready_now,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        let confirm = plan3
+            .agenda
+            .iter()
+            .find(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today)
+            .expect("unconfirmed part lesson must be offered as a confirming check");
+        assert!(!confirm.optional, "confirming check is not optional");
+        assert!(confirm.capstone, "confirming check belongs to the part");
+        assert_eq!(confirm.nodes, vec!["t/a1"]);
+        assert_eq!(
+            confirm.start.as_deref(),
+            Some(&["examiner".to_string()][..])
+        );
+        assert_eq!(confirm.takes.map(|t| t.reviews), Some(1));
+        assert!(
+            plan3.reviews.is_empty(),
+            "confirming check must not be listed in optional reviews"
+        );
+        let text = crate::render::today_text(&plan3);
+        assert!(
+            text.contains("confirming the part"),
+            "today text must list confirming check as confirming the part:\n{text}"
+        );
+        assert!(
+            !text.contains("Quick check (optional)"),
+            "today text must not list confirming check as optional:\n{text}"
+        );
+        assert!(
+            !text.contains("Fourier Series") && !text.contains("t/a1"),
+            "today text must not name quick-check items:\n{text}"
+        );
+
+        // Examiner confirms a1 -> level 4, part finishes (a2 < 0.5 stays level 3), subject quiet.
+        records.push(rec(
+            "2026-11-12T09:10:00+00:00",
+            "a1",
+            Kind::Review,
+            Some(Grade::Good),
+        ));
+        let done_now = at("2026-11-13T09:00:00+00:00");
+        let topics4 = vec![topic(graph, records)];
+        let state4 = derive(&topics4, &config, done_now);
+        assert_eq!(state4.level("t/a1"), 4);
+        let plan4 = today(
+            &topics4,
+            &state4,
+            &config,
+            done_now,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !plan4
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today),
+            "finished subject should be quiet once a1 is confirmed"
+        );
+    }
+
+    #[test]
+    fn gate_ready_faded_foundation_is_not_absorbed_into_next_lesson() {
+        let graph = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+requires = ["a"]
+"#;
+        let config = Config::default();
+        let mut ov = rec("2026-08-01T09:00:00+00:00", "a", Kind::Override, None);
+        ov.level = Some(3);
+        ov.note = Some("done".to_string());
+        let topics = vec![topic(graph, vec![ov])];
+        let now = at("2026-11-01T09:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let a = state.node("t/a").unwrap();
+        assert!(a.gate_ready);
+        assert!(!a.needs_recap());
+        assert_eq!(a.freshness, Some(Freshness::Faded));
+
+        assert!(
+            absorbed_foundations(&topics, &state, "t/b").is_empty(),
+            "gate-ready non-capstone foundation must stay in Exams ready, not be absorbed"
+        );
+        let plan = today(&topics, &state, &config, now, 60, &BTreeMap::new(), None).unwrap();
+        assert_eq!(plan.gates, vec!["t/a"]);
+        let b = plan
+            .agenda
+            .iter()
+            .find(|s| s.kind == StepKind::Lesson && s.nodes == ["t/b"])
+            .unwrap();
+        assert_eq!(b.absorbed, 0);
     }
 }

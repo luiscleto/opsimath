@@ -385,14 +385,14 @@ pub fn today_text(today: &Today) -> String {
         .filter(|step| {
             step.status == StepStatus::Today
                 && (matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
-                    || (step.kind == StepKind::Gate && step.capstone))
+                    || (step.capstone && matches!(step.kind, StepKind::Gate | StepKind::Reviews)))
         })
         .collect();
     let has_today_focus = next.iter().any(|step| !step.recap);
     let beyond_next = today.agenda.iter().find(|step| {
         step.status == StepStatus::Beyond
             && ((matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic) && !step.recap)
-                || (step.kind == StepKind::Gate && step.capstone))
+                || (step.capstone && matches!(step.kind, StepKind::Gate | StepKind::Reviews)))
     });
     if today.focus.is_empty() && next.is_empty() && beyond_next.is_none() {
         out.push_str("  no open lessons\n");
@@ -404,6 +404,15 @@ pub fn today_text(today: &Today) -> String {
             out.push_str(&format!(
                 "  {}  part project, {} min\n",
                 step_label(today, step),
+                step.minutes
+            ));
+            continue;
+        }
+        if step.kind == StepKind::Reviews && step.capstone {
+            out.push_str(&format!(
+                "  {}  confirming the part, {}, {} min\n",
+                confirm_subject(today, step),
+                count(step.nodes.len(), "item"),
                 step.minutes
             ));
             continue;
@@ -442,6 +451,13 @@ pub fn today_text(today: &Today) -> String {
             out.push_str(&format!(
                 "  {}  part project, {} min, beyond today's time\n",
                 step_label(today, beyond_next),
+                beyond_next.minutes
+            ));
+        } else if beyond_next.kind == StepKind::Reviews && beyond_next.capstone {
+            out.push_str(&format!(
+                "  {}  confirming the part, {}, {} min, beyond today's time\n",
+                confirm_subject(today, beyond_next),
+                count(beyond_next.nodes.len(), "item"),
                 beyond_next.minutes
             ));
         } else {
@@ -495,7 +511,7 @@ pub fn today_text(today: &Today) -> String {
         }
     }
 
-    let reviews_fit = open(StepKind::Reviews).next().is_some();
+    let reviews_fit = open(StepKind::Reviews).any(|step| step.optional);
     if reviews_fit {
         out.push_str(&format!(
             "\nQuick check (optional): {} ({} minutes)\n",
@@ -518,6 +534,15 @@ pub fn today_text(today: &Today) -> String {
             if status == StepStatus::Beyond && step.kind == StepKind::Reviews && step.optional {
                 out.push_str(&format!(
                     "  quick check (optional)  {}  {}\n",
+                    count(step.nodes.len(), "item"),
+                    estimate_text(step),
+                ));
+                continue;
+            }
+            if status == StepStatus::Beyond && step.kind == StepKind::Reviews && step.capstone {
+                out.push_str(&format!(
+                    "  confirming the part  {} ({})  {}\n",
+                    confirm_subject(today, step),
                     count(step.nodes.len(), "item"),
                     estimate_text(step),
                 ));
@@ -625,6 +650,15 @@ fn step_word(kind: StepKind) -> &'static str {
         StepKind::Lesson => "lesson",
         StepKind::Diagnostic => "placement check",
     }
+}
+
+fn confirm_subject<'a>(today: &'a Today, step: &'a Step) -> &'a str {
+    step.topic
+        .as_deref()
+        .and_then(|t| today.topic_titles.get(t))
+        .map(String::as_str)
+        .or(step.topic.as_deref())
+        .unwrap_or("part")
 }
 
 /// For a done exam, review or teach-back step, where its grades stand on appeal: a grade
