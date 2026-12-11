@@ -15,6 +15,8 @@ pub struct MapTopic {
     /// The level the learner aims for, the vault's.
     #[serde(default)]
     pub target_level: Option<u8>,
+    #[serde(default)]
+    pub keep_fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -24,10 +26,32 @@ pub struct MapModule {
     pub nodes: Vec<MapNode>,
 }
 
+/// How fresh a reviewed lesson is when it is no longer fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Freshness {
+    Fading,
+    Faded,
+    #[serde(other)]
+    Other,
+}
+
+impl Freshness {
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Freshness::Fading => Some("fading"),
+            Freshness::Faded => Some("faded"),
+            Freshness::Other => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MapNode {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub capstone: bool,
     pub level: u8,
     pub provisional: bool,
     /// The day its next review opens.
@@ -39,6 +63,9 @@ pub struct MapNode {
     pub retrievability: Option<f64>,
     /// Fading: its recall is low.
     pub stale: bool,
+    /// Freshness hint when no longer fresh: `fading` or `faded`.
+    #[serde(default)]
+    pub freshness: Option<Freshness>,
     /// When its exam opens, for a lesson at level 3.
     #[serde(default)]
     pub gate_opens: Option<Time>,
@@ -159,6 +186,23 @@ mod tests {
         assert_eq!(node.due, NaiveDate::from_ymd_opt(2026, 11, 25));
         assert!(find_node(&map, "go/r9.1").is_none());
         assert!(find_node(&map, "r9.1").is_none());
+        assert!(!map[0].keep_fresh);
+        assert!(!node.capstone);
+        assert_eq!(node.freshness, None);
+
+        let newer = r#"[{"name": "rust", "title": "Rust", "keep_fresh": true, "modules": [
+          {"id": "r1", "title": "Ownership", "nodes": [
+            {"id": "r1.1", "title": "Moves", "level": 4, "provisional": false, "review_due": false,
+             "stale": true, "freshness": "faded", "gate_ready": false, "unlocked": true, "focus": false, "appeal_open": false},
+            {"id": "r1.4", "title": "Ownership capstone", "capstone": true, "level": 3, "provisional": false,
+             "review_due": false, "stale": false, "gate_ready": true, "unlocked": true, "focus": false, "appeal_open": false}]}]}]"#;
+        let parsed: Vec<MapTopic> = parse("map", newer).unwrap();
+        assert!(parsed[0].keep_fresh);
+        assert_eq!(
+            find_node(&parsed, "rust/r1.1").unwrap().freshness,
+            Some(Freshness::Faded)
+        );
+        assert!(find_node(&parsed, "rust/r1.4").unwrap().capstone);
     }
 
     #[test]

@@ -183,7 +183,7 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
     }
     let subjects = day.map(|d| d.subjects.as_slice()).unwrap_or_default();
     if !subjects.is_empty() {
-        let target = day.and_then(Day::target_summary);
+        let any_lessons = subjects.iter().any(|s| s.lessons > 0);
         rest = rest.child(
             v_flex()
                 .child(
@@ -194,16 +194,16 @@ pub fn draw(home: Home, width: Pixels, frame: &thread::Frame) -> Div {
                         .gap_y(px(2.))
                         .mb(px(4.))
                         .child(heading("Subjects", p))
-                        .when_some(target.clone(), |el, target| {
+                        .when(any_lessons, |el| {
                             el.child(
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(p.muted)
-                                    .child(format!("lessons at {target}")),
+                                    .child("worked through or confirmed"),
                             )
                         }),
                 )
-                .child(day::home_subjects(subjects, target.is_some(), &actions, p)),
+                .child(day::home_subjects(subjects, &actions, p)),
         );
     }
     rest = rest.child(conversation_list(

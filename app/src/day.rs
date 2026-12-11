@@ -235,15 +235,20 @@ pub fn steps(day: &Day, actions: &Actions, p: Palette, wide: bool) -> Div {
         Some(HomeLead::Today(i)) if wide => Some(i),
         _ => None,
     };
-    let gutter = Some(gutter(day.steps.len()));
+    let mut number = 0usize;
+    let total_numbered = day.steps.iter().filter(|s| !s.optional).count();
+    let gutter = Some(gutter(total_numbered.max(1)));
     v_flex()
         .gap(px(if wide { 4. } else { 10. }))
         .children(day.steps.iter().enumerate().map(|(i, s)| {
             let lead = Some(i) == next;
             let mark = if s.state == StepState::Done {
                 "✓".to_string()
+            } else if s.optional {
+                "·".to_string()
             } else {
-                (i + 1).to_string()
+                number += 1;
+                number.to_string()
             };
             step(
                 ("step", i),
@@ -374,7 +379,7 @@ fn step(
                         .mt(px(lift))
                         .text_size(px(if big { 15.5 } else { 14. }))
                         .line_height(px(title_line))
-                        .font_weight(if done {
+                        .font_weight(if done || step.optional {
                             FontWeight::NORMAL
                         } else if big || !more {
                             FontWeight::MEDIUM
@@ -382,7 +387,7 @@ fn step(
                             FontWeight::NORMAL
                         })
                         .when(!done, |el| {
-                            el.text_color(if big || !more { p.ink } else { p.ink2 })
+                            el.text_color(if step.optional || more { p.ink2 } else { p.ink })
                         })
                         .child(step.title.clone()),
                 )
@@ -460,6 +465,7 @@ fn unbroken(text: &str) -> String {
 }
 
 pub fn coming(coming: &[Coming], p: Palette) -> Div {
+    let any_dated = coming.iter().any(|c| c.dated);
     v_flex()
         .children(coming.iter().map(|c| {
             h_flex()
@@ -475,20 +481,23 @@ pub fn coming(coming: &[Coming], p: Palette) -> Div {
                         .flex_none()
                         .whitespace_nowrap()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(c.date.format("%a %-d %b").to_string()),
+                        .when(!c.dated, |el| el.text_color(p.muted))
+                        .child(c.when.clone()),
                 )
                 .child(div().flex_1().min_w_0().child(c.text.clone()))
         }))
-        .child(
-            div()
-                .mt(px(6.))
-                .text_size(px(12.5))
-                .line_height(relative(1.45))
-                .text_color(p.muted)
-                .child(
-                    "The earliest each one opens, not a deadline. Nothing is lost by coming later.",
-                ),
-        )
+        .when(any_dated, |el| {
+            el.child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.45))
+                    .text_color(p.muted)
+                    .child(
+                        "The earliest each one opens, not a deadline. Nothing is lost by coming later.",
+                    ),
+            )
+        })
 }
 
 /// The day column's subject rows: name, next step or hold status, and a chevron opening
@@ -532,21 +541,16 @@ fn column_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
     }))
 }
 
-const SUBJECT_TOOLTIP: &str = "Lessons and levels, and putting the subject off";
+const SUBJECT_TOOLTIP: &str = "Lessons, progress, and putting the subject off";
 
 /// Home's subjects: each subject line opens Subjects, and below it its next lesson has a
 /// quiet Start of its own so a lesson in any subject is one press away.
-pub fn home_subjects(
-    subjects: &[Subject],
-    shared_target: bool,
-    actions: &Actions,
-    p: Palette,
-) -> Div {
+pub fn home_subjects(subjects: &[Subject], actions: &Actions, p: Palette) -> Div {
     v_flex().gap(px(4.)).children(subjects.iter().map(|s| {
         let topic = s.topic.clone();
         let on_subject = actions.on_subject.clone();
         let group = SharedString::from(format!("home-subject-{}", s.topic));
-        let count = s.home_count(shared_target);
+        let count = s.home_count();
         let hold = s.hold_line().map(str::to_string);
         let bar = s.reached.filter(|_| s.lessons > 0).map(|reached| {
             let share = reached as f32 / s.lessons as f32;

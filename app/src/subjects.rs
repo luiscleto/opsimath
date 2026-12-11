@@ -52,6 +52,8 @@ pub struct Sheet<'a> {
     pub on_step_lesson: OnStep,
     pub on_back: OnClick,
     pub on_link: OnKey,
+    pub on_start: crate::day::OnStart,
+    pub starting: bool,
     pub on_close: OnClick,
     pub hold: crate::hold::Control,
 }
@@ -85,6 +87,8 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
         on_step_lesson,
         on_back,
         on_link,
+        on_start,
+        starting,
         on_close,
         hold,
     } = sheet;
@@ -249,7 +253,15 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
                         .on_click(on_back),
                     ),
                 )
-                .child(lesson_detail(detail, reading, &no_records, &on_link, p));
+                .child(lesson_detail(
+                    detail,
+                    reading,
+                    &no_records,
+                    &on_link,
+                    &on_start,
+                    starting,
+                    p,
+                ));
             lesson_pane(detail_focus, detail_scroll, content, p)
                 .flex_1()
                 .min_h_0()
@@ -313,13 +325,20 @@ pub fn draw(sheet: Sheet, frame: &Frame) -> Div {
             .px(px(28.))
             .py(px(22.))
             .child(match detail {
-                Some(detail) => {
-                    lesson_detail(detail, reading, &no_records, &on_link, p).into_any_element()
-                }
+                Some(detail) => lesson_detail(
+                    detail,
+                    reading,
+                    &no_records,
+                    &on_link,
+                    &on_start,
+                    starting,
+                    p,
+                )
+                .into_any_element(),
                 None => div()
                     .text_size(px(14.))
                     .text_color(p.muted)
-                    .child("Open a lesson to see its level and what it rests on.")
+                    .child("Open a lesson to see where it stands and what it rests on.")
                     .into_any_element(),
             });
         let right = lesson_pane(detail_focus, detail_scroll, right_content, p)
@@ -462,27 +481,6 @@ fn empty_pane(pane: Empty, frame: &Frame) -> Div {
     )
 }
 
-fn pips(level: u8, fading: bool, open: bool, group: SharedString, p: Palette) -> Div {
-    h_flex()
-        .w(px(58.))
-        .flex_none()
-        .gap(px(3.))
-        .children((1..=5).map(|step| {
-            let filled = step <= level;
-            let group = group.clone();
-            div()
-                .flex_1()
-                .h(px(6.))
-                .rounded(px(2.))
-                .map(|el| match (filled, fading) {
-                    (true, true) => el.border(px(1.5)).border_color(p.ink2),
-                    (true, false) => el.bg(p.ink2),
-                    (false, _) if open => el.bg(p.paper),
-                    (false, _) => el.bg(p.rule2).group_hover(group, |el| el.bg(p.paper)),
-                })
-        }))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn row(
     lesson: &Lesson,
@@ -516,26 +514,13 @@ fn row(
         .when(!open, |el| el.hover(|el| el.bg(p.hover).text_color(p.ink2)))
         .active(|el| el.bg(p.selected).text_color(p.ink2))
         .child(
-            h_flex()
+            div()
                 .w_full()
-                .items_start()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .line_height(relative(1.3))
-                        .text_color(p.ink)
-                        .child(lesson.title.clone()),
-                )
-                .child(div().flex_none().mt(px(6.)).child(pips(
-                    lesson.level,
-                    lesson.fading,
-                    open,
-                    row_id.clone(),
-                    p,
-                ))),
+                .min_w_0()
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(relative(1.3))
+                .text_color(p.ink)
+                .child(lesson.title.clone()),
         )
         .child(
             h_flex()
@@ -607,6 +592,8 @@ fn lesson_detail(
     reading: &[Source],
     no_records: &str,
     on_link: &OnKey,
+    on_start: &crate::day::OnStart,
+    starting: bool,
     p: Palette,
 ) -> Div {
     let links: Vec<Stateful<Div>> = reading
@@ -632,27 +619,38 @@ fn lesson_detail(
             )
         })
         .collect();
-    let ladder = h_flex()
-        .items_start()
-        .gap(px(4.))
-        .mt(px(18.))
-        .mb(px(6.))
-        .children((1..=5).map(|step| {
-            let filled = step <= detail.level;
-            div()
-                .flex_1()
-                .min_w_0()
-                .pt(px(6.))
-                .border_t(px(4.))
-                .border_color(if filled { p.ink2 } else { p.rule2 })
-                .text_size(px(11.5))
-                .line_height(relative(1.25))
-                .text_color(if filled { p.ink } else { p.muted })
-                .when(step == detail.level, |el| {
-                    el.font_weight(FontWeight::SEMIBOLD)
+    let go_over = detail.go_over.as_ref().map(|start| {
+        let args = start.args.clone();
+        let on_start = on_start.clone();
+        let disabled = starting && start.session.is_none();
+        let label = if disabled {
+            "Starting…"
+        } else if start.session.is_some() {
+            "Go to the tutor"
+        } else {
+            "Go over this lesson"
+        };
+        let button = controls::quiet_button_state("go-over-lesson", label, false, disabled, p)
+            .px(px(12.))
+            .py(px(6.))
+            .when(!disabled, |el| {
+                el.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_start(&args, window, cx)
                 })
-                .child(model::level_words(step))
-        }));
+            });
+        v_flex()
+            .mt(px(14.))
+            .items_start()
+            .gap(px(6.))
+            .child(button)
+            .when(start.blocked.is_some(), |el| {
+                el.child(thread::blocked_mark(
+                    "needs you in its terminal".into(),
+                    p.accent,
+                ))
+            })
+    });
     let evidence = detail.evidence.iter().map(|line| {
         h_flex()
             .items_start()
@@ -712,30 +710,36 @@ fn lesson_detail(
                 .text_color(p.muted)
                 .child(detail.summary.clone()),
         )
-        .children(
-            [detail.requires.clone(), detail.target.clone()]
-                .into_iter()
-                .flatten()
-                .map(|line| {
-                    div()
-                        .mt(px(4.))
-                        .text_size(px(14.))
-                        .text_color(p.ink2)
-                        .child(line)
-                }),
+        .child(
+            div()
+                .mt(px(6.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if detail.fading { p.muted } else { p.ink2 })
+                .when(detail.fading, |el| el.italic())
+                .child(detail.standing.clone()),
         )
+        .when_some(detail.requires.clone(), |el, line| {
+            el.child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(14.))
+                    .text_color(p.ink2)
+                    .child(line),
+            )
+        })
         .when(!links.is_empty(), |el| {
             el.child(h_flex().flex_wrap().gap(px(8.)).mt(px(12.)).children(links))
         })
-        .child(ladder)
+        .children(go_over)
         .child(
             div()
-                .mt(px(16.))
+                .mt(px(18.))
                 .mb(px(8.))
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.muted)
-                .child("Where the level comes from"),
+                .child("Where this comes from"),
         )
         .child(
             v_flex()

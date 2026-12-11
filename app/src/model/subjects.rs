@@ -4,7 +4,7 @@
 use chrono::{DateTime, Local};
 
 use crate::views::{
-    Evidence, LogEntry, MapNode, MapTopic, Role, Session, StepKind, Today, find_node,
+    Evidence, Freshness, LogEntry, MapNode, MapTopic, Role, Session, StepKind, Today, find_node,
 };
 
 use super::alerts::Blocked;
@@ -82,19 +82,39 @@ pub struct LessonStart {
     pub blocked: Option<Blocked>,
 }
 
-/// The live tutor session already open for `args` (`["tutor", topic, node]`), if any.
+/// The live tutor session already open for `args`: a lesson tutor for
+/// `["tutor", topic, node]`, or a subject-scoped tutor for `["tutor", topic]` or
+/// `["tutor", topic, "--about", ...]`.
 pub fn open_lesson_session<'a>(sessions: &'a [Session], args: &[String]) -> Option<&'a Session> {
-    let [role, topic, node] = args else {
-        return None;
+    let (topic, node) = match args {
+        [role, topic, node] if role == "tutor" && node != "--about" => {
+            (topic.as_str(), Some(node.as_str()))
+        }
+        [role, topic] if role == "tutor" => (topic.as_str(), None),
+        [role, topic, flag, ..] if role == "tutor" && flag == "--about" => (topic.as_str(), None),
+        _ => return None,
     };
-    if role != "tutor" {
-        return None;
-    }
     sessions.iter().find(|s| {
-        s.role == Role::Tutor
-            && s.topic.as_deref() == Some(topic.as_str())
-            && s.node.as_deref() == Some(node.as_str())
+        s.role == Role::Tutor && s.topic.as_deref() == Some(topic) && s.node.as_deref() == node
     })
+}
+
+/// How to open a review tutor on `topic/node_id` (`opsi start tutor <topic> --about <node>`).
+fn go_over_start(topic: &str, node_id: &str, sessions: &[Session]) -> LessonStart {
+    let live = sessions
+        .iter()
+        .find(|s| s.role == Role::Tutor && s.topic.as_deref() == Some(topic) && s.node.is_none());
+    LessonStart {
+        args: vec![
+            "tutor".into(),
+            topic.into(),
+            "--about".into(),
+            node_id.into(),
+        ],
+        underway: live.is_some(),
+        session: live.map(|s| s.id.clone()),
+        blocked: live.and_then(Blocked::of),
+    }
 }
 
 /// How to start `topic/node_id` as a tutor lesson, noting if one is already under way.
@@ -129,11 +149,11 @@ pub(super) fn lesson_start(
 pub struct Lesson {
     pub key: String,
     pub title: String,
-    pub level: u8,
-    /// Its level in words: "can do alone · fading".
+    pub capstone: bool,
+    /// Its state in words: "confirmed · fading", "capstone · worked through".
     pub standing: String,
     pub fading: bool,
-    /// What it waits for: "review due", "exam opens Tue 24 Nov".
+    /// What it waits for: "next", "capstone ready", "waits for Moves".
     pub waits: String,
     /// It is the learner's to do now.
     pub now: bool,
@@ -165,32 +185,42 @@ pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Pa
         .collect()
 }
 
-fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
-    let mut standing = if node.provisional {
-        format!("{} · placed, unconfirmed", level_words(node.level))
-    } else {
-        level_words(node.level).to_string()
-    };
-    if node.stale {
-        standing.push_str(" · fading");
+fn standing(node: &MapNode) -> (String, bool) {
+    let mut parts: Vec<&str> = Vec::new();
+    if node.capstone {
+        parts.push("capstone");
     }
-    let (waits, urgent) = waits(topic, node, map, now);
+    parts.push(level_words(node.level));
+    if node.provisional {
+        parts.push("placed, unconfirmed");
+    }
+    let freshness = node
+        .freshness
+        .and_then(Freshness::word)
+        .or_else(|| node.stale.then_some("fading"));
+    if let Some(word) = freshness {
+        parts.push(word);
+    }
+    (parts.join(" · "), freshness.is_some())
+}
+
+fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
+    let (standing, fading) = standing(node);
+    let (waits, urgent) = waits(node, map, now);
     Lesson {
         key: format!("{}/{}", topic.name, node.id),
         title: node.title.clone(),
-        level: node.level,
+        capstone: node.capstone,
         standing,
-        fading: node.stale,
+        fading,
         waits,
         now: urgent,
     }
 }
 
-/// The level the subject aims for, and the lesson is at or past it.
-pub(super) fn at_target(topic: &MapTopic, node: &MapNode) -> bool {
-    topic
-        .target_level
-        .is_some_and(|target| node.level >= target)
+/// A lesson that has been worked through or confirmed.
+pub(super) fn reached(node: &MapNode) -> bool {
+    node.level >= 3
 }
 
 /// "Recoverable errors with Result and Custom error types".
@@ -202,12 +232,7 @@ fn titles(map: &[MapTopic], keys: &[String]) -> String {
     join_and(&names)
 }
 
-fn waits(
-    topic: &MapTopic,
-    node: &MapNode,
-    map: &[MapTopic],
-    now: DateTime<Local>,
-) -> (String, bool) {
+fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, bool) {
     if node.appeal_open {
         return ("under appeal".into(), false);
     }
@@ -215,23 +240,19 @@ fn waits(
         return ("next".into(), true);
     }
     if node.gate_ready {
-        return ("exam open".into(), true);
+        let label = if node.capstone {
+            "capstone ready"
+        } else {
+            "exam open"
+        };
+        return (label.into(), true);
     }
-    if node.review_due {
-        return ("review due".into(), true);
-    }
-    if let (3, Some(opens)) = (node.level, node.gate_opens) {
+    if let Some(opens) = node.gate_opens
+        && ((node.capstone && node.level < 4) || (!node.capstone && node.level == 3))
+    {
         let day = opens.with_timezone(&Local).date_naive();
-        if node.due.is_none_or(|due| due >= day) {
-            return (format!("exam opens {}", on_day(day, now)), false);
-        }
-    }
-    if let (1.., Some(due)) = (node.level, node.due) {
-        let opens = format!("review opens {}", on_day(due, now));
-        if at_target(topic, node) {
-            return (format!("at your target · {opens}"), false);
-        }
-        return (opens, false);
+        let kind = if node.capstone { "capstone" } else { "exam" };
+        return (format!("{kind} opens {}", on_day(day, now)), false);
     }
     if !node.unlocked && !node.waits_for.is_empty() {
         return (format!("waits for {}", titles(map, &node.waits_for)), false);
@@ -239,35 +260,35 @@ fn waits(
     if !node.unlocked {
         return ("locked".into(), false);
     }
-    if at_target(topic, node) {
-        return ("at your target".into(), false);
-    }
     (String::new(), false)
 }
 
-/// An open lesson on the Subjects sheet: its level, why, and how well it is recalled.
+/// An open lesson on the Subjects sheet: its state, what it rests on, and the action to
+/// go over it once worked through or confirmed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LessonDetail {
     pub title: String,
-    /// "Ownership · review due · recall about 70%".
+    /// "Ownership · capstone ready" or "Errors".
     pub summary: String,
-    pub level: u8,
-    /// "At your target. Reviews keep it there."
-    pub target: Option<String>,
+    /// Its state in words, with a quiet freshness hint when fading or faded.
+    pub standing: String,
+    pub fading: bool,
     /// "Builds on Recoverable errors with Result."
     pub requires: Option<String>,
+    /// Quiet action to open a review tutor on a worked-through or confirmed lesson.
+    pub go_over: Option<LessonStart>,
     pub evidence: Vec<Line>,
 }
 
-/// One record behind a lesson's level, newest first.
+/// One record behind a lesson's standing, newest first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub date: String,
     pub what: String,
     pub how: String,
-    /// The level it set, when it set one.
+    /// The state it set, when it set one.
     pub level: String,
-    /// It counted toward the level.
+    /// It counted toward the standing.
     pub counted: bool,
 }
 
@@ -277,6 +298,7 @@ pub fn detail(
     map: &[MapTopic],
     key: &str,
     log: &[LogEntry],
+    sessions: &[Session],
     now: DateTime<Local>,
 ) -> Option<LessonDetail> {
     let node = topic.node(key)?;
@@ -284,37 +306,35 @@ pub fn detail(
         .modules
         .iter()
         .find(|module| module.nodes.iter().any(|n| n.id == node.id))?;
-    let (waiting, _) = waits(topic, node, map, now);
-    let recall = node
-        .retrievability
-        .map(|r| format!("recall about {}%", ((r * 10.).round() * 10.) as u32));
-    let summary = [Some(module.title.clone()), Some(waiting), recall]
+    let (waiting, _) = waits(node, map, now);
+    let summary = [Some(module.title.clone()), Some(waiting)]
         .into_iter()
         .flatten()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
+    let (standing, fading) = standing(node);
     let mut evidence: Vec<Line> = log
         .iter()
         .filter(|entry| entry.node == key && !entry.struck && !entry.void)
-        .filter_map(|entry| line(entry, now))
+        .filter_map(|entry| line(entry, node.capstone, now))
         .collect();
     evidence.reverse();
-    let target =
-        at_target(topic, node).then(|| "At your target. Reviews keep it there.".to_string());
     let requires =
         (!node.requires.is_empty()).then(|| format!("Builds on {}.", titles(map, &node.requires)));
+    let go_over = reached(node).then(|| go_over_start(&topic.name, &node.id, sessions));
     Some(LessonDetail {
         title: node.title.clone(),
         summary,
-        level: node.level,
-        target,
+        standing,
+        fading,
         requires,
+        go_over,
         evidence,
     })
 }
 
-fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
+fn line(entry: &LogEntry, capstone: bool, now: DateTime<Local>) -> Option<Line> {
     let set_aside = entry.appeal.as_deref() == Some("set-aside");
     let passed = entry.passed() || entry.appeal.as_deref() == Some("regraded");
     let help = if entry.assisted { ", with help" } else { "" };
@@ -353,14 +373,20 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
             (outcome("Lab", "done"), checked.to_string())
         }
         Evidence::Lab => (outcome("Lab", "done"), who),
-        Evidence::Review => (outcome("Review", "confirmed"), format!("{who}{on_appeal}")),
-        Evidence::Gate => (outcome("Exam", "confirmed"), format!("{who}{on_appeal}")),
+        Evidence::Review => (
+            outcome("Quick check", "confirmed"),
+            format!("{who}{on_appeal}"),
+        ),
+        Evidence::Gate => (
+            outcome(if capstone { "Capstone" } else { "Exam" }, "confirmed"),
+            format!("{who}{on_appeal}"),
+        ),
         Evidence::Teach => (
             outcome("Teach-back", "confirmed"),
             format!("{who}{on_appeal}"),
         ),
         Evidence::Override => (
-            "Level set by hand".to_string(),
+            "Standing set by hand".to_string(),
             entry.note.clone().unwrap_or_default(),
         ),
         Evidence::Appeal => (
@@ -397,10 +423,8 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::fixtures::{at, map_node, now, resume, rust_map, today, views};
-    use crate::model::{Views, day};
+    use crate::model::fixtures::{at, map_node, now, resume, rust_map, today};
     use crate::views::Role;
-    use chrono::NaiveDate;
 
     fn entry(node: &str, kind: Evidence, grade: Option<&str>, ts: &str, by: &str) -> LogEntry {
         LogEntry {
@@ -427,6 +451,7 @@ mod tests {
             title: "Chemistry".into(),
             modules: vec![],
             target_level: Some(4),
+            keep_fresh: false,
         };
         let mut plan = today(vec![]);
         assert_eq!(
@@ -463,30 +488,44 @@ mod tests {
     }
 
     #[test]
-    fn subjects_list_each_lesson_with_what_it_waits_for() {
-        let mut due = map_node("r9.1", "Recoverable errors with Result", 4);
-        due.review_due = true;
-        due.stale = true;
-        let mut gate = map_node("r9.2", "Result and the ? operator", 3);
-        gate.gate_opens = Some(at("2026-11-26T10:00:00Z"));
-        let mut later = map_node("r9.3", "Custom error types", 4);
-        later.due = NaiveDate::from_ymd_opt(2026, 12, 1);
-        let mut locked = map_node("r9.4", "Errors in main", 0);
+    fn subjects_list_each_lesson_with_state_freshness_and_capstone() {
+        let mut fading = map_node("r9.1", "Recoverable errors with Result", 4);
+        fading.review_due = true;
+        fading.stale = true;
+        fading.freshness = Some(Freshness::Fading);
+        let mut faded = map_node("r9.2", "Result and the ? operator", 4);
+        faded.stale = true;
+        faded.freshness = Some(Freshness::Faded);
+        let mut cap = map_node("r9.3", "Errors capstone", 0);
+        cap.capstone = true;
+        cap.gate_ready = true;
+        let mut cap_soon = map_node("r9.4", "Later capstone", 0);
+        cap_soon.capstone = true;
+        cap_soon.gate_opens = Some(at("2026-11-26T10:00:00Z"));
+        let mut locked = map_node("r9.5", "Errors in main", 0);
         locked.unlocked = false;
-        let map = rust_map(vec![due, gate, later, locked]);
+        let map = rust_map(vec![fading, faded, cap, cap_soon, locked]);
         let parts = parts(&map[0], &map, now());
         assert_eq!(parts[0].title, "Errors");
         let lessons = &parts[0].lessons;
-        assert_eq!(lessons[0].standing, "can do alone · fading");
+        assert_eq!(lessons[0].standing, "confirmed · fading");
         assert!(lessons[0].fading);
         assert_eq!(
             (lessons[0].waits.as_str(), lessons[0].now),
-            ("review due", true)
+            ("", false),
+            "review_due no longer crowds Subjects rows"
         );
-        assert_eq!(lessons[1].waits, "exam opens Thu 26 Nov");
-        assert_eq!(lessons[2].waits, "at your target · review opens Tue 1 Dec");
+        assert_eq!(lessons[1].standing, "confirmed · faded");
+        assert!(lessons[1].fading);
+        assert!(lessons[2].capstone);
+        assert_eq!(lessons[2].standing, "capstone · not started");
         assert_eq!(
-            (lessons[3].standing.as_str(), lessons[3].waits.as_str()),
+            (lessons[2].waits.as_str(), lessons[2].now),
+            ("capstone ready", true)
+        );
+        assert_eq!(lessons[3].waits, "capstone opens Thu 26 Nov");
+        assert_eq!(
+            (lessons[4].standing.as_str(), lessons[4].waits.as_str()),
             ("not started", "locked")
         );
     }
@@ -547,8 +586,14 @@ mod tests {
                 "examiner",
             ),
         ];
-        let detail = detail(&map[0], &map, "rust/r9.1", &log, now()).unwrap();
-        assert_eq!(detail.summary, "Errors · review due · recall about 70%");
+        let detail = detail(&map[0], &map, "rust/r9.1", &log, &[], now()).unwrap();
+        assert_eq!(detail.summary, "Errors");
+        assert_eq!(detail.standing, "confirmed");
+        let go_over = detail
+            .go_over
+            .as_ref()
+            .expect("confirmed lesson offers Go over");
+        assert_eq!(go_over.args, ["tutor", "rust", "--about", "r9.1"]);
         let lines: Vec<(&str, &str, &str)> = detail
             .evidence
             .iter()
@@ -562,17 +607,17 @@ mod tests {
                 (
                     "Mon 2 Nov",
                     "Practice done, with help",
-                    "in a lesson. Counts toward “can follow along”, not “can do with help”."
+                    "in a lesson. Counts toward “in progress”, not “worked through”."
                 ),
                 ("Sun 1 Nov", "Placement check", "with the dean"),
             ]
         );
         assert!(
             detail.evidence[2].counted,
-            "a pass with help still counts toward level 2"
+            "a pass with help still counts toward in progress"
         );
-        assert_eq!(detail.evidence[3].level, "can follow along");
-        assert!(super::detail(&map[0], &map, "rust/r1.1", &log, now()).is_none());
+        assert_eq!(detail.evidence[3].level, "in progress");
+        assert!(super::detail(&map[0], &map, "rust/r1.1", &log, &[], now()).is_none());
     }
 
     #[test]
@@ -632,14 +677,15 @@ mod tests {
             "learner",
         );
         let said = |e: &LogEntry| {
-            let l = line(e, now()).unwrap();
+            let l = line(e, false, now()).unwrap();
             (l.what, l.how, l.counted)
         };
         assert_eq!(
             said(&lab),
             (
                 "Lab done, with help".into(),
-                "the checker's tests passed. Counts toward “can follow along”, not “can do with help”.".into(),
+                "the checker's tests passed. Counts toward “in progress”, not “worked through”."
+                    .into(),
                 true
             )
         );
@@ -662,7 +708,7 @@ mod tests {
         assert_eq!(
             said(&aside),
             (
-                "Review set aside".into(),
+                "Quick check set aside".into(),
                 "independent check, set aside on appeal".into(),
                 false
             )
@@ -690,56 +736,46 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_lesson_names_what_it_waits_for_and_one_at_target_says_so() {
+    fn go_over_this_lesson_appears_only_for_worked_through_or_confirmed_lessons() {
         let mut first = map_node("r9.1", "Recoverable errors with Result", 2);
         first.due = None;
         let mut second = map_node("r9.2", "Result and the ? operator", 0);
         second.unlocked = false;
         second.requires = vec!["rust/r9.1".into()];
         second.waits_for = vec!["rust/r9.1".into()];
-        let mut done = map_node("r9.3", "Custom error types", 4);
-        done.due = NaiveDate::from_ymd_opt(2026, 12, 1);
+        let mut worked = map_node("r9.3", "Custom error types", 3);
+        worked.freshness = Some(Freshness::Fading);
+        let mut done = map_node("r9.4", "Errors capstone", 4);
+        done.capstone = true;
         done.provisional = true;
-        let map = rust_map(vec![first, second, done]);
+        let map = rust_map(vec![first, second, worked, done]);
         let lessons = &parts(&map[0], &map, now())[0].lessons;
         assert_eq!(lessons[1].waits, "waits for Recoverable errors with Result");
+        assert_eq!(lessons[2].standing, "worked through · fading");
         assert_eq!(
-            lessons[2].waits, "at your target · review opens Tue 1 Dec",
-            "a lesson at the target has a review card, and a provisional level counts"
+            lessons[3].standing,
+            "capstone · confirmed · placed, unconfirmed"
         );
-        let detail = detail(&map[0], &map, "rust/r9.2", &[], now()).unwrap();
+
+        let in_progress = detail(&map[0], &map, "rust/r9.1", &[], &[], now()).unwrap();
+        assert_eq!(in_progress.go_over, None);
+        let locked = detail(&map[0], &map, "rust/r9.2", &[], &[], now()).unwrap();
         assert_eq!(
-            detail.requires.as_deref(),
+            locked.requires.as_deref(),
             Some("Builds on Recoverable errors with Result.")
         );
-        assert_eq!(detail.target, None);
-        let at_target = super::detail(&map[0], &map, "rust/r9.3", &[], now()).unwrap();
-        assert_eq!(
-            at_target.target.as_deref(),
-            Some("At your target. Reviews keep it there.")
-        );
-    }
+        assert_eq!(locked.go_over, None);
 
-    #[test]
-    fn at_level_three_the_review_shows_when_it_opens_before_the_exam() {
-        let mut node = map_node("r9.2", "Result and the ? operator", 3);
-        node.gate_opens = Some(at("2026-11-30T10:00:00Z"));
-        node.due = NaiveDate::from_ymd_opt(2026, 11, 26);
-        let map = rust_map(vec![node]);
-        assert_eq!(
-            parts(&map[0], &map, now())[0].lessons[0].waits,
-            "review opens Thu 26 Nov"
-        );
-        let mut untargeted = map.clone();
-        untargeted[0].target_level = None;
-        let plan = today(vec![]);
-        let seen = Views {
-            map: &untargeted,
-            ..views(&[], &[], Some(&plan))
-        };
-        let rust = &day(&plan, &seen, now()).subjects[1];
-        assert_eq!(rust.progress, "1 lesson", "no target is made up");
-        assert_eq!(rust.reached, None);
+        let mut review_tutor = crate::model::fixtures::tutor("t8", "2026-11-24T17:00:00Z");
+        review_tutor.node = None;
+        review_tutor.status = Some(crate::views::Status::Blocked);
+        let worked_detail =
+            detail(&map[0], &map, "rust/r9.3", &[], &[review_tutor], now()).unwrap();
+        assert_eq!(worked_detail.standing, "worked through · fading");
+        let go_over = worked_detail.go_over.unwrap();
+        assert_eq!(go_over.args, ["tutor", "rust", "--about", "r9.3"]);
+        assert_eq!(go_over.session.as_deref(), Some("t8"));
+        assert!(go_over.blocked.is_some());
     }
 
     #[test]
@@ -747,7 +783,7 @@ mod tests {
         let with_waits = |waits: &str| Lesson {
             key: "rust/r9.1".into(),
             title: "Result".into(),
-            level: 0,
+            capstone: false,
             standing: "not started".into(),
             fading: false,
             waits: waits.into(),
@@ -755,18 +791,12 @@ mod tests {
         };
         assert!(!with_waits("").waits_inline());
         assert!(with_waits("next").waits_inline());
+        assert!(with_waits("capstone ready").waits_inline());
         assert!(with_waits("exam open").waits_inline());
-        assert!(with_waits("review due").waits_inline());
         assert!(with_waits("locked").waits_inline());
         assert!(with_waits("under appeal").waits_inline());
-        assert!(with_waits("at your target").waits_inline());
-        assert!(
-            with_waits("at your target…").waits_inline(),
-            "15 characters (17 bytes in UTF-8) still fits inline"
-        );
+        assert!(!with_waits("capstone opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
-        assert!(!with_waits("review opens Tue 1 Dec").waits_inline());
-        assert!(!with_waits("at your target · review opens Tue 1 Dec").waits_inline());
         assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
         assert!(!with_waits("waits for X").waits_inline());
 
@@ -790,10 +820,12 @@ mod tests {
     }
 
     #[test]
-    fn open_lesson_session_matches_only_a_live_tutor_for_the_same_lesson() {
+    fn open_lesson_session_matches_lesson_and_subject_scoped_tutors() {
         let mut open_tutor = crate::model::fixtures::tutor("t4", "2026-11-24T17:00:00Z");
         open_tutor.node = Some("r9.1".into());
-        let sessions = [open_tutor];
+        let mut review_tutor = crate::model::fixtures::tutor("t5", "2026-11-24T17:10:00Z");
+        review_tutor.node = None;
+        let sessions = [open_tutor, review_tutor];
         assert_eq!(
             open_lesson_session(&sessions, &["tutor".into(), "rust".into(), "r9.1".into()])
                 .map(|s| s.id.as_str()),
@@ -802,6 +834,23 @@ mod tests {
         assert_eq!(
             open_lesson_session(&sessions, &["tutor".into(), "rust".into(), "r9.2".into()]),
             None
+        );
+        assert_eq!(
+            open_lesson_session(
+                &sessions,
+                &[
+                    "tutor".into(),
+                    "rust".into(),
+                    "--about".into(),
+                    "r9.1".into()
+                ]
+            )
+            .map(|s| s.id.as_str()),
+            Some("t5")
+        );
+        assert_eq!(
+            open_lesson_session(&sessions, &["tutor".into(), "rust".into()]).map(|s| s.id.as_str()),
+            Some("t5")
         );
         assert_eq!(
             open_lesson_session(&sessions, &["dean".into(), "rust".into(), "r9.1".into()]),

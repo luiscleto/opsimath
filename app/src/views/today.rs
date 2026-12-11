@@ -15,6 +15,10 @@ pub struct Today {
     pub resumes: Vec<Resume>,
     pub focus: Vec<Focus>,
     pub upcoming: Vec<Upcoming>,
+    #[serde(default)]
+    pub coming_next: Vec<ComingNext>,
+    #[serde(default)]
+    pub reentry: Vec<String>,
     pub agenda: Vec<Step>,
     /// Node titles by `topic/node`.
     pub titles: BTreeMap<String, String>,
@@ -85,6 +89,15 @@ pub struct Upcoming {
     pub node: String,
     pub kind: UpcomingKind,
     pub opens: Time,
+    #[serde(default)]
+    pub capstone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ComingNext {
+    pub node: String,
+    #[serde(default)]
+    pub capstone: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -129,6 +142,18 @@ pub struct Step {
     /// What the examiner session this step starts takes with it.
     #[serde(default)]
     pub takes: Option<Takes>,
+    /// A tutor recap or requested review lesson.
+    #[serde(default)]
+    pub recap: bool,
+    /// Due foundations folded into this lesson's cold warm-up.
+    #[serde(default)]
+    pub absorbed: usize,
+    /// Weekly optional mixed check.
+    #[serde(default)]
+    pub optional: bool,
+    /// A part capstone rather than a per-lesson exam.
+    #[serde(default)]
+    pub capstone: bool,
     /// For a lesson: how many sources it lists.
     #[serde(default)]
     pub sources: Option<usize>,
@@ -141,6 +166,10 @@ pub struct Step {
 pub struct Takes {
     #[serde(default)]
     pub reviews: usize,
+    #[serde(default)]
+    pub fading: usize,
+    #[serde(default)]
+    pub faded: usize,
     #[serde(default)]
     pub gates: usize,
     #[serde(default)]
@@ -269,5 +298,33 @@ mod tests {
         assert_eq!(today.results[1].kind, Graded::Gate);
         assert_eq!(today.results[1].appeal.as_deref(), Some("upheld"));
         assert_eq!(Graded::Gate.name(), "exam");
+    }
+
+    #[test]
+    fn today_reads_journey_fields_and_defaults_them_when_absent() {
+        let json = r#"{
+          "budget_minutes": 45, "resumes": [], "focus": [],
+          "upcoming": [{"node": "rust/r1.4", "kind": "gate", "opens": "2026-12-01T09:00:00Z", "capstone": true}],
+          "coming_next": [{"node": "rust/r2.1"}, {"node": "rust/r2.4", "capstone": true}],
+          "reentry": ["rust"],
+          "agenda": [
+            {"kind":"lesson","status":"today","minutes":15,"nodes":["rust/r1.1","rust/r1.2"],"topic":"rust","start":["tutor","rust","--about","r1.1","r1.2"],"recap":true},
+            {"kind":"lesson","status":"today","minutes":30,"nodes":["rust/r1.3"],"topic":"rust","start":["tutor","rust","r1.3"],"absorbed":2},
+            {"kind":"gate","status":"today","minutes":10,"nodes":["rust/r1.4"],"topic":"rust","start":["examiner"],"capstone":true},
+            {"kind":"reviews","status":"beyond","minutes":6,"nodes":["rust/r1.2"],"topic":null,"start":null,"optional":true,"takes":{"reviews":1,"fading":1,"faded":0,"gates":0,"teach_checks":0}}
+          ],
+          "titles": {}, "topic_titles": {"rust": "Rust"}, "channel": true
+        }"#;
+        let today: Today = parse("today", json).unwrap();
+        assert!(today.upcoming[0].capstone);
+        assert_eq!(today.coming_next.len(), 2);
+        assert!(!today.coming_next[0].capstone);
+        assert!(today.coming_next[1].capstone);
+        assert_eq!(today.reentry, ["rust"]);
+        assert!(today.agenda[0].recap);
+        assert_eq!(today.agenda[1].absorbed, 2);
+        assert!(today.agenda[2].capstone);
+        assert!(today.agenda[3].optional);
+        assert_eq!(today.agenda[3].takes.unwrap().fading, 1);
     }
 }

@@ -66,7 +66,7 @@ pub use self::subjects::{
     sheet_width, single_column, step_list,
 };
 pub use self::words::{
-    capitalise_keep_article, clock_words, date_heading, level_words, message_count, site, web_link,
+    capitalise_keep_article, clock_words, date_heading, message_count, site, web_link,
 };
 
 use crate::views::{MapTopic, Message, PastRun, Session, Today};

@@ -316,7 +316,7 @@ impl Workspace {
         let detail = sheet
             .open
             .as_deref()
-            .and_then(|key| model::detail(topic, topics, key, log, now));
+            .and_then(|key| model::detail(topic, topics, key, log, self.sessions(), now));
         let reading = sheet
             .open
             .as_ref()
@@ -327,6 +327,7 @@ impl Workspace {
         let step_topic_entity = cx.entity();
         let lesson_entity = cx.entity();
         let step_lesson_entity = cx.entity();
+        let start_entity = cx.entity();
         let frame = page_frame(now, None, cx);
         let width = self.subjects_sheet_width(window);
         if sheet.last_width.replace(Some(width)) != Some(width) {
@@ -390,6 +391,11 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.back_to_lessons(window, cx)),
                 ),
                 on_link: Rc::new(|url, _, cx| thread::open_web(url, cx)),
+                on_start: Rc::new(move |args, window, cx| {
+                    let args = args.to_vec();
+                    start_entity.update(cx, |this, cx| this.start_step(args, false, window, cx))
+                }),
+                starting: self.place.starting,
                 on_close: Box::new(
                     cx.listener(|this, _, window, cx| this.close_subjects(window, cx)),
                 ),

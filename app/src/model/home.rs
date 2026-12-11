@@ -441,6 +441,8 @@ mod tests {
         );
         exam.takes = Some(Takes {
             reviews: 1,
+            fading: 0,
+            faded: 0,
             gates: 1,
             teach_checks: 0,
         });

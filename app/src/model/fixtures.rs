@@ -84,6 +84,8 @@ pub(super) fn today(agenda: Vec<Step>) -> Today {
             node: "rust/r9.2".into(),
         }],
         upcoming: vec![],
+        coming_next: vec![],
+        reentry: vec![],
         agenda,
         titles: BTreeMap::from([("rust/r9.2".into(), "Result and the ? operator".into())]),
         topic_titles: BTreeMap::from([("go".into(), "Go".into()), ("rust".into(), "Rust".into())]),
@@ -132,6 +134,10 @@ pub(super) fn step(
         started: false,
         daily_limit: false,
         takes: None,
+        recap: false,
+        absorbed: 0,
+        optional: false,
+        capstone: false,
         sources: None,
         has_lab: None,
     }
@@ -244,12 +250,14 @@ pub(super) fn map_node(id: &str, title: &str, level: u8) -> MapNode {
     MapNode {
         id: id.into(),
         title: title.into(),
+        capstone: false,
         level,
         provisional: false,
         due: None,
         review_due: false,
         retrievability: None,
         stale: false,
+        freshness: None,
         gate_opens: None,
         gate_ready: false,
         unlocked: true,
@@ -270,6 +278,7 @@ pub(super) fn rust_map(nodes: Vec<MapNode>) -> Vec<MapTopic> {
             nodes,
         }],
         target_level: Some(4),
+        keep_fresh: false,
     }]
 }
 

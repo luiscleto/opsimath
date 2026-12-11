@@ -3,11 +3,11 @@
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Graded, GradedResult, NextExam, Role, Time};
+use crate::views::{Graded, GradedResult, MapModule, MapNode, NextExam, Role, Time};
 
 use super::Views;
 use super::chapters::{lesson_title, subject_title};
-use super::words::{examined_title, level_words, on_day};
+use super::words::{capitalise, join_and, level_words, number, on_day};
 
 /// The results card of an examiner's run.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,11 +50,13 @@ pub struct Outcome {
     pub passed: bool,
     /// The dean set it aside on appeal: it counts for nothing.
     pub set_aside: bool,
-    /// "exam · Rust".
+    /// This outcome is for a part capstone.
+    pub capstone: bool,
+    /// "capstone · Rust", "quick check · Rust", or "exam · Rust".
     pub detail: String,
     /// The examiner's note on a miss, when it left one.
     pub reason: Option<String>,
-    /// The lesson's standing when it moved up: "Now: can do alone."
+    /// The lesson's standing when it moved up, or the part and lessons a capstone confirmed.
     pub level: Option<String>,
     /// What examines it next, or what it waits for.
     pub then: Option<String>,
@@ -63,10 +65,11 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn verdict(&self) -> &'static str {
-        match (self.passed, self.set_aside) {
-            (true, _) => "Confirmed",
-            (false, true) => "Set aside",
-            (false, false) => "Needs another look",
+        match (self.passed, self.set_aside, self.capstone) {
+            (true, _, true) => "Part confirmed",
+            (true, _, false) => "Confirmed",
+            (false, true, _) => "Set aside",
+            (false, false, _) => "Needs another look",
         }
     }
 }
@@ -85,14 +88,59 @@ pub enum Appeal {
     },
 }
 
+/// The part and capstone node in `views.map` if `key` (`topic/node`) is a capstone.
+pub(super) fn capstone_part<'a>(
+    views: &'a Views,
+    key: &str,
+) -> Option<(&'a MapModule, &'a MapNode)> {
+    let (topic_name, id) = key.split_once('/')?;
+    let topic = views.map.iter().find(|t| t.name == topic_name)?;
+    topic.modules.iter().find_map(|module| {
+        module
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.capstone)
+            .map(|node| (module, node))
+    })
+}
+
+/// The heading for an examiner run's graded results: "Capstone", "Quick check", "Exam",
+/// or their plain combination without review counts.
+pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
+    let capstones = graded
+        .iter()
+        .filter(|r| r.kind == Graded::Gate && capstone_part(views, &r.node).is_some())
+        .count();
+    let exams = graded
+        .iter()
+        .filter(|r| r.kind == Graded::Gate && capstone_part(views, &r.node).is_none())
+        .count();
+    let teach = graded.iter().filter(|r| r.kind == Graded::Teach).count();
+    let reviews = graded.iter().filter(|r| r.kind == Graded::Review).count();
+    if capstones == 0 && exams == 0 && teach == 0 && reviews > 0 {
+        return "Quick check".to_string();
+    }
+    let mut parts = Vec::new();
+    for (count, one, many) in [
+        (capstones, "a capstone", "capstones"),
+        (exams, "an exam", "exams"),
+        (teach, "a teach-back", "teach-backs"),
+    ] {
+        match count {
+            0 => {}
+            1 => parts.push(one.to_string()),
+            n => parts.push(format!("{} {many}", number(n))),
+        }
+    }
+    if reviews > 0 {
+        parts.push("a quick check".to_string());
+    }
+    capitalise(&join_and(&parts))
+}
+
 /// The results card of `graded`.
 pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Local>) -> Results {
-    let count = |kind: Graded| graded.iter().filter(|r| r.kind == kind).count();
-    let title = examined_title(
-        count(Graded::Gate),
-        count(Graded::Teach),
-        count(Graded::Review),
-    );
+    let title = results_title(views, graded);
     let outcomes = graded
         .iter()
         .map(|result| outcome(views, result, now))
@@ -112,6 +160,17 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
 pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>) -> Outcome {
     let title = lesson_title(views, &result.node);
     let topic = result.node.split('/').next().unwrap_or("");
+    let cap = (result.kind == Graded::Gate)
+        .then(|| capstone_part(views, &result.node))
+        .flatten();
+    let capstone = cap.is_some();
+    let kind_word = if capstone {
+        "capstone"
+    } else if result.kind == Graded::Review {
+        "quick check"
+    } else {
+        result.kind.name()
+    };
     let appeal = match result.appeal.as_deref() {
         Some("open") => Appeal::Filed {
             status: "Under appeal. The dean rules on it.".into(),
@@ -122,24 +181,42 @@ pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>
             reason: result.reason.clone(),
         },
         None if !result.passed && result.appealable => Appeal::Open {
-            draft: format!(
-                "I want to appeal the result of the {} on {title}: ",
-                result.kind.name()
-            ),
+            draft: format!("I want to appeal the result of the {kind_word} on {title}: "),
         },
         None => Appeal::None,
     };
     let (passed, set_aside) = counts_as(result);
+    let level = match (passed, cap) {
+        (true, Some((module, node))) => {
+            let confirmed: Vec<String> = module
+                .nodes
+                .iter()
+                .filter(|other| other.id != node.id && other.level >= 4)
+                .map(|other| other.title.clone())
+                .collect();
+            Some(if confirmed.is_empty() {
+                format!("Part “{}” confirmed.", module.title)
+            } else {
+                format!(
+                    "Part “{}” confirmed: {}.",
+                    module.title,
+                    join_and(&confirmed)
+                )
+            })
+        }
+        _ => level_moved(result),
+    };
     Outcome {
-        detail: format!("{} · {}", result.kind.name(), subject_title(views, topic)),
+        detail: format!("{kind_word} · {}", subject_title(views, topic)),
         passed,
         set_aside,
+        capstone,
         reason: result.note.clone().filter(|_| !passed && !set_aside),
-        level: level_moved(result),
+        level,
         then: result
             .next
             .as_ref()
-            .and_then(|next| next_words(next, result, now)),
+            .and_then(|next| next_words(next, result, capstone, now)),
         appeal,
         title,
     }
@@ -164,51 +241,57 @@ pub(super) fn ruling_words(ruling: &str) -> &'static str {
     }
 }
 
-/// The lesson's standing when this check moved it up, in opsi's level words.
+/// The lesson's standing when this check moved it to a new state, in plain words.
 fn level_moved(result: &GradedResult) -> Option<String> {
     let (Some(before), Some(after)) = (result.level_before, result.level_after) else {
         return None;
     };
-    (after > before).then(|| format!("Now: {}.", level_words(after)))
+    let word = level_words(after);
+    (after > before && word != level_words(before)).then(|| format!("Now: {word}."))
 }
 
-/// What examines the lesson next, in words.
-fn next_words(next: &NextExam, result: &GradedResult, now: DateTime<Local>) -> Option<String> {
+/// What examines the lesson next, in words. Scheduled review dates are omitted because
+/// there is no review queue.
+fn next_words(
+    next: &NextExam,
+    result: &GradedResult,
+    capstone: bool,
+    now: DateTime<Local>,
+) -> Option<String> {
     if next.after == "ruling" {
         return Some("It waits for the dean's ruling on the appeal.".into());
     }
     let kind = match next.kind.as_deref()? {
-        "review" => Graded::Review,
         "gate" => Graded::Gate,
         "teach" => Graded::Teach,
         _ => return None,
     };
-    let passed = counts_as(result).0;
-    let again = kind == result.kind && !(kind == Graded::Review && passed);
+    let name = if capstone && kind == Graded::Gate {
+        "capstone"
+    } else {
+        kind.name()
+    };
+    let again = kind == result.kind;
     match next.after.as_str() {
         "date" => {
             let opens = next.opens?.with_timezone(&Local);
             if opens <= now {
-                return Some(match (kind, again) {
-                    (Graded::Review, false) => "The next review is open now.".to_string(),
-                    (_, true) => format!("The {} is open again now.", kind.name()),
-                    (_, false) => format!("The {} is open now.", kind.name()),
+                return Some(if again {
+                    format!("The {name} is open again now.")
+                } else {
+                    format!("The {name} is open now.")
                 });
             }
             let day = on_day(opens.date_naive(), now);
-            Some(match (kind, again) {
-                (Graded::Review, false) => format!("The next review opens {day}."),
-                (_, true) => format!("The {} opens again {day}.", kind.name()),
-                (_, false) => format!("The {} opens {day}.", kind.name()),
+            Some(if again {
+                format!("The {name} opens again {day}.")
+            } else {
+                format!("The {name} opens {day}.")
             })
         }
         "level" => {
             let level = level_words(next.level?);
-            Some(if again {
-                format!("The {} opens again once it is at “{level}”.", kind.name())
-            } else {
-                format!("The {} opens once it is at “{level}”.", kind.name())
-            })
+            Some(format!("The {name} opens once it is “{level}”."))
         }
         _ => None,
     }
@@ -282,7 +365,7 @@ mod tests {
         assert_eq!(
             labels(&rows),
             [
-                "== Exam and a review",
+                "== Exam and a quick check",
                 "m0",
                 "m1",
                 "m2",
@@ -294,7 +377,7 @@ mod tests {
             "the card never comes between the latest message and the box"
         );
         let card = results_card(&rows);
-        assert_eq!(card.title, "Exam and a review");
+        assert_eq!(card.title, "Exam and a quick check");
         assert_eq!(card.outcomes.len(), 2, "only this run's grades");
         assert!(card.outcomes[0].passed);
         assert_eq!(card.outcomes[1].detail, "exam · Rust");
@@ -365,7 +448,7 @@ mod tests {
             0,
         );
         let shown = labels(&rows);
-        assert_eq!(shown[0], "v Review");
+        assert_eq!(shown[0], "v Quick check");
         assert_eq!(
             shown[shown.len() - 4..],
             ["results", "ended", "next", "== Planning"],
@@ -434,10 +517,7 @@ mod tests {
         assert!(!rows.iter().any(|row| matches!(row, Row::Next(_))));
         let card = results_card(&rows[..4]);
         assert_eq!(card.outcomes[0].verdict(), "Confirmed");
-        assert_eq!(
-            card.outcomes[0].level.as_deref(),
-            Some("Now: can do alone.")
-        );
+        assert_eq!(card.outcomes[0].level.as_deref(), Some("Now: confirmed."));
     }
 
     #[test]
@@ -470,19 +550,24 @@ mod tests {
             "t2",
         );
         assert_eq!(
-            next_words(&opened("review"), &review, now()).as_deref(),
-            Some("The next review is open now.")
+            next_words(&opened("review"), &review, false, now()),
+            None,
+            "scheduled review dates are omitted"
         );
         assert_eq!(
-            next_words(&opened("gate"), &gate, now()).as_deref(),
+            next_words(&opened("gate"), &gate, false, now()).as_deref(),
             Some("The exam is open again now.")
         );
         assert_eq!(
-            next_words(&opened("teach"), &teach, now()).as_deref(),
+            next_words(&opened("gate"), &gate, true, now()).as_deref(),
+            Some("The capstone is open again now.")
+        );
+        assert_eq!(
+            next_words(&opened("teach"), &teach, false, now()).as_deref(),
             Some("The teach-back is open again now.")
         );
         assert_eq!(
-            next_words(&opened("gate"), &review, now()).as_deref(),
+            next_words(&opened("gate"), &review, false, now()).as_deref(),
             Some("The exam is open now.")
         );
     }
@@ -506,7 +591,7 @@ mod tests {
         assert!(shown.passed);
         assert_eq!(shown.verdict(), "Confirmed");
         assert_eq!(shown.reason, None, "the old reason for not passing goes");
-        assert_eq!(shown.level.as_deref(), Some("Now: can do alone."));
+        assert_eq!(shown.level.as_deref(), Some("Now: confirmed."));
         assert_eq!(
             shown.appeal,
             Appeal::Filed {
@@ -602,8 +687,8 @@ mod tests {
         assert_eq!(
             then,
             [
-                Some("The next review opens Tue 12 Jan."),
-                Some("The exam opens again once it is at “can do with help”."),
+                None,
+                Some("The exam opens once it is “worked through”."),
                 Some("It waits for the dean's ruling on the appeal."),
                 None,
             ]
@@ -709,7 +794,82 @@ mod tests {
             .iter()
             .map(|o| o.level.clone())
             .collect();
-        assert_eq!(level, [None, Some("Now: can do alone.".into()), None, None]);
+        assert_eq!(level, [None, Some("Now: confirmed.".into()), None, None]);
+    }
+
+    #[test]
+    fn a_capstone_result_confirms_its_part_and_lists_confirmed_lessons() {
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let messages = exam_run(&examiner);
+        let mut cap = map_node("r9.3", "Errors capstone", 4);
+        cap.capstone = true;
+        let map = rust_map(vec![
+            map_node("r9.1", "Recoverable errors with Result", 4),
+            map_node("r9.2", "Result and the ? operator", 4),
+            cap,
+        ]);
+        let mut passed = graded(
+            "rust/r9.3",
+            Graded::Gate,
+            true,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        );
+        passed.level_before = Some(0);
+        passed.level_after = Some(4);
+        passed.next = Some(NextExam {
+            after: "date".into(),
+            kind: Some("review".into()),
+            opens: Some(at("2026-12-01T00:00:00Z")),
+            level: None,
+        });
+        let mut plan = today(vec![]);
+        plan.results = vec![passed];
+        let seen = Views {
+            map: &map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        assert_eq!(labels(&rows)[0], "v Capstone");
+        let card = results_card(&rows);
+        assert_eq!(card.title, "Capstone");
+        assert_eq!(card.outcomes[0].verdict(), "Part confirmed");
+        assert_eq!(card.outcomes[0].detail, "capstone · Rust");
+        assert_eq!(
+            card.outcomes[0].level.as_deref(),
+            Some(
+                "Part “Errors” confirmed: Recoverable errors with Result and Result and the ? operator."
+            )
+        );
+        assert_eq!(card.outcomes[0].then, None);
+
+        // A missed capstone uses capstone wording in its appeal draft and next line.
+        let mut missed = graded(
+            "rust/r9.3",
+            Graded::Gate,
+            false,
+            "2026-11-24T17:06:30Z",
+            "t2",
+        );
+        missed.next = Some(NextExam {
+            after: "date".into(),
+            kind: Some("gate".into()),
+            opens: Some(at("2026-11-25T17:00:00Z")),
+            level: None,
+        });
+        let out = outcome(&seen, &missed, now());
+        assert_eq!(out.verdict(), "Needs another look");
+        assert_eq!(out.detail, "capstone · Rust");
+        assert_eq!(
+            out.then.as_deref(),
+            Some("The capstone opens again Wed 25 Nov.")
+        );
+        assert_eq!(
+            out.appeal,
+            Appeal::Open {
+                draft: "I want to appeal the result of the capstone on Errors capstone: ".into()
+            }
+        );
     }
 
     #[test]

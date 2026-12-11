@@ -64,14 +64,13 @@ pub fn capitalise_keep_article(text: &str) -> String {
     }
 }
 
-/// A level in the learner's words.
+/// A lesson's state in the learner's words.
 pub fn level_words(level: u8) -> &'static str {
     match level {
         0 => "not started",
-        1 => "heard of it",
-        2 => "can follow along",
-        3 => "can do with help",
-        4 => "can do alone",
+        1 | 2 => "in progress",
+        3 => "worked through",
+        4 => "confirmed",
         _ => "can teach it",
     }
 }
@@ -232,5 +231,15 @@ mod tests {
             date_heading(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap(), today),
             "Sunday 22 November"
         );
+    }
+
+    #[test]
+    fn level_words_use_plain_states() {
+        assert_eq!(super::level_words(0), "not started");
+        assert_eq!(super::level_words(1), "in progress");
+        assert_eq!(super::level_words(2), "in progress");
+        assert_eq!(super::level_words(3), "worked through");
+        assert_eq!(super::level_words(4), "confirmed");
+        assert_eq!(super::level_words(5), "can teach it");
     }
 }

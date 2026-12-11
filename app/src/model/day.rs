@@ -4,15 +4,15 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 
 use crate::views::{
-    Focus, Graded, GradedResult, MapNode, MapTopic, Role, Step, StepKind, StepStatus, Takes, Time,
-    Today, Upcoming, UpcomingKind, find_node,
+    ComingNext, Focus, Graded, GradedResult, MapNode, MapTopic, Role, Step, StepKind, StepStatus,
+    Takes, Time, Today, Upcoming, UpcomingKind, find_node,
 };
 
 use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{chapter_key, lesson_title};
-use super::results::counts_as;
-use super::subjects::{LessonStart, at_target, lesson_start};
+use super::results::{capstone_part, counts_as, results_title};
+use super::subjects::{LessonStart, lesson_start, reached};
 use super::words::{
     capitalise, capitalise_keep_article, examined_title, join_and, level_words, number,
 };
@@ -25,11 +25,12 @@ pub struct Next {
     pub beyond: bool,
 }
 
-/// The step a card proposes: today's next one that can be started, else the first beyond
-/// today's time.
+/// The step a card proposes: today's next non-optional one that can be started, else the
+/// first non-optional one beyond today's time.
 pub fn next_step(today: &Today, views: &Views, now: DateTime<Local>) -> Option<Next> {
     let day = day(today, views, now);
-    let open = |step: &DayStep| step.state != StepState::Done && step.start.is_some();
+    let open =
+        |step: &DayStep| step.state != StepState::Done && step.start.is_some() && !step.optional;
     if let Some(step) = day.steps.iter().find(|s| open(s)) {
         return Some(Next {
             step: step.clone(),
@@ -72,6 +73,8 @@ pub struct DayStep {
     pub topics: Vec<String>,
     /// The lesson, as `topic/node`, for a lesson's step.
     pub lesson: Option<String>,
+    /// An optional step (weekly quick check or re-entry): quiet, never takes the filled lead.
+    pub optional: bool,
 }
 
 /// The day lengths offered by default, in minutes.
@@ -101,8 +104,6 @@ pub struct Day {
     pub more: Vec<DayStep>,
     pub coming: Vec<Coming>,
     pub subjects: Vec<Subject>,
-    /// The target level shared across subjects, when one is set.
-    pub target_level: Option<u8>,
 }
 
 impl Day {
@@ -117,36 +118,24 @@ impl Day {
         choices
     }
 
-    /// The shared target level in words, such as "target: level 4, can do alone".
-    pub fn target_summary(&self) -> Option<String> {
-        let level = self.target_level?;
-        Some(format!("target: level {level}, {}", level_words(level)))
-    }
-
     /// Which step Home promotes to the filled lead card. While an exam is open, Home
     /// promotes no later step so the exam button in the bar stays the sole primary action.
+    /// Optional steps (quick check, re-entry) never take the filled lead.
     pub fn home_lead(&self, exam_open: bool) -> Option<HomeLead> {
         if exam_open {
             return None;
         }
-        if let Some(i) = self
-            .steps
-            .iter()
-            .position(|s| s.state != StepState::Done && s.start.is_some() && !s.live)
-        {
+        let promotable =
+            |s: &DayStep| s.state != StepState::Done && s.start.is_some() && !s.live && !s.optional;
+        if let Some(i) = self.steps.iter().position(promotable) {
             return Some(HomeLead::Today(i));
         }
         let today_clear = self
             .steps
             .iter()
-            .all(|s| s.state == StepState::Done || (s.start.is_none() && !s.live));
-        if today_clear
-            && self
-                .more
-                .first()
-                .is_some_and(|s| s.state != StepState::Done && s.start.is_some() && !s.live)
-        {
-            return Some(HomeLead::More(0));
+            .all(|s| s.state == StepState::Done || s.optional || (s.start.is_none() && !s.live));
+        if today_clear && let Some(i) = self.more.iter().position(promotable) {
+            return Some(HomeLead::More(i));
         }
         None
     }
@@ -218,8 +207,11 @@ impl Day {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Coming {
-    pub date: chrono::NaiveDate,
+    /// Formatted date ("Sat 12 Dec") for a dated opening, or "Next" / "Capstone" for look-ahead.
+    pub when: String,
     pub text: String,
+    /// True for a dated opening, which carries the "not a deadline" note.
+    pub dated: bool,
 }
 
 /// The next lesson a subject offers to start from Home.
@@ -234,11 +226,11 @@ pub struct Subject {
     pub topic: String,
     pub title: String,
     pub next: String,
-    /// The next lesson to start from Home; none when held, empty, or all at target.
+    /// The next lesson to start from Home; none when held, empty, or all reached.
     pub next_lesson: Option<SubjectNext>,
-    /// "2 of 5 lessons at your target".
+    /// "2 of 5 lessons worked through or confirmed".
     pub progress: String,
-    /// How many of its lessons are at the target, of how many; none without a target or
+    /// How many of its lessons are worked through or confirmed, of how many; none without
     /// lessons.
     pub reached: Option<usize>,
     pub lessons: usize,
@@ -246,15 +238,14 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// How many lessons are at the target for Home's one-line row. When `shared_target`
-    /// is true, the Subjects heading already states the target level.
-    pub fn home_count(&self, shared_target: bool) -> String {
+    /// Compact share of lessons worked through or confirmed for Home's one-line row.
+    pub fn home_count(&self) -> String {
         if self.lessons == 0 {
             return "no lessons yet".to_string();
         }
         match self.reached {
-            Some(reached) if shared_target => format!("{reached} of {}", self.lessons),
-            _ => self.progress.clone(),
+            Some(reached) => format!("{reached} of {}", self.lessons),
+            None => self.progress.clone(),
         }
     }
 
@@ -295,8 +286,15 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
         }
         let mut group = vec![first];
         while first.kind.examined()
-            && let Some(next) = agenda
-                .next_if(|s| s.kind.examined() && s.start.is_none() && s.status == first.status)
+            && !first.optional
+            && !first.capstone
+            && let Some(next) = agenda.next_if(|s| {
+                s.kind.examined()
+                    && !s.optional
+                    && !s.capstone
+                    && s.start.is_none()
+                    && s.status == first.status
+            })
         {
             group.push(next);
         }
@@ -309,23 +307,63 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
     if let Some(runs) = runs {
         steps.splice(0..0, runs);
     }
+    if let Some(reentry) = reentry_step(today, views) {
+        // Place re-entry beside the lesson, before any optional quick check, never in the
+        // lesson's place.
+        let at = steps.iter().position(|s| s.optional).unwrap_or(steps.len());
+        steps.insert(at, reentry);
+    }
+    // Keep optional quick checks last within today's steps and within "If you have more time".
+    steps.sort_by_key(|s| s.optional && s.title == "Quick check");
+    more.sort_by_key(|s| s.optional && s.title == "Quick check");
     more.extend(waiting);
     Day {
         budget_minutes: today.budget_minutes,
         steps,
         more,
-        coming: coming(today, &today.upcoming),
+        coming: coming(today, &today.upcoming, &today.coming_next),
         subjects: subjects(today, views, now),
-        target_level: shared_target_level(views.map),
     }
 }
 
-/// The target level shared by every topic in `map` that names one, or none if they
-/// disagree or none sets one.
-fn shared_target_level(map: &[MapTopic]) -> Option<u8> {
-    let mut levels = map.iter().filter_map(|t| t.target_level);
-    let first = levels.next()?;
-    levels.all(|level| level == first).then_some(first)
+/// One quiet re-entry sitting when `today.reentry` lists subjects with faded finished parts.
+fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
+    if today.reentry.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = today
+        .reentry
+        .iter()
+        .map(|t| today.subject(t).to_string())
+        .collect();
+    let (start, live) = if today.reentry.len() == 1 {
+        let topic = &today.reentry[0];
+        let open = views.sessions.iter().find(|s| {
+            s.role == Role::Tutor && s.topic.as_deref() == Some(topic.as_str()) && s.node.is_none()
+        });
+        (vec!["tutor".to_string(), topic.clone()], open)
+    } else {
+        (vec!["dean".to_string()], None)
+    };
+    let blocked = live.and_then(Blocked::of);
+    let live = live.is_some();
+    Some(DayStep {
+        title: "Find what has slipped".to_string(),
+        detail: format!("optional · {} · about 20 min", join_and(&names)),
+        state: if live {
+            StepState::Now
+        } else {
+            StepState::Waiting
+        },
+        start: Some(start),
+        live,
+        blocked,
+        held_back: None,
+        chapter: None,
+        topics: today.reentry.clone(),
+        lesson: None,
+        optional: true,
+    })
 }
 
 /// Today's grades as done steps, one per examiner run that gave them: by the run each
@@ -359,26 +397,29 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
             let failed = counted.iter().filter(|(p, aside)| !p && !aside).count();
             let aside = counted.iter().filter(|(_, aside)| *aside).count();
             let (title, detail) = match results[..] {
-                [one] => (
-                    format!(
-                        "{} · {}",
-                        capitalise(one.kind.name()),
-                        lesson_title(views, &one.node)
-                    ),
-                    match counted[0] {
-                        (true, _) => "confirmed",
-                        (false, true) => "set aside",
-                        (false, false) => "needs another look",
-                    }
-                    .to_string(),
-                ),
+                [one] => {
+                    let capstone =
+                        one.kind == Graded::Gate && capstone_part(views, &one.node).is_some();
+                    let label = if capstone {
+                        "Capstone"
+                    } else if one.kind == Graded::Review {
+                        "Quick check"
+                    } else {
+                        one.kind.name()
+                    };
+                    (
+                        format!("{} · {}", capitalise(label), lesson_title(views, &one.node)),
+                        match (counted[0], capstone) {
+                            ((true, _), true) => "part confirmed",
+                            ((true, _), false) => "confirmed",
+                            ((false, true), _) => "set aside",
+                            ((false, false), _) => "needs another look",
+                        }
+                        .to_string(),
+                    )
+                }
                 _ => {
-                    let count = |kind: Graded| results.iter().filter(|r| r.kind == kind).count();
-                    let title = examined_title(
-                        count(Graded::Gate),
-                        count(Graded::Teach),
-                        count(Graded::Review),
-                    );
+                    let title = results_title(views, &results);
                     let mut parts = Vec::new();
                     if failed == 1 {
                         parts.push("one needs another look".to_string());
@@ -406,6 +447,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                 chapter: run.map(|run| chapter_key(session, run, false)),
                 topics: topics_of(results.iter().map(|r| r.node.as_str())),
                 lesson: None,
+                optional: false,
             }
         })
         .collect()
@@ -443,14 +485,48 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
     };
     let subject = first.topic.as_deref().map(|t| today.subject(t).to_string());
     let done = first.status == StepStatus::Done;
-    let (title, detail, live) = match first.kind {
+    let (title, detail, live, optional) = match first.kind {
+        StepKind::Lesson if first.recap => {
+            let names: Vec<String> = first
+                .nodes
+                .iter()
+                .map(|node| lesson_title(views, node))
+                .collect();
+            let title = format!("Recap: {}", join_and(&names));
+            let tail = if done {
+                "done".to_string()
+            } else {
+                format!("{minutes} min")
+            };
+            let detail = subject
+                .into_iter()
+                .chain([tail])
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let live = if first.nodes.len() > 1 {
+                views
+                    .sessions
+                    .iter()
+                    .find(|s| s.role == Role::Tutor && s.topic == first.topic && s.node.is_none())
+            } else {
+                open(Role::Tutor, first.nodes.first().map(String::as_str)).or_else(|| {
+                    views.sessions.iter().find(|s| {
+                        s.role == Role::Tutor && s.topic == first.topic && s.node.is_none()
+                    })
+                })
+            };
+            (title, detail, live, false)
+        }
         StepKind::Lesson => {
             let node = first.nodes.first().map(String::as_str).unwrap_or("");
             let level = find_node(views.map, node).map(|n| level_words(n.level).to_string());
-            let tail = match done {
+            let mut tail = match done {
                 true => ["done".to_string()].into_iter().chain(level).collect(),
                 false => vec![format!("{minutes} min")],
             };
+            if !done && first.absorbed > 0 {
+                tail.push("starts with a short warm-up".to_string());
+            }
             let detail = ["lesson".to_string()]
                 .into_iter()
                 .chain(subject)
@@ -461,6 +537,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 lesson_title(views, node),
                 detail,
                 open(Role::Tutor, Some(node)),
+                false,
             )
         }
         StepKind::Diagnostic => {
@@ -474,14 +551,41 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 .chain([tail])
                 .collect::<Vec<_>>()
                 .join(" · ");
-            ("Placement check".to_string(), detail, None)
+            ("Placement check".to_string(), detail, None, false)
         }
+        StepKind::Gate if first.capstone => {
+            let node = first.nodes.first().map(String::as_str).unwrap_or("");
+            let tail = if done {
+                "done".to_string()
+            } else {
+                format!("about {minutes} min")
+            };
+            let detail = ["capstone".to_string()]
+                .into_iter()
+                .chain(subject)
+                .chain([tail])
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (
+                lesson_title(views, node),
+                detail,
+                open(Role::Examiner, None),
+                false,
+            )
+        }
+        StepKind::Reviews if first.optional => (
+            "Quick check".to_string(),
+            "optional · about 10 min".to_string(),
+            open(Role::Examiner, None),
+            true,
+        ),
         _ => {
             let title = match first.takes {
                 Some(Takes {
                     reviews,
                     gates,
                     teach_checks,
+                    ..
                 }) => examined_title(gates, teach_checks, reviews),
                 None => {
                     let parts: Vec<String> = group.iter().map(|s| examined_name(s)).collect();
@@ -492,6 +596,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 title,
                 format!("about {minutes} min"),
                 open(Role::Examiner, None),
+                false,
             )
         }
     };
@@ -517,9 +622,10 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 .flat_map(|s| s.topic.iter().chain(&s.nodes))
                 .map(String::as_str),
         ),
-        lesson: (first.kind == StepKind::Lesson)
+        lesson: (first.kind == StepKind::Lesson && !first.recap)
             .then(|| first.nodes.first().cloned())
             .flatten(),
+        optional,
     }
 }
 
@@ -547,26 +653,41 @@ fn examined_name(step: &Step) -> String {
     }
 }
 
-/// Dated work by the day it opens, with the subjects it belongs to.
-fn coming(today: &Today, upcoming: &[Upcoming]) -> Vec<Coming> {
+/// Dated openings (capstones and exams, never reviews) followed by undated `coming_next`.
+fn coming(today: &Today, upcoming: &[Upcoming], coming_next: &[ComingNext]) -> Vec<Coming> {
     let mut days: Vec<(chrono::NaiveDate, Vec<&Upcoming>)> = Vec::new();
-    for item in upcoming {
+    for item in upcoming
+        .iter()
+        .filter(|item| item.kind != UpcomingKind::Review)
+    {
         let date = item.opens.with_timezone(&Local).date_naive();
         match days.last_mut() {
             Some((day, items)) if *day == date => items.push(item),
             _ => days.push((date, vec![item])),
         }
     }
-    days.into_iter()
+    let mut out: Vec<Coming> = days
+        .into_iter()
         .map(|(date, items)| {
-            let count = |kind: UpcomingKind| items.iter().filter(|i| i.kind == kind).count();
+            let capstones = items
+                .iter()
+                .filter(|i| i.kind == UpcomingKind::Gate && i.capstone)
+                .count();
+            let exams = items
+                .iter()
+                .filter(|i| i.kind == UpcomingKind::Gate && !i.capstone)
+                .count();
+            let teach = items
+                .iter()
+                .filter(|i| i.kind == UpcomingKind::Teach)
+                .count();
             let mut parts = Vec::new();
-            for (kind, one, many) in [
-                (UpcomingKind::Gate, "an exam", "exams"),
-                (UpcomingKind::Teach, "a teach-back", "teach-backs"),
-                (UpcomingKind::Review, "a review", "reviews"),
+            for (count, one, many) in [
+                (capstones, "a capstone", "capstones"),
+                (exams, "an exam", "exams"),
+                (teach, "a teach-back", "teach-backs"),
             ] {
-                match count(kind) {
+                match count {
                     0 => {}
                     1 => parts.push(one.to_string()),
                     n => parts.push(format!("{} {many}", number(n))),
@@ -583,11 +704,28 @@ fn coming(today: &Today, upcoming: &[Upcoming]) -> Vec<Coming> {
             }
             let what = capitalise_keep_article(&join_and(&parts));
             Coming {
-                date,
+                when: date.format("%a %-d %b").to_string(),
                 text: format!("{what} {verb} · {}", subjects.join(", ")),
+                dated: true,
             }
         })
-        .collect()
+        .collect();
+    let multi = today.topic_titles.len() > 1;
+    for item in coming_next {
+        let title = today.title(&item.node);
+        let topic = item.node.split('/').next().unwrap_or("");
+        let text = if multi {
+            format!("{title} · {}", today.subject(topic))
+        } else {
+            title.to_string()
+        };
+        out.push(Coming {
+            when: if item.capstone { "Capstone" } else { "Next" }.to_string(),
+            text,
+            dated: false,
+        });
+    }
+    out
 }
 
 fn subjects(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<Subject> {
@@ -651,33 +789,30 @@ fn subject_next(
         .modules
         .iter()
         .flat_map(|m| &m.nodes)
-        .find(|n| !at_target(found, n))?;
+        .find(|n| !reached(n))?;
     Some(SubjectNext {
         title: node.title.clone(),
         start: lesson_start(topic, &node.id, Some(today), views.sessions),
     })
 }
 
-/// How many of a subject's lessons are at the target, of how many.
+/// How many of a subject's lessons are worked through or confirmed, of how many.
 fn counts(topic: &MapTopic) -> (Option<usize>, usize) {
     let nodes: Vec<&MapNode> = topic.modules.iter().flat_map(|m| &m.nodes).collect();
-    let reached = topic
-        .target_level
-        .filter(|_| !nodes.is_empty())
-        .map(|_| nodes.iter().filter(|n| at_target(topic, n)).count());
-    (reached, nodes.len())
+    let done = (!nodes.is_empty()).then(|| nodes.iter().filter(|n| reached(n)).count());
+    (done, nodes.len())
 }
 
-/// "2 of 5 lessons at your target"; without a target, only how many lessons.
+/// "2 of 5 lessons worked through or confirmed".
 fn progress(topic: &MapTopic) -> String {
-    let (reached, total) = counts(topic);
+    let (done, total) = counts(topic);
     let lessons = match total {
         0 => return String::new(),
         1 => "1 lesson".to_string(),
         n => format!("{n} lessons"),
     };
-    match reached {
-        Some(reached) => format!("{reached} of {lessons} at your target"),
+    match done {
+        Some(done) => format!("{done} of {lessons} worked through or confirmed"),
         None => lessons,
     }
 }
@@ -781,6 +916,8 @@ mod tests {
         );
         first.takes = Some(Takes {
             reviews: 2,
+            fading: 0,
+            faded: 0,
             gates: 1,
             teach_checks: 0,
         });
@@ -866,30 +1003,54 @@ mod tests {
     }
 
     #[test]
-    fn dates_coming_up_group_by_day() {
+    fn coming_up_follows_coming_next_and_lists_no_reviews() {
         let mut plan = today(vec![]);
+        plan.titles
+            .insert("rust/r9.3".into(), "Errors capstone".into());
+        plan.titles
+            .insert("go/g3.2".into(), "Wrapping errors".into());
         plan.upcoming = vec![
             Upcoming {
-                node: "rust/r9.1".into(),
+                node: "rust/r9.3".into(),
                 kind: UpcomingKind::Gate,
                 opens: at("2026-11-26T12:00:00Z"),
+                capstone: true,
             },
             Upcoming {
                 node: "rust/r8.1".into(),
                 kind: UpcomingKind::Review,
                 opens: at("2026-12-01T12:00:00Z"),
+                capstone: false,
             },
             Upcoming {
                 node: "go/g1.1".into(),
                 kind: UpcomingKind::Review,
                 opens: at("2026-12-01T12:30:00Z"),
+                capstone: false,
+            },
+        ];
+        plan.coming_next = vec![
+            ComingNext {
+                node: "go/g3.2".into(),
+                capstone: false,
+            },
+            ComingNext {
+                node: "rust/r9.3".into(),
+                capstone: true,
             },
         ];
         let coming = day(&plan, &views(&[], &[], Some(&plan)), now()).coming;
-        let texts: Vec<&str> = coming.iter().map(|c| c.text.as_str()).collect();
+        let shown: Vec<(&str, &str, bool)> = coming
+            .iter()
+            .map(|c| (c.when.as_str(), c.text.as_str(), c.dated))
+            .collect();
         assert_eq!(
-            texts,
-            ["An exam opens · Rust", "Two reviews open · Rust, Go"]
+            shown,
+            [
+                ("Thu 26 Nov", "A capstone opens · Rust", true),
+                ("Next", "Wrapping errors · Go", false),
+                ("Capstone", "Errors capstone · Rust", false),
+            ]
         );
     }
 
@@ -964,7 +1125,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Exam and a review", "one needs another look"),
+                ("Exam and a quick check", "one needs another look"),
                 ("Exam · Errors as values", "confirmed"),
                 ("Result and the ? operator", "lesson · Rust · 5 min"),
             ]
@@ -992,7 +1153,7 @@ mod tests {
             ..views(&[], &[], Some(&plan))
         };
         let day = super::day(&plan, &seen, now());
-        assert_eq!(day.steps[0].title, "Exam and a review");
+        assert_eq!(day.steps[0].title, "Exam and a quick check");
         assert_eq!(day.steps[0].detail, "all confirmed");
         assert_eq!(day.steps.len(), 2, "a run's grades are one row");
     }
@@ -1029,10 +1190,7 @@ mod tests {
         };
         let day = day(&plan, &seen, now());
         assert_eq!(day.steps[0].title, "Result and the ? operator");
-        assert_eq!(
-            day.steps[0].detail,
-            "lesson · Rust · done · can follow along"
-        );
+        assert_eq!(day.steps[0].detail, "lesson · Rust · done · in progress");
         assert_eq!(day.steps[0].start, None);
     }
 
@@ -1070,10 +1228,7 @@ mod tests {
         assert!(first.passed, "regraded counts as passed");
         assert!(!first.set_aside);
         assert_eq!(first.reason, None);
-        assert_eq!(
-            first.then.as_deref(),
-            Some("The next review opens Sun 13 Dec.")
-        );
+        assert_eq!(first.then, None, "scheduled review dates are omitted");
         let second = outcome(&seen, &set_aside, now());
         assert!(!second.passed);
         assert!(second.set_aside, "set aside counts for nothing");
@@ -1089,10 +1244,11 @@ mod tests {
     }
 
     #[test]
-    fn a_subject_counts_its_lessons_at_the_target() {
+    fn a_subject_counts_its_lessons_worked_through_or_confirmed() {
         let map = rust_map(vec![
-            map_node("r9.1", "Recoverable errors with Result", 4),
-            map_node("r9.2", "Result and the ? operator", 2),
+            map_node("r9.1", "Recoverable errors with Result", 3),
+            map_node("r9.2", "Result and the ? operator", 4),
+            map_node("r9.3", "Custom error types", 2),
         ]);
         let plan = today(vec![]);
         let seen = Views {
@@ -1101,8 +1257,8 @@ mod tests {
         };
         let day = day(&plan, &seen, now());
         let rust = &day.subjects[1];
-        assert_eq!(rust.progress, "1 of 2 lessons at your target");
-        assert_eq!((rust.reached, rust.lessons), (Some(1), 2));
+        assert_eq!(rust.progress, "2 of 3 lessons worked through or confirmed");
+        assert_eq!((rust.reached, rust.lessons), (Some(2), 3));
         let go = &day.subjects[0];
         assert_eq!((go.reached, go.lessons), (None, 0));
         assert_eq!(go.progress, "");
@@ -1120,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn the_day_names_the_shared_target_level_once_and_summarises_subjects_for_home() {
+    fn subjects_summarise_progress_without_level_numbers() {
         let mut map = rust_map(vec![
             map_node("r9.1", "Recoverable errors with Result", 4),
             map_node("r9.2", "Result and the ? operator", 2),
@@ -1130,6 +1286,7 @@ mod tests {
             title: "Chemistry".into(),
             modules: vec![],
             target_level: Some(4),
+            keep_fresh: false,
         });
         let mut plan = today(vec![]);
         plan.topic_titles.insert("chem".into(), "Chemistry".into());
@@ -1142,64 +1299,20 @@ mod tests {
             ..views(&[], &[], Some(&plan))
         };
         let day = day(&plan, &seen, now());
-        assert_eq!(day.target_level, Some(4));
-        assert_eq!(
-            day.target_summary().as_deref(),
-            Some("target: level 4, can do alone")
-        );
         let rust = day.subjects.iter().find(|s| s.topic == "rust").unwrap();
-        assert_eq!(rust.home_count(true), "1 of 2");
-        assert_eq!(rust.home_count(false), "1 of 2 lessons at your target");
+        assert_eq!(rust.home_count(), "1 of 2");
         assert_eq!(rust.hold_line(), None);
-        assert_eq!(rust.sheet_status(), "1 of 2 lessons at your target");
+        assert_eq!(
+            rust.sheet_status(),
+            "1 of 2 lessons worked through or confirmed"
+        );
 
         let chem = day.subjects.iter().find(|s| s.topic == "chem").unwrap();
         assert_eq!(chem.lessons, 0);
         assert!(chem.held);
-        assert_eq!(chem.home_count(true), "no lessons yet");
+        assert_eq!(chem.home_count(), "no lessons yet");
         assert_eq!(chem.hold_line(), Some("On hold until you resume it"));
         assert_eq!(chem.sheet_status(), "On hold until you resume it");
-
-        let mut differing = map.clone();
-        differing[1].target_level = Some(5);
-        let mixed = super::day(
-            &plan,
-            &Views {
-                map: &differing,
-                ..views(&[], &[], Some(&plan))
-            },
-            now(),
-        );
-        assert_eq!(mixed.target_level, None);
-        assert_eq!(mixed.target_summary(), None);
-
-        let mut with_untargeted = map.clone();
-        with_untargeted.push(crate::views::MapTopic {
-            name: "math".into(),
-            title: "Maths".into(),
-            modules: vec![crate::views::MapModule {
-                id: "m1".into(),
-                title: "Basics".into(),
-                nodes: vec![map_node("m1.1", "Limits", 2)],
-            }],
-            target_level: None,
-        });
-        let mut plan_untargeted = plan.clone();
-        plan_untargeted
-            .topic_titles
-            .insert("math".into(), "Maths".into());
-        let partial = super::day(
-            &plan_untargeted,
-            &Views {
-                map: &with_untargeted,
-                ..views(&[], &[], Some(&plan_untargeted))
-            },
-            now(),
-        );
-        assert_eq!(partial.target_level, Some(4));
-        let math = partial.subjects.iter().find(|s| s.topic == "math").unwrap();
-        assert_eq!(math.reached, None);
-        assert_eq!(math.home_count(true), "1 lesson");
     }
 
     #[test]
@@ -1340,6 +1453,7 @@ mod tests {
                 nodes: vec![map_node("g3.1", "Errors as values", 0)],
             }],
             target_level: Some(4),
+            keep_fresh: false,
         });
         let mut plan = today(vec![lesson_step()]);
         plan.focus = vec![
@@ -1393,5 +1507,103 @@ mod tests {
                 .next_lesson,
             None
         );
+    }
+
+    #[test]
+    fn lesson_capstone_recap_quick_check_and_reentry_order_and_copy() {
+        let mut cap = step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.3"],
+            Some(&["examiner"]),
+        );
+        cap.capstone = true;
+        cap.minutes = 15;
+        cap.takes = Some(Takes {
+            reviews: 2,
+            fading: 1,
+            faded: 1,
+            gates: 1,
+            teach_checks: 0,
+        });
+        let mut lesson = lesson_step();
+        lesson.minutes = 30;
+        lesson.absorbed = 2;
+        let mut recap = step(
+            StepKind::Lesson,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            Some(&["tutor", "rust", "r9.1"]),
+        );
+        recap.recap = true;
+        recap.minutes = 15;
+        let mut quick = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.1", "rust/r4.2"],
+            None,
+        );
+        quick.optional = true;
+        quick.minutes = 4;
+
+        let mut plan = today(vec![cap, lesson, recap, quick]);
+        plan.titles
+            .insert("rust/r9.1".into(), "Recoverable errors with Result".into());
+        plan.titles
+            .insert("rust/r9.3".into(), "Errors capstone".into());
+        plan.reentry = vec!["rust".into()];
+
+        let d = super::day(&plan, &views(&[], &[], Some(&plan)), now());
+        let rows: Vec<(&str, &str, bool)> = d
+            .steps
+            .iter()
+            .map(|s| (s.title.as_str(), s.detail.as_str(), s.optional))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Errors capstone", "capstone · Rust · about 15 min", false),
+                (
+                    "Result and the ? operator",
+                    "lesson · Rust · 30 min · starts with a short warm-up",
+                    false
+                ),
+                (
+                    "Recap: Recoverable errors with Result",
+                    "Rust · 15 min",
+                    false
+                ),
+                (
+                    "Find what has slipped",
+                    "optional · Rust · about 20 min",
+                    true
+                ),
+                ("Quick check", "optional · about 10 min", true),
+            ]
+        );
+        assert_eq!(d.home_lead(false), Some(HomeLead::Today(0)));
+        assert_eq!(
+            d.steps[3].start.as_deref(),
+            Some(&["tutor".to_string(), "rust".to_string()][..])
+        );
+
+        // When only an optional check or re-entry is open, Home promotes no filled lead.
+        let mut only_quick = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.1"],
+            Some(&["examiner"]),
+        );
+        only_quick.optional = true;
+        let mut quiet_plan = today(vec![only_quick]);
+        quiet_plan.reentry = vec!["rust".into()];
+        let quiet = super::day(&quiet_plan, &views(&[], &[], Some(&quiet_plan)), now());
+        assert_eq!(quiet.home_lead(false), None);
+        assert_eq!(
+            next_step(&quiet_plan, &views(&[], &[], Some(&quiet_plan)), now()),
+            None
+        );
+        assert_eq!(quiet.steps[0].title, "Find what has slipped");
+        assert_eq!(quiet.steps[1].title, "Quick check");
     }
 }
