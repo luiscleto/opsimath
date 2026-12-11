@@ -3042,4 +3042,51 @@ requires = ["a"]
             "the wait from reaching 3 still holds"
         );
     }
+
+    #[test]
+    fn a_lapsed_node_below_level_3_is_not_put_up_for_review() {
+        let text = graph(&[("m", &["a"])]);
+        let mut records = level_3("a", "01");
+        records.push(rec(
+            "2026-11-02T12:00:00+00:00",
+            "a",
+            Kind::Gate,
+            Some(Grade::Again),
+        ));
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let now = at("2026-11-05T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        assert!(today.reviews.is_empty());
+        assert_eq!(
+            today.focus,
+            vec![Focus::Continue {
+                node: "t/a".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_lesson_on_a_placed_node_does_not_use_a_new_lesson_slot() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let records = vec![
+            placed_at_4("a", "01"),
+            rec("2026-11-10T09:00:00+00:00", "a", Kind::Lesson, None),
+        ];
+        let topics = vec![topic(&text, records)];
+        let mut config = Config::default();
+        config.schedule.new_per_day = 1;
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 90, &BTreeMap::new()).unwrap();
+        assert_eq!(today.new_today, 0);
+        let lesson = today
+            .agenda
+            .iter()
+            .find(|step| step.kind == StepKind::Lesson && step.nodes == vec!["t/b"])
+            .unwrap();
+        assert_eq!(lesson.status, StepStatus::Today);
+        assert!(!lesson.daily_limit);
+    }
 }

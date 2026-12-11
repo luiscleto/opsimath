@@ -262,9 +262,10 @@ and leniency, not sabotage, and every line names its grader and session.
 ## Scheduling
 
 A node gets an FSRS review card at level 3, and reviews, gates and teach checks
-rate it. An override or placement below 3 removes the card. FSRS uses default
-parameters, since fitting them to one person pays off only after hundreds of
-reviews. Each review asks new questions.
+rate it. An override or placement below 3 removes the card, and a review is due
+only at level 3 or above: a node that falls below 3 is taught again first. FSRS
+uses default parameters, since fitting them to one person pays off only after
+hundreds of reviews. Each review asks new questions.
 
 Credit flows down the graph. A `good` or `easy` review, gate or teach check, or
 an unassisted lab pass, pushes back the due date of each node it `covers`: to at
@@ -285,7 +286,8 @@ more, and a due node drops out only when a picked review covers it that way.
 other, as errors. The rest wait for another day when they do not fit. A node
 with low recall shows as `stale`, but its level drops only on a failed review.
 After `new_per_day` new nodes in one day, `today` suggests lab work, because one
-long day does not give several days of spacing.
+long day does not give several days of spacing. Only a lesson begun while the
+node is below level 3 counts as new.
 
 `today` ends with what comes up in the next 14 days, earliest first: a review
 from its day, a gate from the time `gate_min_gap_hours` after its node reached

@@ -257,10 +257,10 @@ pub struct NodeState {
 }
 
 impl NodeState {
-    /// Due for a review of its own. A gate-ready node's gate is its review, and a node
-    /// under appeal waits for the ruling.
+    /// Due for a review of its own. A node below level 3 is being taught again, a
+    /// gate-ready node's gate is its review, and a node under appeal waits for the ruling.
     pub fn review_due(&self) -> bool {
-        self.due && !self.gate_ready && !self.appeal_open
+        self.level >= 3 && self.due && !self.gate_ready && !self.appeal_open
     }
 }
 
@@ -418,7 +418,7 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             continue;
         };
         state.has_records = true;
-        if record.kind == Kind::Lesson && state.first_lesson.is_none() {
+        if record.kind == Kind::Lesson && state.first_lesson.is_none() && state.progress.level < 3 {
             state.first_lesson = Some(record.ts);
         }
         state.progress.apply(record);
@@ -1640,5 +1640,49 @@ covers = { "a" = 0.5 }
         let last = records.len() - 1;
         records[last] = ruling;
         assert_eq!(levels_around(&records, &failed), (3, 3), "set aside");
+    }
+
+    #[test]
+    fn a_node_below_level_3_is_not_due_for_review() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(2, 9), "a", Kind::Gate, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(10, 9));
+        let a = state.node("t/a").unwrap();
+        assert_eq!(a.level, 2);
+        assert!(a.card.is_some());
+        assert!(a.due);
+        assert!(!a.review_due());
+
+        let mut records = vec![with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 3)];
+        records.push(rec(at(5, 9), "a", Kind::Review, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(10, 9));
+        let a = state.node("t/a").unwrap();
+        assert_eq!(a.level, 2);
+        assert!(a.due);
+        assert!(!a.review_due());
+    }
+
+    #[test]
+    fn a_lesson_at_level_3_or_above_does_not_set_first_lesson() {
+        let config = Config::default();
+        for level in [3, 4] {
+            for kind in [Kind::Diagnostic, Kind::Override] {
+                let records = vec![
+                    with_level(rec(at(1, 9), "a", kind, None), level),
+                    rec(at(5, 9), "a", Kind::Lesson, None),
+                ];
+                let state = derive(&[topic(GRAPH, records)], &config, at(5, 10));
+                let a = state.node("t/a").unwrap();
+                assert_eq!(a.first_lesson, None, "{kind:?} at level {level}");
+            }
+        }
+
+        let records = vec![
+            with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 2),
+            rec(at(5, 9), "a", Kind::Lesson, None),
+        ];
+        let state = derive(&[topic(GRAPH, records)], &config, at(5, 10));
+        assert_eq!(state.node("t/a").unwrap().first_lesson, Some(at(5, 9)));
     }
 }
