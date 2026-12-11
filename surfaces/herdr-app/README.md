@@ -33,7 +33,7 @@ From the top:
   not pass has Appeal this result, which puts a draft in the reply box
   addressed to the examiner, or the dean when no examiner is open, for the
   learner to finish and send; an appealed result says "under appeal",
-  "appeal upheld", "regraded: passed" or "set aside", with the dean's reason
+  "appeal upheld", "Appeal decided: confirmed." or "set aside", with the dean's reason
   once ruled. Today's open steps follow, numbered when there are two or more;
   a lone step's card takes the full width. Steps beyond the day's time follow
   under "If you have more time", still startable. Each open step is a row
@@ -121,7 +121,7 @@ moved, a drop as plainly as a rise, and what examines it next, such as "Review
 on Borrowing: not passed. Level went down from 3 to 2. Next: a review once the
 lesson is back at level 3.", with Appeal this result under one that can be
 appealed. A next step whose time has come reads "open now", and a regrade
-reads "regraded as passed". For other runs it gives what the run graded that did not pass or went
+reads "Appeal decided: confirmed.". For other runs it gives what the run graded that did not pass or went
 to appeal, and for a dean the appeals it ruled, with the reason, as under
 Today. While no tutor or examiner is open,
 the card also offers the next thing the plan offers: the day's first open step

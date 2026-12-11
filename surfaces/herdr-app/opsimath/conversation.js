@@ -203,9 +203,42 @@ export function stayAfter(state, event) {
   return watching;
 }
 
+// What a live examiner sitting is called from `today.agenda`, matching the desktop app.
+export function liveExaminerTitle(today) {
+  const open = records(today?.agenda).filter((s) => ["gate", "reviews", "teach"].includes(s.kind) && s.status !== "done");
+  const hasWalkthrough = open.some((s) => s.kind === "gate" && s.capstone);
+  const hasConfirm = open.some((s) => s.kind === "reviews" && s.capstone);
+  const hasOther = open.some((s) => (s.kind === "gate" && !s.capstone) || s.kind === "teach");
+  const hasQuick = open.some((s) => s.kind === "reviews" && s.optional);
+  if (hasWalkthrough && !hasOther) return "Part project walkthrough";
+  if (hasConfirm && !hasOther && !hasWalkthrough) return "Finishing the part";
+  if (hasQuick && !hasOther && !hasWalkthrough && !hasConfirm) return "Quick check";
+  return "Exam";
+}
+
+// Structured kind for a closed run's end line.
+export function runKindOf(group, kinds = null, isCapstone = () => false) {
+  if (group?.role === "tutor") {
+    return group.topic && group.node && isCapstone(`${group.topic}/${group.node}`) ? "capstone" : "lesson";
+  }
+  if (group?.role === "examiner") {
+    const list = Array.isArray(kinds) ? kinds : [];
+    const capstones = list.filter((k) => k === "capstone").length;
+    const confirms = list.filter((k) => k === "part_confirm").length;
+    const reviews = list.filter((k) => k === "review").length;
+    const gates = list.filter((k) => k === "gate").length;
+    const teach = list.filter((k) => k === "teach").length;
+    if (capstones > 0 && !gates && !teach && !confirms && !reviews) return "capstone";
+    if (confirms > 0 && !capstones && !gates && !teach && !reviews) return "part_confirm";
+    if (reviews > 0 && !capstones && !gates && !teach && !confirms) return "review";
+    return "exam";
+  }
+  return group?.role ?? null;
+}
+
 // "Lesson: Lifetimes", "Part project: Ownership", "An exam and a quick check", "Planning".
-// `kinds`: what an examiner's run graded, when that is known; else it is an "Exam".
-export function whatItWas(group, title, subject, kinds = null, isCapstone = () => false) {
+// `kinds`: what an examiner's run graded, when that is known; else `liveExaminer` or "Exam".
+export function whatItWas(group, title, subject, kinds = null, isCapstone = () => false, liveExaminer = null) {
   if (group.role === "tutor") {
     if (group.topic && group.node) {
       const key = `${group.topic}/${group.node}`;
@@ -213,7 +246,7 @@ export function whatItWas(group, title, subject, kinds = null, isCapstone = () =
     }
     return group.topic ? `Lesson: ${subject(group.topic)}` : "Lesson";
   }
-  if (group.role === "examiner") return examinedTitle(kinds ?? []) || "Exam";
+  if (group.role === "examiner") return examinedTitle(kinds ?? []) || liveExaminer || "Exam";
   if (group.role === "dean") return "Planning";
   return "Session";
 }
@@ -289,17 +322,17 @@ export function continues(from, start) {
 }
 
 // "The lesson ended at 13:42.", "The part project walkthrough ended at 14:28."
-export function endLine(role, closed, title = null) {
-  if (role === "tutor" && typeof title === "string" && title.startsWith("Part project:")) {
+export function endLine(role, closed, kind = null) {
+  if (role === "tutor" && kind === "capstone") {
     return `The part project sitting ended at ${clock(closed)}.`;
   }
-  if (role === "examiner" && title === "Part project walkthrough") {
+  if (role === "examiner" && kind === "capstone") {
     return `The part project walkthrough ended at ${clock(closed)}.`;
   }
-  if (role === "examiner" && title === "Confirming the part") {
+  if (role === "examiner" && kind === "part_confirm") {
     return `The confirming check ended at ${clock(closed)}.`;
   }
-  if (role === "examiner" && title === "Quick check") {
+  if (role === "examiner" && kind === "review") {
     return `The quick check ended at ${clock(closed)}.`;
   }
   const what = own({ tutor: "The lesson", examiner: "The exam", dean: "The session with the dean" }, role) ?? "The session";
@@ -599,7 +632,7 @@ export function viewNote(name, view) {
 // A graded record and where it stands on appeal, in the learner's words. A kind or ruling
 // from a newer opsi shows as opsi names it.
 const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "part project walkthrough" };
-const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: confirmed", "set-aside": "set aside" };
+const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "Appeal decided: confirmed", "set-aside": "set aside" };
 const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
 export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");
 export const graded = (kind) => own(GRADED, kind) ?? named(kind, "result");

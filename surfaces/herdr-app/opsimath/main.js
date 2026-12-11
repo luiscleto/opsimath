@@ -3,7 +3,7 @@ import { v_flex, h_flex, ScrollHandle, TextareaState, Textarea, CalendarState, T
 import Prism from "./prism.js";
 import {
   ROLES, MONTHS, WEEKDAYS, END, byLearner, plural, clock, clockWords, ms, startOf, speaks, runsOf, isLive, chapterOf, layout, closedAt,
-  follows, startOfRun, whatItWas, examined, who, isRun, continues, endLine, struckLine, sameMinute, recipient, pinOf, opened,
+  follows, startOfRun, whatItWas, liveExaminerTitle, runKindOf, examined, who, isRun, continues, endLine, struckLine, sameMinute, recipient, pinOf, opened,
   delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, matchSend, cannotRun, tooOld, appealText,
   webLink, plainError, fault, records, own, stayAfter, NO_STAY, TOO_OLD, appealing, drafts, heldTo, pastAsked, saysClosed, tint, settle, beginRead, newest, enqueue, viewNote, capital, graded, ruling, codeColors, stateWords,
 } from "./conversation.js";
@@ -92,7 +92,7 @@ function marks(t) {
   return {
     focus: { label: "next", color: t.accent, pill: true },
     capstone_ready: { label: "walkthrough ready", color: t.done, pill: true },
-    gate_ready: { label: "exam ready", color: t.done, pill: true },
+    gate_ready: { label: "exam open", color: t.done, pill: true },
     teach: { label: "teach-back", color: t.working, pill: true },
     provisional: { label: "placed, unconfirmed", color: t.dim },
     under_appeal: { label: "under appeal", color: t.muted },
@@ -104,14 +104,28 @@ function joinAnd(parts) {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
+// Splits a capstone module's other lessons into confirmed vs unconfirmed for a walkthrough
+// run, treating any lesson missed in `outcomes` as unconfirmed even if a later check confirmed it.
+function walkthroughSplit(capstonePart, topicName, outcomes = []) {
+  const others = list(capstonePart.module.nodes).filter((other) => other.id !== capstonePart.node.id);
+  const confirmed = [];
+  const unconfirmed = [];
+  for (const other of others) {
+    const key = `${topicName}/${other.id}`;
+    const missedInRun = records(outcomes).some((r) => r.node === key && !r.passed && r.appeal !== "regraded" && r.appeal !== "set-aside");
+    const name = firstText(other.title, other.id);
+    if (!missedInRun && other.level >= 4) confirmed.push(name);
+    else unconfirmed.push(name);
+  }
+  return { confirmed, unconfirmed };
+}
+
 // How a result moved its lesson's standing, or what a walkthrough confirmed and left for recap.
-function moved(result, capstonePart = null, confirmModule = null) {
+function moved(result, capstonePart = null, confirmModule = null, outcomes = []) {
   const passed = Boolean(result.passed) || result.appeal === "regraded";
   const setAside = result.appeal === "set-aside";
   if (capstonePart && passed) {
-    const others = list(capstonePart.module.nodes).filter((other) => other.id !== capstonePart.node.id);
-    const confirmed = others.filter((other) => other.level >= 4).map((other) => firstText(other.title, other.id));
-    const unconfirmed = others.filter((other) => other.level < 4).map((other) => firstText(other.title, other.id));
+    const { confirmed, unconfirmed } = walkthroughSplit(capstonePart, subjectOf(result.node), outcomes);
     if (!unconfirmed.length) {
       return confirmed.length
         ? `Part “${firstText(capstonePart.module.title, capstonePart.module.id)}” confirmed: ${joinAnd(confirmed)}.`
@@ -1178,7 +1192,12 @@ export default class Opsimath extends View {
     const isCap = (node) => Boolean(this.capstonePart(node));
     const samePart = (a, b) => this.samePart(a, b);
     const isPartConfirm = (r, items) => Boolean(this.partConfirmModule(r, items));
-    const what = (g) => whatItWas(g, title, subject, isLive(g, sessions) ? null : examined(g, groups, sessions, past, results, isCap, samePart, isPartConfirm), isCap);
+    const liveExam = liveExaminerTitle(this.views.today.value);
+    const what = (g) => {
+      const live = isLive(g, sessions);
+      const kinds = live ? null : examined(g, groups, sessions, past, results, isCap, samePart, isPartConfirm);
+      return whatItWas(g, title, subject, kinds, isCap, live ? liveExam : null);
+    };
     const when = (g) => who(g.role, startOfRun(g), isLive(g, sessions) ? null : closedAt(g, past), now, exact.has(g));
     const from = (g) => {
       const earlier = follows(g, groups, sessions, past);
@@ -1244,7 +1263,7 @@ export default class Opsimath extends View {
       }
     }
     if (session && !view.bottom) {
-      const head = `${whatItWas(session, title, subject)} · ${who(session.role, startOf(session), null, now)}`;
+      const head = `${whatItWas(session, title, subject, null, isCap, session.role === "examiner" ? liveExam : null)} · ${who(session.role, startOf(session), null, now)}`;
       boxed.push(this.chapter(head, null, div().py(24).text_size(12.5).text_color(t.dim).whitespace_normal().text_center()
         .child(`Nothing said yet. Write to the ${session.role} below; it answers here.`), t, items.length > 0));
     } else if (!groups.length) {
@@ -1311,12 +1330,12 @@ export default class Opsimath extends View {
     const isCap = (node) => Boolean(this.capstonePart(node));
     const isPartConfirm = (r, items) => Boolean(this.partConfirmModule(r, items));
     const runKinds = role === "examiner" ? examined(group, pane.groups, pane.sessions, pane.past, list(today?.results), isCap, (a, b) => this.samePart(a, b), isPartConfirm) : null;
-    const runTitle = whatItWas(group, title, this.index().subject, runKinds, isCap);
+    const runKind = runKindOf(group, runKinds, isCap);
     const card = Boolean(today) && (outcomes.length > 0 || marked.length > 0 || offer);
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().h(1).bg(t.border))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(endLine(role, closedAt(group, pane.past), runTitle)))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(endLine(role, closedAt(group, pane.past), runKind)))
         .child(div().flex_1().h(1).bg(t.border)))
       .when(card, (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
         .when(outcomes.length > 0, (c) => c.child(v_flex().gap(6)
@@ -1324,9 +1343,9 @@ export default class Opsimath extends View {
             const cap = r.kind === "gate" ? this.capstonePart(r.node) : null;
             const confirm = !cap ? confirmMod(r) : null;
             const allConfirmed = cap
-              ? list(cap.module.nodes).every((n) => n.id === cap.node.id || n.level >= 4)
+              ? walkthroughSplit(cap, subjectOf(r.node), outcomes).unconfirmed.length === 0
               : Boolean(confirm) && list(confirm.nodes).every((n) => n.level >= 4);
-            return this.result(r, t, label(r), "end", [moved(r, cap, confirm), nextOf(r.next, Boolean(cap))].filter(Boolean).join(" "), {
+            return this.result(r, t, label(r), "end", [moved(r, cap, confirm, outcomes), nextOf(r.next, Boolean(cap))].filter(Boolean).join(" "), {
               capstone: Boolean(cap) || (Boolean(confirm) && allConfirmed),
               allConfirmed,
               walkthrough: inWalkthrough(r),
@@ -1780,18 +1799,10 @@ export default class Opsimath extends View {
     }) ?? null;
   }
 
-  // Whether `module` is finished (its capstone is confirmed, or all its lessons are confirmed).
+  // Whether every lesson of `module` is confirmed (`level >= 4`).
   moduleFinished(module) {
     const nodes = list(module?.nodes);
-    if (!nodes.length) return false;
-    const cap = nodes.find((n) => n.capstone);
-    return cap ? cap.level >= 4 : nodes.every((n) => n.level >= 4);
-  }
-
-  // Whether `topic` is active (has an unfinished module) or opts in with `keep_fresh`.
-  topicActiveOrKeepFresh(topic) {
-    if (topic?.keep_fresh) return true;
-    return list(topic?.modules).some((module) => !this.moduleFinished(module));
+    return nodes.length > 0 && nodes.every((n) => n.level >= 4);
   }
 
   // Lessons of the latest finished faded part of `topic` for a re-entry sitting.
@@ -2079,7 +2090,7 @@ export default class Opsimath extends View {
       if (step.optional) {
         return {
           what: "Quick check", title: "Quick check", label: "Start quick check", go: "Go to the quick check",
-          say: SAY.review, detail: "optional · about 10 min", optional: true, done: "Quick check",
+          say: SAY.review, detail: `optional · about ${duration(step.minutes)}`, optional: true, done: "Quick check",
         };
       }
       return {
@@ -2090,7 +2101,7 @@ export default class Opsimath extends View {
     if (step.kind === "gate" && step.capstone) {
       return {
         what: `Talk through part project · ${named}`, title: title(node),
-        detail: `Talk through part project · ${named} · about 5–8 min`,
+        detail: `Talk through part project · ${named} · about ${duration(step.minutes)}`,
         label: "Start walkthrough", go: "Go to the walkthrough", say: SAY.capstone,
         done: `Part project walkthrough · ${title(node)}`,
       };
@@ -2143,7 +2154,7 @@ export default class Opsimath extends View {
 
   // A step as a card: what it is, how long, what to read first, and its button. With `fold`,
   // its first line closes it again.
-  stepCard(step, t, brief = false, fold = null) {
+  stepCard(step, t, brief = false, fold = null, extra = null) {
     const { what, title, say, detail, warmup } = this.describe(step);
     const node = nodesOf(step)[0];
     const reading = brief || step.kind !== "lesson" || step.recap ? null : this.section(this.reading[node] ?? {}, "Reading", (items) => (items.length
@@ -2158,6 +2169,7 @@ export default class Opsimath extends View {
             .child(div().flex_1().min_w(0).child(head)).when(fold.side, (el) => el.child(chevron(true, t)))
           : head)
         .child(div().text_size(15).font_semibold().whitespace_normal().child(title)))
+      .when(Boolean(extra) && !brief, (el) => el.child(line(extra, t.dim)))
       .when(Boolean(warmup) && !brief, (el) => el.child(line("Starts with a short warm-up.", t.muted)))
       .when(Boolean(say) && !brief, (el) => el.child(line(say, t.muted)))
       .when(Boolean(reading), (el) => el.child(reading))
@@ -2168,16 +2180,16 @@ export default class Opsimath extends View {
 
   // The card in its frame, with the hold choices under it at the frame's width, so the four
   // fit one line on a narrow panel.
-  framed(step, t, fold = null) {
+  framed(step, t, fold = null, extra = null) {
     const strip = step.kind === "lesson" && !step.recap && !step.daily_limit ? this.holdChoices(step.topic, "card", t) : null;
     return v_flex().flex_1().min_w(0).gap(6)
-      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.stepCard(step, t, false, fold)))
+      .child(v_flex().p(14).rounded(10).border_1().border_color(t.border).child(this.stepCard(step, t, false, fold, extra)))
       .when(Boolean(strip), (el) => el.child(strip));
   }
 
   // An open step of the day: a row that opens into its card. The first non-optional step of
   // today starts open; optional steps stay quiet and collapsed unless opened.
-  stepItem(step, mark, t, first = false) {
+  stepItem(step, mark, t, first = false, extra = null) {
     const key = `step:${step.kind}:${nodesOf(step).join(",")}`;
     const quiet = Boolean(step.optional);
     const open = first && !quiet ? !this.open.has(`fold:${key}`) : this.open.has(key);
@@ -2187,8 +2199,8 @@ export default class Opsimath extends View {
     const left = beyond
       ? div().id(`open-${key}`).flex_none().w(18).h(18).flex().items_center().cursor_pointer().on_click((_e, cx) => flip(cx)).child(chevron(open, t))
       : div().flex_none().w(18).text_size(12).text_color(first ? t.foreground : t.dim).when(first, (el) => el.font_medium()).child(mark);
-    if (open && !mark && !beyond) return this.framed(step, t, { key, flip, side: true });
-    if (open) return h_flex().gap(10).items_start().child(left.mt(beyond ? 14 : 0).when(!beyond, (el) => el.pt(15))).child(this.framed(step, t, { key, flip, side: !beyond }));
+    if (open && !mark && !beyond) return this.framed(step, t, { key, flip, side: true }, extra);
+    if (open) return h_flex().gap(10).items_start().child(left.mt(beyond ? 14 : 0).when(!beyond, (el) => el.pt(15))).child(this.framed(step, t, { key, flip, side: !beyond }, extra));
     const { what, title, detail } = this.describe(step);
     const shared = !resting && !step.start;
     const ctrl = this.control(step, t, { small: true });
@@ -2199,6 +2211,7 @@ export default class Opsimath extends View {
           .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate().child(detail ?? `${what} · ${length(step)}`))
           .when(!beyond, (el) => el.child(chevron(false, t))))
         .child(div().whitespace_normal().when(quiet, (el) => el.text_color(t.muted)).child(title))
+        .when(Boolean(extra), (el) => el.child(line(extra, t.dim)))
         .when(shared && Boolean(ctrl), (el) => el.child(ctrl)))
       .when(!shared && !resting && Boolean(ctrl), (el) => el.child(div().flex_none().pt(6).child(ctrl)));
   }
@@ -2217,7 +2230,7 @@ export default class Opsimath extends View {
     return h_flex().gap(10).items_start()
       .child(div().flex_none().w(18).pt(1).text_size(12).text_color(t.dim).child("·"))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().text_size(12).text_color(t.muted).truncate().child(`optional · ${joinAnd(names)} · about 20 min`))
+        .child(div().text_size(12).text_color(t.muted).truncate().child(`optional · ${joinAnd(names)}`))
         .child(div().whitespace_normal().text_color(t.muted).child("Find what has slipped")))
       .child(div().flex_none().pt(6).child(this.work(t, {
         key: "reentry", id: "reentry", role, topic, node, args,
@@ -2232,13 +2245,25 @@ export default class Opsimath extends View {
     const { what, title, done } = this.describe(step);
     const results = this.results(step);
     const several = nodesOf(step).length > 1;
+    const allResults = list(this.views.today.value?.results);
     return v_flex()
       .child(h_flex().h(24).gap(10).items_center().text_color(t.dim)
         .child(div().flex_none().w(18).text_size(12).child("✓"))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(done ?? `${what} · ${title}`))
         .child(div().flex_none().text_size(12).child(duration(step.minutes))))
       .when(results.length > 0, (el) => el.child(v_flex().ml(28).pb(4).gap(4)
-        .children(results.map((result) => this.result(result, t, several ? this.index().title(result.node) : null, "done")))));
+        .children(results.map((result) => {
+          const sameSession = allResults.filter((r) => r.session === result.session && isToday(r.at));
+          const cap = result.kind === "gate" ? this.capstonePart(result.node) : null;
+          const capNodes = sameSession.filter((r) => r.kind === "gate" && Boolean(this.capstonePart(r.node))).map((r) => r.node);
+          const walkthrough = result.kind === "review" && capNodes.some((c) => this.samePart(result.node, c));
+          const confirm = !cap && !walkthrough ? this.partConfirmModule(result, sameSession) : null;
+          return this.result(result, t, several ? this.index().title(result.node) : null, "done", null, {
+            capstone: Boolean(cap),
+            walkthrough,
+            confirmCheck: Boolean(confirm),
+          });
+        }))));
   }
 
   // The contested results a done step took today.
@@ -2251,7 +2276,7 @@ export default class Opsimath extends View {
   result(result, t, label, where, more = null, { capstone = false, allConfirmed = true, walkthrough = false, confirmCheck = false } = {}) {
     const said = result.appeal ? ruling(result.appeal)
       : result.passed && more !== null ? (capstone ? (allConfirmed ? "part confirmed" : "walkthrough passed") : "confirmed") : "needs another look";
-    const words = more !== null ? `${label}: ${said.replace(": ", " as ")}.${more ? ` ${more}` : ""}` : label ? `${label} · ${said}` : capital(said);
+    const words = more !== null ? `${label}: ${said}.${more ? ` ${more}` : ""}` : label ? `${label} · ${said}` : capital(said);
     const open = !result.appeal && !result.passed && result.appealable;
     // What came of starting a dean for an appeal shows under the result appealed only.
     const appealed = this.about.appeal?.result === resultKey(result);
@@ -2386,19 +2411,30 @@ export default class Opsimath extends View {
     const { subject } = this.index();
     const agenda = list(today.agenda);
     const done = agenda.filter((step) => step.status === "done");
-    const dueCore = agenda.filter((step) => step.status === "today" && !step.daily_limit && !step.optional);
-    const dueOptional = agenda.filter((step) => step.status === "today" && !step.daily_limit && step.optional);
+    const examined = (step) => ["gate", "reviews", "teach"].includes(step.kind);
+    const openSteps = agenda.filter((step) => step.status !== "done" && !step.daily_limit);
+    const noteFor = new Map();
+    let ownerExaminer = null;
+    const keepOpen = [];
+    for (const step of openSteps) {
+      if (examined(step) && !Array.isArray(step.start)) {
+        if (step.kind === "reviews" && step.optional && ownerExaminer) {
+          noteFor.set(ownerExaminer, `then, if you like, a quick check, about ${duration(step.minutes)}`);
+        }
+        continue;
+      }
+      if (examined(step)) ownerExaminer = step;
+      keepOpen.push(step);
+    }
+    const dueCore = keepOpen.filter((step) => step.status === "today" && !step.optional);
+    const dueOptional = keepOpen.filter((step) => step.status === "today" && step.optional);
     const due = [...dueCore, ...dueOptional];
-    const reentry = (Array.isArray(today.reentry) ? today.reentry.filter((name) => typeof name === "string" && name) : [])
-      .filter((name) => {
-        const topic = list(this.views.map.value).find((entry) => entry.name === name);
-        return !topic || this.topicActiveOrKeepFresh(topic);
-      });
+    const reentry = Array.isArray(today.reentry) ? today.reentry.filter((name) => typeof name === "string" && name) : [];
     const waiting = agenda.filter((step) => step.status !== "done" && step.daily_limit);
     const rulings = list(today.results).filter((r) => r.ruled && isToday(r.ruled) && !isToday(r.at));
     const each = (name, draw) => (item, i) => this.shielded(name, () => draw(item, i), t);
-    const beyondCore = agenda.filter((step) => step.status === "beyond" && !step.optional);
-    const beyondOptional = agenda.filter((step) => step.status === "beyond" && step.optional);
+    const beyondCore = keepOpen.filter((step) => step.status === "beyond" && !step.optional);
+    const beyondOptional = keepOpen.filter((step) => step.status === "beyond" && step.optional);
     const beyond = [...beyondCore, ...beyondOptional];
     const budget = today.budget_minutes;
     const spent = today.minutes_done ?? 0;
@@ -2441,12 +2477,12 @@ export default class Opsimath extends View {
           .when(done.length > 3, (l) => l.child(more("done-today", true, "Fold the steps done today"))))))
       .when(Boolean(finished), (el) => el.child(finished))
       .when(dueCore.length > 0 || reentry.length > 0 || dueOptional.length > 0, (el) => el.child(v_flex().gap(12)
-        .children(dueCore.map(each("A step", (step, i) => this.stepItem(step, dueCore.length > 1 ? String(i + 1) : "", t, i === 0))))
+        .children(dueCore.map(each("A step", (step, i) => this.stepItem(step, dueCore.length > 1 ? String(i + 1) : "", t, i === 0, noteFor.get(step) ?? null))))
         .when(reentry.length > 0, (l) => l.child(this.shielded("Re-entry", () => this.reentryItem(reentry, t), t)))
-        .children(dueOptional.map(each("A step", (step) => this.stepItem(step, "", t, false))))))
+        .children(dueOptional.map(each("A step", (step) => this.stepItem(step, "", t, false, noteFor.get(step) ?? null))))))
       .when(beyond.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
         .child(div().text_size(12).font_medium().text_color(t.muted).child("If you have more time"))
-        .children(showBeyond.map(each("A step", (step) => this.stepItem(step, "", t))))
+        .children(showBeyond.map(each("A step", (step) => this.stepItem(step, "", t, false, noteFor.get(step) ?? null))))
         .when(beyond.length > 3, (list) => list.child(more("beyond", this.open.has("beyond"),
           this.open.has("beyond") ? "Show fewer" : `Show ${beyond.length - 3} more`)))))
       .when(waiting.length > 0, (el) => el.child(v_flex().gap(10).pt(4)
@@ -2483,10 +2519,10 @@ export default class Opsimath extends View {
         .child(chevron(open, t))
         .child(div().text_size(12.5).text_color(t.muted).child(open ? "Show fewer" : `Show ${hidden} more`))))
       .when(next.length > 0, (el) => el.child(v_flex().children(next.map((item) => this.shielded("An item coming up", () => {
-        const what = `${item.capstone ? "Part project" : "Next lesson"} · ${title(item.node)}`;
-        return h_flex().id(`next-${item.node}`).h(26).gap(10).items_center().tooltip(what)
+        const name = String(title(item.node) ?? "");
+        return h_flex().id(`next-${item.node}`).h(26).gap(10).items_center().tooltip(name)
           .child(div().flex_none().w(136).text_color(t.dim).child(item.capstone ? "Part project" : "Next"))
-          .child(div().flex_1().min_w(0).truncate().child(what))
+          .child(div().flex_1().min_w(0).truncate().child(name))
           .when(several, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(12).text_color(t.dim)
             .child(subject(subjectOf(item.node)))));
       }, t)))))
@@ -2498,7 +2534,9 @@ export default class Opsimath extends View {
     if (!topics.length) return null;
     const ordered = [...topics.filter((topic) => !topic.hold), ...topics.filter((topic) => topic.hold)];
     return v_flex().gap(6)
-      .child(heading("Subjects", t))
+      .child(h_flex().gap(8).items_baseline()
+        .child(heading("Subjects", t))
+        .child(div().text_size(11.5).text_color(t.dim).child("worked through or confirmed")))
       .children(ordered.map((topic) => this.shielded("A subject", () => this.subject(topic, t), t)));
   }
 
