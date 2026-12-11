@@ -251,6 +251,8 @@ absent. `opsi check --json` gives the same `outcome`.
 - inside a session opsi started, `OPSI_SESSION` or `OPSI_ROLE` differs from it,
   since those name sessions opsi did not start
 - a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
+- a `review`, `gate` or `teach` comes within `gate_min_gap_hours` of a tutor
+  teaching a node that already has a card
 - a `review` targets a node with no card, or a `teach` a node below level 4
 
 An exam, review or teach check counts only where it could have been recorded.
@@ -265,9 +267,16 @@ and leniency, not sabotage, and every line names its grader and session.
 
 A node gets an FSRS review card at level 3, and reviews, gates and teach checks
 rate it. An override or placement below 3 removes the card, and a review is due
-only at level 3 or above: a node that falls below 3 is taught again first. FSRS
-uses default parameters, since fitting them to one person pays off only after
-hundreds of reviews. Each review asks new questions.
+only at level 3 or above: a node that falls below 3 is taught again first. When
+a tutor teaches a node that already has a card (a tutor `lesson`, `practice` or
+`lab`, or an assisted check — not a solo lab passed alone), the card keeps its
+difficulty and resets stability to at most a fresh card's initial stability
+from that day, the 30-day clock for level 5 clears, any `review`, `gate` or
+`teach` on the node waits `gate_min_gap_hours`, the sitting is not charged a
+30-minute lesson against the day, and with the channel on a `lesson` record on
+such a node waits until the learner has replied in that run. FSRS uses default
+parameters, since fitting them to one person pays off only after hundreds of
+reviews. Each review asks new questions.
 
 Credit flows down the graph. A `good` or `easy` review, gate or teach check, or
 an unassisted lab pass, pushes back the due date of each node it `covers`: to at

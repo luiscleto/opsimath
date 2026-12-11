@@ -118,7 +118,12 @@ pub fn check_record(
     topic: &str,
     record: &Record,
     run: &Entry,
+    has_card: bool,
 ) -> Result<Option<String>> {
+    if record.kind == Kind::Lesson && has_card {
+        let (_, latest) = latest_answer(log, run, "record a recap")?;
+        return Ok(Some(latest.id.clone()));
+    }
     if !rests_on_the_learner(record) {
         return Ok(None);
     }
@@ -235,4 +240,96 @@ pub fn check_resume(log: &[Message], run: &Entry) -> Result<()> {
         "the learner has said nothing to this session yet, so there is nothing to sum up in \
          the resume note. Write it once they have answered"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Time;
+    use chrono::DateTime;
+
+    fn at(minute: u32) -> Time {
+        DateTime::parse_from_rfc3339(&format!("2026-11-14T19:{minute:02}:00+00:00")).unwrap()
+    }
+
+    fn run() -> Entry {
+        Entry {
+            id: "t1".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-rust".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("rust".to_string()),
+            node: Some("r1.1".to_string()),
+            started: at(0),
+            instance: None,
+            claimed: false,
+        }
+    }
+
+    fn msg(id: &str, minute: u32, kind: MessageKind) -> Message {
+        Message {
+            id: id.to_string(),
+            ts: at(minute),
+            session: "t1".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("rust".to_string()),
+            node: Some("r1.1".to_string()),
+            kind,
+            text: "hi".to_string(),
+            answers: None,
+            delivered: Some(true),
+            reason: None,
+            pending: false,
+            results: false,
+            attachments: Vec::new(),
+            run: Some(at(0)),
+        }
+    }
+
+    fn lesson() -> Record {
+        Record {
+            ts: at(5),
+            node: "r1.1".to_string(),
+            kind: Kind::Lesson,
+            grade: None,
+            level: None,
+            assisted: false,
+            grader: Grader::Tutor,
+            session: "t1".to_string(),
+            role: Some("tutor".to_string()),
+            question: None,
+            note: None,
+            of: None,
+            ruling: None,
+            struck: None,
+            message: None,
+            since: None,
+            until: None,
+            run: Some(at(0)),
+        }
+    }
+
+    #[test]
+    fn a_lesson_on_a_card_bearing_node_waits_for_a_learner_reply() {
+        let run = run();
+        let record = lesson();
+        // Without a card, a startup lesson needs no reply.
+        assert_eq!(
+            check_record(&[], &[], "rust", &record, &run, false).unwrap(),
+            None
+        );
+        // With a card, refused before the learner speaks and while an ask is open.
+        assert!(check_record(&[], &[], "rust", &record, &run, true).is_err());
+        let asked = vec![msg("m1", 1, MessageKind::Ask)];
+        assert!(check_record(&asked, &[], "rust", &record, &run, true).is_err());
+        // Accepted once the learner replies.
+        let replied = vec![
+            msg("m1", 1, MessageKind::Ask),
+            msg("m2", 2, MessageKind::Reply),
+        ];
+        assert_eq!(
+            check_record(&replied, &[], "rust", &record, &run, true).unwrap(),
+            Some("m2".to_string())
+        );
+    }
 }

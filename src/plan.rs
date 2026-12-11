@@ -556,7 +556,7 @@ pub fn lessons_to_measure(
             Focus::Diagnostic { .. } => None,
         })
         .collect();
-    for step in done_today(&unheld, config, now, &BTreeMap::new()) {
+    for step in done_today(&unheld, state, config, now, &BTreeMap::new()) {
         if step.kind == StepKind::Lesson && !keys.contains(&step.nodes[0]) {
             keys.push(step.nodes[0].clone());
         }
@@ -628,7 +628,7 @@ pub fn today(
             .then_with(|| covers(b).cmp(&covers(a)))
             .then_with(|| b.retrievability.total_cmp(&a.retrievability))
     });
-    let mut done = done_today(topics, config, now, taken);
+    let mut done = done_today(topics, state, config, now, taken);
     let reviews_done: usize = done
         .iter()
         .filter(|step| step.kind == StepKind::Reviews)
@@ -669,7 +669,11 @@ pub fn today(
     let mut teach_checks = Vec::new();
     if config.target_level == 5 {
         for (key, node_state) in nodes() {
-            if node_state.level == 4 && !node_state.progress.taught && !node_state.appeal_open {
+            if node_state.level == 4
+                && !node_state.progress.taught
+                && !node_state.appeal_open
+                && !node_state.tutor_held
+            {
                 teach_checks.push(key.clone());
             }
         }
@@ -979,7 +983,9 @@ fn next_exam(
         (3, Some(opens)) => Some(opens.with_timezone(&offset)),
         _ => None,
     };
-    let review = node.card.as_ref().map(|card| card.opens(offset));
+    let review = (node.level >= 3)
+        .then(|| node.review_opens(offset))
+        .flatten();
     let again = match record.kind {
         _ if passed => None,
         Kind::Gate => match gate {
@@ -998,10 +1004,16 @@ fn next_exam(
             kind: Kind::Teach,
             level: 4,
         }),
-        Kind::Teach => Some(Next::Date {
-            kind: Kind::Teach,
-            opens: record.ts.with_timezone(&offset),
-        }),
+        Kind::Teach => {
+            let opens = match node.tutor_hold {
+                Some(hold) => record.ts.max(hold),
+                None => record.ts,
+            };
+            Some(Next::Date {
+                kind: Kind::Teach,
+                opens: opens.with_timezone(&offset),
+            })
+        }
         _ => None,
     };
     again.or(match (gate, review) {
@@ -1094,6 +1106,7 @@ fn lesson_minutes(topics: &[Topic], config: &Config, key: &str) -> u32 {
 /// estimates as the steps still open, and a lesson by its charge for the day.
 fn done_today(
     topics: &[Topic],
+    state: &State,
     config: &Config,
     now: Time,
     measured: &BTreeMap<String, Taken>,
@@ -1117,7 +1130,12 @@ fn done_today(
             Kind::Gate => StepKind::Gate,
             Kind::Teach => StepKind::Teach,
             Kind::Diagnostic => StepKind::Diagnostic,
-            kind if taught(kind) => StepKind::Lesson,
+            kind if taught(kind) => {
+                if !state.node(&key).is_some_and(|n| n.learned_today) {
+                    continue;
+                }
+                StepKind::Lesson
+            }
             _ => continue,
         };
         let same = done.iter_mut().find(|step| {
@@ -1256,11 +1274,12 @@ fn upcoming(topics: &[Topic], state: &State, now: Time) -> Vec<Upcoming> {
                 continue;
             }
             let gate = node_state.gate_opens;
-            if let Some(card) = &node_state.card {
-                let due = card.opens(*now.offset());
-                if due > now && gate.is_none_or(|opens| due < opens) {
-                    items.push((due, key.clone(), UpcomingKind::Review));
-                }
+            if node_state.level >= 3
+                && let Some(due) = node_state.review_opens(*now.offset())
+                && due > now
+                && gate.is_none_or(|opens| due < opens)
+            {
+                items.push((due, key.clone(), UpcomingKind::Review));
             }
             if let Some(opens) = gate
                 && opens > now
@@ -1488,8 +1507,9 @@ fn reviews_due_by(topics: &[Topic], state: &State, time: Time) -> usize {
         if node_state.appeal_open {
             continue;
         }
-        if let Some(card) = &node_state.card
-            && card.opens(*time.offset()) <= time
+        if node_state.level >= 3
+            && let Some(opens) = node_state.review_opens(*time.offset())
+            && opens <= time
             && !gate_open
         {
             count += 1;
@@ -3291,9 +3311,10 @@ module = "m"
 
         // When reviews do not fit today's remaining time, takes on the beyond step still
         // counts the fading ones and the Reviews section names none of them.
+        let text_with_done = graph(&[("m", &["a", "b", "c", "d"])]);
         let mut used_day = records;
-        used_day.push(rec("2026-11-22T09:00:00+00:00", "a", Kind::Lesson, None));
-        let topics = vec![topic(&text, used_day)];
+        used_day.push(rec("2026-11-22T09:00:00+00:00", "d", Kind::Lesson, None));
+        let topics = vec![topic(&text_with_done, used_day)];
         let state = derive(&topics, &config, now);
         let today = super::today(&topics, &state, &config, now, 20, &BTreeMap::new()).unwrap();
         let beyond = today
@@ -3357,5 +3378,37 @@ module = "m"
         let third = super::today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
         assert!(third.reviews.is_empty());
         assert_eq!(third.reviews_left, 2);
+    }
+
+    #[test]
+    fn tutor_hold_defers_teach_checks_and_omits_lesson_charge_at_level_3_or_above() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let mut recap = rec("2026-11-10T09:00:00+00:00", "a", Kind::Lesson, None);
+        recap.role = Some("tutor".to_string());
+        let records = vec![placed_at_4("a", "01"), recap];
+        let topics = vec![topic(&text, records)];
+        let config = Config {
+            target_level: 5,
+            ..Config::default()
+        };
+        let held_now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, held_now);
+        let today = today(&topics, &state, &config, held_now, 45, &BTreeMap::new()).unwrap();
+        assert!(today.teach_checks.is_empty(), "held for 20h after tutor");
+        assert_eq!(today.minutes_done, 0, "no 30-minute charge for recap at 3+");
+        assert!(
+            today
+                .agenda
+                .iter()
+                .all(|step| step.status != StepStatus::Done),
+            "{:?}",
+            today.agenda
+        );
+
+        let after_hold = at("2026-11-11T05:00:00+00:00");
+        let state = derive(&topics, &config, after_hold);
+        let today =
+            super::today(&topics, &state, &config, after_hold, 45, &BTreeMap::new()).unwrap();
+        assert_eq!(today.teach_checks, vec!["t/a"]);
     }
 }

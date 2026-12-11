@@ -7,6 +7,7 @@ use crate::clock::Time;
 use crate::evidence::Grade;
 
 pub struct Scheduler {
+    parameters: Parameters,
     fsrs: FSRS,
 }
 
@@ -26,7 +27,8 @@ impl Scheduler {
             ..Parameters::default()
         };
         Scheduler {
-            fsrs: FSRS::new(parameters),
+            fsrs: FSRS::new(parameters.clone()),
+            parameters,
         }
     }
 
@@ -52,6 +54,20 @@ impl Scheduler {
         };
         let utc = ts.with_timezone(&Utc);
         card.card = self.fsrs.next(card.card.clone(), utc, rating).card;
+    }
+
+    /// Resets a card after a tutor went over the lesson: keeps difficulty, reps, lapses
+    /// and state, caps stability at a fresh card's initial stability, and restarts spacing
+    /// from `ts`.
+    pub fn reset(&self, card: &mut ReviewCard, ts: Time) {
+        let s0 = self.parameters.init_stability(Rating::Good);
+        let stability = card.card.stability.min(s0);
+        let days = (self.parameters.next_interval(stability, 0).round() as i64).max(1);
+        let utc = ts.with_timezone(&Utc);
+        card.card.stability = stability;
+        card.card.last_review = utc;
+        card.card.scheduled_days = days;
+        card.card.due = utc + Duration::days(days);
     }
 }
 
@@ -164,5 +180,38 @@ mod tests {
         assert_eq!(card.due(), at("2026-11-04T22:00:00+00:00"));
         assert_eq!(card.stability(), stability);
         assert_eq!(card.interval_days(), 3);
+    }
+
+    #[test]
+    fn reset_caps_stability_at_s0_and_keeps_difficulty_and_lower_stability() {
+        let scheduler = Scheduler::new(0.8);
+        let mut card = scheduler.start(at("2026-11-01T10:00:00+00:00"));
+        let s0 = card.stability();
+        scheduler.rate(&mut card, Grade::Good, at("2026-11-09T10:00:00+00:00"));
+        scheduler.rate(&mut card, Grade::Good, at("2026-11-30T10:00:00+00:00"));
+        assert!(card.stability() > s0 * 3.0);
+        let difficulty = card.card.difficulty;
+        let reps = card.card.reps;
+        let lapses = card.card.lapses;
+        let state = card.card.state;
+
+        let ts = at("2026-12-10T10:00:00+00:00");
+        scheduler.reset(&mut card, ts);
+        assert!((card.stability() - s0).abs() < 1e-9);
+        assert_eq!(card.card.difficulty, difficulty);
+        assert_eq!(card.card.reps, reps);
+        assert_eq!(card.card.lapses, lapses);
+        assert_eq!(card.card.state, state);
+        assert_eq!(card.due(), ts + Duration::days(card.interval_days()));
+        assert!(card.interval_days() >= 1);
+
+        // A card already below S0 after a lapse keeps its lower stability.
+        scheduler.rate(&mut card, Grade::Again, at("2026-12-18T10:00:00+00:00"));
+        let low = card.stability();
+        assert!(low < s0, "expected lapsed stability {low} < {s0}");
+        let ts2 = at("2026-12-19T10:00:00+00:00");
+        scheduler.reset(&mut card, ts2);
+        assert!((card.stability() - low).abs() < 1e-9);
+        assert_eq!(card.due(), ts2 + Duration::days(card.interval_days()));
     }
 }

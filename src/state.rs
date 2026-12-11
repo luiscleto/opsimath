@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Duration;
+use chrono::{Duration, FixedOffset};
 use serde::Serialize;
 
 use crate::appeal;
@@ -212,6 +212,10 @@ impl Progress {
         passes
     }
 
+    pub fn clear_last_exam_pass(&mut self) {
+        self.last_exam_pass = None;
+    }
+
     pub fn level(&self) -> u8 {
         if self.level == 4 && self.taught && self.long_hold {
             5
@@ -275,16 +279,36 @@ pub struct NodeState {
     /// When the gate opens for a node at level 3.
     pub gate_opens: Option<Time>,
     pub gate_ready: bool,
+    /// When a tutor last taught this node while it already had a review card.
+    pub last_tutored_at: Option<Time>,
+    /// When review, exam and teach-back open after that tutor sitting.
+    pub tutor_hold: Option<Time>,
+    /// Whether `now` is still before `tutor_hold`.
+    pub tutor_held: bool,
+    /// When a teach-back opens while held back by a tutor sitting.
+    pub teach_opens: Option<Time>,
     pub unlocked: bool,
     /// Its latest exam, review or teach-back is under appeal, so the day leaves it out.
     pub appeal_open: bool,
+    /// Whether a lesson, practice or lab ran today while the node was below level 3.
+    pub(crate) learned_today: bool,
 }
 
 impl NodeState {
-    /// Due for a review of its own. A node below level 3 is being taught again, a
-    /// gate-ready node's gate is its review, and a node under appeal waits for the ruling.
+    /// Due for a review of its own. A node below level 3 is being taught again, a tutor
+    /// sitting holds review for `gate_min_gap_hours`, a gate-ready node's gate is its
+    /// review, and a node under appeal waits for the ruling.
     pub fn review_due(&self) -> bool {
-        self.level >= 3 && self.due && !self.gate_ready && !self.appeal_open
+        self.level >= 3 && self.due && !self.tutor_held && !self.gate_ready && !self.appeal_open
+    }
+
+    /// When the node's review opens, respecting any tutor hold.
+    pub fn review_opens(&self, offset: FixedOffset) -> Option<Time> {
+        let opens = self.card.as_ref()?.opens(offset);
+        Some(match self.tutor_hold {
+            Some(hold) => opens.max(hold.with_timezone(&offset)),
+            None => opens,
+        })
     }
 }
 
@@ -442,8 +466,16 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             continue;
         };
         state.has_records = true;
-        if record.kind == Kind::Lesson && state.first_lesson.is_none() && state.progress.level < 3 {
+        let had_card = state.card.is_some();
+        let level_before = state.progress.level;
+        if record.kind == Kind::Lesson && state.first_lesson.is_none() && level_before < 3 {
             state.first_lesson = Some(record.ts);
+        }
+        if matches!(record.kind, Kind::Lesson | Kind::Practice | Kind::Lab)
+            && level_before < 3
+            && record.ts.with_timezone(now.offset()).date_naive() == now.date_naive()
+        {
+            state.learned_today = true;
         }
         state.progress.apply(record);
         if matches!(record.kind, Kind::Review | Kind::Gate) && !record.passed() {
@@ -458,11 +490,16 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         if placed && state.progress.level < 3 {
             // A level set below 3 has nothing to review yet; level 3 starts a new card.
             state.card = None;
+            state.last_tutored_at = None;
         } else if let Some(card) = &mut state.card {
             if let Some(grade) = record.grade
                 && record.kind.is_exam()
             {
                 scheduler.rate(card, grade, record.ts);
+            } else if had_card && tutored(record) {
+                scheduler.reset(card, record.ts);
+                state.progress.clear_last_exam_pass();
+                state.last_tutored_at = Some(record.ts);
             }
         } else if state.progress.level >= 3 {
             state.card = Some(scheduler.start(record.ts));
@@ -497,12 +534,20 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
                 state.stale = state.freshness.is_some();
             }
         }
-        if state.level == 3
-            && let Some(reached) = state.progress.reached_3_at
-        {
-            let opens = reached + Duration::hours(i64::from(config.gate_min_gap_hours));
-            state.gate_opens = Some(opens);
-            state.gate_ready = now >= opens;
+        let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
+        state.tutor_hold = state.last_tutored_at.map(|ts| ts + gap);
+        state.tutor_held = state.tutor_hold.is_some_and(|opens| now < opens);
+        if state.level == 3 {
+            let from_3 = state.progress.reached_3_at.map(|ts| ts + gap);
+            let opens = match (from_3, state.tutor_hold) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            state.gate_opens = opens;
+            state.gate_ready = opens.is_some_and(|opens| now >= opens);
+        }
+        if state.level == 4 && !state.progress.taught {
+            state.teach_opens = state.tutor_hold.filter(|opens| *opens > now);
         }
     }
 
@@ -1818,5 +1863,75 @@ covers = { "a" = 0.5 }
             at(1, 12) + Duration::days(80),
         );
         assert_eq!(faded.node("t/a").unwrap().freshness, Some(Freshness::Faded));
+    }
+
+    #[test]
+    fn tutor_teaching_a_card_node_resets_card_holds_exams_and_clears_long_hold_clock() {
+        let config = Config::default();
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(3, 9), "a", Kind::Teach, Some(Grade::Good)));
+        records.push(rec(at(15, 9), "a", Kind::Review, Some(Grade::Good)));
+        let before = derive(&[topic(GRAPH, records.clone())], &config, at(20, 9));
+        let grown = before
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        let s0 = Scheduler::new(config.retention).start(at(1, 9)).stability();
+        assert!(grown > s0);
+
+        // A solo unassisted lab leaves the card, hold, and long-hold clock untouched.
+        let mut with_solo = records.clone();
+        let mut lab = rec(at(20, 9), "a", Kind::Lab, Some(Grade::Good));
+        lab.grader = Grader::Machine;
+        with_solo.push(lab);
+        let state = derive(&[topic(GRAPH, with_solo.clone())], &config, at(20, 10));
+        let a = state.node("t/a").unwrap();
+        assert!((a.card.as_ref().unwrap().stability() - grown).abs() < 1e-9);
+        assert_eq!(a.last_tutored_at, None);
+        assert_eq!(a.tutor_hold, None);
+
+        // A tutor sitting resets stability to S0, holds exams for 20h, and clears last_exam_pass.
+        let mut recap = rec(at(20, 9), "a", Kind::Lesson, None);
+        recap.role = Some("tutor".to_string());
+        records.push(recap);
+        let held = derive(&[topic(GRAPH, records.clone())], &config, at(21, 4));
+        let a = held.node("t/a").unwrap();
+        assert!((a.card.as_ref().unwrap().stability() - s0).abs() < 1e-9);
+        assert_eq!(a.last_tutored_at, Some(at(20, 9)));
+        assert_eq!(a.tutor_hold, Some(at(21, 5)));
+        assert!(a.tutor_held);
+        assert!(!a.review_due());
+
+        // A review 30 days after the earlier day-15 review does not earn level 5 because the
+        // tutor sitting cleared the long-hold clock.
+        let mut after_30 = records.clone();
+        after_30.push(rec(
+            at(15, 9) + Duration::days(LONG_HOLD_DAYS),
+            "a",
+            Kind::Review,
+            Some(Grade::Good),
+        ));
+        let state = derive(
+            &[topic(GRAPH, after_30)],
+            &config,
+            at(15, 9) + Duration::days(LONG_HOLD_DAYS + 1),
+        );
+        assert_eq!(state.node("t/a").unwrap().level, 4);
+
+        // On an open level 3 gate, a tutor sitting pushes gate_opens out by 20h.
+        let mut lvl3 = three_passes("a", 1);
+        let mut recap3 = rec(at(5, 9), "a", Kind::Lesson, None);
+        recap3.role = Some("tutor".to_string());
+        lvl3.push(recap3);
+        let held = derive(&[topic(GRAPH, lvl3.clone())], &config, at(6, 4));
+        let a = held.node("t/a").unwrap();
+        assert_eq!(a.gate_opens, Some(at(6, 5)));
+        assert!(!a.gate_ready);
+        let ready = derive(&[topic(GRAPH, lvl3)], &config, at(6, 5));
+        assert!(ready.node("t/a").unwrap().gate_ready);
     }
 }

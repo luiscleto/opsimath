@@ -288,6 +288,10 @@ pub fn validate(
 
     let node = state.node(&key);
     let level = state.level(&key);
+    let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
+    let tutor_hold = node
+        .and_then(|n| n.last_tutored_at)
+        .map(|ts| (ts, ts + gap));
     match record.kind {
         Kind::Gate => {
             if level < 3 {
@@ -296,8 +300,25 @@ pub fn validate(
                      new tasks are passed unassisted, each at its first answer"
                 );
             }
+            if let Some((tutored_at, hold_at)) = tutor_hold
+                && record.ts < hold_at
+                && node
+                    .and_then(|n| n.progress.reached_3_at)
+                    .is_none_or(|reached| tutored_at >= reached)
+            {
+                bail!(
+                    "a tutor went over {key} at {}; its exam opens {} hours later, at {}. \
+                     Spend the time on review or another lesson",
+                    tutored_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M"),
+                    config.gate_min_gap_hours,
+                    hold_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M")
+                );
+            }
             if let Some(reached) = node.and_then(|n| n.progress.reached_3_at) {
-                let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
                 let ready_at = reached + gap;
                 if record.ts < ready_at {
                     bail!(
@@ -321,9 +342,41 @@ pub fn validate(
                      Record practice instead"
                 );
             }
+            if let Some((tutored_at, hold_at)) = tutor_hold
+                && record.ts < hold_at
+            {
+                bail!(
+                    "a tutor went over {key} at {}; its review opens {} hours later, at {}. \
+                     Spend the time on review or another lesson",
+                    tutored_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M"),
+                    config.gate_min_gap_hours,
+                    hold_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M")
+                );
+            }
         }
-        Kind::Teach if level < 4 => {
-            bail!("{key} is at level {level}; a teach-back needs level 4, after its exam");
+        Kind::Teach => {
+            if level < 4 {
+                bail!("{key} is at level {level}; a teach-back needs level 4, after its exam");
+            }
+            if let Some((tutored_at, hold_at)) = tutor_hold
+                && record.ts < hold_at
+            {
+                bail!(
+                    "a tutor went over {key} at {}; its teach-back opens {} hours later, at {}. \
+                     Spend the time on review or another lesson",
+                    tutored_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M"),
+                    config.gate_min_gap_hours,
+                    hold_at
+                        .with_timezone(record.ts.offset())
+                        .format("%Y-%m-%d %H:%M")
+                );
+            }
         }
         _ => {}
     }
@@ -715,8 +768,11 @@ pub fn append(
         check_own_lesson(run, topic, &record).map_err(refused)?;
         if vault.config.learner.channel {
             let read = crate::channel::read(&vault.root)?;
-            record.message =
-                guard::check_record(&read, &topics, topic, &record, run).map_err(refused)?;
+            let has_card = before
+                .node(&node_key(topic, &record.node))
+                .is_some_and(|n| n.card.is_some());
+            record.message = guard::check_record(&read, &topics, topic, &record, run, has_card)
+                .map_err(refused)?;
             messages = Some(read);
         }
     }
@@ -1191,5 +1247,39 @@ module = "m"
             let review = rec(at(9, 9), Kind::Review, Some(grade), "exam-1");
             assert!(check(records.clone(), &review).is_ok(), "{grade:?}");
         }
+    }
+
+    #[test]
+    fn exams_wait_gate_min_gap_hours_after_tutor_teaches_a_card_node() {
+        // Level 4 node with a card; tutor records a lesson on day 10 at 09:00.
+        let mut records = level_3_on_day_1();
+        records.push(rec(at(2, 9), Kind::Gate, Some(Grade::Good), "exam-1"));
+        let mut recap = rec(at(10, 9), Kind::Lesson, None, "tutor-2");
+        recap.role = some("tutor");
+        records.push(recap);
+
+        for (kind, grade) in [
+            (Kind::Review, Grade::Good),
+            (Kind::Gate, Grade::Good),
+            (Kind::Teach, Grade::Good),
+        ] {
+            let early = rec(at(11, 4), kind, Some(grade), "exam-2");
+            let err = refusal(records.clone(), &early);
+            assert!(
+                err.contains("a tutor went over"),
+                "{kind:?} before 20h: {err}"
+            );
+            let ready = rec(at(11, 5), kind, Some(grade), "exam-2");
+            assert!(check(records.clone(), &ready).is_ok(), "{kind:?} at 20h");
+        }
+
+        // A solo unassisted lab does not hold exams.
+        let mut solo = level_3_on_day_1();
+        solo.push(rec(at(2, 9), Kind::Gate, Some(Grade::Good), "exam-1"));
+        let mut lab = rec(at(10, 9), Kind::Lab, Some(Grade::Good), "manual");
+        lab.grader = Grader::Machine;
+        solo.push(lab);
+        let review = rec(at(10, 10), Kind::Review, Some(Grade::Good), "exam-2");
+        assert!(check(solo, &review).is_ok());
     }
 }

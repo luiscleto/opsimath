@@ -6552,10 +6552,12 @@ fn honest_sessions_pass_the_guards() {
         );
     }
 
-    // A lab graded by hand once the learner says it is done.
-    fake_at_ok(vault, "t1", &t(20), &["record", "rust", "r1.1", "lesson"]);
+    // On a lesson that already has a card, `lesson` waits for a learner reply and does not
+    // consume a grade slot; a lab graded by hand follows once the learner says it is done.
+    fake_at_refused(vault, "t1", &t(20), &["record", "rust", "r1.1", "lesson"]);
     asked(vault, "t1", &t(21), "Tell me when the lab is done.");
     fake_at_ok(vault, "t4", &t(22), &["tell", "t1", "done"]);
+    fake_at_ok(vault, "t1", &t(23), &["record", "rust", "r1.1", "lesson"]);
     fake_at_ok(
         vault,
         "t1",
