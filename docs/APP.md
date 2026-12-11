@@ -182,19 +182,28 @@ Home shows:
 
 - **Today:** "Time today" chips ("30 min", "45 min", "1 h", "2 h", plus any
   custom day budget in sorted order), today's steps in order with "Start" (or
-  "Continue" for a step begun today), "If you have more time", and "Coming up"
-  (stating that dates are openings, not deadlines). The first startable step is
-  set larger with a filled primary button, except while an exam is open "now",
-  when no later step is promoted to the filled lead.
+  "Continue" for a step begun today), "If you have more time", and "Coming up".
+  A lesson or capstone comes first with the one filled primary button (except
+  while an exam is open "now", when no later step is promoted to the filled
+  lead). A lesson that absorbs due foundations into its warm-up notes at most
+  "starts with a short warm-up" and never gives a count. A recap after a miss
+  reads as "Recap: <lesson>". A capstone step reads with "capstone". When
+  `reentry` is set on `today`, one quiet step ("Find what has slipped",
+  "optional · <subjects> · about 20 min") sits beside the lesson, never in its
+  place. An optional weekly quick check reads "Quick check"
+  ("optional · about 10 min"), quiet and last, with no count of items waiting
+  and never a warning colour. "Coming up" follows `coming_next` (the next
+  lesson and approaching capstone) plus any dated capstones or exams, lists no
+  reviews, and adds the "not a deadline" note only when a date is shown.
 - **Where you left off:** the resume note of the next step's subject (or, for a
   multi-subject exam, the subject taught most recently), with role and time.
   Other subjects' closed notes sit beneath as wrapping inline chips and open in
   place.
-- **Subjects:** when every subject shares one target level, the section heading
-  names it once ("lessons at target: level N, ...") and each row shows a
-  compact count and thin progress bar; otherwise each row states its own count,
-  or "no lessons yet". A held subject notes its hold. Each row ends in a
-  chevron and opens Subjects on that subject.
+- **Subjects:** the section heading reads "worked through or confirmed" and
+  each row shows a compact share of lessons worked through or confirmed with a
+  thin progress bar (or "no lessons yet"), with no level numbers. A held
+  subject notes its hold. Each row ends in a chevron and opens Subjects on that
+  subject.
 - **Conversations:** open conversations first, with the one waiting for an
   answer on top ("now · waiting for your answer ·") or a blocked session's full
   notice (which quiets any open-question accent). Below them, "Earlier
@@ -393,11 +402,12 @@ focus-trapped sheet over the thread.
 *The exam room with an open question. Asking the examiner about the question
 sits under the card.*
 
-**The exam room.** Examiner sessions (reviews, exams and teach-backs) leave the
-thread for a full-window room only when the learner enters it: by starting an
-exam, the hand-off button, "Exam in progress", the top bar's exam button, or
-the examiner's conversation on Home. An examiner started by a tutor or the dean
-never moves the learner. Thread drafts stay untouched while in the room.
+**The exam room.** Examiner sessions (capstones, exams, teach-backs and
+optional quick checks) leave the thread for a full-window room only when the
+learner enters it: by starting an exam, the hand-off button, "Exam in
+progress", the top bar's exam button, or the examiner's conversation on Home.
+An examiner started by a tutor or the dean never moves the learner. Thread
+drafts stay untouched while in the room.
 
 The room always uses a dark ground in both light and dark themes, with a top
 band reading "Stop for now", "Exam · no hints · feedback at the end", and "The
@@ -405,11 +415,13 @@ examiner", and no day column, lesson name, reading or timer. Each question sits
 on a raised page-ground card numbered without a total ("Question 1", "Question
 2", or "The exam is starting" before the first). Open questions provide a
 multi-line Answer box (`Enter` starts a new line, `Ctrl+Enter` or "Send answer"
-sends), with "You can edit this until you send it. Once sent, it is graded."
-above the button. A new question clears the answer draft and opens at its first
-line; Tabbing to the Answer or Ask box scrolls the box, its key hint and its
-button into view. Once sent, the card shows "Your answer, sent" (or an
-unconfirmed note) while the examiner writes the next question.
+sends), with "You can edit this until you send it. Once sent, it cannot be
+changed." above the button. A new question clears the answer draft and opens at
+its first line; Tabbing to the Answer or Ask box scrolls the box, its key hint
+and its button into view. While an Answer send is in flight, the Ask box stays
+open and no "Waiting for the examiner…" line appears until the answer lands.
+Once sent, the card shows "Your answer, sent" (or an unconfirmed note) while
+the examiner writes the next question.
 
 Under the card, "Ask the examiner about this question" ("not an answer · the
 question stays open") lets the learner ask what a question means (`Enter` sends
@@ -421,30 +433,33 @@ exam ends (`opsi say --results`) while the learner is inside the room, the room
 closes onto that exam's results card, the one time the app moves the learner by
 itself; stepping out first prevents automatic movement.
 
-![An examiner results card in the thread showing a passed review, a failed exam with Appeal, and the day column.](img/app/results.png)
+![An examiner results card in the thread showing a confirmed quick check, an exam needing another look with Appeal, and the day column.](img/app/results.png)
 
 *Results as a card in the thread after the examiner's feedback: each lesson's
-outcome, how its level moved, and an appeal option on a failure.*
+outcome, when an exam opens again, and an appeal option on a miss.*
 
 **Results.** A results card stands immediately after the examiner's feedback
-message (`opsi say --results`), or where the grades were given if no feedback
-message is marked. Each entry names the lesson, its outcome ("Passed", "Did not
-pass", or "Set aside", never red), how its level moved in numbers and words
-("Up a level: ...", "Down a level: ...", "Still at 4, can do alone."), when the
-next review or exam opens or what level brings it back, and the examiner's
-reason on a failure (or "The examiner's feedback above says why." when none is
-attached).
+message (`opsi say --results`), or where the results were recorded if no
+feedback message is marked. Its heading names what ran ("Capstone", "Quick
+check", "Exam and a quick check", etc.) with "independent check" on the right.
+Each entry names the lesson and its outcome ("Confirmed", "Part confirmed" for
+a passed capstone, "Needs another look", or "Set aside", never red) using plain
+state words and never level numbers. A passed capstone names the part it
+confirmed and the lessons confirmed with it. A miss lowers nothing and shows
+the examiner's note (or "The examiner's feedback above says why." when none is
+attached) and, for an exam, when the exam opens again; no scheduled review
+dates are shown.
 
-An appealable failure carries "Think this grade is wrong? Appeal it and the
-dean will rule on it." and "Appeal this result". The button drafts an appeal in
-the reply box addressed to the open non-examining examiner, else to the dean,
-and shows a confirmation line under the box. If the box holds a draft for
-another conversation, the button leaves it untouched and says so. Multiple
-appeals join in the same box; if words for a closed conversation sit before
-them, only the appeals move when the box turns to the appeal's recipient. Filed
-and ruled entries display "Under appeal. The dean rules on it.", "Appeal
-decided: the grade stands.", "Regraded: it counts as passed.", or "Set aside:
-it counts for nothing.", followed by the dean's reason.
+An appealable miss carries "Think this result is wrong? Appeal it and the dean
+will rule on it." and "Appeal this result". The button drafts an appeal in the
+reply box addressed to the open non-examining examiner, else to the dean, and
+shows a confirmation line under the box. If the box holds a draft for another
+conversation, the button leaves it untouched and says so. Multiple appeals join
+in the same box; if words for a closed conversation sit before them, only the
+appeals move when the box turns to the appeal's recipient. Filed and ruled
+entries display "Under appeal. The dean rules on it.", "Appeal decided: the
+result stands.", "Regraded: it counts as confirmed.", or "Set aside: it counts
+for nothing.", followed by the dean's reason.
 
 Once the examiner's chapter has ended (outside a stay), a separate compact
 "Next" row below the end line proposes the next step with "Start" or
@@ -503,11 +518,17 @@ subject shows "Resume" (remaining busy across tabs while a hold change runs).
 `Esc` closes the calendar or choices before closing Subjects and returns focus
 to "Not today…".
 
-Lesson rows group by part with roving focus (`Up`/`Down` arrows), a 5-pip level
-bar (hollow when fading), standing ("placed, unconfirmed", "fading") and due
-status. The keyboard-scrollable detail pane shows rounded recall percentage,
-prerequisites ("Builds on ..."), target note ("At your target. Reviews keep it
-there."), reading links, the 5-step level ladder, and "Where the level comes
+Lesson rows group by part with roving focus (`Up`/`Down` arrows) and show plain
+state words (`not started`, `in progress`, `worked through`, `confirmed`, `can
+teach it`), with no level numbers, score bars or recall percentages. A capstone
+row is labelled with `capstone` (and `capstone ready` or `capstone opens ...`
+when applicable). A faded lesson carries a quiet `fading` or `faded` hint
+beside its state on Subjects and nowhere else. The keyboard-scrollable detail
+pane shows the lesson's plain state, prerequisites ("Builds on ..."), a quiet
+keyboard-reachable "Go over this lesson" button on lessons that are worked
+through or confirmed (opening a subject-scoped tutor via
+`opsi start --json --about=<node> -- tutor <topic>`, with the same blocked,
+starting and failed states as any Start), reading links, and "Where this comes
 from" evidence (newest first, up to 2,000 records, noting assisted work and
 appeal rulings). A subject with no lessons yet shows "No lessons yet.", its
 resume note if any, and "Ask the dean"; its hold and "Resume" remain in the
@@ -604,8 +625,9 @@ controls.
 ## What the engine gives it
 
 - `opsi today --json` (`--minutes`): day budget, agenda steps with `start`,
-  `takes`, `sources`, `has_lab`, `started` and `daily_limit`, resume notes with
-  `role` and `written`, upcoming dates, held subjects, `channel`, and today's
+  `takes`, `recap`, `absorbed`, `optional`, `capstone`, `sources`, `has_lab`,
+  `started` and `daily_limit`, resume notes with `role` and `written`, upcoming
+  dates, `coming_next`, `reentry`, held subjects, `channel`, and today's
   `results` (with `level_before`, `level_after`, `note`, `appeal`, `reason` and
   `next`). Resume notes' exam-secrecy rule stays a role-prompt rule, not an
   engine check.
@@ -618,18 +640,19 @@ controls.
   `delivered`, `reason`, `state`, `attachments` (`name`, `path`, `size`, `type`
   and `scale`) and `blocks` (`prose`, `code` and `file`).
 - `opsi map --json`, `opsi log -n 2000 --json` and `opsi resources --json`:
-  target levels, prerequisites (`requires`, `waits_for`), retrievability and
-  fading, evidence records (including `assisted`, `ruling`, `struck` and
-  `void`), and lesson reading links.
+  lesson states, `capstone`, `freshness` (`fading` / `faded`), `keep_fresh`,
+  prerequisites (`requires`, `waits_for`), evidence records (including
+  `assisted`, `ruling`, `struck` and `void`), and lesson reading links.
 - `opsi lab --json` and `opsi check --json`: lab folder, task, worked example
   (`example_blocks`), `has_lab`, `can_check`, `waiting`, `last_check`
   (`passed`, `output`, `recorded`, `assisted`, `unrecorded`), and check run
   notes, warnings and errors.
 - `opsi config show --json`, `opsi init`, `opsi config agent`/`role`/`channel`,
-  `opsi topic hold`/`resume`, `opsi start --json`, `opsi reply --wait 30
-  --attach --json`, and `opsi tell --wait 30 --run --attach --json`: agent
-  discovery and configuration, attachment limits (`attachments`), holds,
-  session startup with `warnings`, and run-pinned delivery.
+  `opsi topic hold`/`resume`, `opsi start --json` (with `--about=<node>` for
+  review and recap lessons), `opsi reply --wait 30 --attach --json`, and
+  `opsi tell --wait 30 --run --attach --json`: agent discovery and
+  configuration, attachment limits (`attachments`), holds, session startup with
+  `warnings`, and run-pinned delivery.
 
 ## What is not built
 
