@@ -80,6 +80,12 @@ impl Scheduler {
     /// and state, caps stability at a fresh card's initial stability, and restarts spacing
     /// from `ts`.
     pub fn reset(&self, card: &mut ReviewCard, ts: Time) {
+        let day = ts.date_naive();
+        if let Some(dc) = card.day_credit.take()
+            && dc.day == day
+        {
+            card.card = dc.start_card;
+        }
         let s0 = self.parameters.init_stability(Rating::Good);
         let stability = card.card.stability.min(s0);
         let days = (self.parameters.next_interval(stability, 0).round() as i64).max(1);
@@ -88,8 +94,7 @@ impl Scheduler {
         card.card.last_review = utc;
         card.card.scheduled_days = days;
         card.card.due = utc + Duration::days(days);
-        card.day_credit = None;
-        card.last_direct_day = Some(ts.date_naive());
+        card.last_direct_day = Some(day);
     }
 
     /// Weighted credit from a covering node: updates stability geometrically and
@@ -332,6 +337,42 @@ mod tests {
         scheduler.reset(&mut card, ts2);
         assert!((card.stability() - low).abs() < 1e-9);
         assert_eq!(card.due(), ts2 + Duration::days(card.interval_days()));
+    }
+
+    #[test]
+    fn reset_restores_pre_credit_card_on_same_day() {
+        let scheduler = Scheduler::new(0.8);
+        let t0 = at("2026-11-01T10:00:00+00:00");
+        let mut reset_only = scheduler.start(t0);
+        scheduler.rate(
+            &mut reset_only,
+            Grade::Again,
+            at("2026-11-10T10:00:00+00:00"),
+        );
+        let lapsed = reset_only.stability();
+
+        let mut credited_then_reset = reset_only.clone();
+        scheduler.credit(
+            &mut credited_then_reset,
+            at("2026-11-20T09:00:00+00:00"),
+            0.75,
+        );
+        assert!(
+            credited_then_reset.stability() > lapsed,
+            "credit should lift lapsed stability before reset"
+        );
+
+        let reset_ts = at("2026-11-20T11:00:00+00:00");
+        scheduler.reset(&mut reset_only, reset_ts);
+        scheduler.reset(&mut credited_then_reset, reset_ts);
+
+        assert!(
+            (credited_then_reset.stability() - reset_only.stability()).abs() < 1e-9,
+            "credit->reset S {} != reset S {}",
+            credited_then_reset.stability(),
+            reset_only.stability()
+        );
+        assert_eq!(credited_then_reset.due(), reset_only.due());
     }
 
     #[test]
