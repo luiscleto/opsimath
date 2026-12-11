@@ -10,7 +10,7 @@ flowchart TB
   port{{"Session host interface<br/>start, list, close, focus, attach, send"}}
   subgraph hosts ["Session hosts: one adapter each"]
     hc["herdr-core<br/>today"]
-    rex["Rex<br/>later"]
+    other["another host<br/>later"]
   end
   agents["Agent sessions<br/>dean, tutor, examiner, builder, scout"]
 
@@ -19,6 +19,6 @@ flowchart TB
   opsi <-->|"reads, writes"| vault
   opsi --> port
   port --> hc
-  port --> rex
+  port --> other
   hosts -->|run| agents
   agents -->|"record, check, start, say, ask, note"| opsi
