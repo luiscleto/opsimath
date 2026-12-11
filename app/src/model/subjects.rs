@@ -167,7 +167,7 @@ impl Lesson {
 }
 
 /// A subject's parts, each with its lessons.
-pub fn parts(topic: &MapTopic, _map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
+pub fn parts(topic: &MapTopic, now: DateTime<Local>) -> Vec<Part> {
     topic
         .modules
         .iter()
@@ -251,6 +251,8 @@ fn waits(node: &MapNode, now: DateTime<Local>) -> (String, bool) {
     }
     if let Some(opens) = node.gate_opens
         && node.level == 3
+        && !node.gate_ready
+        && opens > now.fixed_offset()
     {
         let day = opens.with_timezone(&Local).date_naive();
         let kind = if node.capstone { "walkthrough" } else { "exam" };
@@ -508,7 +510,7 @@ mod tests {
         let mut unreached = map_node("r9.5", "Errors in main", 0);
         unreached.unlocked = false;
         let map = rust_map(vec![fading, faded, cap, cap_soon, unreached]);
-        let parts = parts(&map[0], &map, now());
+        let parts = parts(&map[0], now());
         assert_eq!(parts[0].title, "Errors");
         let lessons = &parts[0].lessons;
         assert_eq!(lessons[0].standing, "confirmed · fading");
@@ -538,10 +540,12 @@ mod tests {
         let mut cap = map_node("r4.4", "Ownership capstone", 3);
         cap.capstone = true;
         cap.gate_ready = true;
+        cap.gate_opens =
+            Some(chrono::DateTime::parse_from_rfc3339("2026-11-23T12:00:00Z").unwrap());
         cap.freshness = Some(Freshness::Faded);
         cap.annotation = Some("stale".into());
         let map = rust_map(vec![cap]);
-        let lessons = &parts(&map[0], &map, now())[0].lessons;
+        let lessons = &parts(&map[0], now())[0].lessons;
         assert_eq!(lessons[0].waits, "");
         assert!(!lessons[0].now);
     }
@@ -765,7 +769,7 @@ mod tests {
         done.capstone = true;
         done.provisional = true;
         let map = rust_map(vec![first, second, worked, done]);
-        let lessons = &parts(&map[0], &map, now())[0].lessons;
+        let lessons = &parts(&map[0], now())[0].lessons;
         assert_eq!(lessons[1].waits, "");
         assert_eq!(lessons[2].standing, "worked through · fading");
         assert_eq!(

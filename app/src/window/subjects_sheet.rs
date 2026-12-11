@@ -107,7 +107,7 @@ impl Workspace {
             .map()
             .iter()
             .find(|t| t.name == topic)
-            .map(|t| model::parts(t, self.map(), now))
+            .map(|t| model::parts(t, now))
             .unwrap_or_default();
         let open = parts
             .iter()
@@ -218,7 +218,7 @@ impl Workspace {
         let Some(topic) = self.map().iter().find(|t| t.name == topic_name) else {
             return;
         };
-        let keys: Vec<String> = model::parts(topic, self.map(), Local::now())
+        let keys: Vec<String> = model::parts(topic, Local::now())
             .into_iter()
             .flat_map(|part| part.lessons)
             .map(|lesson| lesson.key)
@@ -338,7 +338,7 @@ impl Workspace {
             subjects::Sheet {
                 topics,
                 topic: &sheet.topic,
-                parts: model::parts(topic, topics, now),
+                parts: model::parts(topic, now),
                 no_lessons: model::no_lessons(topic, self.today.value.as_ref(), now),
                 on_ask_dean: Box::new(cx.listener(|this, _, window, cx| {
                     if this.settings.is_some() {
