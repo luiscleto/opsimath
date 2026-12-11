@@ -320,6 +320,7 @@ pub(super) fn what_it_was(
     topic: Option<&str>,
     node: Option<&str>,
     results: Option<&Results>,
+    live: bool,
 ) -> String {
     match role {
         Role::Tutor => match (topic, node) {
@@ -338,7 +339,14 @@ pub(super) fn what_it_was(
         },
         Role::Examiner => results
             .filter(|r| !r.title.is_empty())
-            .map_or_else(|| "Exam".to_string(), |r| r.title.clone()),
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| {
+                if live {
+                    super::room::RoomKind::of(views.today).title().to_string()
+                } else {
+                    "Exam".to_string()
+                }
+            }),
         Role::Dean => "Planning".to_string(),
         Role::Other => "Conversation".to_string(),
     }

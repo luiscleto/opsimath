@@ -208,7 +208,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             let urgent = session.question.is_some() || blocked.is_some();
             let conversation = Conversation {
                 key: head.key.clone(),
-                what: what_it_was(&views, session.role, topic, node, results.as_ref()),
+                what: what_it_was(&views, session.role, topic, node, results.as_ref(), true),
                 who: head.who(),
                 count: head.count,
                 waiting: session.question.is_some() && blocked.is_none(),
@@ -269,6 +269,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
                     chapter.topic,
                     chapter.node,
                     results.as_ref(),
+                    false,
                 ),
                 who: head.who(),
                 count: head.count,
@@ -342,7 +343,7 @@ pub fn unsaid(views: Views, drafted: &[Pin], now: DateTime<Local>) -> Vec<Conver
                 follows: None,
             };
             Conversation {
-                what: what_it_was(&views, role, None, None, None),
+                what: what_it_was(&views, role, None, None, None, false),
                 who: format!("{} · ended", head.who()),
                 count: 0,
                 key: head.key,
@@ -693,5 +694,47 @@ mod tests {
         let settled = without_in_flight(&raw, &sessions, None);
         let after = conversations(views(&settled, &sessions, None), now(), 0);
         assert_eq!(after.open[0].count, 3);
+    }
+
+    #[test]
+    fn live_examiner_conversation_uses_room_kind_instead_of_exam() {
+        use crate::model::fixtures::{step, today};
+        use crate::views::{StepKind, StepStatus};
+
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let sessions = [examiner];
+
+        let mut walk = step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r4.3"],
+            Some(&["examiner"]),
+        );
+        walk.capstone = true;
+        let walk_plan = today(vec![walk]);
+        let list = conversations(views(&[], &sessions, Some(&walk_plan)), now(), 0);
+        assert_eq!(list.open[0].what, "Part project walkthrough");
+
+        let mut confirm = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.2"],
+            Some(&["examiner"]),
+        );
+        confirm.capstone = true;
+        let confirm_plan = today(vec![confirm]);
+        let list = conversations(views(&[], &sessions, Some(&confirm_plan)), now(), 0);
+        assert_eq!(list.open[0].what, "Finishing the part");
+
+        let mut quick = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.1"],
+            Some(&["examiner"]),
+        );
+        quick.optional = true;
+        let quick_plan = today(vec![quick]);
+        let list = conversations(views(&[], &sessions, Some(&quick_plan)), now(), 0);
+        assert_eq!(list.open[0].what, "Quick check");
     }
 }

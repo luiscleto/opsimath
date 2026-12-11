@@ -415,16 +415,18 @@ pub fn exam_label(stepped_out: bool) -> &'static str {
     }
 }
 
-/// The return button on Home or Settings: the exam when one is open, else the open
-/// conversation, and nothing when no session is open.
+use super::room::RoomKind;
+
+/// The return button on Home or Settings: the open examiner sitting when one is open, else
+/// the open conversation, and nothing when no session is open.
 pub fn back_action(
     open_role: Option<Role>,
-    exam_open: bool,
+    exam_kind: Option<RoomKind>,
     stepped_out: bool,
 ) -> Option<BackAction> {
-    if exam_open {
+    if let Some(kind) = exam_kind {
         Some(BackAction {
-            label: exam_label(stepped_out).to_string(),
+            label: kind.enter_label(stepped_out).to_string(),
             enters_exam: true,
         })
     } else {
@@ -446,15 +448,15 @@ pub enum SettingsBack {
     Back,
 }
 
-/// The return button on Settings: an open exam, an open conversation, or a quiet "Back"
-/// when Settings was opened from a thread with no open session.
+/// The return button on Settings: an open examiner sitting, an open conversation, or a quiet
+/// "Back" when Settings was opened from a thread with no open session.
 pub fn settings_back(
     from_thread: bool,
     open_role: Option<Role>,
-    exam_open: bool,
+    exam_kind: Option<RoomKind>,
     stepped_out: bool,
 ) -> Option<SettingsBack> {
-    match back_action(open_role, exam_open, stepped_out) {
+    match back_action(open_role, exam_kind, stepped_out) {
         Some(action) if action.enters_exam => Some(SettingsBack::Exam(action.label)),
         Some(action) => Some(SettingsBack::Conversation(action.label)),
         None if from_thread => Some(SettingsBack::Back),
@@ -852,25 +854,25 @@ mod tests {
         assert!(exam_card_in_view(true, None, false));
         assert!(!exam_card_in_view(true, None, true));
 
-        assert_eq!(back_action(None, false, false), None);
+        assert_eq!(back_action(None, None, false), None);
         assert_eq!(
-            back_action(Some(Role::Tutor), false, false),
+            back_action(Some(Role::Tutor), None, false),
             Some(BackAction {
                 label: "Back to the tutor".into(),
                 enters_exam: false,
             })
         );
         assert_eq!(
-            back_action(Some(Role::Dean), true, false),
+            back_action(Some(Role::Dean), Some(RoomKind::Exam), false),
             Some(BackAction {
                 label: "Go to the exam".into(),
                 enters_exam: true,
             })
         );
         assert_eq!(
-            back_action(Some(Role::Dean), true, true),
+            back_action(Some(Role::Dean), Some(RoomKind::Walkthrough), true),
             Some(BackAction {
-                label: "Back to the exam".into(),
+                label: "Back to the walkthrough".into(),
                 enters_exam: true,
             })
         );
@@ -878,22 +880,22 @@ mod tests {
 
     #[test]
     fn settings_from_a_sessionless_thread_offers_a_quiet_back() {
-        assert_eq!(settings_back(false, None, false, false), None);
+        assert_eq!(settings_back(false, None, None, false), None);
         assert_eq!(
-            settings_back(true, None, false, false),
+            settings_back(true, None, None, false),
             Some(SettingsBack::Back)
         );
         assert_eq!(
-            settings_back(true, Some(Role::Tutor), false, false),
+            settings_back(true, Some(Role::Tutor), None, false),
             Some(SettingsBack::Conversation("Back to the tutor".into()))
         );
         assert_eq!(
-            settings_back(true, Some(Role::Tutor), true, false),
+            settings_back(true, Some(Role::Tutor), Some(RoomKind::Exam), false),
             Some(SettingsBack::Exam("Go to the exam".into()))
         );
         assert_eq!(
-            settings_back(false, None, true, true),
-            Some(SettingsBack::Exam("Back to the exam".into()))
+            settings_back(false, None, Some(RoomKind::ConfirmPart), true),
+            Some(SettingsBack::Exam("Back to the check".into()))
         );
     }
 

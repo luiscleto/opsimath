@@ -461,7 +461,9 @@ pub fn handoff(
     Handoff {
         words: format!("{gone} has closed. {coming} {state}."),
         label: match exam {
-            Some(stepped_out) => super::exam_label(stepped_out).to_string(),
+            Some(stepped_out) => super::room::RoomKind::of(today)
+                .enter_label(stepped_out)
+                .to_string(),
             None => format!("Go to {there}"),
         },
         go: Go::To(session.clone()),
@@ -1273,13 +1275,59 @@ mod tests {
         );
         let returned = handoff(
             &stay,
-            &Recipient::Session(examiner),
+            &Recipient::Session(examiner.clone()),
             &messages,
             None,
             None,
             Some(true),
         );
         assert_eq!(returned.label, "Back to the exam");
+
+        // Walkthrough, confirming check, and quick check handoffs never say "exam".
+        let mut walk = crate::model::fixtures::step(
+            crate::views::StepKind::Gate,
+            crate::views::StepStatus::Today,
+            &["rust/r4.3"],
+            Some(&["examiner"]),
+        );
+        walk.capstone = true;
+        let walk_plan = crate::model::fixtures::today(vec![walk]);
+        let shown = handoff(
+            &stay,
+            &Recipient::Session(examiner.clone()),
+            &messages,
+            None,
+            Some(&walk_plan),
+            Some(false),
+        );
+        assert_eq!(shown.label, "Go to the walkthrough");
+        let returned = handoff(
+            &stay,
+            &Recipient::Session(examiner.clone()),
+            &messages,
+            None,
+            Some(&walk_plan),
+            Some(true),
+        );
+        assert_eq!(returned.label, "Back to the walkthrough");
+
+        let mut confirm = crate::model::fixtures::step(
+            crate::views::StepKind::Reviews,
+            crate::views::StepStatus::Today,
+            &["rust/r4.2"],
+            Some(&["examiner"]),
+        );
+        confirm.capstone = true;
+        let confirm_plan = crate::model::fixtures::today(vec![confirm]);
+        let shown = handoff(
+            &stay,
+            &Recipient::Session(examiner),
+            &messages,
+            None,
+            Some(&confirm_plan),
+            Some(false),
+        );
+        assert_eq!(shown.label, "Go to the check");
     }
 
     #[test]

@@ -599,18 +599,13 @@ impl Workspace {
         let open_room = model::room(self.views())
             .filter(|_| place == topbar::Current::Settings || self.room().is_none());
         let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
+        let exam_kind = open_room.as_ref().map(|r| r.kind);
         let (exam, back) = if place == topbar::Current::Settings {
-            match model::settings_back(
-                self.home == Some(false),
-                open_role,
-                open_room.is_some(),
-                stepped_out,
-            ) {
+            match model::settings_back(self.home == Some(false), open_role, exam_kind, stepped_out)
+            {
                 Some(SettingsBack::Exam(label)) => (
                     Some(topbar::Action {
-                        label: open_room
-                            .as_ref()
-                            .map_or(label, |r| r.kind.enter_label(stepped_out).into()),
+                        label,
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.try_leave_settings(LeaveTo::ExamRoom, window, cx);
                         })),
@@ -638,12 +633,10 @@ impl Workspace {
                 None => (None, None),
             }
         } else {
-            match model::back_action(open_role, open_room.is_some(), stepped_out) {
+            match model::back_action(open_role, exam_kind, stepped_out) {
                 Some(action) if action.enters_exam => (
                     Some(topbar::Action {
-                        label: open_room
-                            .as_ref()
-                            .map_or(action.label, |r| r.kind.enter_label(stepped_out).into()),
+                        label: action.label,
                         on_click: Box::new(cx.listener(|this, _, _, cx| {
                             this.notices.sent = None;
                             this.enter_thread();
