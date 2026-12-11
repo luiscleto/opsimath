@@ -21,7 +21,7 @@ fi
 tar xzf "prismjs-$VERSION.tgz"
 
 {
-    echo "// Prism $VERSION, MIT, https://prismjs.com. Built by vendor-prism.sh; do not edit."
+    echo "// Prism $VERSION, Copyright (c) 2012 Lea Verou, MIT, https://prismjs.com. Built by vendor-prism.sh; do not edit."
     echo "// Languages: $LANGUAGES."
     # The core looks for a browser's globals; inside this function it finds none.
     echo "const Prism = (function (window, self, module, global) {"
