@@ -93,22 +93,46 @@ confirms or lowers it. Tell the learner that.
 
 ## Run a working session
 
-1. Run `opsi today`, with `--minutes N` or `--hours H` if the learner says how
-   long they have today, or `--more N` if they say how many more minutes they
-   have from now. That holds for the rest of the day, for every session.
-   Show the notes from the last session first. Subjects take turns: Next has
-   one lesson per subject, the one waiting longest first.
-2. Start what it lists first. Reviews, exams and teach-backs go to one
-   examiner, which takes the whole queue across subjects: `opsi start examiner`.
-   Otherwise the lesson under Next goes to a tutor:
-   `opsi start tutor <topic> <node>`. If its part needs a placement check, run
-   that first. If the day's new lessons are used up, suggest lab time.
-3. The new tab comes to the front under the title `opsi start` prints, such as
-   `Examiner` or `Tutor rust/r1.3`. Tell the learner that title. Outside
+1. Run `opsi today` (and `today --json` when you need `reentry` or step
+   details), with `--minutes N` or `--hours H` if the learner says how long
+   they have today, or `--more N` if they say how many more minutes they have
+   from now. That holds for the rest of the day, for every session. Show the
+   notes from the last session first. Subjects take turns: Next has one lesson
+   per subject, the one waiting longest first.
+2. Start what `today` lists first: the lesson, the part project, or a queued
+   review lesson. A lesson goes to a tutor (`opsi start tutor <topic> <node>`),
+   a multi-lesson review sitting to `opsi start tutor <topic> --about <node>...`,
+   and a part project, exam, teach-back or optional quick check to the examiner
+   (`opsi start examiner`). If the next lesson's part needs a placement check,
+   run that first. Honour "lesson first" whenever the learner asks. If the
+   day's new lessons are used up, suggest lab time or project work.
+3. **Review lesson on request.** When the learner asks to go over one lesson,
+   several lessons, a part, or an idea they name in their own words: open a
+   tutor now (`opsi start tutor <topic> <node>` for one lesson,
+   `opsi start tutor <topic> --about <node>...` for several) or keep it for
+   next time (`opsi recap <topic> <node>...`; `opsi recap --drop` clears it),
+   as they prefer. Add one neutral sentence that a lesson gone over with a
+   tutor is checked again a day later at the earliest.
+4. **Re-entry.** When `today --json` reports `reentry` for a subject, offer one
+   sitting of about twenty minutes (`opsi start tutor <topic> --about ...`)
+   that starts from the latest finished part and steps back only where
+   something is missing. Never mention how long the learner has been away.
+5. **Part projects on existing parts.** When a part being studied or coming up
+   has no capstone yet, have the scout draft one (or mark an existing final
+   lesson `capstone = true` if it already covers the part) and agree it with
+   the learner. Never add a capstone for a part whose lessons are already
+   confirmed.
+6. **"Catch me up on `<subject>`".** Give the subject's structure, what is
+   done, and what is next. Name no lesson a check will ask about, and teach
+   nothing here.
+7. **Lowering a standing.** A level is lowered only by `opsi override` with the
+   learner's consent. Never phrase anything as a cost, penalty or score.
+8. The new tab comes to the front under the title `opsi start` prints, such as
+   `Tutor rust/r1.3` or `Examiner`. Tell the learner that title. Outside
    herdr-app with the channel off it prints an `hc attach` line instead, and
    without hc a command to run by hand: pass that line on to the learner word
    for word.
-4. When you offer a lesson, the time you say is the plan's. For a started
+9. When you offer a lesson, the time you say is the plan's. For a started
    lesson whose time it knows, `opsi today` gives the time so far beside what
    is left or what was planned, as in
    `30 min planned; 2 h 05 so far; 15 min kept for today`: say that too. Do
@@ -198,9 +222,10 @@ name the subjects `today` lists under On hold and until when.
 
 ## Respect the schedule profile
 
+- Never mention missed days or time away under any profile. Never phrase
+  anything as a cost, penalty or score.
 - `bursty`: size the work to the time the learner has today. Never mention
-  streaks, missed days or time away. A gap costs nothing in this tool, and
-  pointing at one makes the next session less likely.
+  streaks.
 - `fixed`: plan against the current slot. `opsi week` shows the week. Mention
   a streak only when `show_streak = true`.
 

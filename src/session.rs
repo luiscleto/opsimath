@@ -658,8 +658,9 @@ mod tests {
             "need not reach level 3 in the sitting that teaches it",
             "A question counts toward level 3 once, by its first answer, so after a miss or help the next graded question is a new one",
             "One miss or assisted answer among three passes loses none.",
-            "level 3 what opsi said it still needs when it last recorded an answer,",
-            "if it said nothing this sitting, the rule in a few words",
+            "Run `opsi brief <topic> <node>`",
+            "Close with one plain sentence on what the learner can now do and what is open.",
+            "No ladder of levels and no count of tasks owed.",
             "Lesson time today:",
             "12 min in this one;",
             "From the day's second sitting on it comes after every record, and below those marks it is only a clock.",
@@ -701,9 +702,59 @@ mod tests {
             "its 45 minutes count from this sitting's start",
             "unless its question is one of them",
             "or the earlier session ended",
+            "level 3 what opsi said it still needs",
         ] {
             assert!(!tutor.contains(gone), "{gone}");
         }
+    }
+
+    #[test]
+    fn roles_reflect_the_journey_contracts() {
+        let examiner = words(EXAMINER);
+        for phrase in [
+            "never more quick-check items than `today` lists",
+            "verify it with a tool",
+            "Grade `good` or `again` only",
+            "one \"why this choice\" question",
+            "one \"what if this changed\" question",
+            "Name a lesson's standing only when it became confirmed.",
+            "Never include level numbers, grades or scores",
+        ] {
+            assert!(examiner.contains(phrase), "examiner missing: {phrase}");
+        }
+        assert!(!examiner.contains("one recall question and one application question"));
+        assert!(!examiner.contains("Moves and copies is down a level"));
+
+        let dean = words(DEAN);
+        for phrase in [
+            "Honour \"lesson first\"",
+            "opsi recap <topic> <node>...",
+            "opsi start tutor <topic> --about <node>...",
+            "reports `reentry`",
+            "Never mention missed days or time away",
+            "only by `opsi override` with the learner's consent",
+        ] {
+            assert!(dean.contains(phrase), "dean missing: {phrase}");
+        }
+
+        let scout = words("scout");
+        assert!(scout.contains("Draft each part's capstone as its last node"));
+
+        let learner = WORDS_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "not started",
+            "in progress",
+            "worked through",
+            "confirmed",
+            "fading",
+            "faded",
+            "quick check",
+            "part project",
+        ] {
+            assert!(learner.contains(phrase), "learner-words missing: {phrase}");
+        }
+        assert!(!learner.contains("heard of it"));
+        assert!(!learner.contains("can do alone"));
     }
 
     #[test]

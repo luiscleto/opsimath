@@ -12,9 +12,23 @@ the log, the notes and the derived state.*
 This document uses the engine's words, as do commands, their arguments, JSON
 and the vault's files. The learner reads others, in `opsi`'s text output, in
 what sessions say and in the panel: a topic is a subject, a node a lesson, a
-module a part of a subject, a gate an exam, a teach check a teach-back, a
-diagnostic a placement check, the focus next, stale fading, provisional
-"placed, unconfirmed", and retrievability recall.
+module a part of a subject, a capstone a part project, a review session a quick
+check, a gate an exam (where a part has no capstone), a teach check a
+teach-back, a diagnostic a placement check, the focus next, stale fading or
+faded, provisional "placed, unconfirmed", and retrievability recall.
+
+## How a subject is studied
+
+You open opsimath to one thing: your next lesson. Each sitting is one block
+with a tutor that begins with a short cold warm-up on what the lesson builds
+on, repairs what faded in place, and moves into new material. There is no exam
+per lesson and no review queue. When the lessons of a part are done you build
+one small real piece of work and talk it through with an independent examiner
+for a few minutes, which confirms the part. Memory is tracked quietly; onward
+work refreshes what it uses; a short optional mixed check appears at most once
+a week; you can ask for a review lesson on anything at any time. Lessons are
+not started, in progress, worked through or confirmed, and never lose standing
+on a miss.
 
 ## Evidence is the only input
 
@@ -81,21 +95,30 @@ so a struck appeal stays struck.
 
 *Levels rise on passing evidence; freshness tracks how a demonstrated level holds now.*
 
-| level | meaning | earned by |
+| level | state | earned by |
 |---|---|---|
-| 0 | unaware | no evidence |
-| 1 | heard of it | a `lesson` |
-| 2 | can follow along | a passing `practice` or `lab`, with or without help |
-| 3 | can do with help | three tasks by `practice` or `lab`, each passed unassisted the first time it was answered, one after another or with one miss or assisted answer between them |
-| 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
+| 0 | not started | no evidence |
+| 1 | in progress | a `lesson` |
+| 2 | in progress | a passing `practice` or `lab`, with or without help |
+| 3 | worked through | three tasks by `practice` or `lab`, each passed unassisted the first time it was answered, one after another or with one miss or assisted answer between them |
+| 4 | confirmed | a passing `capstone` `gate` that covers the lesson at 0.5 or more (or a per-lesson `gate` at least `gate_min_gap_hours` after reaching 3, where a module has no capstone) |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
+In a module that has a `capstone = true` node, ordinary lessons are never put up
+for an exam of their own. The capstone's exam opens once every other lesson of
+the module is at level 3 or above and the tutor hold (`gate_min_gap_hours`) has
+passed. Passing the capstone confirms it (level 4) and confirms every lesson of
+that module it `covers` at 0.5 or more from 3 to 4, along with `covers` credit.
+A module without a capstone keeps per-lesson gates as before. Lessons already at
+level 4 are never asked again.
+
 A demonstrated level does not fall on a failed `review` or `gate`, does not
-restart the count to level 3, and locks nothing. A failed `gate` at level 3
-stays at 3 and waits `gate_min_gap_hours` again, and level 5 once earned stays
-5. Only an unconfirmed placement (`provisional`) drops one step (never below 1)
-and clears its count if it fails its first review or gate. The card is still
-rated on every exam, so a miss shortens spacing and marks the node `faded`.
+restart the count to level 3, and locks nothing. A failed `gate` at level 3 (or
+a failed capstone `gate`) stays where it is and waits `gate_min_gap_hours`
+again, and level 5 once earned stays 5. Only an unconfirmed placement
+(`provisional`) drops one step (never below 1) and clears its count if it fails
+its first examiner review or gate. The card is still rated on every exam, so a
+miss shortens spacing and marks the node `faded`.
 
 Assisted work never counts toward level 3, because work done with an AI present
 overstates what a learner can do alone. A task's first answer decides it: an
@@ -211,21 +234,21 @@ Once a record is in, `opsi record`, `opsi check`, `opsi override` and
 numbers and in the learner's words, then whether the level is a placement not
 yet confirmed, then the lesson's next review:
 
-    rust/r9.1: level 4 to 3 (can do alone to can do with help), next review 2026-12-04
-    rust/r9.1: stays at level 4 (can do alone), next review 2026-12-04
-    beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next review 2026-11-05
-    rust/r1.1: level 0 to 1 (not started to heard of it), no review scheduled yet
+    rust/r9.1: stays at level 4 (confirmed), next review 2026-12-04
+    beta/b: level 0 to 4 (not started to confirmed), placed, unconfirmed, next review 2026-11-05
+    rust/r1.1: level 0 to 1 (not started to in progress), no review scheduled yet
 
 After a `practice` or `lab` record that leaves the lesson below level 3, the
 line ends with how many more new tasks passed unassisted would earn
 level 3 if none is missed, one, two or three. A pass that adds nothing toward
 level 3 because its task was answered before says so first:
 
-    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; one more new task passed without help earns level 3, if none is missed
-    rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; this task was answered before, so its pass adds nothing toward level 3; one more new task passed without help earns level 3, if none is missed
+    rust/r1.1: stays at level 2 (in progress), no review scheduled yet; one more new task passed without help earns level 3, if none is missed
+    rust/r1.1: stays at level 2 (in progress), no review scheduled yet; this task was answered before, so its pass adds nothing toward level 3; one more new task passed without help earns level 3, if none is missed
 
-The words are those of the learner's panel: 0 not started, 1 heard of it,
-2 can follow along, 3 can do with help, 4 can do alone, 5 can teach it.
+The words are the learner's plain states: 0 not started, 1 and 2 in progress,
+3 worked through, 4 confirmed, 5 can teach it. `opsi map` in text shows these
+words directly instead of a numeric bar.
 
 `opsi record --json` prints the lesson as `node`, the line as fields under
 `outcome`, and the notes and warnings, and nothing else on standard output; a
@@ -239,6 +262,14 @@ absent. `opsi check --json` gives the same `outcome`.
 
 - a session with a role records a kind outside that role's column in the roles
   table below; records with no role, made by hand, are accepted
+- a tutor records `review` outside its allowed cold checks: a lesson tutor may
+  record `review good|again` on at most three non-provisional one-hop
+  foundations (`requires`, or `covers` 0.4 and up) with a card, once per node
+  per run, before any `practice` or `lab` in the run; a subject-scoped review
+  tutor (`node` unset) may record it on any card-bearing node of that subject,
+  once per node per run, before `practice` or `lab` on that node. With the
+  channel on, one learner reply may carry several tutor `review` records on
+  distinct nodes
 - a `practice` has no `--question`, since the question tells tasks apart
 - a record by hand claims `--grader machine`
 - a `review`, `gate` or `teach` is `--assisted` (help means the grade is `again`)
@@ -250,7 +281,8 @@ absent. `opsi check --json` gives the same `outcome`.
   that node
 - inside a session opsi started, `OPSI_SESSION` or `OPSI_ROLE` differs from it,
   since those name sessions opsi did not start
-- a `gate` comes below level 3 or before `gate_min_gap_hours` have passed
+- a `gate` comes below level 3 (or for a `capstone`, while another lesson of
+  its module is below level 3) or before `gate_min_gap_hours` have passed
 - a `review`, `gate` or `teach` comes within `gate_min_gap_hours` of a tutor
   teaching a node that already has a card
 - a `review` targets a node with no card, or a `teach` a node below level 4
@@ -296,56 +328,76 @@ come up to a day before the card's due time. FSRS counts whole days since the
 last rating, so it sees such a review as a day earlier and raises the interval
 a little less.
 
-`opsi today` caps reviews at `review_share` of the session, counting reviews
-already done today toward that share. It picks reviews in
-order: those not stale before stale ones, then among the not stale the nodes
-that cover the most other due nodes with weight 0.5 or more, then highest recall
-first; a stale node's cover count does not lift it. A due node drops out only
-when a picked review covers it that way. `opsi graph lint` reports any `covers`
-cycle (self, mutual or longer) as an error, and warns on weights above 0.8,
-below 0.2 or summing above 3.0 on one node. The rest wait for
-another day when they do not fit. A card's freshness shows nothing at or above
+A tutor's cold `review` check uses the same `review` record kind under
+`role = "tutor"` and `grader = "tutor"`. A `good` check applies weighted credit
+of 0.75 through the same-day union with no reset, no tutor hold, no long-hold
+credit and no placement confirmation. An `again` check rates the card with
+`Again`, starts the `gate_min_gap_hours` hold, asks for no separate recap, and
+clears any recap already waiting on that node.
+
+`opsi today` absorbs up to three due, non-provisional one-hop foundations of
+the suggested lesson out of the review pool, reporting only their count as
+`absorbed` on the lesson step and never naming them to the learner. For
+anything left unabsorbed, `today` offers at most one optional quick check
+(`"optional": true`, at most five items, best remembered first, subject to
+`review_share` minus reviews already done today) only when a subject is active
+or sets `keep_fresh = true`, at least one due or faded lesson remains
+unabsorbed, and at least seven days have passed since the last examiner review
+in that subject. No count of leftover reviews is shown anywhere
+(`reviews_left` stays `0` in JSON). `opsi graph lint` reports any `covers`
+cycle (self, mutual or longer) and any module with more than one capstone or a
+capstone not placed last as errors, and warns on `covers` weights above 0.8,
+below 0.2, summing above 3.0 on a non-capstone node, or module lessons a
+capstone covers below 0.5. A card's freshness shows nothing at or above
 `stale_below`, `fading` below it, and `faded` below 0.4 or after an unanswered
-miss on a review or exam; `map` shows it beside the level and `today` on queued
-reviews. New `review` records take only `good` or `again`; older records replay
-as they were graded.
+examiner miss; `map` shows it beside the state words and `today` on queued
+quick-check items. New `review` records take only `good` or `again`; older
+records replay as they were graded.
 After `new_per_day` new nodes in one day, `today` suggests lab work, because one
 long day does not give several days of spacing. Only a lesson begun while the
 node is below level 3 counts as new.
 
-`today` ends with what comes up in the next 14 days, earliest first: a review
-from its day, a gate from the time `gate_min_gap_hours` after its node reached
-level 3. A level 3 node whose review opens after its gate lists only the gate,
-because the gate is that review. Each is a moment from which
-the work can be done, not a deadline. Two weeks keep the list short as the
-graph grows, and a pass that credits a node can still push later dates out.
-`opsi map --json` gives each level 3 node's `gate_opens`, and `review_due` only
-to a node with a review of its own; a node whose gate stands in for its review
-has `gate_ready` instead. It gives each topic the vault's `target_level`, and
-each node the nodes it `requires`, as `topic/id` keys, with those still below
-level 3 as `waits_for`, the nodes that keep it locked.
+`today` ends with "Coming up": dated exams and capstones opening in the next 14
+days (`upcoming`, never listing reviews), plus undated look-ahead
+(`coming_next`) naming the next lesson after the current focus and, when at
+most two lessons remain in a capstone part, the part's capstone.
+`opsi map --json` gives each level 3 node (or capstone waiting on its hold)
+`gate_opens`, marks capstones with `capstone: true` and `keep_fresh` topics
+with `keep_fresh: true`, and gives `review_due` only to a node with a review of
+its own. It gives each topic the vault's `target_level`, and each node the
+nodes it `requires`, as `topic/id` keys, with those still below level 3 as
+`waits_for`, the nodes that keep it locked.
 
 ## The day's agenda
 
-`opsi today` orders the day across topics, as `agenda` in its JSON. The
-examiner's work comes first, because one examiner session takes the whole queue:
-one step for the reviews, then a step per gate and per teach check. Next come
-any short tutor recaps for lessons at level 3 or above whose latest counted
-review or exam missed without a tutor sitting or later pass since: each is a
-step of its own (`"kind": "lesson"`, `"recap": true`, 15 minutes, outside
-`new_per_day`), beside the subject's next lesson and never in its place; none
-shows while an appeal is open or for a record set aside on appeal, and skipping
-one blocks nothing. Then one lesson or diagnostic per topic that has one open,
-in turn: the topic whose last lesson, practice or lab is oldest goes first, and
-a topic never taught goes before all of them. `today` still names the next
-lesson under `Next` when the day's time is used up, so what comes after the
-reviews stays visible. Several subjects then move together instead of one at a
-time. A node under appeal is out of the day until the dean rules. `today` lists
-open appeals before the steps. Its JSON gives today's grades, today's rulings
-with their reason and the dean session that ruled (`ruled_by`), and every
-lesson's latest result that did not pass and can still be appealed; the text
-lists the rulings under "Rulings today" and marks a result that can still be
-appealed.
+`opsi today` orders the day across topics, as `agenda` in its JSON:
+
+1. Any review lessons requested for another day via `opsi recap <topic> <node>...`
+   (stored in `.opsimath/requests.json`, beside `day.json`), shown as
+   `"kind": "lesson"` with `"recap": true` until a tutor works on those nodes
+   or `opsi recap --drop` clears them. Multi-node requests start
+   `opsi start tutor <topic> --about <node>...`.
+2. The suggested lesson (started lessons first) or a ready part capstone
+   (`"kind": "gate"`, `"capstone": true`), with one lesson or diagnostic per
+   topic rotating oldest-taught first. Up to three due foundations ride on the
+   suggested lesson as `absorbed`.
+3. Short post-miss recaps (`"kind": "lesson"`, `"recap": true`, 15 minutes,
+   outside `new_per_day`) for lessons at level 3 or above with an unanswered
+   examiner miss not already absorbed or under appeal; skipping one blocks
+   nothing.
+4. Exams (`gate`) and teach-backs (`teach`) for modules without a capstone.
+5. Last, the optional weekly quick check (`"kind": "reviews"`,
+   `"optional": true`, at most five items).
+
+When two or more finished parts of a subject hold `faded` lessons, `today
+--json` reports the subject in `reentry`, computed from memory state alone and
+never from calendar days away. `today` still names the next lesson under `Next`
+when the day's time is used up, so what comes next stays visible. A node under
+appeal is out of the day until the dean rules. `today` lists open appeals
+before the steps. Its JSON gives today's grades, today's rulings with their
+reason and the dean session that ruled (`ruled_by`), and every lesson's latest
+result that did not pass and can still be appealed; the text lists the rulings
+under "Rulings today" and marks a result that can still be appealed.
 
 Each result in the JSON carries the grader's note (`note`); the node's level
 just before and just after the result, with the result counted as it stands
@@ -464,6 +516,7 @@ strikes are not study.
                                copies of the files attached to a delivered
                                reply or tell, or to a say or ask
     .opsimath/day.json         the minutes the learner gave for today
+    .opsimath/requests.json    review lessons queued for a later sitting via `opsi recap`
     .opsimath/runs.json        every run opsi registered, kept after it closes,
                                and the earlier run a dean or tutor run follows
     .opsimath/instructions.json
@@ -484,7 +537,8 @@ strikes are not study.
       brief.md                 goal, background, constraints, time pattern,
                                and under `## Drawing` the commands that render
                                the topic's pictures
-      graph.toml               title, hold, modules and nodes, in teaching order
+      graph.toml               title, hold, keep_fresh, modules and nodes (with optional
+                               capstone = true), in teaching order
       resources.md             vetted sources per node, listed by `opsi resources`
       log.jsonl                evidence, append-only, with each registered
                                session's run
@@ -498,11 +552,19 @@ strikes are not study.
 
 | role | job | records |
 |---|---|---|
-| `dean` | plans topics by chat, runs diagnostics, rules on appeals, strikes sessions, opens the day's sessions | `diagnostic`, `ruling`, `strike`, `appeal` |
-| `tutor` | teaches one node per session | `lesson`, `practice`, `lab`, `appeal` |
-| `examiner` | reviews, gates, teach checks, in a fresh context | `review`, `gate`, `teach`, `appeal` |
+| `dean` | plans topics by chat, runs diagnostics, rules on appeals, strikes sessions, queues review lessons, opens the day's sessions | `diagnostic`, `ruling`, `strike`, `appeal` |
+| `tutor` | teaches one node per session (starting from `opsi brief`), runs cold foundation checks and review lessons | `lesson`, `practice`, `lab`, cold `review`, `appeal` |
+| `examiner` | runs part capstone walkthroughs, optional weekly quick checks, exams and teach checks, in a fresh context | `review`, `gate`, `teach`, `appeal` |
 | `builder` | writes lab tasks and checkers, never solutions | nothing |
-| `scout` | vets sources and drafts graph nodes | nothing |
+| `scout` | vets sources and drafts module graphs with a capstone per part | nothing |
+
+`opsi brief <topic> [node...]` gives a tutor one read-only briefing (text or
+`--json`) with the subject's goal, constraints and resume note, the lesson's
+status, time spent, lab verdict, resources, misconceptions and one-hop
+foundations (marking up to three due non-provisional foundations as `absorbed`
+to check cold first, and showing provisional ones only for awareness). It takes
+several nodes for a review lesson and excludes examiner session notes, past
+exam questions and rubrics, lab checker source and unrelated due reviews.
 
 `opsi role show <role>` prints a role's prompt. For the dean, tutor and
 examiner it adds the words the learner knows, and with the channel on, how to

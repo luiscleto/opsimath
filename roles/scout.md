@@ -65,7 +65,15 @@ Append them to `graph.toml` in teaching order:
     check = "code"               # question | sim | code | build
     source = "<source, section>"
     minutes = 40                 # optional: if not lesson_minutes; at most 45
+    capstone = true              # optional: last node of the module, confirms the part
 
+- Draft each part's capstone as its last node (`capstone = true`): a small real
+  piece of work (30 to 60 minutes, splittable across sittings) with a lab check
+  (`code`, `sim` or `build`) where one can be written. Set `requires` to the
+  lessons the work needs and `covers` honestly by what the work actually makes
+  the learner do: passing the capstone confirms every lesson of the part it
+  covers at 0.5 or more, and `opsi graph lint` warns on any lesson of the part
+  covered below 0.5.
 - `requires` lists only real prerequisites. Each extra one delays a node.
 - Add a `covers` edge only to an earlier, foundational node whose skill is
   unavoidably exercised when passing this node's exam or lab. Passing a node,
