@@ -51,13 +51,15 @@ Pass a vault after `--` (`cargo run --locked --release -- ~/learning`), or
 build the binary alone with `cargo build --locked --release`
 (`app/target/release/opsimath [study-folder]`).
 
-Platform requirements:
+Supported platforms:
 
-- **Linux:** a C compiler, `pkg-config`, and development files for
-  `fontconfig`, `freetype2`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`.
-  At run time, Wayland or X11 and a Vulkan or OpenGL ES driver.
-- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
-- **Windows:** the Windows SDK (`rc.exe`, and `fxc.exe` for `--release` builds).
+- **Linux (supported):** where the app and `opsi` are developed and used.
+  Requires a C compiler, `pkg-config`, and development files for `fontconfig`,
+  `freetype2`, `libxkbcommon`, `libxkbcommon-x11` and `libxcb`, plus Wayland or
+  X11 and a Vulkan or OpenGL ES driver at run time.
+- **macOS (untested):** build steps are given for Xcode Command Line Tools
+  (`xcode-select --install`), but macOS is not tested.
+- **Windows:** not supported (`opsi` itself does not build on Windows).
 
 ## First open and Settings
 
@@ -67,7 +69,7 @@ opened last. With none remembered, or when the last vault is gone (which first
 open says in a banner), the app opens two-step first open.
 
 Between runs, the app keeps five preferences in its config folder
-(`$XDG_CONFIG_HOME/opsimath`, `~/.config/opsimath`, or `%APPDATA%\opsimath`):
+(`$XDG_CONFIG_HOME/opsimath` or `~/.config/opsimath`):
 the last vault, theme (`system`, `light` or `dark`), desktop notifications
 (`on` or `off`), day-column width and lab-drawer width.
 
@@ -188,7 +190,11 @@ Home shows:
   lead). A part project is first the subject's build step ("build part
   project · <subject> · <estimate>") in a tutor sitting; once built and checked,
   its walkthrough opens later as an examiner step ("talk through part
-  project · <subject> · about 5–8 min"), and neither reads as an exam. A lesson
+  project · <subject> · about 5–8 min"), and neither reads as an exam. If one
+  lesson in a part was left worked through after a passing walkthrough, once its
+  recap and hold are done Today offers a one-item confirming check ("Finish the
+  part", "one short question · <subject> · about <n> min") — never as an
+  optional quick check or an exam — to finish the part. A lesson
   that absorbs due foundations into its warm-up notes at most "starts with a
   short warm-up" and never gives a count. A missed lesson appears once as its
   recap ("Recap: <lesson>") or absorbed into the next lesson's warm-up, never
@@ -409,17 +415,17 @@ focus-trapped sheet over the thread.
 *The exam room with an open question. Asking the examiner about the question
 sits under the card.*
 
-**The exam room.** Examiner sessions (part project walkthroughs, exams,
-teach-backs and optional quick checks) leave the thread for a full-window room
-only when the learner enters it: by starting the step, the hand-off button, the
-in-progress card, the top bar's button, or the examiner's conversation on Home.
-An examiner started by a tutor or the dean never moves the learner. Thread
-drafts stay untouched while in the room.
+**The exam room.** Examiner sessions (part project walkthroughs, confirming
+checks that finish a part, exams, teach-backs and optional quick checks) leave
+the thread for a full-window room only when the learner enters it: by starting
+the step, the hand-off button, the in-progress card, the top bar's button, or
+the examiner's conversation on Home. An examiner started by a tutor or the dean
+never moves the learner. Thread drafts stay untouched while in the room.
 
 The room always uses a dark ground in both light and dark themes, with a top
-band reading "Stop for now", "<Exam / Part project walkthrough / Quick check> ·
-no hints · feedback at the end", and "The examiner", and no day column, lesson
-name, reading or timer. Each question sits on a raised page-ground card
+band reading "Stop for now", "<Exam / Part project walkthrough / Finishing the
+part / Quick check> · no hints · feedback at the end", and "The examiner", and
+no day column, lesson name, reading or timer. Each question sits on a raised page-ground card
 numbered without a total ("Question 1", "Question 2", or a starting line before
 the first). Open questions provide a multi-line Answer box (`Enter` starts a
 new line, `Ctrl+Enter` or "Send answer" sends), with "You can edit this until
@@ -448,11 +454,12 @@ outcome, when an exam opens again, and an appeal option on a miss.*
 **Results.** A results card stands immediately after the examiner's feedback
 message (`opsi say --results`), or where the results were recorded if no
 feedback message is marked. Its heading names what ran ("Part project
-walkthrough", "Quick check", "Exam and a quick check", etc.) with "independent
-check" on the right, and the chapter's end line matches ("The part project
-walkthrough ended at ...", "The quick check ended at ...", or "The exam ended
-at ..."). Each entry names the lesson and its outcome ("Confirmed", "Part
-confirmed" when a walkthrough confirmed every lesson of the part, "Walkthrough
+walkthrough", "Confirming the part", "Quick check", "Exam and a quick check",
+etc.) with "independent check" on the right, and the chapter's end line matches
+("The part project walkthrough ended at ...", "The confirming check ended at
+...", "The quick check ended at ...", or "The exam ended at ..."). Each entry
+names the lesson and its outcome ("Confirmed", "Part confirmed" when a
+walkthrough or confirming check confirmed every lesson of the part, "Walkthrough
 passed" when a walkthrough passed with an idea missed, "Needs another look", or
 "Set aside", never red) using plain state words and never level numbers. A
 passed walkthrough names the lessons confirmed and, if one idea was missed,
