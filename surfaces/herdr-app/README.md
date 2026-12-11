@@ -18,7 +18,7 @@ the clock: the panel keeps when it last knew the learner was at the window,
 and when that is five minutes or more behind, they were away, whether the
 window was in the background or a laptop slept. A vault whose
 `.opsimath` folder does not exist yet is watched once opsi makes it. It uses the learner's words, not opsi's: a lesson, not a node; a
-subject, not a topic; an exam, not a gate.
+subject, not a topic; a part project, not a capstone; an exam, not a gate.
 
 From the top:
 
@@ -29,34 +29,34 @@ From the top:
   first, with the learner's objection, and an appeal ruled today on an
   earlier result, with the ruling and the dean's reason. Steps done today
   follow, ticked and quiet; more than three fold into one row, except those
-  with a result to name. Under a done step, each result of today that did
-  not pass has Appeal this result, which puts a draft in the reply box
-  addressed to the examiner, or the dean when no examiner is open, for the
-  learner to finish and send; an appealed result says "under appeal",
-  "appeal upheld", "Appeal decided: confirmed." or "set aside", with the dean's reason
-  once ruled. Today's open steps follow, numbered when there are two or more;
-  a lone step's card takes the full width. Steps beyond the day's time follow
-  under "If you have more time", still startable. Each open step is a row
-  with a small Start that opens into a card with its length, an explainer,
-  what to read first as links, and its Start button; today's steps keep
-  their number in the left column, and the others a chevron. The first step
-  of today starts open, and the panel remembers which ones the learner
-  opened. A lesson begun today stays among today's steps, marked started,
-  with Continue lesson once its tutor has closed. A step that the session of
-  the step above also takes says so and has no button. New lessons past the
-  daily limit come last, under "Waits for tomorrow", with their reading and
-  no button. When nothing is left for today, a card says the day is done.
-  Warnings, and the subjects on hold, follow in one line each.
-- **Coming up** lists the reviews and exams that open in the next two weeks,
-  earliest first: a review by its day, an exam by its day and time, in local
-  time, with the subject when there are several. Five show, and the rest
-  behind "Show N more". One line says these are the earliest each can happen,
-  not deadlines. It is not shown when nothing is dated.
-- **Subjects** has one row per subject with its progress and next lesson.
-  A row opens to that subject's next lesson, every lesson with a bar for its
-  level and, for one that waits for its exam, from when, a lesson under
-  appeal marked so, an earlier result that did not pass with Appeal this
-  result, and the notes the last session of that subject left.
+  with a result to name. Under a done step, any result of today that needs
+  another look has Appeal this result, which puts a draft in the box for the
+  examiner, or the dean when none is open; appealed results say "under appeal",
+  "appeal upheld", "Appeal decided: confirmed." or "set aside", with the dean's
+  reason. Open steps follow, numbered when two or more; a lone card takes the
+  full width. Steps beyond the day's time sit under "If you have more time".
+  Each open row has a small Start and opens into a card with its length, note,
+  reading links and Start button (today's keep their number, others a chevron;
+  the first starts open, and open rows are remembered). A lesson begun today
+  stays marked started with Continue lesson once its tutor closes. Optional
+  steps sit quiet and collapsed after today's steps: Quick check (folding under
+  an earlier examiner step when one exists) and, when `reentry` is set, Find
+  what has slipped; unstartable examiner steps never show as rows of their own.
+  New lessons past the daily limit sit last under "Waits for tomorrow" with no
+  button. When nothing is left for today, a card says so. Warnings and held
+  subjects follow in one line each.
+- **Coming up** lists dated part project walkthroughs and exams by day and time
+  in local time (earliest first; five show, the rest behind "Show N more") and
+  `coming_next` (next lesson and approaching part project), with the subject
+  when there are several, never reviews. The "not a deadline" note shows only
+  with dates. Hidden when empty.
+- **Subjects** ("worked through or confirmed") shows each subject's count ("2
+  of 6" or "no lessons yet"), progress bar and next lesson. A row opens to its
+  next lesson or placement check, every lesson in plain states (`not started`,
+  `in progress`, `worked through`, `confirmed`, `can teach it`, with `part
+  project` and quiet `fading`/`faded` hints), when a walkthrough or exam opens,
+  "Go over this lesson" on worked-through or confirmed lessons, earlier
+  appealable misses, and the last session's notes.
 - A subject can be paused from its open row ("Pause this subject…") or from
   a lesson of the day ("Not today…"): not today, next week, until a day
   picked on a month, or on hold until resumed, with `opsi topic hold`. A
@@ -114,20 +114,19 @@ tutor · 09:50 to 10:41 · ended". It stays while it ended today, nothing has
 been said since and no session has started since; a message of the learner's
 that was struck or never arrived does not count. Under it, a line says when it
 ended, such as "The lesson ended at 10:41.", from when opsi closed it in
-`opsi sessions --past`, else its last message. A card follows. For an
-examiner's run it gives each lesson the run graded, from `opsi sessions
---past`, else from today's results: whether it passed and how its level
-moved, a drop as plainly as a rise, and what examines it next, such as "Review
-on Borrowing: not passed. Level went down from 3 to 2. Next: a review once the
-lesson is back at level 3.", with Appeal this result under one that can be
-appealed. A next step whose time has come reads "open now", and a regrade
-reads "Appeal decided: confirmed.". For other runs it gives what the run graded that did not pass or went
-to appeal, and for a dean the appeals it ruled, with the reason, as under
-Today. While no tutor or examiner is open,
-the card also offers the next thing the plan offers: the day's first open step
-without its reading, with its button and a link to the plan. When only steps
-beyond the day's time are left, it says so and offers the first of them, and
-when nothing can be started today, a line names the next dated review or exam.
+`opsi sessions --past`, else its last message. A card follows. For an examiner's
+run it gives each lesson checked, from `opsi sessions --past` else today's
+results, in plain words (`confirmed`, `part confirmed`, `walkthrough passed`,
+`needs another look`, `set aside`; no drops or review dates): what a
+walkthrough confirmed or left for a short recap, any rise in state, and when a
+walkthrough or exam opens next ("open now" when due), e.g. "Quick check on
+Borrowing: needs another look. Still worked through; a short recap is on your
+plan.", with Appeal this result where appealable. A regrade reads "Appeal
+decided: confirmed.". Other runs show any unpassed or appealed results, and a
+dean its rulings. While no tutor or examiner is open, the card also offers the
+first open non-optional step without its reading, with a link to the plan; past
+today's time it offers the first step beyond it, and when nothing can start
+today it names the next dated walkthrough or exam.
 The tab stays on Conversation, so a goodbye can be read; after five minutes
 away the panel opens on its default tab again.
 
@@ -166,9 +165,9 @@ or scrolled up into another conversation, is not moved.
 Every other run that has said something is one row that opens on click: what
 it was, and "the tutor · 09:50 to 10:41 · ended · 14 messages", with the day
 for one that began on another day, and seconds for two that began in the same
-minute. An examiner's run that has ended is named by what it graded, such as
-"An exam and two reviews", from `opsi sessions --past` or else from today's
-results; otherwise it is "Exam". A closed run opened from its row ends with its
+minute. An examiner's run is named by what it ran ("Part project walkthrough",
+"Confirming the part", "Quick check", "An exam and a quick check") from `opsi
+sessions --past`, today's results, or the live sitting; else "Exam". A closed run opened from its row ends with its
 end line and its results card. An open session that has said nothing has no
 row. Two or more closed runs sit together behind one row, "Earlier sessions";
 a single one is its own row. A run that continues an earlier one says
@@ -389,7 +388,7 @@ that gives no run is too old for the panel: the button says so, and the panel
 stays where it was. With the channel off there are no tabs, and they bring the
 session's terminal forward.
 
-<img src="panel.png" alt="The Plan tab: a review that did not pass with Appeal this result, a teach-back open, a lesson started today and a placement check, the steps for if there is more time, and what is coming up" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with highlighted Rust and TOML and a compiler error, an open question, and the box that writes to the tutor" width="304">
+<img src="panel.png" alt="The Plan tab: a started Rust lesson with its reading link and Continue lesson, a quiet optional Quick check, If you have more time, Coming up with a part project, Subjects, and Ask the dean" width="304"> <img src="conversation.png" alt="The Conversation tab: a tutor's message with highlighted Rust and TOML and a compiler error, an open question, and the box that writes to the tutor" width="304">
 
 ## Install
 
