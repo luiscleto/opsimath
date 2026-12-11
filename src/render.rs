@@ -376,6 +376,9 @@ pub fn today_text(today: &Today) -> String {
             if item.covers_due > 0 {
                 line.push_str(&format!(", stands in for {} more", item.covers_due));
             }
+            if item.stale {
+                line.push_str(", fading");
+            }
             out.push_str(&line);
             out.push('\n');
         }

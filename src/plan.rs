@@ -245,6 +245,7 @@ pub struct Step {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct Takes {
     pub reviews: usize,
+    pub fading: usize,
     pub gates: usize,
     pub teach_checks: usize,
 }
@@ -330,6 +331,7 @@ pub struct ReviewItem {
     pub retrievability: f64,
     /// The due nodes this review stands in for, which the day leaves out.
     pub covers_due: usize,
+    pub stale: bool,
 }
 
 pub fn module_started(topic: &Topic, module: &str, state: &State) -> bool {
@@ -599,20 +601,22 @@ pub fn today(
             .iter()
             .filter(|other| *other != key && covers(topics, key, other))
             .count();
-        let retrievability = state
-            .node(key)
-            .and_then(|n| n.retrievability)
-            .unwrap_or(0.0);
+        let node_state = state.node(key);
+        let retrievability = node_state.and_then(|n| n.retrievability).unwrap_or(0.0);
+        let stale = node_state.is_some_and(|n| n.stale);
         ranked.push(ReviewItem {
             node: key.clone(),
             retrievability,
             covers_due,
+            stale,
         });
     }
     ranked.sort_by(|a, b| {
-        b.covers_due
-            .cmp(&a.covers_due)
-            .then(a.retrievability.total_cmp(&b.retrievability))
+        let covers = |item: &ReviewItem| if item.stale { 0 } else { item.covers_due };
+        a.stale
+            .cmp(&b.stale)
+            .then_with(|| covers(b).cmp(&covers(a)))
+            .then_with(|| b.retrievability.total_cmp(&a.retrievability))
     });
     let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
     let fit = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
@@ -776,8 +780,14 @@ pub fn today(
     // The lesson under way comes first; the rest keep their turn.
     lessons.sort_by_key(|step| !step.started);
     open.extend(lessons);
+    let fading = kept.iter().filter(|item| item.stale).count();
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
-    let mut agenda = agenda(done, open, budget_minutes.saturating_sub(minutes_done));
+    let mut agenda = agenda(
+        done,
+        open,
+        budget_minutes.saturating_sub(minutes_done),
+        fading,
+    );
     for step in agenda
         .iter_mut()
         .filter(|step| step.kind == StepKind::Lesson)
@@ -1130,7 +1140,7 @@ fn done_today(
 /// then the new lessons that wait for tomorrow. A started step always fits, and its
 /// minutes come out of `left` first; a waiting one uses none and starts nothing. The
 /// first open examiner step starts the one examiner session that takes them all.
-fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
+fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32, fading: usize) -> Vec<Step> {
     for step in &open {
         if step.started {
             left = left.saturating_sub(step.minutes);
@@ -1184,7 +1194,10 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32) -> Vec<Step> {
             }
             first.get_or_insert(index);
             match step.kind {
-                StepKind::Reviews => takes.reviews += step.nodes.len(),
+                StepKind::Reviews => {
+                    takes.reviews += step.nodes.len();
+                    takes.fading += fading;
+                }
                 StepKind::Gate => takes.gates += 1,
                 _ => takes.teach_checks += 1,
             }
@@ -1625,9 +1638,9 @@ module = "m"
         for item in &today.reviews {
             order.push(item.node.as_str());
         }
-        // c covers a enough to stand in for it, so c goes first and a is dropped; d is the
-        // least retrievable of the rest.
-        assert_eq!(order, vec!["t/c", "t/d", "t/b"]);
+        // c covers a enough to stand in for it, so c goes first and a is dropped; b is the
+        // best-remembered of the rest.
+        assert_eq!(order, vec!["t/c", "t/b", "t/d"]);
         assert_eq!(today.reviews[0].covers_due, 1);
     }
 
@@ -1708,7 +1721,7 @@ covers = { "a" = 0.5 }
             .iter()
             .map(|item| item.node.as_str())
             .collect();
-        assert_eq!(order, vec!["t/a"]);
+        assert_eq!(order, vec!["t/b"]);
         assert_eq!(today.reviews_left, 0);
 
         let today = super::today(&topics, &state, &config, now, 10, &BTreeMap::new()).unwrap();
@@ -2392,18 +2405,19 @@ requires = ["a"]
             ]
         );
         let takes: Vec<Option<Takes>> = today.agenda.iter().map(|step| step.takes).collect();
-        let counted = |reviews, gates| {
+        let counted = |reviews, fading, gates| {
             Some(Takes {
                 reviews,
+                fading,
                 gates,
                 teach_checks: 0,
             })
         };
-        assert_eq!(takes, [counted(1, 1), None, counted(0, 1), None]);
+        assert_eq!(takes, [counted(1, 0, 1), None, counted(0, 0, 1), None]);
         let json = serde_json::to_value(&today.agenda).unwrap();
         assert_eq!(
             json[0]["takes"],
-            serde_json::json!({"reviews": 1, "gates": 1, "teach_checks": 0})
+            serde_json::json!({"reviews": 1, "fading": 0, "gates": 1, "teach_checks": 0})
         );
         assert_eq!(json[1].get("takes"), None);
     }
@@ -3088,5 +3102,170 @@ requires = ["a"]
             .unwrap();
         assert_eq!(lesson.status, StepStatus::Today);
         assert!(!lesson.daily_limit);
+    }
+
+    #[test]
+    fn best_remembered_reviews_come_first_and_stale_covers_do_not_lift() {
+        let text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+[[node]]
+id = "c"
+title = "C"
+module = "m"
+covers = { "d" = 0.5 }
+[[node]]
+id = "d"
+title = "D"
+module = "m"
+[[node]]
+id = "e"
+title = "E"
+module = "m"
+covers = { "f" = 0.5, "g" = 0.5 }
+[[node]]
+id = "f"
+title = "F"
+module = "m"
+[[node]]
+id = "g"
+title = "G"
+module = "m"
+"#;
+        let placed_on = |node: &str, ts: &str| {
+            let mut record = rec(ts, node, Kind::Diagnostic, None);
+            record.level = Some(4);
+            record
+        };
+        // With now on 2026-11-22: a, b, c, d are due and not stale (recall >= 0.70);
+        // e, f, g are stale (recall < 0.70), with recall f > e > g.
+        let records = vec![
+            placed_on("a", "2026-11-15T11:00:00+00:00"),
+            placed_on("b", "2026-11-12T11:00:00+00:00"),
+            placed_on("c", "2026-11-11T11:00:00+00:00"),
+            placed_on("d", "2026-11-14T11:00:00+00:00"),
+            placed_on("e", "2026-10-25T11:00:00+00:00"),
+            placed_on("f", "2026-11-05T11:00:00+00:00"),
+            placed_on("g", "2026-10-20T11:00:00+00:00"),
+        ];
+        let topics = vec![topic(text, records)];
+        let config = Config::default();
+        let now = at("2026-11-22T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        for key in ["t/a", "t/b", "t/c", "t/d"] {
+            assert!(!state.node(key).unwrap().stale, "{key} should not be stale");
+        }
+        for key in ["t/e", "t/f", "t/g"] {
+            assert!(state.node(key).unwrap().stale, "{key} should be stale");
+        }
+
+        let today = today(&topics, &state, &config, now, 200, &BTreeMap::new()).unwrap();
+        let order: Vec<(&str, bool)> = today
+            .reviews
+            .iter()
+            .map(|item| (item.node.as_str(), item.stale))
+            .collect();
+        // Not-stale first: c covers d, then a before b (higher recall).
+        // Stale next: f before e (higher recall; e's covers do not lift it), and e drops g.
+        assert_eq!(
+            order,
+            vec![
+                ("t/c", false),
+                ("t/a", false),
+                ("t/b", false),
+                ("t/f", true),
+                ("t/e", true),
+            ]
+        );
+        assert_eq!(today.reviews[0].covers_due, 1);
+        assert_eq!(today.reviews[4].covers_due, 1);
+        assert_eq!(
+            today.agenda[0].takes,
+            Some(Takes {
+                reviews: 5,
+                fading: 2,
+                gates: 0,
+                teach_checks: 0,
+            })
+        );
+        let json = serde_json::to_value(&today).unwrap();
+        assert_eq!(json["reviews"][0]["stale"], false);
+        assert_eq!(json["reviews"][3]["stale"], true);
+        assert_eq!(json["agenda"][0]["takes"]["fading"], 2);
+    }
+
+    #[test]
+    fn today_text_marks_fading_reviews_and_hides_deferred_ones() {
+        let text = graph(&[("m", &["a", "b", "c"])]);
+        let placed_on = |node: &str, ts: &str| {
+            let mut record = rec(ts, node, Kind::Diagnostic, None);
+            record.level = Some(4);
+            record
+        };
+        let records = vec![
+            placed_on("a", "2026-11-15T11:00:00+00:00"),
+            placed_on("b", "2026-11-05T11:00:00+00:00"),
+            placed_on("c", "2026-10-20T11:00:00+00:00"),
+        ];
+        let topics = vec![topic(&text, records.clone())];
+        let config = Config::default();
+        let now = at("2026-11-22T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        // Budget 45 keeps 2 reviews: a (not stale) and b (stale); c (stale) is deferred.
+        let today = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        let shown = crate::render::today_text(&today);
+        let a_line = shown.lines().find(|line| line.contains("t/a ")).unwrap();
+        let b_line = shown.lines().find(|line| line.contains("t/b ")).unwrap();
+        assert!(!a_line.contains("fading"), "{a_line}");
+        assert!(b_line.ends_with(", fading"), "{b_line}");
+        assert!(
+            !shown.contains("t/c"),
+            "deferred fading node must not be named:\n{shown}"
+        );
+        assert_eq!(
+            today.agenda[0].takes,
+            Some(Takes {
+                reviews: 2,
+                fading: 1,
+                gates: 0,
+                teach_checks: 0,
+            })
+        );
+
+        // When reviews do not fit today's remaining time, takes on the beyond step still
+        // counts the fading ones and the Reviews section names none of them.
+        let mut used_day = records;
+        used_day.push(rec("2026-11-22T09:00:00+00:00", "a", Kind::Lesson, None));
+        let topics = vec![topic(&text, used_day)];
+        let state = derive(&topics, &config, now);
+        let today = super::today(&topics, &state, &config, now, 35, &BTreeMap::new()).unwrap();
+        let beyond = today
+            .agenda
+            .iter()
+            .find(|step| step.kind == StepKind::Reviews)
+            .unwrap();
+        assert_eq!(beyond.status, StepStatus::Beyond);
+        assert_eq!(
+            beyond.takes,
+            Some(Takes {
+                reviews: 2,
+                fading: 1,
+                gates: 0,
+                teach_checks: 0,
+            })
+        );
+        let shown = crate::render::today_text(&today);
+        assert!(shown.contains("none fit today's time"), "{shown}");
+        assert!(!shown.contains("fading"), "{shown}");
+        assert!(!shown.contains("t/c"), "{shown}");
     }
 }

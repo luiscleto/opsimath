@@ -280,11 +280,13 @@ last rating, so it sees such a review as a day earlier and raises the interval
 a little less.
 
 `opsi today` caps reviews at `review_share` of the session. It picks reviews in
-order, first the nodes that cover the most other due nodes with weight 0.5 or
-more, and a due node drops out only when a picked review covers it that way.
-`opsi graph lint` reports a node that covers itself, or two that cover each
-other, as errors. The rest wait for another day when they do not fit. A node
-with low recall shows as `stale`, but its level drops only on a failed review.
+order: those not stale before stale ones, then among the not stale the nodes
+that cover the most other due nodes with weight 0.5 or more, then highest recall
+first; a stale node's cover count does not lift it. A due node drops out only
+when a picked review covers it that way. `opsi graph lint` reports a node that
+covers itself, or two that cover each other, as errors. The rest wait for
+another day when they do not fit. A node with low recall shows as `stale`
+(`fading` in `today`'s text), but its level drops only on a failed review.
 After `new_per_day` new nodes in one day, `today` suggests lab work, because one
 long day does not give several days of spacing. Only a lesson begun while the
 node is below level 3 counts as new.
@@ -359,13 +361,13 @@ shorter step after it can still fit. The agenda lists done steps, then today's,
 then the rest. Only the first open examiner step carries the `opsi start`
 arguments, since the same session takes the others. A lesson's are
 `tutor <topic> <node>`, and a diagnostic's `dean <topic> <node>`, with the
-lesson whose module it places. The first open examiner
-step for today, and the first beyond today's time, count what the session takes
-with it in `takes`: the reviews, gates and teach checks of that status, which a
-surface can show without naming the nodes. Each lesson step, open or done,
-gives `sources`, how many sources its subject's `resources.md` lists under it,
-as `opsi resources` lists them, and `has_lab`, whether it has a lab, as `opsi
-lab` says. `sources` is left out when `resources.md` cannot be read.
+lesson whose module it places. The first open examiner step for today, and the first beyond today's time, count
+what the session takes with it in `takes`: the reviews (and how many of them are
+`fading`), gates and teach checks of that status, which a surface can show
+without naming the nodes. Each lesson step, open or done, gives `sources`, how
+many sources its subject's `resources.md` lists under it, as `opsi resources`
+lists them, and `has_lab`, whether it has a lab, as `opsi lab` says. `sources`
+is left out when `resources.md` cannot be read.
 
 A lesson not finished that a tutor has recorded anything of carries what its
 tutors have spent on it so far, over all its sittings on every day, as
