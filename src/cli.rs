@@ -293,6 +293,15 @@ enum Command {
         #[arg(long)]
         drop: bool,
     },
+    /// Show a tutor briefing for a lesson or review sitting, without exam notes or rubrics
+    Brief {
+        /// Subject
+        topic: String,
+        /// One lesson, or several for a review lesson; defaults to the subject's next lesson
+        nodes: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Write .opsimath/state.json
     State {
         #[arg(long)]
@@ -635,6 +644,7 @@ pub fn run() -> Result<i32> {
             json,
         } => tell(&session, run.as_deref(), text, &attach, wait, json),
         Command::Recap { topic, nodes, drop } => recap_command(topic.as_deref(), &nodes, drop),
+        Command::Brief { topic, nodes, json } => brief_command(&topic, &nodes, json),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -1330,6 +1340,25 @@ fn recap_command(topic: Option<&str>, nodes: &[String], drop: bool) -> Result<i3
         "Queued review lesson for {topic_name}: {}",
         unique.join(", ")
     );
+    Ok(0)
+}
+
+fn brief_command(topic: &str, nodes: &[String], json: bool) -> Result<i32> {
+    let loaded = load()?;
+    let brief = crate::brief::build(
+        &loaded.vault,
+        &loaded.topics,
+        &loaded.state,
+        &loaded.vault.config,
+        loaded.now,
+        topic,
+        nodes,
+    )?;
+    if json {
+        print_json(&brief)?;
+    } else {
+        print!("{}", crate::brief::text(&brief));
+    }
     Ok(0)
 }
 

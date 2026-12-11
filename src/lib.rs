@@ -4,6 +4,7 @@ pub mod agent;
 pub mod appeal;
 pub mod attach;
 pub mod blocks;
+pub mod brief;
 pub mod channel;
 pub mod cli;
 pub mod clock;

@@ -14196,3 +14196,29 @@ fn recap_command_and_start_tutor_about_round_trip() {
             .all(|s| s.get("recap").is_none())
     );
 }
+
+#[test]
+fn brief_command_outputs_text_and_json_for_one_or_several_lessons() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vault");
+    let now = "2026-11-28T09:00:00Z";
+
+    let text = ok(&vault, now, "tutor", &["brief", "rust", "r1.4"]);
+    assert!(text.contains("Brief: Rust programming (rust)"), "{text}");
+    assert!(
+        text.contains("Lesson: rust/r1.4 Structs and ownership"),
+        "{text}"
+    );
+    assert!(text.contains("Foundations:"), "{text}");
+
+    let json: serde_json::Value = serde_json::from_str(&ok(
+        &vault,
+        now,
+        "tutor",
+        &["brief", "rust", "r1.1", "r1.2", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(json["topic"], "rust");
+    assert_eq!(json["lessons"].as_array().unwrap().len(), 2);
+    assert_eq!(json["lessons"][0]["id"], "r1.1");
+    assert_eq!(json["lessons"][1]["id"], "r1.2");
+}
