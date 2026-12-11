@@ -13,6 +13,9 @@ use crate::graph::node_key;
 use crate::schedule::{ReviewCard, Scheduler};
 use crate::vault::Topic;
 
+/// Minimum weight for `covers` credit to apply.
+const COVER_FLOOR: f64 = 0.2;
+
 /// How long a review must hold after the previous passing exam to count toward level 5.
 const LONG_HOLD_DAYS: i64 = 30;
 
@@ -464,7 +467,7 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             continue;
         };
         let record = record.as_ref();
-        let Some(graph_node) = topic.graph.node(&record.node) else {
+        let Some(_graph_node) = topic.graph.node(&record.node) else {
             continue;
         };
         let key = node_key(&topic.name, &record.node);
@@ -511,13 +514,15 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             state.card = Some(scheduler.start(record.ts));
         }
 
-        if gives_credit(record) {
-            for (covered, weight) in &graph_node.covers {
-                let covered_key = node_key(&topic.name, covered);
+        let earned_3 = matches!(record.kind, Kind::Practice | Kind::Lab)
+            && level_before < 3
+            && state.progress.level >= 3;
+        if gives_credit(record) || earned_3 {
+            for (covered_key, weight) in covered_targets(topics, &topic.name, &record.node) {
                 if let Some(covered_state) = nodes.get_mut(&covered_key)
                     && let Some(card) = &mut covered_state.card
                 {
-                    card.credit(record.ts, *weight);
+                    scheduler.credit(card, record.ts, weight);
                 }
             }
         }
@@ -592,6 +597,51 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
     }
 
     State { nodes }
+}
+
+/// Nodes covered by `topic_name`/`node_id` in one or two hops, with weights multiplied on
+/// the second hop, taking the highest weight across paths, dropping weights below
+/// `COVER_FLOOR` and never covering itself.
+fn covered_targets(topics: &[Topic], topic_name: &str, node_id: &str) -> BTreeMap<String, f64> {
+    let origin = node_key(topic_name, node_id);
+    let mut weights: BTreeMap<String, f64> = BTreeMap::new();
+    let find = |key: &str| {
+        let (name, id) = key.split_once('/')?;
+        topics
+            .iter()
+            .find(|topic| topic.name == name)
+            .and_then(|topic| topic.graph.node(id))
+    };
+    let Some(start) = find(&origin) else {
+        return weights;
+    };
+    for (first, &w1) in &start.covers {
+        let k1 = node_key(topic_name, first);
+        if k1 == origin || w1 <= 0.0 {
+            continue;
+        }
+        if w1 >= COVER_FLOOR {
+            weights
+                .entry(k1.clone())
+                .and_modify(|w| *w = w.max(w1))
+                .or_insert(w1);
+        }
+        if let Some(mid) = find(&k1) {
+            let mid_topic = k1.split_once('/').map_or(topic_name, |(t, _)| t);
+            for (second, &w2) in &mid.covers {
+                let k2 = node_key(mid_topic, second);
+                let w = w1 * w2;
+                if k2 == origin || w < COVER_FLOOR {
+                    continue;
+                }
+                weights
+                    .entry(k2)
+                    .and_modify(|best| *best = best.max(w))
+                    .or_insert(w);
+            }
+        }
+    }
+    weights
 }
 
 fn gives_credit(record: &Record) -> bool {
@@ -1522,12 +1572,25 @@ covers = { "a" = 0.5 }
     fn a_strong_pass_credits_covered_cards() {
         let config = Config::default();
         let mut records = three_passes("a", 1);
+        let base = derive(&[topic(GRAPH, records.clone())], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .clone()
+            .unwrap();
         records.extend(three_passes("b", 3));
+        let after_lvl3 = derive(&[topic(GRAPH, records.clone())], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .clone()
+            .unwrap();
+        assert!(after_lvl3.stability() > base.stability());
         records.push(rec(at(6, 10), "b", Kind::Review, Some(Grade::Good)));
         let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
-        // Half of a's 7 day interval, counted from the review.
         let card = state.node("t/a").unwrap().card.clone().unwrap();
-        assert_eq!(card.due(), at(9, 22));
+        assert!(card.stability() > after_lvl3.stability());
+        assert!(card.due() > base.due());
         assert!(!state.node("t/a").unwrap().due);
     }
 
@@ -1536,27 +1599,37 @@ covers = { "a" = 0.5 }
         let config = Config::default();
         let mut records = three_passes("a", 1);
         records.extend(three_passes("b", 3));
+        let after_lvl3 = derive(&[topic(GRAPH, records.clone())], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .clone()
+            .unwrap();
         records.push(rec(at(6, 10), "b", Kind::Review, Some(Grade::Hard)));
         let mut lab = rec(at(6, 10), "b", Kind::Lab, Some(Grade::Good));
         lab.assisted = true;
         records.push(lab);
         let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
-        assert_eq!(
-            state.node("t/a").unwrap().card.clone().unwrap().due(),
-            at(8, 11)
-        );
+        let card = state.node("t/a").unwrap().card.clone().unwrap();
+        assert!((card.stability() - after_lvl3.stability()).abs() < 1e-9);
+        assert_eq!(card.due(), after_lvl3.due());
     }
 
     #[test]
     fn an_unassisted_lab_pass_gives_credit() {
         let config = Config::default();
         let mut records = three_passes("a", 1);
+        let base = derive(&[topic(GRAPH, records.clone())], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .clone()
+            .unwrap();
         records.push(rec(at(6, 10), "b", Kind::Lab, Some(Grade::Good)));
         let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
-        assert_eq!(
-            state.node("t/a").unwrap().card.clone().unwrap().due(),
-            at(9, 22)
-        );
+        let card = state.node("t/a").unwrap().card.clone().unwrap();
+        assert!(card.stability() > base.stability());
+        assert!(card.due() > base.due());
     }
 
     #[test]
@@ -2024,5 +2097,118 @@ covers = { "a" = 0.5 }
                 .unwrap()
                 .needs_recap()
         );
+    }
+
+    #[test]
+    fn two_hop_covers_level_3_trigger_and_level_invariants() {
+        let chain = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+covers = { "a" = 0.5 }
+[[node]]
+id = "c"
+title = "C"
+module = "m"
+covers = { "b" = 0.5 }
+[[node]]
+id = "d"
+title = "D"
+module = "m"
+covers = { "a" = 0.3 }
+[[node]]
+id = "e"
+title = "E"
+module = "m"
+covers = { "d" = 0.3 }
+"#;
+        let config = Config::default();
+
+        // 2-hop c -> b -> a has 0.5 * 0.5 = 0.25 >= 0.2 (fires);
+        // 2-hop e -> d -> a has 0.3 * 0.3 = 0.09 < 0.2 (drops).
+        let mut base_records = three_passes("a", 1);
+        base_records.push(with_level(rec(at(1, 9), "c", Kind::Diagnostic, None), 4));
+        base_records.push(with_level(rec(at(1, 9), "e", Kind::Diagnostic, None), 4));
+        let base_s = derive(&[topic(chain, base_records.clone())], &config, at(10, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+
+        let mut via_e = base_records.clone();
+        via_e.push(rec(at(10, 9), "e", Kind::Review, Some(Grade::Good)));
+        let s_e = derive(&[topic(chain, via_e)], &config, at(10, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!((s_e - base_s).abs() < 1e-9, "0.3 * 0.3 = 0.09 must drop");
+
+        let mut via_c = base_records;
+        via_c.push(rec(at(10, 9), "c", Kind::Review, Some(Grade::Good)));
+        let s_c = derive(&[topic(chain, via_c)], &config, at(10, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!(s_c > base_s, "0.5 * 0.5 = 0.25 must refresh a");
+
+        // Single practice pass below level 3 gives no credit; reaching level 3 fires once.
+        let mut prac = three_passes("a", 1);
+        prac.push(rec(at(6, 9), "b", Kind::Practice, Some(Grade::Good)));
+        let after_one = derive(&[topic(chain, prac.clone())], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!((after_one - base_s).abs() < 1e-9);
+        prac.push(rec(at(6, 10), "b", Kind::Practice, Some(Grade::Good)));
+        prac.push(rec(at(6, 11), "b", Kind::Practice, Some(Grade::Good)));
+        let after_three = derive(&[topic(chain, prac)], &config, at(6, 12))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!(after_three > base_s);
+
+        // Credit never raises a level, sets long_hold, or clears provisional.
+        let mut inv = vec![
+            with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 4),
+            with_level(rec(at(1, 9), "b", Kind::Diagnostic, None), 4),
+        ];
+        inv.push(rec(at(2, 9), "a", Kind::Teach, Some(Grade::Good)));
+        inv.push(rec(
+            at(2, 9) + Duration::days(LONG_HOLD_DAYS + 5),
+            "b",
+            Kind::Review,
+            Some(Grade::Good),
+        ));
+        let state = derive(
+            &[topic(chain, inv)],
+            &config,
+            at(2, 9) + Duration::days(LONG_HOLD_DAYS + 6),
+        );
+        let a = state.node("t/a").unwrap();
+        assert_eq!(a.level, 4, "credit never earns level 5");
+        assert!(!a.progress.long_hold, "credit never sets long_hold");
+        assert!(a.progress.provisional, "credit never clears provisional");
     }
 }

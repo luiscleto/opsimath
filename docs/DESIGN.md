@@ -278,10 +278,16 @@ such a node waits until the learner has replied in that run. FSRS uses default
 parameters, since fitting them to one person pays off only after hundreds of
 reviews. Each review asks new questions.
 
-Credit flows down the graph. A `good` or `easy` review, gate or teach check, or
-an unassisted lab pass, pushes back the due date of each node it `covers`: to at
-least now plus the weight times that node's interval. One hop only. Review load
-stays flat as the graph grows.
+Credit flows down the graph. A `good` or `easy` review, gate or teach check, an
+unassisted lab pass, or reaching level 3 refreshes each node it `covers` up to
+two hops away (weights multiplied on the second hop, taking the highest weight
+across paths, floor 0.2, never self). Each credit scales the covered card's
+stability geometrically and moves its `last_review` linearly toward a direct
+`good` pass, combining multiple credits on the same local day by probabilistic
+union from that day's starting state so credits never exceed a direct pass;
+difficulty stays untouched and `due` never moves earlier. Credit never raises a
+level, earns the long hold or confirms a placement. Review load stays flat as
+the graph grows.
 
 A review is due from the start of the day its card falls due, in the offset of
 now, and never on the day of the card's last rating, because sessions and the
@@ -295,8 +301,9 @@ already done today toward that share. It picks reviews in
 order: those not stale before stale ones, then among the not stale the nodes
 that cover the most other due nodes with weight 0.5 or more, then highest recall
 first; a stale node's cover count does not lift it. A due node drops out only
-when a picked review covers it that way. `opsi graph lint` reports a node that
-covers itself, or two that cover each other, as errors. The rest wait for
+when a picked review covers it that way. `opsi graph lint` reports any `covers`
+cycle (self, mutual or longer) as an error, and warns on weights above 0.8,
+below 0.2 or summing above 3.0 on one node. The rest wait for
 another day when they do not fit. A card's freshness shows nothing at or above
 `stale_below`, `fading` below it, and `faded` below 0.4 or after an unanswered
 miss on a review or exam; `map` shows it beside the level and `today` on queued

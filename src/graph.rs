@@ -173,6 +173,7 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
                     .push(format!("node {} requires unknown node {required}", node.id));
             }
         }
+        let mut cover_sum = 0.0;
         for (covered, weight) in &node.covers {
             if find(&node_key(topic, covered)).is_none() {
                 lint.errors
@@ -183,7 +184,28 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
                     "node {} covers {covered} with weight {weight}, outside 0-1",
                     node.id
                 ));
+            } else {
+                cover_sum += *weight;
+                if *weight > 0.8 {
+                    lint.warnings.push(format!(
+                        "node {} covers {covered} with weight {weight}; weights above 0.8 are \
+                         for full subsumption",
+                        node.id
+                    ));
+                } else if *weight < 0.2 {
+                    lint.warnings.push(format!(
+                        "node {} covers {covered} with weight {weight}; weights below 0.2 give \
+                         no credit",
+                        node.id
+                    ));
+                }
             }
+        }
+        if cover_sum > 3.0 {
+            lint.warnings.push(format!(
+                "node {} covers weights sum to {cover_sum:.2}; keep the total at or below 3.0",
+                node.id
+            ));
         }
         let needs_cmd = matches!(node.check, Check::Sim | Check::Code | Check::Build);
         if needs_cmd && node.check_cmd.is_none() {
@@ -229,6 +251,21 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
 
     for node in &graph.nodes {
         let key = node_key(topic, &node.id);
+        if let Some(cycle) = covers_path_back(&key, &key, graphs, &mut BTreeSet::new())
+            && cycle.len() >= 3
+        {
+            let mut steps = vec![node.id.clone()];
+            for step in cycle {
+                steps.push(relative(topic, &step).to_string());
+            }
+            lint.errors
+                .push(format!("cycle in covers: {}", steps.join(" -> ")));
+            break;
+        }
+    }
+
+    for node in &graph.nodes {
+        let key = node_key(topic, &node.id);
         if let Some(cycle) = path_back(&key, &key, graphs, &mut BTreeSet::new()) {
             let mut steps = vec![node.id.clone()];
             for step in cycle {
@@ -263,6 +300,31 @@ fn relative<'a>(topic: &str, key: &'a str) -> &'a str {
         Some((name, id)) if name == topic => id,
         _ => key,
     }
+}
+
+/// The `covers` steps from `from` that lead back to `target`, if any do, across topics.
+fn covers_path_back(
+    from: &str,
+    target: &str,
+    graphs: &BTreeMap<&str, &Graph>,
+    seen: &mut BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let (name, id) = from.split_once('/')?;
+    let node = graphs.get(name)?.node(id)?;
+    for covered in node.covers.keys() {
+        let next = node_key(name, covered);
+        if next == target {
+            return Some(vec![next]);
+        }
+        if !seen.insert(next.clone()) {
+            continue;
+        }
+        if let Some(mut rest) = covers_path_back(&next, target, graphs, seen) {
+            rest.insert(0, next);
+            return Some(rest);
+        }
+    }
+    None
 }
 
 /// The `requires` steps from `from` that lead back to `target`, if any do, across topics.
@@ -494,6 +556,58 @@ mod tests {
                 "node code has a code check but no check_cmd",
                 "node build has a build check but no check_cmd",
             ]
+        );
+    }
+
+    #[test]
+    fn three_node_covers_cycle_is_an_error() {
+        let mut text = module("a", 0);
+        text.push_str(
+            "[[node]]\nid = \"a.1\"\ntitle = \"T\"\nmodule = \"a\"\ncovers = { \"a.2\" = 0.5 }\n",
+        );
+        text.push_str(
+            "[[node]]\nid = \"a.2\"\ntitle = \"T\"\nmodule = \"a\"\ncovers = { \"a.3\" = 0.5 }\n",
+        );
+        text.push_str(
+            "[[node]]\nid = \"a.3\"\ntitle = \"T\"\nmodule = \"a\"\ncovers = { \"a.1\" = 0.5 }\n",
+        );
+        text.push_str("[[node]]\nid = \"a.4\"\ntitle = \"T\"\nmodule = \"a\"\n");
+        let lint = lint_text(&text);
+        assert_eq!(
+            lint.errors,
+            vec!["cycle in covers: a.1 -> a.2 -> a.3 -> a.1"]
+        );
+    }
+
+    #[test]
+    fn extreme_or_excessive_covers_weights_warn() {
+        let mut text = module("a", 6);
+        text.push_str(
+            "[[node]]\nid = \"a.7\"\ntitle = \"T\"\nmodule = \"a\"\n\
+             covers = { \"a.1\" = 0.9, \"a.2\" = 0.1, \"a.3\" = 0.7, \"a.4\" = 0.7, \"a.5\" = 0.7 }\n",
+        );
+        let lint = lint_text(&text);
+        assert!(lint.errors.is_empty(), "{:?}", lint.errors);
+        assert!(
+            lint.warnings
+                .iter()
+                .any(|w| w.contains("a.1") && w.contains("0.9")),
+            "{:?}",
+            lint.warnings
+        );
+        assert!(
+            lint.warnings
+                .iter()
+                .any(|w| w.contains("a.2") && w.contains("0.1")),
+            "{:?}",
+            lint.warnings
+        );
+        assert!(
+            lint.warnings
+                .iter()
+                .any(|w| w.contains("sum") && w.contains("3.0")),
+            "{:?}",
+            lint.warnings
         );
     }
 }

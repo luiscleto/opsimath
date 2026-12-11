@@ -67,8 +67,12 @@ Append them to `graph.toml` in teaching order:
     minutes = 40                 # optional: if not lesson_minutes; at most 45
 
 - `requires` lists only real prerequisites. Each extra one delays a node.
-- `covers` weights run from 0 to 1. A good review of this node pushes back the
-  due date of each covered node, so overstating a weight hides forgetting.
+- Add a `covers` edge only to an earlier, foundational node whose skill is
+  unavoidably exercised when passing this node's exam or lab. Passing a node,
+  passing its lab alone, or reaching level 3 refreshes covered nodes up to two
+  hops (weights multiplied, floor 0.2), so overstating a weight hides
+  forgetting. Calibrate weights: 0.2–0.3 incidental, 0.4–0.5 routine core use,
+  0.6–0.8 central exercise; avoid above 0.8 unless full subsumption.
 - Leave `check_cmd` to the builder.
 - Mark anything uncertain for the dean with a comment on the line above:
   `# unsure: <why>`.
