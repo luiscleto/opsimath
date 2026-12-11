@@ -101,11 +101,8 @@ pub(super) fn views<'a>(
     sessions: &'a [Session],
     today: Option<&'a Today>,
 ) -> Views<'a> {
-    let map = Box::leak(Box::new(rust_map(vec![map_node(
-        "r9.2",
-        "Result and the ? operator",
-        0,
-    )])));
+    static MAP: std::sync::OnceLock<Vec<MapTopic>> = std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| rust_map(vec![map_node("r9.2", "Result and the ? operator", 0)]));
     Views {
         messages,
         sessions,

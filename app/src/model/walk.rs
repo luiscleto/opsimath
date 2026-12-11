@@ -8,6 +8,8 @@
 //! on the box or pasted into it lands in the box the learner sees, or nowhere.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use crate::drafts::{Attached, Draft};
@@ -729,33 +731,279 @@ impl State {
         Ok(())
     }
 
-    /// The state with each token named by whose it is, so two walks that reach the same
-    /// state with other words are walked once.
-    fn shape(&self) -> String {
-        let mut shape = format!(
-            "{:?}|{:?}|{:?}|{}|{}",
-            self.place,
-            self.boxed,
-            self.sessions
-                .iter()
-                .chain(&self.away)
-                .map(|s| (&s.id, &s.question, s.examining, self.away.contains(s)))
-                .collect::<Vec<_>>(),
-            self.home,
-            self.messages.len(),
-        );
-        for tagged in &self.tagged {
-            let pending = self.pending.contains(&tagged.token);
-            let name = format!("<{:?}{pending}>", tagged.for_);
-            shape = shape.replace(&format!("{} ", tagged.token), &format!("{name} "));
-            shape = shape.replace(&format!("{}\"", tagged.token), &format!("{name}\""));
+    /// A 128-bit canonical hash of the state, normalizing spawned session ids/timestamps and
+    /// token names so equivalent states reached in different orders collapse to one entry
+    /// without allocating strings.
+    fn shape_key(&self) -> (u64, u64) {
+        let mut enc = ShapeEncoder::new(self);
+        enc.encode();
+        enc.h.finish()
+    }
+}
+
+struct ShapeEncoder<'a> {
+    state: &'a State,
+    h: PairHasher,
+    ids: Vec<(&'a str, Option<crate::views::Time>)>,
+}
+
+impl<'a> ShapeEncoder<'a> {
+    fn new(state: &'a State) -> Self {
+        Self {
+            state,
+            h: PairHasher::new(),
+            ids: Vec::new(),
         }
-        let delivered: Vec<_> = self
-            .delivered
-            .iter()
-            .map(|(_, to)| format!("{to:?}"))
-            .collect();
-        format!("{shape}|{delivered:?}")
+    }
+
+    fn intern(&mut self, id: &'a str, run: Option<crate::views::Time>) -> u16 {
+        if let Some(pos) = self.ids.iter().position(|(i, r)| *i == id && *r == run) {
+            pos as u16
+        } else {
+            let pos = self.ids.len() as u16;
+            self.ids.push((id, run));
+            pos
+        }
+    }
+
+    fn pin(&mut self, pin: &'a Pin) {
+        match pin {
+            Pin::NewDean => self.h.u8(0),
+            Pin::Run { id, run, role } => {
+                self.h.u8(1);
+                let slot = self.intern(id, Some(*run));
+                self.h.u16(slot);
+                self.h.u8(role_tag(*role));
+            }
+        }
+    }
+
+    fn boxed(&mut self, boxed: &'a Boxed) {
+        let mut words = 0u16;
+        for word in boxed.text.split_whitespace() {
+            words += 1;
+            if let Some(t) = self.state.tagged.iter().find(|t| t.token == word) {
+                self.h.u8(1);
+                self.pin(&t.for_);
+                self.h.bool(self.state.pending.contains(&t.token));
+            } else {
+                self.h.u8(2);
+                self.h.str(word);
+            }
+        }
+        self.h.u16(words);
+        self.h.u16(boxed.draft.files.len() as u16);
+        for (idx, file) in boxed.draft.files.iter().enumerate() {
+            if let Some(t) = self.state.tagged.iter().find(|t| t.token == file.name) {
+                self.h.u8(1);
+                self.pin(&t.for_);
+                self.h.bool(self.state.pending.contains(&t.token));
+            } else {
+                self.h.u8(2);
+                self.h.str(&file.name);
+            }
+            self.h.bool(file.temporary);
+            self.h.bool(boxed.draft.sending(idx));
+        }
+        self.h.u16(boxed.appealing.len() as u16);
+        for a in &boxed.appealing {
+            if let Some(t) = self.state.tagged.iter().find(|t| t.token == *a) {
+                self.h.u8(1);
+                self.pin(&t.for_);
+            } else {
+                self.h.u8(2);
+                self.h.str(a);
+            }
+        }
+    }
+
+    fn session(&mut self, s: &'a Session, away: bool) {
+        let slot = self.intern(&s.id, Some(s.run));
+        self.h.u16(slot);
+        self.h.u8(role_tag(s.role));
+        self.h.bool(s.question.is_some());
+        self.h.u8(match s.examining {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+        self.h.bool(away);
+        self.h.bool(
+            self.state
+                .messages
+                .iter()
+                .any(|m| m.session == s.id && m.run == Some(s.run)),
+        );
+    }
+
+    fn encode(&mut self) {
+        self.h.u16(self.state.sessions.len() as u16);
+        for s in &self.state.sessions {
+            self.session(s, false);
+        }
+        self.h.u16(self.state.away.len() as u16);
+        for s in &self.state.away {
+            self.session(s, true);
+        }
+
+        match &self.state.place.exam {
+            None => self.h.u8(0),
+            Some(went) => {
+                self.h.u8(1);
+                let slot = self.intern(&went.id, went.run);
+                self.h.u16(slot);
+                self.h.bool(went.run.is_some());
+                self.h.bool(went.inside);
+            }
+        }
+        match &self.state.place.in_room {
+            None => self.h.u8(0),
+            Some(s) => {
+                self.h.u8(1);
+                let slot = self.intern(&s.id, Some(s.run));
+                self.h.u16(slot);
+            }
+        }
+        match &self.state.place.stay {
+            None => self.h.u8(0),
+            Some(stay) => {
+                self.h.u8(1);
+                let slot = self.intern(&stay.id, Some(stay.run));
+                self.h.u16(slot);
+                self.h.u8(role_tag(stay.role));
+            }
+        }
+        match &self.state.place.reading {
+            None => self.h.u8(0),
+            Some(pin) => {
+                self.h.u8(1);
+                self.pin(pin);
+            }
+        }
+        match &self.state.place.pick {
+            None => self.h.u8(0),
+            Some(pick) => {
+                self.h.u8(1);
+                self.h.u8(role_tag(pick.role));
+                match &pick.session {
+                    None => self.h.u8(0),
+                    Some(id) => {
+                        self.h.u8(1);
+                        let run = self
+                            .state
+                            .sessions
+                            .iter()
+                            .chain(&self.state.away)
+                            .find(|s| s.id == *id)
+                            .map(|s| s.run);
+                        let slot = self.intern(id, run);
+                        self.h.u16(slot);
+                    }
+                }
+                self.h.bool(self.state.messages.len() > pick.after);
+            }
+        }
+        match &self.state.place.pin {
+            None => self.h.u8(0),
+            Some(pin) => {
+                self.h.u8(1);
+                self.pin(pin);
+            }
+        }
+        self.h.bool(self.state.place.starting);
+        let kept: Vec<_> = self.state.place.aside.kept().collect();
+        self.h.u16(kept.len() as u16);
+        for (pin, draft) in kept {
+            self.pin(pin);
+            if let Pin::Run { id, run, .. } = pin {
+                self.h.bool(
+                    self.state
+                        .messages
+                        .iter()
+                        .any(|m| m.session == *id && m.run == Some(*run)),
+                );
+            }
+            self.boxed(draft);
+        }
+        match &self.state.place.on_the_way {
+            None => self.h.u8(0),
+            Some(way) => {
+                self.h.u8(1);
+                self.pin(&way.to);
+                self.h.bool(way.new_dean);
+                self.boxed(&way.sent);
+            }
+        }
+        match &self.state.place.carrying {
+            None => self.h.u8(0),
+            Some(carried) => {
+                self.h.u8(1);
+                self.pin(&carried.from);
+                self.boxed(&carried.draft);
+            }
+        }
+
+        self.boxed(&self.state.boxed);
+        self.h.bool(self.state.home);
+        self.h.u16(self.state.delivered.len() as u16);
+        for (_, to) in &self.state.delivered {
+            self.pin(to);
+        }
+    }
+}
+
+fn role_tag(role: Role) -> u8 {
+    match role {
+        Role::Dean => 1,
+        Role::Tutor => 2,
+        Role::Examiner => 3,
+        Role::Other => 4,
+    }
+}
+
+/// Two independent 64-bit hashes (SipHash via `DefaultHasher` and 64-bit FNV-1a) written
+/// directly without allocating intermediate strings.
+struct PairHasher {
+    sip: DefaultHasher,
+    fnv: u64,
+}
+
+impl PairHasher {
+    fn new() -> PairHasher {
+        PairHasher {
+            sip: DefaultHasher::new(),
+            fnv: 0xcbf2_9ce4_8422_2325,
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.sip.write(bytes);
+        for &b in bytes {
+            self.fnv ^= u64::from(b);
+            self.fnv = self.fnv.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn bool(&mut self, v: bool) {
+        self.u8(u8::from(v));
+    }
+
+    fn str(&mut self, s: &str) {
+        s.len().hash(&mut self.sip);
+        self.u16(s.len() as u16);
+        self.bytes(s.as_bytes());
+    }
+
+    fn finish(self) -> (u64, u64) {
+        (self.sip.finish(), self.fnv)
     }
 }
 
@@ -766,11 +1014,11 @@ fn tokens(boxed: &Boxed) -> Vec<String> {
     words.chain(files).collect()
 }
 
-/// What a walk saw: the states it went through, by shape and depth left, and the
+/// What a walk saw: the states it went through, by canonical hash and depth left, and the
 /// shortest sequence that broke each rule, by what broke.
 #[derive(Default)]
 struct Walked {
-    seen: HashMap<String, usize>,
+    seen: HashMap<(u64, u64), u8>,
     broken: HashMap<String, Vec<Act>>,
 }
 
@@ -779,11 +1027,12 @@ fn walk(state: &State, depth: usize, path: &mut Vec<Act>, walked: &mut Walked) {
     if depth == 0 {
         return;
     }
-    let shape = state.shape();
-    if walked.seen.get(&shape).is_some_and(|left| *left >= depth) {
+    let key = state.shape_key();
+    let d = depth as u8;
+    if walked.seen.get(&key).is_some_and(|left| *left >= d) {
         return;
     }
-    walked.seen.insert(shape, depth);
+    walked.seen.insert(key, d);
     for act in state.acts() {
         let mut next = state.clone();
         next.act(&act);
