@@ -46,6 +46,9 @@ pub struct TopicView {
     pub title: String,
     /// The hold that keeps the topic out of the day now, if any.
     pub hold: Option<Hold>,
+    /// Keep offering occasional checks after every lesson is confirmed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_fresh: bool,
     pub percent: u32,
     /// The vault's target level, which every lesson works toward.
     pub target_level: u8,
@@ -64,6 +67,8 @@ pub struct ModuleView {
 pub struct NodeView {
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capstone: bool,
     pub level: u8,
     pub provisional: bool,
     pub due: Option<String>,
@@ -120,6 +125,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
             let mut view = NodeView {
                 id: node.id.clone(),
                 title: node.title.clone(),
+                capstone: node.capstone,
                 level: node_state.level,
                 provisional: node_state.progress.provisional,
                 due,
@@ -152,6 +158,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
         name: topic.name.clone(),
         title: topic.title().to_string(),
         hold: topic.hold(now).cloned(),
+        keep_fresh: topic.graph.keep_fresh,
         percent: percent(topic, state),
         target_level: config.target_level,
         modules,
@@ -277,12 +284,13 @@ pub fn map_text(view: &TopicView) -> String {
         for node in &module.nodes {
             any_nodes = true;
             let label = format!("{} {}", node.id, node.title);
-            let line = format!(
-                "  {label:<label_width$}[{}]  {}/5  {}",
-                bar(usize::from(node.level) * 2, 10),
-                node.level,
-                map_note(node)
-            );
+            let words = crate::state::level_words(node.level);
+            let note = map_note(node);
+            let line = if note.is_empty() {
+                format!("  {label:<label_width$}{words}")
+            } else {
+                format!("  {label:<label_width$}{words:<14}  {note}")
+            };
             out.push_str(line.trim_end());
             out.push('\n');
         }
@@ -1040,6 +1048,7 @@ mod tests {
         NodeView {
             id: id.to_string(),
             title: format!("Node {id}"),
+            capstone: false,
             level,
             provisional: false,
             due: None,
@@ -1165,6 +1174,7 @@ mod tests {
             name: "rust".to_string(),
             title: "rust".to_string(),
             hold: None,
+            keep_fresh: false,
             percent: 28,
             target_level: 4,
             modules: vec![ModuleView {
@@ -1182,21 +1192,18 @@ mod tests {
         );
         assert_eq!(lines[1], "-".repeat(68));
         assert_eq!(lines[2], "r1 Ownership");
-        assert_eq!(
-            lines[3],
-            "  r1.1 Node r1.1                [████████░░]  4/5"
-        );
+        assert_eq!(lines[3], "  r1.1 Node r1.1                confirmed");
         assert_eq!(
             lines[4],
-            "  r1.2 Node r1.2                [██████░░░░]  3/5  exam ready"
+            "  r1.2 Node r1.2                worked through  exam ready"
         );
         assert_eq!(
             lines[5],
-            "  r1.3 Node r1.3                [██░░░░░░░░]  1/5  <- next"
+            "  r1.3 Node r1.3                in progress     <- next"
         );
         assert_eq!(
             lines[6],
-            "  r1.5 Node r1.5                [░░░░░░░░░░]  0/5  locked"
+            "  r1.5 Node r1.5                not started     locked"
         );
     }
 
@@ -1206,6 +1213,7 @@ mod tests {
             name: "go".to_string(),
             title: "go".to_string(),
             hold: None,
+            keep_fresh: false,
             percent: 0,
             target_level: 4,
             modules: Vec::new(),
@@ -1254,6 +1262,7 @@ mod tests {
             name: "rust".to_string(),
             title: "rust".to_string(),
             hold: None,
+            keep_fresh: false,
             percent: 73,
             target_level: 4,
             modules: vec![ModuleView {
@@ -1264,9 +1273,15 @@ mod tests {
             }],
         };
         let text = map_text(&view);
-        assert!(text.contains("4/5  fading, review due\n"), "{text}");
-        assert!(text.contains("4/5  faded\n"), "{text}");
-        assert!(text.contains("3/5  faded, exam ready\n"), "{text}");
+        assert!(
+            text.contains("confirmed       fading, review due\n"),
+            "{text}"
+        );
+        assert!(text.contains("confirmed       faded\n"), "{text}");
+        assert!(
+            text.contains("worked through  faded, exam ready\n"),
+            "{text}"
+        );
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["modules"][0]["nodes"][0]["freshness"], "fading");
         assert_eq!(json["modules"][0]["nodes"][1]["freshness"], "faded");

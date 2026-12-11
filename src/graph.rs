@@ -16,6 +16,9 @@ pub struct Graph {
     /// The topic is out of the learner's days while this lasts.
     #[serde(default)]
     pub hold: Option<Hold>,
+    /// Keep offering occasional checks after every lesson is confirmed.
+    #[serde(default)]
+    pub keep_fresh: bool,
     #[serde(default, rename = "module")]
     pub modules: Vec<Module>,
     /// In teaching order.
@@ -53,6 +56,9 @@ pub struct Node {
     pub source: Option<String>,
     /// How long a lesson on it takes, where `lesson_minutes` would be wrong.
     pub minutes: Option<u32>,
+    /// Confirms its module as a whole when its exam passes.
+    #[serde(default)]
+    pub capstone: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -102,6 +108,25 @@ impl Graph {
         }
         nodes
     }
+
+    pub fn module_capstone(&self, module: &str) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|node| node.module == module && node.capstone)
+    }
+}
+
+/// Minimum `covers` weight on a capstone for a passing capstone exam to confirm a module lesson.
+pub const CAPSTONE_COVER_MIN: f64 = 0.5;
+
+/// Weight at which `node` in `topic` covers `target_id` in the same topic, if any.
+pub fn cover_weight(topic: &str, node: &Node, target_id: &str) -> f64 {
+    let target = node_key(topic, target_id);
+    node.covers
+        .iter()
+        .filter(|(cov, _)| node_key(topic, cov) == target)
+        .map(|(_, &w)| w)
+        .fold(0.0, f64::max)
 }
 
 /// Minimum `covers` weight for a one-hop foundation of a lesson.
@@ -253,7 +278,7 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
                 }
             }
         }
-        if cover_sum > 3.0 {
+        if !node.capstone && cover_sum > 3.0 {
             lint.warnings.push(format!(
                 "node {} covers weights sum to {cover_sum:.2}; keep the total at or below 3.0",
                 node.id
@@ -330,12 +355,43 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
     }
 
     for module in &graph.modules {
-        let count = graph.module_nodes(&module.id).len();
+        let nodes = graph.module_nodes(&module.id);
+        let count = nodes.len();
         if !(4..=10).contains(&count) {
             lint.warnings.push(format!(
                 "module {} has {count} nodes; 4 to 10 keeps a module teachable",
                 module.id
             ));
+        }
+        let capstones: Vec<&Node> = nodes.iter().copied().filter(|n| n.capstone).collect();
+        if capstones.len() > 1 {
+            let ids: Vec<&str> = capstones.iter().map(|n| n.id.as_str()).collect();
+            lint.errors.push(format!(
+                "module {} has more than one capstone ({}); keep at most one",
+                module.id,
+                ids.join(", ")
+            ));
+        }
+        if let Some(capstone) = capstones.first() {
+            if nodes.last().map(|n| n.id.as_str()) != Some(capstone.id.as_str()) {
+                lint.errors.push(format!(
+                    "capstone {} must be the last node of module {}",
+                    capstone.id, module.id
+                ));
+            }
+            for other in &nodes {
+                if other.id == capstone.id {
+                    continue;
+                }
+                let weight = cover_weight(topic, capstone, &other.id);
+                if weight < CAPSTONE_COVER_MIN {
+                    lint.warnings.push(format!(
+                        "capstone {} covers module lesson {} below {}; passing it will not \
+                         confirm {}",
+                        capstone.id, other.id, CAPSTONE_COVER_MIN, other.id
+                    ));
+                }
+            }
         }
     }
 
@@ -660,6 +716,88 @@ mod tests {
                 .any(|w| w.contains("sum") && w.contains("3.0")),
             "{:?}",
             lint.warnings
+        );
+    }
+
+    #[test]
+    fn capstone_lint_enforces_at_most_one_last_and_warns_below_half() {
+        let ok_text = r#"
+keep_fresh = true
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "m.1"
+title = "One"
+module = "m"
+[[node]]
+id = "m.2"
+title = "Two"
+module = "m"
+[[node]]
+id = "m.3"
+title = "Three"
+module = "m"
+[[node]]
+id = "m.4"
+title = "Capstone"
+module = "m"
+capstone = true
+requires = ["m.1", "m.2", "m.3"]
+covers = { "m.1" = 0.6, "m.2" = 0.5, "m.3" = 0.4 }
+"#;
+        let graph: Graph = toml::from_str(ok_text).unwrap();
+        assert!(graph.keep_fresh);
+        assert!(graph.node("m.4").unwrap().capstone);
+        let lint = lint_text(ok_text);
+        assert!(lint.errors.is_empty(), "{:?}", lint.errors);
+        assert_eq!(
+            lint.warnings,
+            vec![
+                "capstone m.4 covers module lesson m.3 below 0.5; passing it will not confirm m.3"
+            ]
+        );
+
+        // Two capstones and a non-last capstone are errors.
+        let bad_text = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "m.1"
+title = "One"
+module = "m"
+[[node]]
+id = "m.2"
+title = "CapA"
+module = "m"
+capstone = true
+covers = { "m.1" = 0.6, "m.3" = 0.6, "m.4" = 0.6 }
+[[node]]
+id = "m.3"
+title = "Three"
+module = "m"
+[[node]]
+id = "m.4"
+title = "CapB"
+module = "m"
+capstone = true
+covers = { "m.1" = 0.6, "m.2" = 0.6, "m.3" = 0.6 }
+"#;
+        let bad = lint_text(bad_text);
+        assert!(
+            bad.errors
+                .iter()
+                .any(|e| e.contains("more than one capstone")),
+            "{:?}",
+            bad.errors
+        );
+        assert!(
+            bad.errors
+                .iter()
+                .any(|e| e.contains("must be the last node")),
+            "{:?}",
+            bad.errors
         );
     }
 }

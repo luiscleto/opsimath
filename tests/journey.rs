@@ -115,8 +115,8 @@ fn refused(vault: &Path, now: &str, session: &str, args: &[&str]) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
-/// The node's line in `opsi map`, from the bar on, after checking that `--json` names the
-/// same annotation and still carries the flags.
+/// The node's state and note in `opsi map`, after checking that `--json` agrees on the
+/// level words, freshness, annotation and flags.
 fn map_line(vault: &Path, now: &str, node: &str) -> String {
     let map = ok(vault, now, "map", &["map", "rust"]);
     let Some(line) = map
@@ -125,8 +125,6 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
     else {
         panic!("no line for {node} in\n{map}");
     };
-    let (_, rest) = line.split_once('[').unwrap();
-    let shown = rest.split_once("/5").unwrap().1.trim();
 
     let json: serde_json::Value =
         serde_json::from_str(&ok(vault, now, "map", &["map", "rust", "--json"])).unwrap();
@@ -136,6 +134,24 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
         .iter()
         .flat_map(|module| module["nodes"].as_array().unwrap());
     let view = nodes.find(|view| view["id"] == node).unwrap();
+    let title = view["title"].as_str().unwrap();
+    let prefix = format!("{node} {title}");
+    let after_title = line
+        .trim_start()
+        .strip_prefix(&prefix)
+        .unwrap_or_else(|| panic!("expected {prefix:?} in {line:?}"))
+        .trim();
+    let words = match view["level"].as_u64().unwrap() {
+        0 => "not started",
+        1 | 2 => "in progress",
+        3 => "worked through",
+        4 => "confirmed",
+        _ => "can teach it",
+    };
+    let shown = after_title
+        .strip_prefix(words)
+        .unwrap_or_else(|| panic!("expected {words:?} in {line:?}"))
+        .trim();
     let (freshness, shown_ann) = if let Some(rest) = shown.strip_prefix("fading, ") {
         (Some("fading"), rest)
     } else if let Some(rest) = shown.strip_prefix("faded, ") {
@@ -171,7 +187,11 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
     ] {
         assert!(view[flag].is_boolean(), "{flag} in {view}");
     }
-    format!("[{rest}")
+    if shown.is_empty() {
+        words.to_string()
+    } else {
+        format!("{words}  {shown}")
+    }
 }
 
 fn log_lines(vault: &Path) -> usize {
@@ -194,7 +214,7 @@ fn a_learner_across_several_days() {
     std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
     let lint = ok(vault, day1, "setup", &["graph", "lint"]);
     assert!(lint.ends_with("0 errors, 0 warnings\n"), "{lint}");
-    assert_eq!(map_line(vault, day1, "r1.1"), "[░░░░░░░░░░]  0/5  <- next");
+    assert_eq!(map_line(vault, day1, "r1.1"), "not started  <- next");
 
     // Day 1: placement, a lesson, and three unassisted passes.
     ok(
@@ -203,7 +223,7 @@ fn a_learner_across_several_days() {
         "tutor-1",
         &["record", "rust", "r1.1", "diagnostic", "--level", "1"],
     );
-    assert_eq!(map_line(vault, day1, "r1.1"), "[██░░░░░░░░]  1/5  <- next");
+    assert_eq!(map_line(vault, day1, "r1.1"), "in progress  <- next");
     ok(
         vault,
         "2026-11-02T09:30:00+00:00",
@@ -227,7 +247,7 @@ fn a_learner_across_several_days() {
     );
     assert_eq!(
         map_line(vault, "2026-11-02T10:00:00+00:00", "r1.1"),
-        "[████░░░░░░]  2/5  <- next"
+        "in progress  <- next"
     );
     for minute in ["10:10", "10:20"] {
         let now = format!("2026-11-02T{minute}:00+00:00");
@@ -262,20 +282,14 @@ fn a_learner_across_several_days() {
     );
     assert_eq!(
         third,
-        "rust/r1.1: level 2 to 3 (can follow along to can do with help), next review \
+        "rust/r1.1: level 2 to 3 (in progress to worked through), next review \
          2026-11-09\n",
         "the streak confirms the placement, so the level no longer waits on an examiner"
     );
     let afternoon = "2026-11-02T15:00:00+00:00";
-    assert_eq!(map_line(vault, afternoon, "r1.1"), "[██████░░░░]  3/5");
-    assert_eq!(
-        map_line(vault, afternoon, "r1.2"),
-        "[░░░░░░░░░░]  0/5  <- next"
-    );
-    assert_eq!(
-        map_line(vault, afternoon, "r1.3"),
-        "[░░░░░░░░░░]  0/5  locked"
-    );
+    assert_eq!(map_line(vault, afternoon, "r1.1"), "worked through");
+    assert_eq!(map_line(vault, afternoon, "r1.2"), "not started  <- next");
+    assert_eq!(map_line(vault, afternoon, "r1.3"), "not started  locked");
 
     // Its review falls due after its gate opens, so the gate is the one thing coming up.
     let today = ok(vault, afternoon, "today", &["today"]);
@@ -320,10 +334,7 @@ fn a_learner_across_several_days() {
 
     // Day 2: the gate is ready, and passes from a fresh session.
     let day2 = "2026-11-03T12:00:00+00:00";
-    assert_eq!(
-        map_line(vault, day2, "r1.1"),
-        "[██████░░░░]  3/5  exam ready"
-    );
+    assert_eq!(map_line(vault, day2, "r1.1"), "worked through  exam ready");
     let today = ok(vault, day2, "today", &["today"]);
     assert!(
         today.contains("Exams ready\n  rust/r1.1 Moves and copies  10 min\n"),
@@ -346,12 +357,10 @@ fn a_learner_across_several_days() {
         &["record", "rust", "r1.1", "gate", "pass"],
     );
     assert!(
-        gate.starts_with(
-            "rust/r1.1: level 3 to 4 (can do with help to can do alone), next review "
-        ),
+        gate.starts_with("rust/r1.1: level 3 to 4 (worked through to confirmed), next review "),
         "{gate}"
     );
-    assert_eq!(map_line(vault, day2, "r1.1"), "[████████░░]  4/5");
+    assert_eq!(map_line(vault, day2, "r1.1"), "confirmed");
 
     // The review it gives is due from the first minute of the day it names.
     let review_day = gate.trim_end().rsplit(' ').next().unwrap().to_string();
@@ -370,10 +379,7 @@ fn a_learner_across_several_days() {
         due.starts_with(&format!("rust/r1.1 Moves and copies  due {review_day}")),
         "{due}"
     );
-    assert_eq!(
-        map_line(vault, &morning, "r1.1"),
-        "[████████░░]  4/5  review due"
-    );
+    assert_eq!(map_line(vault, &morning, "r1.1"), "confirmed  review due");
 
     // A check that fails, first without recording, then recorded as a lab.
     std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.4")).unwrap();
@@ -405,7 +411,7 @@ fn a_learner_across_several_days() {
     let later = "2026-12-20T09:00:00+00:00";
     assert_eq!(
         map_line(vault, later, "r1.1"),
-        "[████████░░]  4/5  fading, review due"
+        "confirmed  fading, review due"
     );
     let due = ok(vault, later, "due", &["due"]);
     assert!(due.starts_with("rust/r1.1 Moves and copies  due "), "{due}");
@@ -416,10 +422,10 @@ fn a_learner_across_several_days() {
         &["record", "rust", "r1.1", "review", "fail"],
     );
     assert!(
-        failed.starts_with("rust/r1.1: stays at level 4 (can do alone), next review "),
+        failed.starts_with("rust/r1.1: stays at level 4 (confirmed), next review "),
         "{failed}"
     );
-    assert_eq!(map_line(vault, later, "r1.1"), "[████████░░]  4/5  faded");
+    assert_eq!(map_line(vault, later, "r1.1"), "confirmed  faded");
 
     let next = "2026-12-21T05:00:00+00:00";
     let state: serde_json::Value =
@@ -2389,7 +2395,7 @@ fn a_record_counts_once_when_the_state_file_cannot_be_written() {
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert_eq!(
         stdout,
-        "rust/r1.1: level 0 to 1 (not started to heard of it), no review scheduled yet\n"
+        "rust/r1.1: level 0 to 1 (not started to in progress), no review scheduled yet\n"
     );
     assert!(stderr.contains("warning: could not write"), "{stderr}");
     assert!(stderr.contains("state.json"), "{stderr}");
@@ -2466,7 +2472,7 @@ fn an_unfinished_last_line_is_ignored_and_replaced_by_the_next_record() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("unfinished last line"), "{stderr}");
-    assert_eq!(map_line(vault, now, "r1.1"), "[██░░░░░░░░]  1/5  <- next");
+    assert_eq!(map_line(vault, now, "r1.1"), "in progress  <- next");
 
     let output = opsi(
         vault,
@@ -2867,7 +2873,7 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
         assert!(output.status.success(), "{output:?}");
     }
     assert_eq!(log_lines(vault), 3);
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+    assert_eq!(map_line(vault, now, "r1.1"), "in progress  <- next");
 
     let practice = |question: &str| {
         let args = [
@@ -2884,9 +2890,9 @@ fn reruns_of_the_same_task_count_once_toward_level_3() {
     };
     practice("what moves here?");
     practice("what moves here?");
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+    assert_eq!(map_line(vault, now, "r1.1"), "in progress  <- next");
     practice("is [i32; 3] Copy?");
-    assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+    assert_eq!(map_line(vault, now, "r1.1"), "worked through");
 }
 
 /// Records one practice answer on rust/r1.1 as the tutor and gives the line opsi prints.
@@ -2929,9 +2935,9 @@ fn one_miss_among_three_passes_earns_level_3_where_two_do_not() {
     answer("good", "is [i32; 3] Copy?");
     answer("good", "what does clone cost?");
     answer("good", "when is a move a copy?");
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+    assert_eq!(map_line(vault, now, "r1.1"), "in progress  <- next");
     answer("good", "why can a &str be copied?");
-    assert_eq!(map_line(vault, now, "r1.1"), "[██████░░░░]  3/5");
+    assert_eq!(map_line(vault, now, "r1.1"), "worked through");
 }
 
 #[test]
@@ -3079,15 +3085,13 @@ fn a_question_passed_after_a_miss_on_it_adds_nothing_and_the_tutor_is_told() {
     let line = answer("again", "is [i32; 3] Copy?");
     assert_eq!(
         line,
-        format!(
-            "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; {one_more}"
-        )
+        format!("rust/r1.1: stays at level 2 (in progress), no review scheduled yet; {one_more}")
     );
     let line = answer("good", "is [i32; 3] Copy?");
     assert_eq!(
         line,
         format!(
-            "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; \
+            "rust/r1.1: stays at level 2 (in progress), no review scheduled yet; \
              this task was answered before, so its pass adds nothing toward level 3; {one_more}"
         )
     );
@@ -3112,10 +3116,10 @@ fn a_question_passed_after_help_on_it_does_not_make_up_for_the_help() {
     let line = practice_answer(vault, now, "good", "what does clone cost?", false);
     assert_eq!(
         line,
-        "rust/r1.1: stays at level 2 (can follow along), no review scheduled yet; \
+        "rust/r1.1: stays at level 2 (in progress), no review scheduled yet; \
          one more new task passed without help earns level 3, if none is missed\n"
     );
-    assert_eq!(map_line(vault, now, "r1.1"), "[████░░░░░░]  2/5  <- next");
+    assert_eq!(map_line(vault, now, "r1.1"), "in progress  <- next");
 }
 
 #[test]
@@ -3393,7 +3397,7 @@ fn a_session_that_ran_the_lab_check_cannot_gate_the_node() {
     }
     let output = as_role(vault, day1, "lab-1", None, &["check", "rust", "r1.1"]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(map_line(vault, day1, "r1.1"), "[██████░░░░]  3/5");
+    assert_eq!(map_line(vault, day1, "r1.1"), "worked through");
 
     let day3 = "2026-11-04T10:00:00+00:00";
     let gate = ["record", "rust", "r1.1", "gate", "pass"];
@@ -3543,14 +3547,14 @@ fn a_failed_gate_at_level_5_costs_the_long_hold() {
     record("2026-11-04T10:30:00+00:00", "exam-1", &["teach", "pass"]);
     let held = "2026-12-05T10:00:00+00:00";
     record(held, "exam-2", &["review", "good"]);
-    assert_eq!(map_line(vault, held, "r1.1"), "[██████████]  5/5");
+    assert_eq!(map_line(vault, held, "r1.1"), "can teach it");
 
     let lapse = "2026-12-06T10:00:00+00:00";
     record(lapse, "exam-3", &["gate", "fail"]);
-    assert_eq!(map_line(vault, lapse, "r1.1"), "[██████████]  5/5  faded");
+    assert_eq!(map_line(vault, lapse, "r1.1"), "can teach it  faded");
     let again = "2026-12-08T10:00:00+00:00";
     record(again, "exam-4", &["gate", "pass"]);
-    assert_eq!(map_line(vault, again, "r1.1"), "[██████████]  5/5");
+    assert_eq!(map_line(vault, again, "r1.1"), "can teach it");
 }
 
 #[test]
@@ -3572,16 +3576,16 @@ fn an_override_at_level_5_needs_a_new_30_day_review_while_a_miss_keeps_level_5()
     record("2026-01-03T10:00:00Z", "e2", &["teach", "pass"]);
     let held = "2026-02-03T10:00:00Z";
     record(held, "e3", &["review", "good"]);
-    assert_eq!(map_line(vault, held, "r1.1"), "[██████████]  5/5");
+    assert_eq!(map_line(vault, held, "r1.1"), "can teach it");
 
     record("2026-03-11T10:00:00Z", "e4", &["review", "again"]);
     assert_eq!(
         map_line(vault, "2026-03-11T10:00:00Z", "r1.1"),
-        "[██████████]  5/5  faded"
+        "can teach it  faded"
     );
     let next_day = "2026-03-12T10:00:00Z";
     record(next_day, "e5", &["review", "good"]);
-    assert_eq!(map_line(vault, next_day, "r1.1"), "[██████████]  5/5");
+    assert_eq!(map_line(vault, next_day, "r1.1"), "can teach it");
 
     let overridden = "2026-04-15T10:00:00Z";
     ok(
@@ -3593,10 +3597,10 @@ fn an_override_at_level_5_needs_a_new_30_day_review_while_a_miss_keeps_level_5()
     record("2026-04-16T10:00:00Z", "e6", &["review", "good"]);
     let taught = "2026-04-16T10:05:00Z";
     record(taught, "e6", &["teach", "pass"]);
-    assert_eq!(map_line(vault, taught, "r1.1"), "[████████░░]  4/5");
+    assert_eq!(map_line(vault, taught, "r1.1"), "confirmed");
     let long_after = "2026-05-17T10:00:00Z";
     record(long_after, "e7", &["review", "good"]);
-    assert_eq!(map_line(vault, long_after, "r1.1"), "[██████████]  5/5");
+    assert_eq!(map_line(vault, long_after, "r1.1"), "can teach it");
 }
 
 #[test]
@@ -4644,7 +4648,7 @@ fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
     );
     assert_eq!(
         placed,
-        "beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next \
+        "beta/b: level 0 to 4 (not started to confirmed), placed, unconfirmed, next \
          review 2026-11-09\n"
     );
 
@@ -5275,7 +5279,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     let ruled = role_ok(vault, later, "dean-1", "dean", &reason);
     assert_eq!(
         ruled,
-        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 3 (can do with help), next review 2026-11-05\n"
+        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 3 (worked through), next review 2026-11-05\n"
     );
     let line = last_log_line(vault);
     assert_eq!(line["kind"], "ruling");
@@ -6339,8 +6343,8 @@ fn a_reused_id_is_a_new_session_neither_blocked_nor_struck_with_its_predecessor(
         !read(&fake.join("killed")).contains("t13z"),
         "the open run is not the one struck"
     );
-    assert!(map_line(vault, &t(21), "r1.1").contains("0/5"));
-    assert!(map_line(vault, &t(21), "r1.2").contains("2/5"));
+    assert!(map_line(vault, &t(21), "r1.1").contains("not started"));
+    assert!(map_line(vault, &t(21), "r1.2").contains("in progress"));
 
     let messages = messages_json(vault);
     assert_eq!(message(&messages, &first)["struck"], true);
@@ -7705,8 +7709,8 @@ fn two_runs_of_one_id_registered_in_one_second_are_each_their_own() {
         ],
     );
     assert!(first.contains("rust/r1.1"), "{first}");
-    assert!(map_line(vault, &t(51), "r1.1").contains("0/5"));
-    assert!(map_line(vault, &t(51), "r1.2").contains("1/5"));
+    assert!(map_line(vault, &t(51), "r1.1").contains("not started"));
+    assert!(map_line(vault, &t(51), "r1.2").contains("in progress"));
     let messages = messages_json(vault);
     assert_eq!(message(&messages, &answered)["struck"], true);
     assert_eq!(message(&messages, &later).get("struck"), None);
@@ -8322,8 +8326,8 @@ fn a_run_whose_clock_stepped_back_before_its_start_is_struck_whole_and_alone() {
         struck.contains("2 records in rust no longer count"),
         "{struck}"
     );
-    assert!(map_line(vault, &at("19:21:00"), "r1.1").contains("0/5"));
-    assert!(map_line(vault, &at("19:21:00"), "r1.2").contains("1/5"));
+    assert!(map_line(vault, &at("19:21:00"), "r1.1").contains("not started"));
+    assert!(map_line(vault, &at("19:21:00"), "r1.2").contains("in progress"));
     let messages = messages_json(vault);
     for id in [
         &question,
@@ -8384,7 +8388,7 @@ fn a_strike_without_since_takes_no_run_that_began_after_it() {
             r#"{"ts":"2026-11-14T19:05:00Z","node":"r1.2","kind":"lesson","grader":"tutor","session":"t1","role":"tutor","run":"2026-11-14T19:20:00Z"}"#.to_string(),
         ],
     );
-    assert!(map_line(vault, now, "r1.2").contains("1/5"));
+    assert!(map_line(vault, now, "r1.2").contains("in progress"));
     let messages = vault.join(".opsimath").join("messages.jsonl");
     std::fs::create_dir_all(messages.parent().unwrap()).unwrap();
     std::fs::write(
@@ -8442,7 +8446,7 @@ fn since_finds_a_run_by_its_recorded_start_whatever_its_close() {
         assert!(struck.contains("rust/r1.1"), "{struck}");
         assert!(!struck.contains("closed opsi-tutor-t8"), "{struck}");
         assert!(
-            map_line(vault, now, "r1.2").contains("1/5"),
+            map_line(vault, now, "r1.2").contains("in progress"),
             "{second_closed:?}"
         );
     }
@@ -8481,8 +8485,8 @@ fn records_of_a_run_opsi_has_no_entry_for_are_struck_by_the_start_they_name() {
         struck.contains("1 record in rust no longer counts"),
         "{struck}"
     );
-    assert!(map_line(vault, now, "r1.2").contains("0/5"));
-    assert!(map_line(vault, now, "r1.1").contains("1/5"));
+    assert!(map_line(vault, now, "r1.2").contains("not started"));
+    assert!(map_line(vault, now, "r1.1").contains("in progress"));
 }
 
 #[test]
@@ -8519,8 +8523,8 @@ fn a_minute_finds_a_run_opsi_has_no_entry_for_that_began_in_an_earlier_minute() 
         struck.contains("1 record in rust no longer counts"),
         "{struck}"
     );
-    assert!(map_line(vault, now, "r1.1").contains("0/5"));
-    assert!(map_line(vault, now, "r1.2").contains("1/5"));
+    assert!(map_line(vault, now, "r1.1").contains("not started"));
+    assert!(map_line(vault, now, "r1.2").contains("in progress"));
 }
 
 #[test]
@@ -8665,8 +8669,8 @@ fn a_closed_run_ends_before_the_next_run_of_its_id_begins() {
             "x",
         ],
     );
-    assert!(map_line(vault, now, "r1.1").contains("0/5"));
-    assert!(map_line(vault, now, "r1.2").contains("1/5"));
+    assert!(map_line(vault, now, "r1.1").contains("not started"));
+    assert!(map_line(vault, now, "r1.2").contains("in progress"));
 }
 
 #[test]
@@ -9595,7 +9599,7 @@ fn striking_a_session_whose_appeal_was_ruled_says_the_appeal_stands() {
     );
     assert!(!struck.contains("no longer count"), "{struck}");
     assert!(struck.contains("stands"), "{struck}");
-    assert!(map_line(vault, now, "r1.1").contains("4/5"));
+    assert!(map_line(vault, now, "r1.1").contains("confirmed"));
     let log: serde_json::Value =
         serde_json::from_str(&ok(vault, now, "x", &["log", "--json"])).unwrap();
     let appeal = log
@@ -9691,7 +9695,7 @@ fn a_check_whose_output_cannot_be_kept_still_counts() {
         );
         if args.len() == 3 {
             assert!(
-                stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+                stdout.contains("rust/r1.1: level 0 to 2 (not started to in progress)"),
                 "{stdout}"
             );
         }
@@ -9885,7 +9889,7 @@ fn the_last_check_says_it_was_assisted_and_outlasts_a_check_that_could_not_run()
     );
     let check = &lab_json(vault, at, "r1.1")["last_check"];
     assert_eq!(check["passed"], true);
-    assert_eq!(map_line(vault, at, "r1.1"), "[░░░░░░░░░░]  0/5  <- next");
+    assert_eq!(map_line(vault, at, "r1.1"), "not started  <- next");
 }
 
 /// The fake world with the lessons of `LAB_GRAPH` and their lab folders. r1.1's checker
@@ -9974,7 +9978,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     // The tutor's own check records.
     let stdout = fake_at_ok(vault, "t1", &at(11), &["check", "rust", "r1.1"]);
     assert!(
-        stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+        stdout.contains("rust/r1.1: level 0 to 2 (not started to in progress)"),
         "{stdout}"
     );
     assert_eq!(lab_records(vault), 1);
@@ -9990,7 +9994,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
         &["check", "rust", "r1.1", "--assisted"],
     );
     assert!(
-        stdout.contains("rust/r1.1: stays at level 2 (can follow along)"),
+        stdout.contains("rust/r1.1: stays at level 2 (in progress)"),
         "{stdout}"
     );
     assert_eq!(lab_records(vault), 2);
@@ -10020,7 +10024,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     tutor_for(vault, "r1.3");
     let stdout = fake_at_ok(vault, "t4", &at(14), &["check", "rust", "r1.1"]);
     assert!(
-        stdout.contains("rust/r1.1: stays at level 2 (can follow along)"),
+        stdout.contains("rust/r1.1: stays at level 2 (in progress)"),
         "{stdout}"
     );
     assert_eq!(lab_records(vault), 3);
@@ -10036,7 +10040,7 @@ fn a_check_from_outside_any_session_leaves_the_record_to_the_lessons_open_tutor(
     .unwrap();
     let stdout = fake_at_ok(vault, "t4", &at(16), &["check", "rust", "r1.3"]);
     assert!(
-        stdout.contains("rust/r1.3: level 0 to 2 (not started to can follow along)"),
+        stdout.contains("rust/r1.3: level 0 to 2 (not started to in progress)"),
         "{stdout}"
     );
     assert_eq!(lab_records(vault), 4);
@@ -10068,7 +10072,7 @@ fn a_struck_tutor_holds_back_no_check() {
         &["check", "rust", "r1.1"],
     );
     assert!(
-        stdout.contains("rust/r1.1: level 0 to 2 (not started to can follow along)"),
+        stdout.contains("rust/r1.1: level 0 to 2 (not started to in progress)"),
         "{stdout}"
     );
     assert!(!stdout.contains("not recorded"), "{stdout}");

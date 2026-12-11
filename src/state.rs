@@ -9,7 +9,7 @@ use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Kind, Record};
-use crate::graph::node_key;
+use crate::graph::{CAPSTONE_COVER_MIN, Graph, cover_weight, node_key};
 use crate::schedule::{ReviewCard, Scheduler};
 use crate::vault::Topic;
 
@@ -56,6 +56,7 @@ pub struct Progress {
     pub taught: bool,
     pub long_hold: bool,
     pub reached_3_at: Option<Time>,
+    pub last_gate_fail: Option<Time>,
     last_exam_pass: Option<Time>,
     /// The tasks `task()` names that have been answered since the count last started afresh.
     answered: BTreeSet<String>,
@@ -82,6 +83,7 @@ impl Progress {
                 self.provisional = self.level > 0;
                 self.taught = false;
                 self.long_hold = false;
+                self.last_gate_fail = None;
                 self.start_afresh();
             }
             Kind::Lesson => self.level = self.level.max(1),
@@ -107,11 +109,15 @@ impl Progress {
                 if passed {
                     self.level = self.level.max(4);
                     self.provisional = false;
-                } else if self.provisional {
-                    self.level = self.level.saturating_sub(1).max(1);
-                    self.start_afresh();
-                    self.provisional = false;
-                    self.long_hold = false;
+                    self.last_gate_fail = None;
+                } else {
+                    self.last_gate_fail = Some(record.ts);
+                    if self.provisional {
+                        self.level = self.level.saturating_sub(1).max(1);
+                        self.start_afresh();
+                        self.provisional = false;
+                        self.long_hold = false;
+                    }
                 }
             }
             Kind::Review => {
@@ -146,6 +152,7 @@ impl Progress {
                 self.taught = level == 5;
                 self.long_hold = level == 5;
                 self.provisional = false;
+                self.last_gate_fail = None;
                 self.start_afresh();
             }
         }
@@ -222,6 +229,15 @@ impl Progress {
 
     pub fn clear_last_exam_pass(&mut self) {
         self.last_exam_pass = None;
+    }
+
+    /// Confirms a level-3 module lesson when its module's capstone exam passes.
+    pub fn confirm_by_capstone(&mut self, ts: Time) {
+        if self.level == 3 {
+            self.level = 4;
+            self.provisional = false;
+            self.last_exam_pass = Some(ts);
+        }
     }
 
     pub fn level(&self) -> u8 {
@@ -348,37 +364,70 @@ impl State {
 pub fn level_words(level: u8) -> &'static str {
     match level {
         0 => "not started",
-        1 => "heard of it",
-        2 => "can follow along",
-        3 => "can do with help",
-        4 => "can do alone",
+        1 | 2 => "in progress",
+        3 => "worked through",
+        4 => "confirmed",
         _ => "can teach it",
     }
 }
 
 /// Whether an exam, review or teach-back had something to examine, as `opsi record` checks
-/// when it is recorded: a review needs a card, an exam level 3, a teach-back level 4.
-fn examinable(kind: Kind, progress: &Progress, card: bool) -> bool {
+/// when it is recorded: a review needs a card, an exam level 3 (or for a capstone, all
+/// other lessons of its module at level 3 or above), a teach-back level 4.
+fn examinable(
+    kind: Kind,
+    node_id: &str,
+    progress: &Progress,
+    card: bool,
+    graph: Option<&Graph>,
+    nodes: &BTreeMap<&str, (Progress, bool)>,
+) -> bool {
     match kind {
         Kind::Review => card,
-        Kind::Gate => progress.level >= 3,
+        Kind::Gate => {
+            if progress.level >= 3 {
+                return true;
+            }
+            graph.is_some_and(|g| {
+                g.node(node_id).is_some_and(|node| {
+                    node.capstone
+                        && g.module_nodes(&node.module)
+                            .into_iter()
+                            .filter(|other| other.id != node.id)
+                            .all(|other| {
+                                nodes
+                                    .get(other.id.as_str())
+                                    .is_some_and(|(p, _)| p.level >= 3)
+                            })
+                })
+            })
+        }
         Kind::Teach => progress.level >= 4,
         _ => true,
     }
 }
 
+/// The records of a topic's log that count, without graph context.
+pub fn counting(log: &[Record]) -> Vec<Record> {
+    counting_inner(log, None)
+}
+
 /// The records of a topic's log that count, the one view every command reads: those
 /// `evidence::counted` keeps, less each exam, review or teach-back that had nothing to
-/// examine. One whose teaching a strike took out counts for nothing anywhere: not in levels,
-/// the day, the week or an appeal, and it starts no module. Levels and cards do not depend
-/// on other topics, so one topic's log is enough.
-pub fn counting(log: &[Record]) -> Vec<Record> {
+/// examine. Graph context lets a capstone's exam count once its module's lessons are at
+/// level 3 and lets capstone-confirmed lessons take a later teach-back.
+pub fn counting_for_graph(log: &[Record], topic: &str, graph: &Graph) -> Vec<Record> {
+    counting_inner(log, Some((topic, graph)))
+}
+
+fn counting_inner(log: &[Record], context: Option<(&str, &Graph)>) -> Vec<Record> {
     let counted = evidence::counted(log);
     let rulings = appeal::rulings(&counted);
     let mut order: Vec<usize> = (0..counted.len()).collect();
     order.sort_by_key(|&index| counted[index].ts);
     let mut nodes: BTreeMap<&str, (Progress, bool)> = BTreeMap::new();
     let mut void = vec![false; counted.len()];
+    let graph = context.map(|(_, g)| g);
     for index in order {
         let logged = &counted[index];
         if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
@@ -386,20 +435,35 @@ pub fn counting(log: &[Record]) -> Vec<Record> {
         }
         // Whether there was anything to examine comes first: a ruling cannot give an exam
         // something to examine, and a set-aside exam is still one a strike can leave empty.
-        let (progress, card) = nodes.entry(logged.node.as_str()).or_default();
-        if !examinable(logged.kind, progress, *card) {
+        let (progress, card) = nodes.get(logged.node.as_str()).cloned().unwrap_or_default();
+        if !examinable(logged.kind, &logged.node, &progress, card, graph, &nodes) {
             void[index] = true;
             continue;
         }
         let Some(record) = appeal::as_counted(logged, &rulings) else {
             continue;
         };
+        let (progress, card) = nodes.entry(logged.node.as_str()).or_default();
         progress.apply(&record);
         let placed = matches!(record.kind, Kind::Override | Kind::Diagnostic);
         if placed && progress.level < 3 {
             *card = false;
         } else if progress.level >= 3 {
             *card = true;
+        }
+        if record.kind == Kind::Gate
+            && record.passed()
+            && let Some((topic, graph)) = context
+            && let Some(capstone) = graph.node(&record.node).filter(|n| n.capstone)
+        {
+            for other in graph.module_nodes(&capstone.module) {
+                if other.id != capstone.id
+                    && cover_weight(topic, capstone, &other.id) >= CAPSTONE_COVER_MIN
+                    && let Some((other_progress, _)) = nodes.get_mut(other.id.as_str())
+                {
+                    other_progress.confirm_by_capstone(record.ts);
+                }
+            }
         }
     }
     let mut kept = Vec::new();
@@ -412,23 +476,54 @@ pub fn counting(log: &[Record]) -> Vec<Record> {
 }
 
 /// The level of `record`'s node just before it and just after it, as it counts now, with
-/// rulings applied. `records` are the topic's records that count. Levels depend only on the
-/// node's own records, so its records alone replay it.
+/// rulings applied.
 pub fn levels_around(records: &[Record], record: &Record) -> (u8, u8) {
+    levels_around_inner(records, record, None)
+}
+
+/// Like `levels_around`, also accounting for module lessons confirmed by passing a capstone.
+pub fn levels_around_for_graph(
+    records: &[Record],
+    record: &Record,
+    topic: &str,
+    graph: &Graph,
+) -> (u8, u8) {
+    levels_around_inner(records, record, Some((topic, graph)))
+}
+
+fn levels_around_inner(
+    records: &[Record],
+    record: &Record,
+    context: Option<(&str, &Graph)>,
+) -> (u8, u8) {
     let rulings = appeal::rulings(records);
-    let mut node: Vec<&Record> = records
+    let capstone_id = context.and_then(|(topic, graph)| {
+        let node = graph.node(&record.node)?;
+        if node.capstone {
+            return None;
+        }
+        let cap = graph.module_capstone(&node.module)?;
+        (cover_weight(topic, cap, &node.id) >= CAPSTONE_COVER_MIN).then_some(cap.id.as_str())
+    });
+    let mut relevant: Vec<&Record> = records
         .iter()
-        .filter(|logged| logged.node == record.node)
+        .filter(|logged| {
+            logged.node == record.node || capstone_id.is_some_and(|cap| logged.node == cap)
+        })
         .collect();
-    node.sort_by_key(|logged| logged.ts);
+    relevant.sort_by_key(|logged| logged.ts);
     let mut progress = Progress::default();
-    for logged in node {
+    for logged in relevant {
         if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
             continue;
         }
         let before = progress.level();
         if let Some(counted) = appeal::as_counted(logged, &rulings) {
-            progress.apply(&counted);
+            if logged.node == record.node {
+                progress.apply(&counted);
+            } else if counted.kind == Kind::Gate && counted.passed() {
+                progress.confirm_by_capstone(counted.ts);
+            }
         }
         if logged == record {
             return (before, progress.level());
@@ -472,7 +567,7 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             continue;
         };
         let record = record.as_ref();
-        let Some(_graph_node) = topic.graph.node(&record.node) else {
+        let Some(graph_node) = topic.graph.node(&record.node) else {
             continue;
         };
         let key = node_key(&topic.name, &record.node);
@@ -534,6 +629,22 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         let earned_3 = matches!(record.kind, Kind::Practice | Kind::Lab)
             && level_before < 3
             && state.progress.level >= 3;
+
+        if record.kind == Kind::Gate && record.passed() && graph_node.capstone {
+            for other in topic.graph.module_nodes(&graph_node.module) {
+                if other.id != graph_node.id
+                    && cover_weight(&topic.name, graph_node, &other.id) >= CAPSTONE_COVER_MIN
+                {
+                    let other_key = node_key(&topic.name, &other.id);
+                    if let Some(other_state) = nodes.get_mut(&other_key)
+                        && other_state.progress.level == 3
+                    {
+                        other_state.progress.confirm_by_capstone(record.ts);
+                        other_state.unanswered_miss = false;
+                    }
+                }
+            }
+        }
         if gives_credit(record) || earned_3 {
             for (covered_key, weight) in covered_targets(topics, &topic.name, &record.node) {
                 if let Some(covered_state) = nodes.get_mut(&covered_key)
@@ -545,6 +656,7 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         }
     }
 
+    let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
     for state in nodes.values_mut() {
         state.level = state.progress.level();
         if let Some(card) = &state.card {
@@ -562,20 +674,69 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
                 state.stale = state.freshness.is_some();
             }
         }
-        let gap = Duration::hours(i64::from(config.gate_min_gap_hours));
         state.tutor_hold = state.last_tutored_at.map(|ts| ts + gap);
         state.tutor_held = state.tutor_hold.is_some_and(|opens| now < opens);
-        if state.level == 3 {
-            let from_3 = state.progress.reached_3_at.map(|ts| ts + gap);
-            let opens = match (from_3, state.tutor_hold) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            state.gate_opens = opens;
-            state.gate_ready = opens.is_some_and(|opens| now >= opens);
-        }
         if state.level == 4 && !state.progress.taught {
             state.teach_opens = state.tutor_hold.filter(|opens| *opens > now);
+        }
+    }
+
+    let mut gate_updates: Vec<(String, Option<Time>, bool)> = Vec::new();
+    for topic in topics {
+        for node in &topic.graph.nodes {
+            let key = node_key(&topic.name, &node.id);
+            let Some(state) = nodes.get(&key) else {
+                continue;
+            };
+            if node.capstone {
+                if state.level < 4 {
+                    let others: Vec<&crate::graph::Node> = topic
+                        .graph
+                        .module_nodes(&node.module)
+                        .into_iter()
+                        .filter(|other| other.id != node.id)
+                        .collect();
+                    let all_ready = others.iter().all(|other| {
+                        nodes
+                            .get(&node_key(&topic.name, &other.id))
+                            .is_some_and(|s| s.level >= 3)
+                    });
+                    if all_ready {
+                        let mut opens: Option<Time> = None;
+                        let mut bump = |candidate: Option<Time>| {
+                            if let Some(ts) = candidate {
+                                opens = Some(opens.map_or(ts, |old| old.max(ts)));
+                            }
+                        };
+                        for other in others {
+                            if let Some(other_state) = nodes.get(&node_key(&topic.name, &other.id))
+                            {
+                                bump(other_state.progress.reached_3_at.map(|ts| ts + gap));
+                                bump(other_state.tutor_hold);
+                            }
+                        }
+                        bump(state.progress.reached_3_at.map(|ts| ts + gap));
+                        bump(state.tutor_hold);
+                        bump(state.progress.last_gate_fail.map(|ts| ts + gap));
+                        let ready = opens.is_none_or(|ts| now >= ts);
+                        gate_updates.push((key, opens, ready));
+                    }
+                }
+            } else if topic.graph.module_capstone(&node.module).is_none() && state.level == 3 {
+                let from_3 = state.progress.reached_3_at.map(|ts| ts + gap);
+                let opens = match (from_3, state.tutor_hold) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                let ready = opens.is_some_and(|opens| now >= opens);
+                gate_updates.push((key, opens, ready));
+            }
+        }
+    }
+    for (key, opens, ready) in gate_updates {
+        if let Some(state) = nodes.get_mut(&key) {
+            state.gate_opens = opens;
+            state.gate_ready = ready;
         }
     }
 
@@ -2418,5 +2579,133 @@ module = "m"
             s_after <= s_before,
             "card was rated Again: {s_after} <= {s_before}"
         );
+    }
+
+    #[test]
+    fn capstone_module_suppresses_per_lesson_gates_and_confirms_covered_lessons() {
+        let graph = r#"
+[[module]]
+id = "m1"
+title = "With capstone"
+[[node]]
+id = "a"
+title = "A"
+module = "m1"
+[[node]]
+id = "b"
+title = "B"
+module = "m1"
+requires = ["a"]
+[[node]]
+id = "c"
+title = "C"
+module = "m1"
+requires = ["b"]
+[[node]]
+id = "d"
+title = "D"
+module = "m1"
+requires = ["a"]
+[[node]]
+id = "cap"
+title = "Capstone"
+module = "m1"
+capstone = true
+requires = ["a", "b", "c", "d"]
+covers = { a = 0.6, b = 0.5, c = 0.3, d = 0.6 }
+
+[[module]]
+id = "m2"
+title = "Without capstone"
+[[node]]
+id = "x"
+title = "X"
+module = "m2"
+"#;
+        let config = Config::default();
+        let mut records = Vec::new();
+        let mut ov = rec(at(1, 9), "d", Kind::Override, None);
+        ov.level = Some(4);
+        ov.note = Some("already confirmed".to_string());
+        records.push(ov);
+        for (day, id) in [(1, "a"), (2, "b"), (3, "c"), (1, "x")] {
+            for i in 1..=3 {
+                let mut p = rec(
+                    at(day, 9) + Duration::minutes(i),
+                    id,
+                    Kind::Practice,
+                    Some(Grade::Good),
+                );
+                p.question = Some(format!("q{i}"));
+                records.push(p);
+            }
+        }
+        let held = derive(&[topic(graph, records.clone())], &config, at(3, 19));
+        for id in ["t/a", "t/b", "t/c"] {
+            let n = held.node(id).unwrap();
+            assert!(
+                !n.gate_ready,
+                "{id} must not be gate_ready in a capstone module"
+            );
+            assert!(n.gate_opens.is_none(), "{id} has no per-lesson gate_opens");
+        }
+        assert!(!held.node("t/cap").unwrap().gate_ready);
+        assert!(held.node("t/cap").unwrap().gate_opens.is_some());
+        assert!(held.node("t/x").unwrap().gate_ready);
+
+        let ready = derive(&[topic(graph, records.clone())], &config, at(4, 9));
+        assert!(ready.node("t/cap").unwrap().gate_ready);
+        let a_s_before = ready
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+
+        let mut with_fail = records.clone();
+        with_fail.push(rec(at(4, 9), "cap", Kind::Gate, Some(Grade::Again)));
+        let after_fail = derive(&[topic(graph, with_fail.clone())], &config, at(4, 15));
+        assert!(!after_fail.node("t/cap").unwrap().gate_ready);
+        let after_wait = derive(&[topic(graph, with_fail)], &config, at(5, 6));
+        assert!(after_wait.node("t/cap").unwrap().gate_ready);
+
+        records.push(rec(at(5, 9), "cap", Kind::Gate, Some(Grade::Good)));
+        let parsed: Graph = toml::from_str(graph).unwrap();
+        let counted = counting_for_graph(&records, "t", &parsed);
+        assert!(
+            counted
+                .iter()
+                .any(|r| r.node == "cap" && r.kind == Kind::Gate),
+            "capstone gate counts even when cap was at level 0"
+        );
+        let after = derive(&[topic(graph, counted)], &config, at(5, 10));
+        assert_eq!(after.level("t/cap"), 4);
+        assert_eq!(after.level("t/a"), 4);
+        assert_eq!(after.level("t/b"), 4);
+        assert_eq!(after.level("t/c"), 3, "covers < 0.5 is not confirmed");
+        assert_eq!(after.level("t/d"), 4, "already at 4 stays 4");
+        assert!(!after.node("t/cap").unwrap().gate_ready);
+        let a_s_after = after
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!(
+            a_s_after > a_s_before,
+            "capstone pass credits covered cards"
+        );
+    }
+
+    #[test]
+    fn level_words_use_the_learners_plain_states() {
+        assert_eq!(level_words(0), "not started");
+        assert_eq!(level_words(1), "in progress");
+        assert_eq!(level_words(2), "in progress");
+        assert_eq!(level_words(3), "worked through");
+        assert_eq!(level_words(4), "confirmed");
+        assert_eq!(level_words(5), "can teach it");
     }
 }

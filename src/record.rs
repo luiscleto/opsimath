@@ -305,44 +305,76 @@ pub fn validate(
         .map(|ts| (ts, ts + gap));
     match record.kind {
         Kind::Gate => {
-            if level < 3 {
-                bail!(
-                    "{key} is at level {level}; an exam needs level 3. Keep practising until three \
-                     new tasks are passed unassisted, each at its first answer"
-                );
-            }
-            if let Some((tutored_at, hold_at)) = tutor_hold
-                && record.ts < hold_at
-                && node
-                    .and_then(|n| n.progress.reached_3_at)
-                    .is_none_or(|reached| tutored_at >= reached)
-            {
-                bail!(
-                    "a tutor went over {key} at {}; its exam opens {} hours later, at {}. \
-                     Spend the time on review or another lesson",
-                    tutored_at
-                        .with_timezone(record.ts.offset())
-                        .format("%Y-%m-%d %H:%M"),
-                    config.gate_min_gap_hours,
-                    hold_at
-                        .with_timezone(record.ts.offset())
-                        .format("%Y-%m-%d %H:%M")
-                );
-            }
-            if let Some(reached) = node.and_then(|n| n.progress.reached_3_at) {
-                let ready_at = reached + gap;
-                if record.ts < ready_at {
+            let graph_node = topic_data.graph.node(&record.node);
+            if let Some(cap) = graph_node.filter(|n| n.capstone) {
+                let unfinished: Vec<&str> = topic_data
+                    .graph
+                    .module_nodes(&cap.module)
+                    .into_iter()
+                    .filter(|other| {
+                        other.id != cap.id && state.level(&node_key(topic, &other.id)) < 3
+                    })
+                    .map(|other| other.id.as_str())
+                    .collect();
+                if !unfinished.is_empty() {
                     bail!(
-                        "{key} reached level 3 at {}; its exam opens {} hours later, at {}. \
-                         Spend the time on review or another lesson",
-                        reached
-                            .with_timezone(record.ts.offset())
-                            .format("%Y-%m-%d %H:%M"),
+                        "{key} is a capstone and waits until its part's lessons are worked \
+                         through (still open: {})",
+                        unfinished.join(", ")
+                    );
+                }
+                if let Some(opens) = node.and_then(|n| n.gate_opens)
+                    && record.ts < opens
+                {
+                    bail!(
+                        "{key} opens {} hours after the last sitting, at {}. Spend the time on \
+                         another lesson or build",
                         config.gate_min_gap_hours,
-                        ready_at
+                        opens
                             .with_timezone(record.ts.offset())
                             .format("%Y-%m-%d %H:%M")
                     );
+                }
+            } else {
+                if level < 3 {
+                    bail!(
+                        "{key} is at level {level}; an exam needs level 3. Keep practising until \
+                         three new tasks are passed unassisted, each at its first answer"
+                    );
+                }
+                if let Some((tutored_at, hold_at)) = tutor_hold
+                    && record.ts < hold_at
+                    && node
+                        .and_then(|n| n.progress.reached_3_at)
+                        .is_none_or(|reached| tutored_at >= reached)
+                {
+                    bail!(
+                        "a tutor went over {key} at {}; its exam opens {} hours later, at {}. \
+                         Spend the time on review or another lesson",
+                        tutored_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M"),
+                        config.gate_min_gap_hours,
+                        hold_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M")
+                    );
+                }
+                if let Some(reached) = node.and_then(|n| n.progress.reached_3_at) {
+                    let ready_at = reached + gap;
+                    if record.ts < ready_at {
+                        bail!(
+                            "{key} reached level 3 at {}; its exam opens {} hours later, at {}. \
+                             Spend the time on review or another lesson",
+                            reached
+                                .with_timezone(record.ts.offset())
+                                .format("%Y-%m-%d %H:%M"),
+                            config.gate_min_gap_hours,
+                            ready_at
+                                .with_timezone(record.ts.offset())
+                                .format("%Y-%m-%d %H:%M")
+                        );
+                    }
                 }
             }
         }
@@ -1190,7 +1222,7 @@ module = "m"
         };
         assert_eq!(
             outcome(2, Some(1)).line(),
-            "t/a: stays at level 2 (can follow along), no review scheduled yet; \
+            "t/a: stays at level 2 (in progress), no review scheduled yet; \
              one more new task passed without help earns level 3, if none is missed"
         );
         assert!(
@@ -1207,7 +1239,7 @@ module = "m"
         };
         assert_eq!(
             repeat.line(),
-            "t/a: stays at level 2 (can follow along), no review scheduled yet; \
+            "t/a: stays at level 2 (in progress), no review scheduled yet; \
              this task was answered before, so its pass adds nothing toward level 3; \
              one more new task passed without help earns level 3, if none is missed"
         );
@@ -1218,13 +1250,13 @@ module = "m"
         };
         assert_eq!(
             first_counted.line(),
-            "t/a: level 1 to 2 (heard of it to can follow along), no review scheduled yet; \
+            "t/a: level 1 to 2 (in progress to in progress), no review scheduled yet; \
              this task was answered before, so its pass adds nothing toward level 3; \
              three more new tasks passed without help earn level 3, if none is missed"
         );
         assert_eq!(
             outcome(3, None).line(),
-            "t/a: level 2 to 3 (can follow along to can do with help), no review scheduled yet"
+            "t/a: level 2 to 3 (in progress to worked through), no review scheduled yet"
         );
     }
 

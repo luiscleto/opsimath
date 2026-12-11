@@ -196,11 +196,12 @@ impl Vault {
         }
         let graph = Graph::load(&graph_path)?;
         let records = evidence::read_log(&dir.join("log.jsonl"))?;
+        let counted = crate::state::counting_for_graph(&records, name, &graph);
         Ok(Topic {
             name: name.to_string(),
             dir,
             graph,
-            records: crate::state::counting(&records),
+            records: counted,
             log: records,
         })
     }

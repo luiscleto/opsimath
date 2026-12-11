@@ -15,7 +15,7 @@ use crate::lab;
 use crate::note;
 use crate::resources;
 use crate::runs;
-use crate::state::{Freshness, NodeState, State, levels_around};
+use crate::state::{Freshness, NodeState, State, levels_around_for_graph};
 use crate::strike;
 use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
@@ -396,6 +396,7 @@ pub fn focus(topics: &[Topic], state: &State, config: &Config) -> Option<Focus> 
             // and a node under appeal waits for the ruling.
             if !node_state.unlocked
                 || node_state.appeal_open
+                || node_state.gate_ready
                 || level >= config.target_level
                 || level >= 3
             {
@@ -953,7 +954,8 @@ pub fn graded_result(
     let appealed = appeal::of_record(&topic.records, record);
     let ruling = appealed.and_then(|item| item.ruling);
     let outcome = appealed.and_then(|item| item.outcome());
-    let (level_before, level_after) = levels_around(&topic.records, record);
+    let (level_before, level_after) =
+        levels_around_for_graph(&topic.records, record, &topic.name, &topic.graph);
     let key = node_key(&topic.name, &record.node);
     let latest = appeal::latest_exam(&topic.records, &record.node) == Some(record);
     let next = match state.node(&key) {
