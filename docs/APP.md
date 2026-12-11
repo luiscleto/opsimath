@@ -176,7 +176,8 @@ and earlier conversations, with the box to the dean at the foot.*
 launch, and "Home" (`Ctrl+1`) returns to it at any time. At 1100 px and wider,
 the day's plan sits on the left and the rest on the right; narrower, it runs in
 one column. Home has no day column beside it. Its top bar's right side shows
-"Go to the exam" or "Back to the exam" while an exam is open, else "Back to the
+"Go to" or "Back to" the open examiner sitting ("the walkthrough", "the check",
+"the quick check", or "the exam") while an examiner is open, else "Back to the
 <role>" while another speaking session is open, and nothing when no session is
 open.
 
@@ -190,7 +191,7 @@ Home shows:
   lead). A part project is first the subject's build step ("build part
   project · <subject> · <estimate>") in a tutor sitting; once built and checked,
   its walkthrough opens later as an examiner step ("talk through part
-  project · <subject> · about 5–8 min"), and neither reads as an exam. If one
+  project · <subject> · about <n> min", using `opsi`'s minutes), and neither reads as an exam. If one
   lesson in a part was left worked through after a passing walkthrough, once its
   recap and hold are done Today offers a one-item confirming check ("Finish the
   part", "one short question · <subject> · about <n> min") — never as an
@@ -199,15 +200,18 @@ Home shows:
   short warm-up" and never gives a count. A missed lesson appears once as its
   recap ("Recap: <lesson>") or absorbed into the next lesson's warm-up, never
   also as an exam or in the quick check the same day. When `reentry` is set on
-  `today` for an active subject, one quiet step ("Find what has slipped",
-  "optional · <subjects> · about 20 min") sits beside the lesson, never in its
-  place, and starts the tutor with `--about` for the latest finished faded part.
-  An optional weekly quick check reads "Quick check" ("optional · about 10 min"),
-  quiet and last, with no count of items waiting and never a warning colour;
-  once started, its remaining items stay open for the rest of the day. "Coming
-  up" follows `coming_next` (the next lesson and approaching part project) plus
-  any dated walkthroughs or exams, lists no reviews, and adds the "not a
-  deadline" note only when a date is shown.
+  `today`, one quiet step ("Find what has slipped", "optional · <subjects>")
+  sits beside the lesson, never in its place, and starts the tutor with
+  `--about` for the latest finished faded part (a part whose lessons are all
+  confirmed). An optional weekly quick check reads "Quick check" ("optional ·
+  about <n> min", from `opsi`'s minutes), quiet and last, with no count of items
+  waiting and never a warning colour; once started, its remaining items stay
+  open for the rest of the day. When an earlier examiner step is already on the
+  plan, the optional quick check is never shown as an unstartable row of its own;
+  it appears as one quiet line under that step ("then, if you like, a quick
+  check, about <n> min"). "Coming up" follows `coming_next` (the next lesson and
+  approaching part project) plus any dated walkthroughs or exams, lists no
+  reviews, and adds the "not a deadline" note only when a date is shown.
 - **Where you left off:** the resume note of the next step's subject (or, for a
   multi-subject exam, the subject taught most recently), with role and time.
   Other subjects' closed notes sit beneath as wrapping inline chips and open in
@@ -216,7 +220,9 @@ Home shows:
   each row shows a compact share of lessons worked through or confirmed with a
   thin progress bar (or "no lessons yet"), with no level numbers. A held
   subject notes its hold. Each row ends in a chevron and opens Subjects on that
-  subject.
+  subject; beneath it, an unheld subject with a next step offers a quiet
+  "Start" or "Continue" button for its next placement check (when placement is
+  next) or next lesson.
 - **Conversations:** open conversations first, with the one waiting for an
   answer on top ("now · waiting for your answer ·") or a blocked session's full
   notice (which quiets any open-question accent). Below them, "Earlier
@@ -289,10 +295,12 @@ appears on the line above the box; while reading an older chapter, that line
 notes that the message is new, and the first key typed scrolls to the box's
 chapter.
 
-While an exam is open outside its room and no stay holds, an "Exam in progress"
-card sits in the thread showing question status, any blocked-examiner line, and
-"Go to the exam" (or "Back to the exam" after "Stop for now"). The top bar
-hides its exam button while that card is in view.
+While an examiner session is open outside its room and no stay holds, an
+in-progress card ("Part project walkthrough in progress", "Confirming the part
+in progress", "Quick check in progress", or "Exam in progress") sits in the
+thread showing question status, any blocked-examiner line, and "Go to" (or
+"Back to" after "Stop for now") that sitting. The top bar hides its matching
+button while that card is in view.
 
 **When the session the learner is reading ends.** A learner is reading a
 session when the thread is on screen at its end or scrolled up within that
@@ -302,8 +310,8 @@ window holds a *stay*: nothing scrolls, opens, folds or moves by itself, and
 the chapter gets its end line. Instead of turning the reply box to someone
 else, the box's area shows a hand-off stating who closed and who is open,
 opening or blocked next (telling two sessions of one role apart by subject, or
-as "Another <role>"), with one button ("Go to the <role>", "Go to the exam" or
-"Back to the exam", "Start: <step>", or "Write to the dean"). If the box holds
+as "Another <role>"), with one button ("Go to the <role>", "Go to" / "Back to"
+the open examiner sitting, "Start: <step>", or "Write to the dean"). If the box holds
 a draft, the hand-off sits above the box; otherwise it replaces the box and its
 button takes focus when nothing covers the thread and the learner is not
 focused elsewhere.
@@ -410,10 +418,10 @@ card. Below 1000 px, or while the lab drawer stands beside the thread, the
 column folds into a "Today · <time>" button in the top bar that opens it as a
 focus-trapped sheet over the thread.
 
-![The exam room on a dark ground with an open question card, an answer box, and an Ask exchange below.](img/app/exam.png)
+![The examiner room on a dark ground during a part project walkthrough, with an open question card, an answer box, and an Ask exchange below.](img/app/exam.png)
 
-*The exam room with an open question. Asking the examiner about the question
-sits under the card.*
+*The examiner room during a part project walkthrough with an open question.
+Asking the examiner about the question sits under the card.*
 
 **The exam room.** Examiner sessions (part project walkthroughs, confirming
 checks that finish a part, exams, teach-backs and optional quick checks) leave
@@ -440,16 +448,17 @@ Under the card, "Ask the examiner about this question" ("not an answer · the
 question stays open") lets the learner ask what a question means (`Enter` sends
 via `opsi tell`) without answering it; the exchange stays visible under
 "Questions about this question" after the answer is sent. "Stop for now"
-returns to the thread with remaining work due; "Back to the exam" re-enters and
-restores focus to the Answer box (or "Show its terminal" if blocked). When the
+returns to the thread with remaining work due; "Back to the walkthrough" /
+"Back to the check" / "Back to the quick check" / "Back to the exam" re-enters
+and restores focus to the Answer box (or "Show its terminal" if blocked). When the
 exam ends (`opsi say --results`) while the learner is inside the room, the room
 closes onto that exam's results card, the one time the app moves the learner by
 itself; stepping out first prevents automatic movement.
 
-![An examiner results card in the thread showing a confirmed quick check, an exam needing another look with Appeal, and the day column.](img/app/results.png)
+![An examiner results card in the thread after a part project walkthrough confirming every lesson in the part, beside the day column.](img/app/results.png)
 
-*Results as a card in the thread after the examiner's feedback: each lesson's
-outcome, when an exam opens again, and an appeal option on a miss.*
+*Results as a card in the thread after the examiner's feedback on a part project
+walkthrough: the part confirmed, the lessons it confirmed, and the next step.*
 
 **Results.** A results card stands immediately after the examiner's feedback
 message (`opsi say --results`), or where the results were recorded if no
@@ -477,7 +486,7 @@ conversation, the button leaves it untouched and says so. Multiple appeals join
 in the same box; if words for a closed conversation sit before them, only the
 appeals move when the box turns to the appeal's recipient. Filed and ruled
 entries display "Under appeal. The dean rules on it.", "Appeal decided: the
-result stands.", "Regraded: it counts as confirmed.", or "Set aside: it counts
+result stands.", "Appeal decided: confirmed.", or "Set aside: it counts
 for nothing.", followed by the dean's reason.
 
 Once the examiner's chapter has ended (outside a stay), a separate compact
@@ -609,7 +618,7 @@ that nothing written in the app reaches the session until answered there, with
 "Show its terminal". The notice takes the accent (quieting any open question)
 and app-given focus on "Show its terminal" unless the learner is typing or
 focused elsewhere. Elsewhere, short accent lines mark the session in the day
-plan, above the reply box, on folded chapters and on the "Exam in progress"
+plan, above the reply box, on folded chapters and on the examiner-in-progress
 card.
 
 "Show its terminal" runs `opsi sessions focus <id> --json`:
