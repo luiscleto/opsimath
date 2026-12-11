@@ -66,6 +66,7 @@
 # capstone-ready: a part project built and waiting for its walkthrough with the examiner.
 # capstone-confirmed: a part project walkthrough just confirmed, with its results card and next step.
 # walkthrough-partial: a part project walkthrough that passed with one idea missed and left for a short recap.
+# part-confirm: after a partial walkthrough and its recap, one short confirming question finishes the part.
 # recap: a recap step after a missed quick check, alongside the next lesson.
 # quick-check: a week-old optional quick check quietly at the end of today's plan.
 # faded: a subject with fading and faded lessons, for the Subjects sheet and Go over.
@@ -292,7 +293,7 @@ if [ "$scene" = ten-subjects ]; then
   done
 fi
 case $scene in
-part-project-build | capstone-ready | capstone-confirmed | walkthrough-partial | recap | quick-check | faded | reentry)
+part-project-build | capstone-ready | capstone-confirmed | walkthrough-partial | part-confirm | recap | quick-check | faded | reentry)
   if [ "$scene" = reentry ]; then
     cat >"$dir/rust/graph.toml" <<EOF
 title = "$rust"
@@ -534,6 +535,37 @@ EOF
     keep "$dean"
     keep "$exam" 5
     "$opsi" --vault "$dir" today --minutes 60 >/dev/null
+    ;;
+  part-confirm)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 14400) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 14300) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 14200) "$opsi" --vault "$dir" override rust r4.3 3 --note "built and checked" >/dev/null
+    # Five days ago: walkthrough passed on r4.3, with one miss on r4.2.
+    ex_walk=$(entry t2 opsi-examiner examiner "" 7220)
+    register "$dean,$ex_walk"
+    live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+    q1=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 7215) "$opsi" --vault "$dir" ask "When does a mutable borrow block another reader?")
+    as "" 7212 reply "$q1" "Only when you write through it."
+    as t2 7210 record rust r4.2 review fail --question "mutable vs shared borrows" --note "A mutable borrow is exclusive for its active span."
+    q2=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 7208) "$opsi" --vault "$dir" ask "Explain why returning a slice into a local String fails.")
+    as "" 7205 reply "$q2" "The local String drops on return so the slice would dangle."
+    as t2 7202 record rust r4.3 gate pass --question "ownership part project walkthrough" --note "Project and move semantics are solid; borrowing needs a short recap."
+    keep "$ex_walk" 7200
+    # Two days ago: tutor recapped r4.2; the hold has now passed, so one short confirming question is open today.
+    echo '{"address":"t1","name":"opsi-tutor-rust","labels":{}}' >"$fake/get-t1"
+    tut_recap=$(entry t1 opsi-tutor-rust tutor ',"topic":"rust"' 2900)
+    register "$dean,$tut_recap"
+    live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust idle)"
+    qt=$(HC_TERMINAL_ID=t1 OPSI_NOW=$(ago 2890) "$opsi" --vault "$dir" ask "Can a shared reference overlap with an active mutable borrow?")
+    as "" 2885 reply "$qt" "No — a mutable borrow is exclusive for its whole active span, even before any write happens."
+    as t1 2880 record rust r4.2 lesson --note "Recapped exclusive vs shared borrow spans."
+    keep "$tut_recap" 2875
+    OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    as t5 30 say "Your recap is done and the hold has passed. One short question with the examiner finishes Ownership."
+    register ""
+    live ""
+    keep "$dean" 28
     ;;
   recap)
     "$opsi" --vault "$dir" topic hold go >/dev/null
