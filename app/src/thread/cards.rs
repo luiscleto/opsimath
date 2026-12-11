@@ -223,7 +223,7 @@ pub(super) fn results_card(results: &Results, on_appeal: &OnAppeal, frame: &Fram
                         .flex_none()
                         .text_size(px(13.))
                         .text_color(p.muted)
-                        .child("graded by the examiner"),
+                        .child("independent check"),
                 ),
         )
         .child(v_flex().px(px(22.)).pb(px(14.)).children(outcomes))
@@ -280,11 +280,7 @@ fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, fra
                         .flex_none()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.ink2)
-                        .child(match (outcome.passed, outcome.set_aside) {
-                            (true, _) => "Passed",
-                            (false, true) => "Set aside",
-                            (false, false) => "Did not pass",
-                        }),
+                        .child(outcome.verdict()),
                 )
                 .child(
                     div()
@@ -335,7 +331,7 @@ fn result_row(id: &str, outcome: &Outcome, last: bool, on_appeal: &OnAppeal, fra
                     .line_height(relative(1.4))
                     .text_color(p.ink2)
                     .child(div().flex_1().min_w_0().child(
-                        "Think this grade is wrong? Appeal it and the dean will rule on it.",
+                        "Think this result is wrong? Appeal it and the dean will rule on it.",
                     ))
                     .child(
                         controls::quiet_button(

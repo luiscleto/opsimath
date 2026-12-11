@@ -339,20 +339,22 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
     let set_aside = entry.appeal.as_deref() == Some("set-aside");
     let passed = entry.passed() || entry.appeal.as_deref() == Some("regraded");
     let help = if entry.assisted { ", with help" } else { "" };
-    let outcome = |what: &str| match (set_aside, passed) {
+    let outcome = |what: &str, positive: &str| match (set_aside, passed) {
         (true, _) => format!("{what} set aside"),
-        (false, true) => format!("{what} passed{help}"),
-        (false, false) => format!("{what} did not pass{help}"),
+        (false, true) => format!("{what} {positive}{help}"),
+        (false, false) => format!("{what}: needs another look{help}"),
     };
     let grader = entry.by.split(',').next().unwrap_or("").trim();
-    let graded = if grader == "learner" {
-        "recorded by you".to_string()
-    } else {
-        format!("graded by the {grader}")
+    let who = match grader {
+        "learner" => "recorded by you".to_string(),
+        "tutor" => "in a lesson".to_string(),
+        "examiner" => "independent check".to_string(),
+        other if !other.is_empty() => format!("with the {other}"),
+        _ => String::new(),
     };
     let on_appeal = match entry.appeal.as_deref() {
         Some("open") => ", under appeal",
-        Some("regraded") => ", regraded on appeal",
+        Some("regraded") => ", confirmed on appeal",
         Some("set-aside") => ", set aside on appeal",
         Some("upheld") => ", upheld on appeal",
         _ => "",
@@ -363,16 +365,21 @@ fn line(entry: &LogEntry, now: DateTime<Local>) -> Option<Line> {
         "the checker's tests failed"
     };
     let (what, mut how) = match entry.kind {
-        Evidence::Diagnostic => ("Placement check".to_string(), graded),
-        Evidence::Lesson if grader == "learner" => ("Lesson".to_string(), graded),
+        Evidence::Diagnostic => ("Placement check".to_string(), who),
+        Evidence::Lesson if grader == "learner" => ("Lesson".to_string(), who),
         Evidence::Lesson => (format!("Lesson with the {grader}"), String::new()),
-        Evidence::Practice if entry.assisted => (outcome("Practice"), graded),
-        Evidence::Practice => (outcome("Practice"), format!("{graded}, without help")),
-        Evidence::Lab if entry.by.contains("machine") => (outcome("Lab"), checked.to_string()),
-        Evidence::Lab => (outcome("Lab"), graded),
-        Evidence::Review => (outcome("Review"), format!("{graded}{on_appeal}")),
-        Evidence::Gate => (outcome("Exam"), format!("{graded}{on_appeal}")),
-        Evidence::Teach => (outcome("Teach-back"), format!("{graded}{on_appeal}")),
+        Evidence::Practice if entry.assisted => (outcome("Practice", "done"), who),
+        Evidence::Practice => (outcome("Practice", "done"), format!("{who}, without help")),
+        Evidence::Lab if entry.by.contains("machine") => {
+            (outcome("Lab", "done"), checked.to_string())
+        }
+        Evidence::Lab => (outcome("Lab", "done"), who),
+        Evidence::Review => (outcome("Review", "confirmed"), format!("{who}{on_appeal}")),
+        Evidence::Gate => (outcome("Exam", "confirmed"), format!("{who}{on_appeal}")),
+        Evidence::Teach => (
+            outcome("Teach-back", "confirmed"),
+            format!("{who}{on_appeal}"),
+        ),
         Evidence::Override => (
             "Level set by hand".to_string(),
             entry.note.clone().unwrap_or_default(),
@@ -575,14 +582,14 @@ mod tests {
         assert_eq!(
             lines,
             [
-                ("today", "Exam passed", "graded by the examiner"),
-                ("Wed 4 Nov", "Lab passed", "the checker's tests passed"),
+                ("today", "Exam confirmed", "independent check"),
+                ("Wed 4 Nov", "Lab done", "the checker's tests passed"),
                 (
                     "Mon 2 Nov",
-                    "Practice passed, with help",
-                    "graded by the tutor. Counts toward “can follow along”, not “can do with help”."
+                    "Practice done, with help",
+                    "in a lesson. Counts toward “can follow along”, not “can do with help”."
                 ),
-                ("Sun 1 Nov", "Placement check", "graded by the dean"),
+                ("Sun 1 Nov", "Placement check", "with the dean"),
             ]
         );
         assert!(
@@ -656,7 +663,7 @@ mod tests {
         assert_eq!(
             said(&lab),
             (
-                "Lab passed, with help".into(),
+                "Lab done, with help".into(),
                 "the checker's tests passed. Counts toward “can follow along”, not “can do with help”.".into(),
                 true
             )
@@ -664,16 +671,16 @@ mod tests {
         assert_eq!(
             said(&failed),
             (
-                "Practice did not pass, with help".into(),
-                "graded by the tutor".into(),
+                "Practice: needs another look, with help".into(),
+                "in a lesson".into(),
                 true
             )
         );
         assert_eq!(
             said(&regraded),
             (
-                "Exam passed".into(),
-                "graded by the examiner, regraded on appeal".into(),
+                "Exam confirmed".into(),
+                "independent check, confirmed on appeal".into(),
                 true
             )
         );
@@ -681,22 +688,22 @@ mod tests {
             said(&aside),
             (
                 "Review set aside".into(),
-                "graded by the examiner, set aside on appeal".into(),
+                "independent check, set aside on appeal".into(),
                 false
             )
         );
         assert_eq!(
             said(&open),
             (
-                "Exam did not pass".into(),
-                "graded by the examiner, under appeal".into(),
+                "Exam: needs another look".into(),
+                "independent check, under appeal".into(),
                 true
             )
         );
         assert_eq!(
             said(&by_hand),
             (
-                "Practice passed".into(),
+                "Practice done".into(),
                 "recorded by you, without help".into(),
                 true
             )

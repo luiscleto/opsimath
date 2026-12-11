@@ -366,9 +366,9 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                         lesson_title(views, &one.node)
                     ),
                     match counted[0] {
-                        (true, _) => "passed",
+                        (true, _) => "confirmed",
                         (false, true) => "set aside",
-                        (false, false) => "did not pass",
+                        (false, false) => "needs another look",
                     }
                     .to_string(),
                 ),
@@ -380,14 +380,16 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                         count(Graded::Review),
                     );
                     let mut parts = Vec::new();
-                    if failed > 0 {
-                        parts.push(format!("{} did not pass", number(failed)));
+                    if failed == 1 {
+                        parts.push("one needs another look".to_string());
+                    } else if failed > 1 {
+                        parts.push(format!("{} need another look", number(failed)));
                     }
                     if aside > 0 {
                         parts.push(format!("{} set aside", number(aside)));
                     }
                     let detail = match parts.is_empty() {
-                        true => "all passed".to_string(),
+                        true => "all confirmed".to_string(),
                         false => parts.join(", "),
                     };
                     (title, detail)
@@ -962,8 +964,8 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Exam and a review", "one did not pass"),
-                ("Exam · Errors as values", "passed"),
+                ("Exam and a review", "one needs another look"),
+                ("Exam · Errors as values", "confirmed"),
                 ("Result and the ? operator", "lesson · Rust · 5 min"),
             ]
         );
@@ -991,7 +993,7 @@ mod tests {
         };
         let day = super::day(&plan, &seen, now());
         assert_eq!(day.steps[0].title, "Exam and a review");
-        assert_eq!(day.steps[0].detail, "all passed");
+        assert_eq!(day.steps[0].detail, "all confirmed");
         assert_eq!(day.steps.len(), 2, "a run's grades are one row");
     }
 
@@ -1083,7 +1085,7 @@ mod tests {
             ..today(vec![])
         };
         let day = super::day(&one, &views(&[], &[], Some(&one)), now());
-        assert_eq!(day.steps[0].detail, "passed");
+        assert_eq!(day.steps[0].detail, "confirmed");
     }
 
     #[test]

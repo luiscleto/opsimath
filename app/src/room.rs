@@ -470,40 +470,39 @@ fn card(
             refused: x.ink,
             show_refused: true,
         };
-        body =
-            body.child(
-                v_flex()
-                    .relative()
-                    .w_full()
-                    .child(field)
-                    .children(
-                        tray.as_ref()
-                            .and_then(|tray| files::chips(tray, locked, chip_look))
-                            .map(|chips| chips.mt(px(10.))),
-                    )
-                    .child(
-                        h_flex()
-                            .mt(px(14.))
-                            .gap(px(14.))
-                            .items_center()
-                            .text_size(px(13.5))
-                            .text_color(x.muted)
-                            .child(div().flex_1().min_w_0().child(
-                                "You can edit this until you send it. Once sent, it is graded.",
-                            ))
-                            .child(send),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.))
-                            .min_h(px(17.))
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(x.muted)
-                            .when(gate.shows_send_hint(focused), |el| el.child(hint)),
-                    )
-                    .child(controls::reveal_in_scroll(reveal_answer)),
-            );
+        body = body.child(
+            v_flex()
+                .relative()
+                .w_full()
+                .child(field)
+                .children(
+                    tray.as_ref()
+                        .and_then(|tray| files::chips(tray, locked, chip_look))
+                        .map(|chips| chips.mt(px(10.))),
+                )
+                .child(
+                    h_flex()
+                        .mt(px(14.))
+                        .gap(px(14.))
+                        .items_center()
+                        .text_size(px(13.5))
+                        .text_color(x.muted)
+                        .child(div().flex_1().min_w_0().child(
+                            "You can edit this until you send it. Once sent, it cannot be changed.",
+                        ))
+                        .child(send),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .min_h(px(17.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(x.muted)
+                        .when(gate.shows_send_hint(focused), |el| el.child(hint)),
+                )
+                .child(controls::reveal_in_scroll(reveal_answer)),
+        );
     } else if let Some(answer) = &room.answer {
         body = body.child(
             v_flex()

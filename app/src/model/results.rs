@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Graded, GradedResult, MapNode, NextExam, Role, Time, find_node};
+use crate::views::{Graded, GradedResult, NextExam, Role, Time};
 
 use super::Views;
 use super::chapters::{lesson_title, subject_title};
@@ -52,14 +52,23 @@ pub struct Outcome {
     pub set_aside: bool,
     /// "exam · Rust".
     pub detail: String,
-    /// The examiner's note on a grade that did not pass, when it left one.
+    /// The examiner's note on a miss, when it left one.
     pub reason: Option<String>,
-    /// How its level moved, said so a drop reads as plainly as a rise: "Down a level: from
-    /// 4, can do alone, to 3, can do with help."
+    /// The lesson's standing when it moved up: "Now: can do alone."
     pub level: Option<String>,
     /// What examines it next, or what it waits for.
     pub then: Option<String>,
     pub appeal: Appeal,
+}
+
+impl Outcome {
+    pub fn verdict(&self) -> &'static str {
+        match (self.passed, self.set_aside) {
+            (true, _) => "Confirmed",
+            (false, true) => "Set aside",
+            (false, false) => "Needs another look",
+        }
+    }
 }
 
 /// Where a result stands on appeal.
@@ -126,7 +135,7 @@ pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>
         passed,
         set_aside,
         reason: result.note.clone().filter(|_| !passed && !set_aside),
-        level: level_moved(result, find_node(views.map, &result.node)),
+        level: level_moved(result),
         then: result
             .next
             .as_ref()
@@ -148,45 +157,19 @@ pub(super) fn counts_as(result: &GradedResult) -> (bool, bool) {
 /// The dean's ruling on an appeal, in words.
 pub(super) fn ruling_words(ruling: &str) -> &'static str {
     match ruling {
-        "upheld" => "Appeal decided: the grade stands.",
-        "regraded" => "Regraded: it counts as passed.",
+        "upheld" => "Appeal decided: the result stands.",
+        "regraded" => "Appeal decided: confirmed.",
         "set-aside" => "Set aside: it counts for nothing.",
         _ => "The dean has ruled.",
     }
 }
 
-/// How the lesson's level moved, by the engine's levels before and after, or the map's
-/// level now without them. A level reads as its number and its words, as the learner
-/// knows them.
-fn level_moved(result: &GradedResult, node: Option<&MapNode>) -> Option<String> {
-    let named = |level: u8| format!("{level}, {}", level_words(level));
-    let after = result.level_after.or(node.map(|n| n.level))?;
-    let Some(before) = result.level_before else {
-        return Some(format!("Now at {}.", named(after)));
+/// The lesson's standing when this check moved it up, in opsi's level words.
+fn level_moved(result: &GradedResult) -> Option<String> {
+    let (Some(before), Some(after)) = (result.level_before, result.level_after) else {
+        return None;
     };
-    let steps = |by: u8| match by {
-        1 => "a level".to_string(),
-        2 => "two levels".to_string(),
-        3 => "three levels".to_string(),
-        _ => format!("{by} levels"),
-    };
-    Some(if after > before {
-        format!(
-            "Up {}: from {}, to {}.",
-            steps(after - before),
-            named(before),
-            named(after)
-        )
-    } else if after < before {
-        format!(
-            "Down {}: from {}, to {}.",
-            steps(before - after),
-            named(before),
-            named(after)
-        )
-    } else {
-        format!("Still at {}.", named(after))
-    })
+    (after > before).then(|| format!("Now: {}.", level_words(after)))
 }
 
 /// What examines the lesson next, in words.
@@ -222,10 +205,7 @@ fn next_words(next: &NextExam, result: &GradedResult, now: DateTime<Local>) -> O
         "level" => {
             let level = level_words(next.level?);
             Some(if again {
-                format!(
-                    "The {} opens again once it is back at “{level}”.",
-                    kind.name()
-                )
+                format!("The {} opens again once it is at “{level}”.", kind.name())
             } else {
                 format!("The {} opens once it is at “{level}”.", kind.name())
             })
@@ -453,9 +433,10 @@ mod tests {
         );
         assert!(!rows.iter().any(|row| matches!(row, Row::Next(_))));
         let card = results_card(&rows[..4]);
+        assert_eq!(card.outcomes[0].verdict(), "Confirmed");
         assert_eq!(
             card.outcomes[0].level.as_deref(),
-            Some("Up a level: from 3, can do with help, to 4, can do alone.")
+            Some("Now: can do alone.")
         );
     }
 
@@ -523,15 +504,13 @@ mod tests {
         let plan = today(vec![]);
         let shown = outcome(&views(&[], &[], Some(&plan)), &regraded, now());
         assert!(shown.passed);
+        assert_eq!(shown.verdict(), "Confirmed");
         assert_eq!(shown.reason, None, "the old reason for not passing goes");
-        assert_eq!(
-            shown.level.as_deref(),
-            Some("Up a level: from 3, can do with help, to 4, can do alone.")
-        );
+        assert_eq!(shown.level.as_deref(), Some("Now: can do alone."));
         assert_eq!(
             shown.appeal,
             Appeal::Filed {
-                status: "Regraded: it counts as passed.".into(),
+                status: "Appeal decided: confirmed.".into(),
                 reason: Some("The transfer answer did use From.".into()),
             }
         );
@@ -603,22 +582,28 @@ mod tests {
         };
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
         let card = results_card(&rows);
+        let verdicts: Vec<&str> = card.outcomes.iter().map(Outcome::verdict).collect();
+        assert_eq!(
+            verdicts,
+            [
+                "Confirmed",
+                "Needs another look",
+                "Needs another look",
+                "Confirmed",
+            ]
+        );
         let level: Vec<Option<&str>> = card.outcomes.iter().map(|o| o.level.as_deref()).collect();
         assert_eq!(
             level,
-            [
-                Some("Still at 4, can do alone."),
-                Some("Down a level: from 3, can do with help, to 2, can follow along."),
-                None,
-                Some("Now at 3, can do with help."),
-            ]
+            [None, None, None, None],
+            "only a move up states the lesson's standing"
         );
         let then: Vec<Option<&str>> = card.outcomes.iter().map(|o| o.then.as_deref()).collect();
         assert_eq!(
             then,
             [
                 Some("The next review opens Tue 12 Jan."),
-                Some("The exam opens again once it is back at “can do with help”."),
+                Some("The exam opens again once it is at “can do with help”."),
                 Some("It waits for the dean's ruling on the appeal."),
                 None,
             ]
@@ -631,7 +616,7 @@ mod tests {
         assert_eq!(
             card.outcomes[1].appeal,
             Appeal::Filed {
-                status: "Appeal decided: the grade stands.".into(),
+                status: "Appeal decided: the result stands.".into(),
                 reason: Some("The transfer answer missed From.".into())
             }
         );
@@ -691,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_reads_as_plainly_as_a_rise() {
+    fn standing_is_shown_only_when_the_lesson_moved_up() {
         let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
         let messages = exam_run(&examiner);
         let mut plan = today(vec![]);
@@ -711,6 +696,7 @@ mod tests {
             moved("rust/r4.1", 4, 3),
             moved("rust/r9.1", 3, 4),
             moved("rust/r9.2", 4, 2),
+            moved("rust/r9.3", 4, 4),
         ];
         let rows = rows_of(
             views(&messages, &[], Some(&plan)),
@@ -723,14 +709,7 @@ mod tests {
             .iter()
             .map(|o| o.level.clone())
             .collect();
-        assert_eq!(
-            level,
-            [
-                Some("Down a level: from 4, can do alone, to 3, can do with help.".into()),
-                Some("Up a level: from 3, can do with help, to 4, can do alone.".into()),
-                Some("Down two levels: from 4, can do alone, to 2, can follow along.".into()),
-            ]
-        );
+        assert_eq!(level, [None, Some("Now: can do alone.".into()), None, None]);
     }
 
     #[test]
