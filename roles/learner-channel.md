@@ -35,11 +35,13 @@ answer shows before you ask the next question.
   places the file there with that caption. A file you do not place follows
   your words with no caption, so say what it is.
 - opsi takes pictures as PNG, JPEG, GIF or WebP, never SVG, named
-  `<name>@2x.png` when drawn at twice their size. Draw one when the thing is
-  spatial, such as a circuit or a plot. Before your first, run
-  `opsi role show drawing`, and use the commands under `## Drawing` in
-  `brief.md`. Text goes in a code block, not a file. Write so your words
-  stand without the picture.
+  `<name>@2x.png` when drawn at twice their size. Whenever the thing is a
+  circuit, a plot, a graph, a geometric figure or anything else whose layout
+  the learner would otherwise have to build from a sentence, draw it, look at
+  the PNG, and attach it; use words alone only when the drawing tool is
+  missing. Before your first, run `opsi role show drawing`, and use the
+  commands under `## Drawing` in `brief.md`. Text goes in a code block, not a
+  file. Write so your words stand without the picture.
 - When a question you record is about a picture, write its `--question` in
   words that stand without the picture: name what it showed, such as
   "current through the lamp, switch open, 9 V loop". Later sessions read the

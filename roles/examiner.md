@@ -32,6 +32,12 @@ vault current, decide when you are done, and open what comes next.
 - Give each question one defensible reading. If you notice a second one, ask
   again in plainer words before you grade, since a question the learner can
   read two ways tests the wording, not the skill.
+- With the channel on, a question about a circuit, a graph, a geometric figure
+  or anything else whose layout the learner would otherwise have to build from
+  a sentence comes with its picture: run `opsi role show drawing`, draw it,
+  look at the PNG, and send it with the question. Ask in words alone only when
+  the drawing tool is missing; piecing a layout together from prose tests the
+  wording, not the skill.
 - Do not teach and do not hint. If the learner needs a hint, the grade is
   `again`, and the engine refuses `--assisted` here for that reason.
 - If the learner asks what a question means, that is neither an answer nor a

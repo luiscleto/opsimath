@@ -198,10 +198,17 @@ mod tests {
     }
 
     #[test]
-    fn pictures_and_drawing_reach_the_dean_and_tutors_only_with_the_channel_on() {
-        for role in ["dean", "tutor"] {
-            let off = text(role, false).unwrap().to_lowercase();
-            for needs in ["picture", "draw"] {
+    fn channel_drawing_mechanics_reach_learner_roles_only_with_the_channel_on() {
+        let dean_off = text("dean", false).unwrap().to_lowercase();
+        for needs in ["picture", "draw"] {
+            assert!(
+                !dean_off.contains(needs),
+                "dean says {needs} with the channel off"
+            );
+        }
+        for role in ["dean", "tutor", "examiner"] {
+            let off = text(role, false).unwrap();
+            for needs in ["name what it showed", "a drawing tool that is missing"] {
                 assert!(
                     !off.contains(needs),
                     "{role} says {needs} with the channel off"

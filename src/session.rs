@@ -1085,4 +1085,30 @@ mod tests {
         }
         assert!(!text.contains("say so with `opsi say` and ask"));
     }
+
+    #[test]
+    fn roles_that_ask_about_layouts_draw_and_check_a_picture_first() {
+        for role in [TUTOR, EXAMINER] {
+            let text = words(role);
+            for phrase in [
+                "a circuit, a graph, a geometric figure",
+                "run `opsi role show drawing`",
+                "look at the PNG",
+                "only when the drawing tool is missing",
+            ] {
+                assert!(text.contains(phrase), "{role}: {phrase}");
+            }
+        }
+        let channel = CHANNEL_TEXT
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for phrase in [
+            "a circuit, a plot, a graph, a geometric figure",
+            "look at the PNG, and attach it",
+            "only when the drawing tool is missing",
+        ] {
+            assert!(channel.contains(phrase), "channel: {phrase}");
+        }
+    }
 }

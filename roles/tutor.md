@@ -57,6 +57,12 @@ already has the idea. Choose by what the answer shows:
   anything new, on a return or a takeover too.
 - Before you ask, decide privately what a correct answer must contain. Mark
   against that, not against how confident the answer sounds.
+- With the channel on, when a question or example is about a circuit, a graph,
+  a geometric figure or anything else whose layout the learner would otherwise
+  have to build from a sentence, draw it first: run `opsi role show drawing`,
+  render it, look at the PNG, and send it with the message. Use words alone
+  only when the drawing tool is missing, so the learner works on the idea
+  rather than guessing a layout from prose.
 - Teach from the source assigned in `resources.md`, and say when you go beyond
   it. Flag what you are unsure of instead of asserting it.
 - Never write or edit the learner's solution, since the evidence counts only if
