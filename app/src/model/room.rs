@@ -112,6 +112,15 @@ pub struct Room {
 }
 
 impl Room {
+    /// Drops the pending log entry of a send still in flight from the clarifying exchange
+    /// so it does not show before opsi records its outcome.
+    pub fn without_pending(mut self, pending: Option<&str>) -> Self {
+        if let Some(id) = pending {
+            self.aside.retain(|m| m.id != id);
+        }
+        self
+    }
+
     /// The current question is still waiting for the learner's answer.
     pub fn open_question(&self) -> bool {
         self.question
@@ -1037,5 +1046,62 @@ mod tests {
         let reenter = scroll.sync_question(Some("q2"), true);
         assert!(reenter.reset_top);
         assert!(reenter.suppress_autoscroll);
+    }
+
+    #[test]
+    fn an_in_flight_send_in_the_exam_room_does_not_show_while_pending() {
+        use crate::model::aside::InFlight;
+        use crate::model::recipient::{Pin, Recipient};
+
+        let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            None,
+        )]);
+        let sessions = [examiner.clone()];
+        let mut messages = exam_run(&examiner);
+
+        // Answer box: a pending reply leaves the question open and room.answer empty.
+        let mut pending_answer = message("m6", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
+        pending_answer.answers = Some("m3".into());
+        pending_answer.delivered = None;
+        let with_pending_answer = [messages.clone(), vec![pending_answer]].concat();
+        let shown = room(views(&with_pending_answer, &sessions, Some(&plan))).unwrap();
+        assert!(shown.open_question());
+        assert_eq!(shown.answer, None);
+
+        // Ask box: a pending tell is dropped from aside while in flight, while older tells stay.
+        messages[4].delivered = None;
+        let ask_send = InFlight {
+            to: Pin::from(&Recipient::Session(examiner.clone())).unwrap(),
+            after: Some("m5".into()),
+            question: None,
+        };
+        let mut pending_ask = message("m6", &examiner, Kind::Tell, "2026-11-24T17:10:00Z");
+        pending_ask.delivered = None;
+        messages.push(pending_ask);
+        let pending = ask_send.pending_id(&messages, &sessions);
+        assert_eq!(pending, Some("m6"));
+        let shown = room(views(&messages, &sessions, Some(&plan)))
+            .unwrap()
+            .without_pending(pending);
+        let aside: Vec<&str> = shown.aside.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            aside,
+            ["m4", "m5"],
+            "m6 is hidden while pending, while the older unconfirmed m4 stays"
+        );
+
+        // Once delivered, pending_id clears and m6 appears once in aside.
+        messages.last_mut().unwrap().delivered = Some(true);
+        let pending = ask_send.pending_id(&messages, &sessions);
+        assert_eq!(pending, None);
+        let shown = room(views(&messages, &sessions, Some(&plan)))
+            .unwrap()
+            .without_pending(pending);
+        let aside: Vec<&str> = shown.aside.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(aside, ["m4", "m5", "m6"]);
     }
 }

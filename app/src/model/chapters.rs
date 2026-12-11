@@ -277,11 +277,16 @@ pub(super) fn struck_key(key: &str) -> String {
 /// with a run belongs to that run, and one without belongs to none: it joins the runless
 /// chapter of its session on its day. Struck messages are chapters of their own.
 pub(super) fn chapters<'a>(views: &Views<'a>) -> Vec<Chapter<'a>> {
+    chapters_without(views, None)
+}
+
+/// As `chapters`, skipping the message whose id is `skip` while a send is still in flight.
+pub(super) fn chapters_without<'a>(views: &Views<'a>, skip: Option<&str>) -> Vec<Chapter<'a>> {
     let mut out: Vec<Chapter<'a>> = Vec::new();
     for message in views
         .messages
         .iter()
-        .filter(|m| m.role.speaks() && m.kind != Kind::Other)
+        .filter(|m| m.role.speaks() && m.kind != Kind::Other && skip != Some(m.id.as_str()))
     {
         let run = message.run;
         let day = |at: Time| at.with_timezone(&Local).date_naive();

@@ -27,7 +27,7 @@ mod fixtures;
 mod walk;
 
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
-pub use self::aside::{Boxed, same};
+pub use self::aside::{Boxed, InFlight, same};
 pub use self::chapters::{Head, NO_REASON, Row, RowFocus, RowFocusState};
 pub use self::day::{
     Coming, Day, DayStep, HomeLead, Next, StepState, Subject, day, hold_days, minutes_label,

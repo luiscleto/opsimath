@@ -172,6 +172,7 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             days: 0,
             now,
             stay: None,
+            in_flight: None,
         },
         all: &all,
         offer: false,

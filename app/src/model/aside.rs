@@ -2,7 +2,7 @@
 //! put aside while it writes elsewhere, and the send on its way.
 
 use crate::drafts::{Attached, Draft};
-use crate::views::{Limits, Role, Session};
+use crate::views::{Kind, Limits, Message, Role, Session};
 
 use super::recipient::Pin;
 
@@ -111,6 +111,58 @@ pub fn same(a: &Pin, b: &Pin, sessions: &[Session]) -> bool {
     conversation(a, sessions) == conversation(b, sessions)
 }
 
+/// Identifies a send currently in flight, before opsi's answer comes back: the
+/// conversation it went to, the last message id read before it began, and the question it
+/// answers, if any.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InFlight {
+    pub to: Pin,
+    pub after: Option<String>,
+    pub question: Option<String>,
+}
+
+impl InFlight {
+    /// The message in `messages` that this send became once opsi logged it: the first
+    /// matching reply or tell to its conversation logged after `self.after`.
+    pub fn logged<'a>(&self, messages: &'a [Message], sessions: &[Session]) -> Option<&'a Message> {
+        let start = match &self.after {
+            Some(id) => messages.iter().position(|m| m.id == *id)? + 1,
+            None => 0,
+        };
+        let to = conversation(&self.to, sessions);
+        messages[start..].iter().find(|m| {
+            if m.struck {
+                return false;
+            }
+            let same_kind = match &self.question {
+                Some(ask) => m.kind == Kind::Reply && m.answers.as_deref() == Some(ask.as_str()),
+                None => m.kind == Kind::Tell,
+            };
+            if !same_kind {
+                return false;
+            }
+            match &to {
+                Pin::Run { id, run, .. } => {
+                    m.session == *id
+                        && match &self.question {
+                            Some(_) => m.run.is_none_or(|r| r == *run),
+                            None => m.run == Some(*run),
+                        }
+                }
+                Pin::NewDean => m.role == Role::Dean,
+            }
+        })
+    }
+
+    /// The id of the pending log entry for this send while opsi has written its first line
+    /// and not yet its outcome.
+    pub fn pending_id<'a>(&self, messages: &'a [Message], sessions: &[Session]) -> Option<&'a str> {
+        self.logged(messages, sessions)
+            .filter(|m| m.delivered.is_none())
+            .map(|m| m.id.as_str())
+    }
+}
+
 /// A send on its way: the conversation it goes to, and the words and files that went,
 /// which left that conversation's draft when the learner sent them.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +171,20 @@ pub struct OnTheWay {
     pub sent: Boxed,
     /// It went to whichever dean opens: opsi starts one for it, and that dean is its.
     pub new_dean: bool,
+    /// The last message id read before this send began.
+    pub after: Option<String>,
+    /// The question this send answers, when it is a reply rather than a tell.
+    pub question: Option<String>,
+}
+
+impl OnTheWay {
+    pub fn in_flight(&self) -> InFlight {
+        InFlight {
+            to: self.to.clone(),
+            after: self.after.clone(),
+            question: self.question.clone(),
+        }
+    }
 }
 
 /// The draft for a session that closed which the learner's press of Start took along, held
@@ -256,11 +322,11 @@ impl Aside {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Aside, Boxed};
+    use super::{Aside, Boxed, InFlight};
     use crate::drafts::{Attached, Draft};
-    use crate::model::fixtures::{session, tutor};
+    use crate::model::fixtures::{message, session, tutor};
     use crate::model::recipient::{Pin, Recipient};
-    use crate::views::{Limits, Role};
+    use crate::views::{Kind, Limits, Role};
 
     fn picture(name: &str) -> Attached {
         Attached::new(
@@ -393,5 +459,94 @@ mod tests {
             aside.get(&open).unwrap().text,
             "came back\n\nbefore it opened\n\nonce open"
         );
+    }
+
+    #[test]
+    fn an_in_flight_send_matches_by_cursor_conversation_and_kind_never_text() {
+        let tut = tutor("t1", "2026-11-24T16:00:00Z");
+        let later_tut = tutor("t1", "2026-11-24T17:00:00Z");
+        let dean = session("t5", Role::Dean, "2026-11-24T08:00:00Z");
+        let to_tut = Pin::from(&Recipient::Session(tut.clone())).unwrap();
+
+        let mut old_reply = message("m1", &tut, Kind::Reply, "2026-11-24T16:05:00Z");
+        old_reply.answers = Some("m0".into());
+        old_reply.text = "yes".into();
+        let ask = message("m2", &tut, Kind::Ask, "2026-11-24T16:06:00Z");
+
+        let sending = InFlight {
+            to: to_tut.clone(),
+            after: Some("m2".into()),
+            question: Some("m2".into()),
+        };
+
+        // Earlier messages and non-matching messages after the cursor do not match.
+        let mut wrong_kind = message("m3", &tut, Kind::Tell, "2026-11-24T16:07:00Z");
+        wrong_kind.delivered = None;
+        let mut wrong_ask = message("m4", &tut, Kind::Reply, "2026-11-24T16:07:01Z");
+        wrong_ask.answers = Some("m0".into());
+        wrong_ask.delivered = None;
+        let mut wrong_session = message("m5", &dean, Kind::Reply, "2026-11-24T16:07:02Z");
+        wrong_session.answers = Some("m2".into());
+        wrong_session.delivered = None;
+        let mut wrong_run = message("m6", &later_tut, Kind::Reply, "2026-11-24T17:01:00Z");
+        wrong_run.answers = Some("m2".into());
+        wrong_run.delivered = None;
+        let mut struck = message("m7", &tut, Kind::Reply, "2026-11-24T16:07:03Z");
+        struck.answers = Some("m2".into());
+        struck.struck = true;
+        struck.delivered = None;
+        let say = message("m8", &tut, Kind::Say, "2026-11-24T16:07:04Z");
+
+        let mut log = vec![
+            old_reply,
+            ask,
+            wrong_kind,
+            wrong_ask,
+            wrong_session,
+            wrong_run,
+            struck,
+            say,
+        ];
+        let sessions = [tut.clone()];
+        assert_eq!(sending.logged(&log, &sessions), None);
+        assert_eq!(sending.pending_id(&log, &sessions), None);
+
+        // The pending reply matches even with different text, and pending_id names it.
+        let mut pending = message("m9", &tut, Kind::Reply, "2026-11-24T16:08:00Z");
+        pending.answers = Some("m2".into());
+        pending.text = "something else".into();
+        pending.delivered = None;
+        log.push(pending);
+        assert_eq!(
+            sending.logged(&log, &sessions).map(|m| m.id.as_str()),
+            Some("m9")
+        );
+        assert_eq!(sending.pending_id(&log, &sessions), Some("m9"));
+
+        // Once delivered (or refused), logged still matches, while pending_id clears.
+        log.last_mut().unwrap().delivered = Some(true);
+        assert_eq!(
+            sending.logged(&log, &sessions).map(|m| m.id.as_str()),
+            Some("m9")
+        );
+        assert_eq!(sending.pending_id(&log, &sessions), None);
+        log.last_mut().unwrap().delivered = Some(false);
+        assert_eq!(
+            sending.logged(&log, &sessions).map(|m| m.id.as_str()),
+            Some("m9")
+        );
+        assert_eq!(sending.pending_id(&log, &sessions), None);
+
+        // NewDean matches a tell to the dean that opens, even before sessions lists it.
+        let new_dean = InFlight {
+            to: Pin::NewDean,
+            after: Some("m9".into()),
+            question: None,
+        };
+        let mut dean_tell = message("m10", &dean, Kind::Tell, "2026-11-24T16:09:00Z");
+        dean_tell.delivered = None;
+        log.push(dean_tell);
+        assert_eq!(new_dean.pending_id(&log, &[]), Some("m10"));
+        assert_eq!(new_dean.pending_id(&log, &[dean]), Some("m10"));
     }
 }

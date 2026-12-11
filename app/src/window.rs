@@ -33,8 +33,8 @@ use crate::controls;
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
 use crate::model::{
-    self, Boxed, Event, Pin, Place, Recipient, Room, RoomBox, RoomScroll, Row, Show, Terminal,
-    Views, World,
+    self, Boxed, Event, InFlight, Pin, Place, Recipient, Room, RoomBox, RoomScroll, Row, Show,
+    Terminal, Views, World,
 };
 use crate::opsi::Opsi;
 use crate::settings::Widths;
@@ -150,6 +150,9 @@ pub struct Workspace {
     sending: Option<Role>,
     /// The box whose message is on its way.
     sending_box: Option<Which>,
+    /// Identifies a non-thread send currently on its way, so a watcher refresh never draws
+    /// its pending log line as unconfirmed.
+    in_flight: Option<InFlight>,
     notices: send::Notices,
 
     /// The files waiting in each box.
@@ -419,6 +422,7 @@ impl Workspace {
             appealing: Vec::new(),
             sending: None,
             sending_box: None,
+            in_flight: None,
             notices: send::Notices::default(),
             drafts: HashMap::new(),
             chip_focus: HashMap::new(),
@@ -565,9 +569,25 @@ impl Workspace {
         self.place.recipient(self.views())
     }
 
+    /// Identifies the send currently on its way, from whichever box started it.
+    fn in_flight(&self) -> Option<InFlight> {
+        self.place
+            .on_the_way
+            .as_ref()
+            .map(|way| way.in_flight())
+            .or_else(|| self.in_flight.clone())
+    }
+
     /// The room that has the window.
     fn room(&self) -> Option<Room> {
-        self.place.room(self.views())
+        let views = self.views();
+        let in_flight = self.in_flight();
+        let pending = in_flight
+            .as_ref()
+            .and_then(|sending| sending.pending_id(views.messages, views.sessions));
+        self.place
+            .room(views)
+            .map(|room| room.without_pending(pending))
     }
 
     /// What an event is judged against, with no control pressed that takes a draft along.
@@ -637,6 +657,7 @@ impl Workspace {
         let away = self.away.take();
         let results_of = self.step(Event::Look { at_end, away }, cx);
         let recipient = self.recipient();
+        let in_flight = self.in_flight();
         let thread = model::thread(
             self.views(),
             Show {
@@ -646,6 +667,7 @@ impl Workspace {
                 days: self.days_back,
                 now: Local::now(),
                 stay: self.place.stay.as_ref(),
+                in_flight: in_flight.as_ref(),
             },
         );
         self.most_days_back = thread.earlier;

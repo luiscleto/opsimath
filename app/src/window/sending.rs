@@ -10,7 +10,9 @@ use gpui_kit::*;
 use crate::confine;
 use crate::controls;
 use crate::drafts::Which;
-use crate::model::{self, Appealed, Back, Event, Landed, Landing, Recipient, ReplyBox};
+use crate::model::{
+    self, Appealed, Back, Event, InFlight, Landed, Landing, Pin, Recipient, ReplyBox,
+};
 use crate::send::{self, Notice};
 use crate::views::{Delivery, Message, Role, Time};
 
@@ -226,6 +228,14 @@ impl Workspace {
         let role = recipient.role();
         let run = recipient.run();
         let mark = self.messages().last().map(|m| m.id.clone());
+        self.in_flight = (which != Which::Thread)
+            .then(|| Pin::from(&recipient))
+            .flatten()
+            .map(|to| InFlight {
+                to,
+                after: mark.clone(),
+                question: question.clone(),
+            });
         self.sending = Some(role);
         self.sending_box = Some(which);
         if !field.read(cx).focus_handle(cx).is_focused(window) {
@@ -260,6 +270,7 @@ impl Workspace {
                 this.show_box_text(window, cx);
                 this.sending = None;
                 this.sending_box = None;
+                this.in_flight = None;
                 this.keep_messages(began, messages);
                 this.keep_sessions(began, sessions, cx);
                 let send::Handed {

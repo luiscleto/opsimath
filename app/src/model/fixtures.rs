@@ -163,6 +163,7 @@ pub(super) fn shown(
             days,
             now: now(),
             stay: None,
+            in_flight: None,
         },
     );
     labels(&thread.rows)
@@ -306,6 +307,7 @@ pub(super) fn rows_of(
             days,
             now: now(),
             stay: None,
+            in_flight: None,
         },
     )
     .rows
