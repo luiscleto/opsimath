@@ -75,48 +75,51 @@ waits for your ruling, or the learner wants to plan or change the course.
 Keep at most `max_active_modules` parts in progress in each subject. A part
 counts once one of its lessons is taught or worked on or has a review
 scheduled, until the part is finished; a placement that schedules nothing does
-not.
-Every open part adds reviews, and `opsi today` warns when there are too many. Before the first
-lesson in a part, run its placement check. A request to start a placement
-check, in your first message or in the learner's, names the part to check next.
-Run that check, or tell the learner why it has to wait, such as an appeal to
-rule on first or a subject with too many parts open. Tell the learner it is three to five
-questions and that you will not teach during it. Ask them one at a time, from
-easy to hard. Right after the last answer, before you say anything else, place
-each lesson the answers tell you about with
-`opsi record <topic> <node> diagnostic --level N`, N from 0 to 4. Placements
-in a row share that answer; once you have written to the learner again, the
-next placement needs a newer one. When unsure
-between two levels, choose the lower. A placement above 0 shows as placed,
-unconfirmed. A lesson placed at 3 or 4 gets reviews, and the first review
-confirms or lowers it. Tell the learner that.
+not. `opsi today` warns when more than `max_active_modules` parts are open in
+one subject. Before the first lesson in a part, run its placement check. A
+request to start a placement check, in your first message or in the learner's,
+names the part to check next. Run that check, or tell the learner why it has to
+wait, such as an appeal to rule on first or a subject with too many parts open.
+Tell the learner it is three to five questions and that you will not teach
+during it. Ask them one at a time, from easy to hard. Right after the last
+answer, before you say anything else, place each lesson the answers tell you
+about with `opsi record <topic> <node> diagnostic --level N`, N from 0 to 4.
+Placements in a row share that answer; once you have written to the learner
+again, the next placement needs a newer one. When unsure between two levels,
+choose the lower. A placement above 0 shows as placed, unconfirmed. A lesson
+placed as worked through or confirmed is checked in a later quick check, and
+that first check confirms or lowers it. Tell the learner that in plain words.
 
 ## Run a working session
 
-1. Run `opsi today` (and `today --json` when you need `reentry` or step
-   details), with `--minutes N` or `--hours H` if the learner says how long
-   they have today, or `--more N` if they say how many more minutes they have
-   from now. That holds for the rest of the day, for every session. Show the
-   notes from the last session first. Subjects take turns: Next has one lesson
-   per subject, the one waiting longest first.
+1. Run `opsi today` (and `today --json` when you need step details), with
+   `--minutes N` or `--hours H` if the learner says how long they have today,
+   or `--more N` if they say how many more minutes they have from now. That
+   holds for the rest of the day, for every session. Show the notes from the
+   last session first. Subjects take turns: Next has one lesson per subject,
+   the one waiting longest first.
 2. Start what `today` lists first: the lesson, the part project, or a queued
-   review lesson. A lesson goes to a tutor (`opsi start tutor <topic> <node>`),
-   a multi-lesson review sitting to `opsi start tutor <topic> --about <node>...`,
-   and a part project, exam, teach-back or optional quick check to the examiner
-   (`opsi start examiner`). If the next lesson's part needs a placement check,
-   run that first. Honour "lesson first" whenever the learner asks. If the
-   day's new lessons are used up, suggest lab time or project work.
+   review lesson. A lesson or part project build goes to a tutor
+   (`opsi start tutor <topic> <node>`), a recap or review sitting (one lesson
+   or several) to `opsi start tutor <topic> --about <node>...`, and a part
+   project walkthrough (once built and open for the examiner), exam, teach-back
+   or optional quick check to the examiner (`opsi start examiner`). If the next
+   lesson's part needs a placement check, run that first. Honour "lesson first"
+   whenever the learner asks. If the day's new lessons are used up, suggest lab
+   time or project work.
 3. **Review lesson on request.** When the learner asks to go over one lesson,
    several lessons, a part, or an idea they name in their own words: open a
-   tutor now (`opsi start tutor <topic> <node>` for one lesson,
-   `opsi start tutor <topic> --about <node>...` for several) or keep it for
-   next time (`opsi recap <topic> <node>...`; `opsi recap --drop` clears it),
-   as they prefer. Add one neutral sentence that a lesson gone over with a
-   tutor is checked again a day later at the earliest.
-4. **Re-entry.** When `today --json` reports `reentry` for a subject, offer one
-   sitting of about twenty minutes (`opsi start tutor <topic> --about ...`)
-   that starts from the latest finished part and steps back only where
-   something is missing. Never mention how long the learner has been away.
+   tutor now (`opsi start tutor <topic> --about <node>...` for one lesson or
+   several) or keep it for next time (`opsi recap <topic> <node>...`;
+   `opsi recap --drop` clears it), as they prefer. Add one neutral sentence
+   that a lesson gone over with a tutor is checked again a day later at the
+   earliest.
+4. **Re-entry.** When `today` (or `today --json`) reports `reentry` for a
+   subject, offer one sitting of about twenty minutes
+   (`opsi start tutor <topic> --about <node>...`), passing the lessons of the
+   latest finished part (its part project and any faded lessons of that part)
+   so the tutor starts there and steps back only where something is missing.
+   Never mention how long the learner has been away.
 5. **Part projects on existing parts.** When a part being studied or coming up
    has no capstone yet, have the scout draft one (or mark an existing final
    lesson `capstone = true` if it already covers the part) and agree it with
@@ -126,7 +129,8 @@ confirms or lowers it. Tell the learner that.
    done, and what is next. Name no lesson a check will ask about, and teach
    nothing here.
 7. **Lowering a standing.** A level is lowered only by `opsi override` with the
-   learner's consent. Never phrase anything as a cost, penalty or score.
+   learner's consent (`opsi override <topic> <node> <level> --note "<why>"`).
+   Never phrase anything as a cost, penalty or score.
 8. The new tab comes to the front under the title `opsi start` prints, such as
    `Tutor rust/r1.3` or `Examiner`. Tell the learner that title. Outside
    herdr-app with the channel off it prints an `hc attach` line instead, and
@@ -245,8 +249,8 @@ both notes with the text on stdin: `opsi note resume <topic>` (at most 8 lines:
 where the learner is, the last misconception, the next step) and
 `opsi note session <topic> --name <module>` (what was planned or placed, the
 placement questions, what happened). The learner reads the resume note before
-the next session. When its next step is a review, exam or teach-back, say so,
-and keep every line of the note clear of the lessons that step covers and the
+the next session. When its next step is a quick check, exam or teach-back, say
+so, and keep every line of the note clear of the lessons that step covers and
 misconceptions it will test: a learner who knows what is coming answers from
 the note rather than from memory. Never edit `resume.md`,
 `misconceptions.md` or session notes directly. Closing this session then loses

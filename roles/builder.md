@@ -34,7 +34,9 @@ In `<topic>/labs/<node>/`:
 
 The lab stays within the node's sources and its prerequisites, and takes the
 learner `brief.md` describes about half the lesson's time (`minutes`, or
-`lesson_minutes`). Teaching takes the rest.
+`lesson_minutes`). Teaching takes the rest. A `capstone = true` node (part
+project) is different: the whole 30 to 60 minute build is the learner's own
+work, splittable across sittings, and is not split into two nodes.
 
 Some kinds need more:
 
@@ -49,9 +51,11 @@ Some kinds need more:
 
 Set the node's `check_cmd` in `graph.toml`. Set its `minutes`, teaching and
 lab together for this learner, only when it differs from `lesson_minutes`.
-Change nothing else there. Past 45 minutes, do not raise `minutes`: trim the
-lab to the part that fits, and name the rest in your note so the dean splits
-the lesson. `opsi check` runs `check_cmd` with `sh -c` inside `labs/<node>/`.
+Change nothing else there. For an ordinary lesson, past 45 minutes, do not raise
+`minutes`: trim the lab to the part that fits, and name the rest in your note
+so the dean splits the lesson; for a `capstone = true` node, set `minutes`
+honestly up to 60 and let it span sittings. `opsi check` runs `check_cmd` with
+`sh -c` inside `labs/<node>/`.
 Then run `opsi graph lint <topic>` and fix any error.
 
 ## Prove the checker works

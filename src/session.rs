@@ -740,6 +740,27 @@ mod tests {
         let scout = words("scout");
         assert!(scout.contains("Draft each part's capstone as its last node"));
 
+        let tutor = words(TUTOR);
+        for phrase in [
+            "Re-entry sitting",
+            "about twenty minutes",
+            "after any foundation warm-up holds",
+        ] {
+            assert!(tutor.contains(phrase), "tutor missing: {phrase}");
+        }
+        assert!(
+            examiner.contains("right when that answer arrives") && examiner.contains("graph.toml"),
+            "examiner must document review-again-then-gate-pass order and reading graph.toml"
+        );
+        let channel = include_str!("../roles/learner-channel.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            channel.contains("except a tutor's warm-up cold checks"),
+            "learner-channel must note the tutor warm-up exception"
+        );
+
         let learner = WORDS_TEXT.split_whitespace().collect::<Vec<_>>().join(" ");
         for phrase in [
             "not started",

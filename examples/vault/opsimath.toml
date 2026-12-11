@@ -5,8 +5,8 @@
 # target_level = 4             # the level a lesson is taught to (1-5)
 # gate_min_gap_hours = 20      # hours between reaching level 3 and the gate; 0 allows a same-day gate
 # max_active_modules = 2       # modules in progress in one topic before `opsi today` warns
-# retention = 0.9              # FSRS desired retention
-# stale_below = 0.7            # retrievability under this shows as "fading"
+# retention = 0.8              # FSRS desired retention
+# stale_below = 0.6            # retrievability under this shows as "fading"
 
 # [learner]
 # channel = false              # sessions talk to the learner only through `opsi say` and `opsi ask`
@@ -17,7 +17,7 @@
 # profile = "bursty"           # "bursty" or "fixed"
 # default_minutes = 45         # session length when no slot or flag gives one
 # review_share = 0.25          # most of a session that review may take
-# review_minutes_each = 4
+# review_minutes_each = 2
 # gate_minutes = 10            # estimates for the day's agenda; a node's own
 # teach_minutes = 10           # `minutes` in graph.toml overrides lesson_minutes
 # lesson_minutes = 30

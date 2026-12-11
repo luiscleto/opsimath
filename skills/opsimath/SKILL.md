@@ -13,10 +13,12 @@ write labs and vet sources, and report what happened through `opsi`.
 
 This manual uses the engine's words, as do commands, their arguments and
 JSON. The person reads others in `opsi`'s text output and should hear them from
-you: a topic is a subject, a node a lesson, a module a part of a subject, a gate
-an exam, a teach check a teach-back, a diagnostic a placement check, the focus
-next, stale fading, provisional "placed, unconfirmed", and retrievability
-recall.
+you: a topic is a subject, a node a lesson, a module a part of a subject, a
+capstone a part project, a review check a quick check, a gate an exam, a teach
+check a teach-back, a diagnostic a placement check, the focus next, stale
+fading or faded, provisional "placed, unconfirmed", retrievability recall, and
+levels 0–5 as "not started", "in progress", "worked through", "confirmed", and
+"can teach it".
 
 Suggest it when someone wants to learn a subject properly over time, such as
 "help me learn Rust properly". It is not for a one-off question, a quick
@@ -77,18 +79,27 @@ the nearest `opsimath.toml` upward.
 3. Read the state before you say anything about progress:
 
 ```sh
-opsi today          # the day in order: reviews, gates, one lesson per topic, and what comes up
-opsi map [topic]    # levels per node
-opsi sessions       # live agent sessions in this vault
-opsi log [topic]    # recent evidence
+opsi today              # the day in order: lesson or part project first, recaps, exams, optional quick check, and what comes up
+opsi map [topic]        # progress per subject and state per lesson
+opsi brief <topic> [node...]  # one read-only tutor briefing with exam isolation
+opsi recap [topic] [node...]  # queue, list or drop requested review lessons
+opsi sessions           # live agent sessions in this vault
+opsi log [topic]        # recent evidence
 ```
 
 Levels run from 0 to 5. A lesson gives 1 and a passed practice item 2. Three
 tasks each passed unassisted the first time they were answered give 3, one
-after another or with one miss or assisted answer between them. A gate passed
-on a later day gives 4. Level 5 needs level 4, a passed teach check, and a
-review held 30 or more days later. Practice is told apart by its `--question`
-text and a node's lab counts once, so a rerun gives feedback but adds nothing.
+after another or with one miss or assisted answer between them; a part project
+(`capstone = true`) reaches 3 on one unassisted pass of its check (or one
+unassisted `practice` pass where it has no `check_cmd`). A gate (or capstone
+walkthrough, which also confirms the part's lessons it covers at 0.5 or more)
+passed on a later day gives 4. Level 5 needs level 4, a passed teach check,
+and a review held 30 or more days later. Demonstrated levels never drop on a
+miss: a missed review or exam keeps the level, marks the lesson `faded`, and
+schedules a short recap (or absorbs it into the next lesson's warm-up). Only
+unconfirmed placements drop by one on their first miss. Practice is told apart
+by its `--question` text and a node's lab counts once, so a rerun gives
+feedback but adds nothing.
 
 ## Rules for every agent
 
@@ -114,9 +125,12 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
   on the reason instead of working around it.
 - With the learner channel on, a session that asked waits: while its question
   is open, opsi refuses its next post and any grade, placement, appeal or
-  misconception note. Each grade rests on one message from the learner, so ask
-  one graded question at a time and record its grade before the next. Never
-  write or grade an answer the learner did not send.
+  misconception note. Each grade rests on one message from the learner (except
+  a tutor's warm-up cold checks on distinct foundations, which may share the
+  warm-up reply before teaching starts), so ask one graded question at a time
+  and record its grade before the next. A `lesson` record on a card-bearing
+  node also waits for a learner reply. Never write or grade an answer the
+  learner did not send.
 - A reply or tell may carry files: `--attach <path>`, once per file, up to
   `max_attachments` files of `max_attachment_mb` MB each, set under
   `[learner]`. opsi copies them to `.opsimath/attachments/<message id>/`. The
@@ -146,12 +160,17 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
   they differ.
 - Never write the learner's solutions. Evidence counts only if the work is
   theirs. Scaffolds, tests, checkers and criticism are fine.
-- The session that taught a node does not grade it. Reviews, gates and teach
-  checks come from an examiner in a separate session.
+- The session that taught a node does not examine it. Exams (`gate`),
+  teach-backs (`teach`) and quick checks (`review`) come from an examiner in a
+  separate session. A tutor may record cold `review good|again` checks (as
+  grader `tutor`, never on unconfirmed placements, before teaching starts): up
+  to three one-hop foundations in a lesson warm-up, a cold `review good` on its
+  own lesson already at level 3 or above, or cold checks in a review lesson.
 - Each role records only its own kinds: the dean diagnostics; a tutor lessons,
-  practice and labs, only for the lesson opsi opened it for; an examiner
-  reviews, gates and teach checks. Builders and scouts record nothing. Only
-  `opsi check` records a `machine` grade.
+  practice, labs and cold reviews (only for the lesson or subject opsi opened
+  it for); an examiner reviews (`good` or `again` only), gates and teach
+  checks. Builders and scouts record nothing. Only `opsi check` records a
+  `machine` grade.
 - While a tutor for a lesson is open, only it records unassisted practice and
   labs there: only the tutor knows whether it helped. A check the learner runs
   outside any session records nothing, and `opsi record` refuses such a record
@@ -185,7 +204,9 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
                                           keep a topic out of the day until DATE, or until resumed
     opsi topic resume <name>              end a topic's hold
     opsi graph lint [topic]               check graph.toml
-    opsi map [topic]                      levels per node
+    opsi map [topic]                      progress per subject and state per lesson
+    opsi brief <topic> [node...] [--json] read-only tutor briefing with exam isolation
+    opsi recap [topic] [node...] [--drop] queue, list or drop requested review lessons
     opsi today [--minutes N | --hours H | --more N]
                                           the day in order, sized to the minutes given
                                           for it, and what opens in the next 14 days;
@@ -234,6 +255,9 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
     opsi start dean <topic> <node> [--dry-run]
                                           the same, for the placement check of
                                           that lesson's part
+    opsi start tutor <topic> --about <node>... [--dry-run] [--with A]
+                                          a tutor review lesson or recap covering one
+                                          or more lessons of the subject
     opsi start <role> [topic] [node] [--dry-run] [--with A]
                                           a tutor or builder for a node, a scout for
                                           a module; the vault's one examiner takes
@@ -262,10 +286,10 @@ text and a node's lab counts once, so a rerun gives feedback but adds nothing.
                                           N goes further back
     opsi poke <id-or-name>                remind an idle session to say or ask
 
-`init`, `config show`, `config channel`, `map`, `today`, `due`, `resources`,
-`record`, `check`, `lab`, `week`, `log`, `state`, `sessions` (with `--past` too),
-`start`, `sessions focus`, `topic hold`, `topic resume`, `reply`, `tell` and
-`messages`, except with `--previous`, take `--json`.
+`init`, `config show`, `config channel`, `map`, `brief`, `today`, `due`,
+`resources`, `record`, `check`, `lab`, `week`, `log`, `state`, `sessions`
+(with `--past` too), `start`, `sessions focus`, `topic hold`, `topic resume`,
+`reply`, `tell` and `messages`, except with `--previous`, take `--json`.
 `sessions --json` and `sessions focus --json` give a live session's `attach`:
 the command, as an array of arguments, that puts a terminal on it, for a
 surface whose host cannot show the session.

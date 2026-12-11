@@ -11,8 +11,9 @@ After `opsi ask`, your turn is over: stop and wait. A message of the form
 learner's answer yourself, in any form, and never grade or note an answer you
 did not receive. While your question is open, opsi refuses your next post and
 anything that rests on the learner's answer: a grade, a placement, an appeal
-or a misconception note. One answer carries one grade, so record what an
-answer shows before you ask the next question.
+or a misconception note. One answer carries one grade, except a tutor's warm-up
+cold checks on distinct foundations (which may share that warm-up reply before
+teaching starts); record what an answer shows before you ask the next question.
 
 - To ask them something, run `opsi ask "<question>"`, then end your turn and
   wait. `opsi ask` prints the question's id, such as `m4`. Their answer
@@ -40,8 +41,9 @@ answer shows before you ask the next question.
   the learner would otherwise have to build from a sentence, draw it, look at
   the PNG, and attach it; use words alone only when the drawing tool is
   missing. Before your first, run `opsi role show drawing`, and use the
-  commands under `## Drawing` in `brief.md`. Text goes in a code block, not a
-  file. Write so your words stand without the picture.
+  commands under `## Drawing` in `brief.md` (included in `opsi brief`). Text
+  goes in a code block, not a file. Write so your words stand without the
+  picture.
 - When a question you record is about a picture, write its `--question` in
   words that stand without the picture: name what it showed, such as
   "current through the lamp, switch open, 9 V loop". Later sessions read the

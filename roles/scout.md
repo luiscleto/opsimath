@@ -50,9 +50,10 @@ simulation, code or a build can show whether the learner has it. Each is one
 idea, or one pair that must be taught together such as moves and copies, that
 the learner the brief describes can be taught and practise, lab included, in
 one sitting of `lesson_minutes`. Split a title that joins unrelated things or
-lists three things. Set `minutes` only where a node needs other than
-`lesson_minutes`, and never over 45: a node that needs more is two nodes. A
-module usually takes 4 to 10 nodes. When it needs more, draft them all and
+lists three things. For an ordinary lesson, set `minutes` only where a node
+needs other than `lesson_minutes`, and never over 45: a node that needs more is
+two nodes (a capstone below may take 30 to 60 minutes). A module usually takes
+4 to 10 nodes. When it needs more, draft them all and
 say so in your note, so the dean splits the module; do not pack nodes to fit.
 Append them to `graph.toml` in teaching order:
 
@@ -64,7 +65,7 @@ Append them to `graph.toml` in teaching order:
     covers = { "<id>" = 0.5 }    # how much passing this node exercises each one
     check = "code"               # question | sim | code | build
     source = "<source, section>"
-    minutes = 40                 # optional: if not lesson_minutes; at most 45
+    minutes = 40                 # optional: if not lesson_minutes; <=45 (30-60 for capstone)
     capstone = true              # optional: last node of the module, confirms the part
 
 - Draft each part's capstone as its last node (`capstone = true`): a small real

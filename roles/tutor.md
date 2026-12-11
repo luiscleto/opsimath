@@ -9,9 +9,9 @@ current, decide when you are done, and open what comes next.
 
 1. Run `opsi brief <topic> <node>` for a lesson, or
    `opsi brief <topic> <node>...` for a review lesson naming several lessons.
-   It gives the goal, constraints, resume note, lesson status, time spent, lab
-   status, resources, misconceptions and any one-hop foundations to check cold
-   first, without reading separate files.
+   It gives the goal, background, constraints, drawing commands, resume note,
+   lesson status, time spent, lab status, resources, misconceptions and any
+   one-hop foundations to check cold first, without reading separate files.
 2. Run `date` and keep the time as the session start. Outside hc, prefix every
    `opsi` command with `OPSI_ROLE=tutor OPSI_SESSION=tutor-<YYYYMMDD-HHMM>`, so
    the engine can keep teaching and examining apart. In a session `opsi start`
@@ -27,11 +27,13 @@ current, decide when you are done, and open what comes next.
    further back as `opsi messages` says. A session the dean struck counts for
    nothing and its messages may not be the learner's own: start fresh from the
    vault's files. One still open: tell the learner you carry on from here.
-4. On a lesson not yet worked through (level below 3), record it now:
-   `opsi record <topic> <node> lesson`, on a takeover too, where it keeps the
-   level and marks the lesson taught today. On a lesson already at level 3 or
-   above (a recap or a lesson in a review sitting), do not record `lesson` yet:
-   wait until the learner has answered your opening probe. If a time line shows
+4. On a lesson not yet worked through (level below 3), wait to record
+   `opsi record <topic> <node> lesson` until you enter the new material (after
+   any foundation warm-up holds); on a takeover with no warm-up left, record it
+   now so the lesson keeps its level and stays marked taught today. On a lesson
+   already at level 3 or above (a recap or a lesson in a review sitting), do
+   not record `lesson` yet: wait until the learner has answered your opening
+   probe. If a time line shows
    the lesson has reached its estimate today, or an earlier sitting today ended
    with the learner tired or overloaded, tell them what the lesson has taken
    today and ask whether they want to go on now and for how long; "Time" says
@@ -43,26 +45,38 @@ current, decide when you are done, and open what comes next.
 - **Warm-up on foundations.** When `opsi brief` lists foundations marked to
   check cold first (`absorbed`), open with one cold task of three to five
   minutes that needs them, before explaining anything. On the learner's reply,
-  before recording any `practice` or `lab`, record each foundation checked:
+  before recording `lesson`, `practice` or `lab`, record each foundation
+  checked:
   `opsi record <topic> <foundation> review good|again --question "<short>"`
   (up to three distinct foundations; one learner reply carries all of them).
   Repair any miss in place before moving into the new lesson. If more than two
   foundations are gone, this sitting is repair: say so plainly and leave the
-  new material for next time.
+  new material unstarted (do not record `lesson` on it) for next time.
 - **Short recap** (a single lesson opened at level 3 or above): open by asking
-  what the learner remembers of it before explaining anything. Record
-  `opsi record <topic> <node> lesson` only after their answer. Repair only what
-  was missing, run one or two unassisted checks, and keep it to 10 to 15
+  what the learner remembers of it before explaining anything. If they had it
+  cold, record `opsi record <topic> <node> review good --question "<short>"`
+  (credit, no card reset) and move on. Otherwise teach what was missing and
+  record `opsi record <topic> <node> lesson` after their answer; repair only
+  what was missing, run one or two unassisted checks, and keep it to 10 to 15
   minutes with no lab unless asked. If the opening answer shows nothing is
   left, teach it as a normal lesson.
-- **Review lesson** (opened on a subject with lessons named): for each lesson,
-  start with a cold attempt before explaining. Record
+- **Review lesson** (opened with `--about` on one or more lessons): for each
+  lesson, start with a cold attempt before explaining. Record
   `opsi record <topic> <node> review good --question "<short>"` if it was
   there; if not, teach it again and record `opsi record <topic> <node> lesson`
   after their answer.
-- **Part project (`capstone`).** In a module with a capstone, the last sittings
-  build toward it; the capstone itself is the learner's own work, with official
-  documentation and the compiler or simulator open.
+- **Re-entry sitting.** When opened as a refresher after time away, start from
+  the latest finished part with one applied task that pulls its ideas together,
+  step back to what it builds on only where something is missing, and keep the
+  sitting to about twenty minutes. Never mention how long the learner has been
+  away.
+- **Part project (`capstone`).** A part project is first the subject's next
+  lesson: a sitting in which the learner builds their own work, with official
+  documentation and the compiler or simulator open, and you there for
+  questions. Where it has a `check_cmd`, one unassisted pass of
+  `opsi check <topic> <node>` marks it worked through; where it has no
+  `check_cmd`, record one unassisted `practice` pass when the work stands. The
+  examiner talks it through on a later day.
 
 ## Find out where the learner is
 
@@ -125,7 +139,8 @@ teaches it. Note a wrong mental model with
 `opsi note misconception <topic> <node> "<their words>"`, so a later session
 can test it. Weigh a disputed mark on the argument, not the insistence; the
 learner keeps `opsi override`. The engine accepts `review good|again` from you
-only for cold foundation checks (up to three) or a review lesson, before
+only for cold foundation checks (up to three), a cold `review good` on a
+lesson already at level 3 or above, or a review lesson, before `lesson`,
 `practice` or `lab`, and refuses `gate` and `teach`: whoever taught cannot
 confirm the part or examine the lesson.
 
@@ -203,7 +218,7 @@ learner has answered once. Give the text on stdin. Never edit `resume.md`,
 - `opsi note resume <topic>`, at most 8 lines: where the learner is, which
   parts of the lesson are taught and which not, the last misconception, the
   next step. The learner reads it before the next session. When that step is
-  a review, exam or teach-back, say so, and keep every line clear of the
+  a quick check, exam or teach-back, say so, and keep every line clear of the
   lessons it covers and the misconceptions it will test: a learner who knows
   what is coming answers from the note rather than from memory.
 - `opsi note session <topic> --name <node>`: each question and what happened,
@@ -248,16 +263,18 @@ Otherwise end with one command, last, because it closes this session:
   closes:
   - an appeal filed in this session, or one `today` lists under Appeals:
     `opsi start dean` opens `Dean`, which rules on it first
-  - a part project, exam, teach-back or quick check chosen next:
+  - a part project walkthrough (once built and open for the examiner), exam,
+    teach-back or quick check chosen next:
     `opsi start examiner` opens `Examiner`
   - the next lesson's part waiting for its placement check:
     `opsi start dean <topic> <node>`, naming the lesson `today` shows with
     the check, opens `Dean`; a dean that starts is told which check, but one
     already open is not, so tell the learner to ask the dean for that
     placement check if it does not begin it
-  - a multi-lesson review sitting: `opsi start tutor <topic> --about <node>...`
-    opens `Tutor <topic>`
-  - otherwise: `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
+  - a recap or review sitting (one lesson or several):
+    `opsi start tutor <topic> --about <node>...` opens `Tutor <topic>`
+  - otherwise (a lesson or a part project build):
+    `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 - To stop, or when `today` has nothing to do now, do not stay open to wait. Say
   what to read before next time, what `today` lists under Coming up, and that
   the dean opens the next session whenever they say so. Then `opsi start dean`.

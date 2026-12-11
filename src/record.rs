@@ -293,8 +293,13 @@ pub fn validate(
         );
     }
     if record.kind.is_exam() && record.assisted {
+        let miss = if record.kind == Kind::Review {
+            "again"
+        } else {
+            "fail"
+        };
         bail!(
-            "{} cannot be assisted. If the learner needed help, record the grade `again` without --assisted",
+            "{} cannot be assisted. If the learner needed help, record the grade `{miss}` without --assisted",
             article(kind)
         );
     }

@@ -25,7 +25,11 @@ pub struct Brief {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub constraints: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resume: Vec<String>,
     pub lessons: Vec<LessonBrief>,
@@ -151,7 +155,7 @@ pub fn build(
         .collect();
     let taken = pace::taken(vault, topics, &target_keys, now).unwrap_or_default();
     let resources_text = resources::read(topic).unwrap_or_default();
-    let (goal, constraints) = read_brief_sections(&topic.dir.join("brief.md"));
+    let (goal, background, constraints, drawing) = read_brief_sections(&topic.dir.join("brief.md"));
     let resume = read_resume(&topic.dir.join("resume.md"));
     let single_lesson = target_ids.len() == 1;
 
@@ -262,7 +266,9 @@ pub fn build(
         topic: topic.name.clone(),
         topic_title: topic.title().to_string(),
         goal,
+        background,
         constraints,
+        drawing,
         resume,
         lessons,
     })
@@ -280,8 +286,14 @@ pub fn text(brief: &Brief) -> String {
     if let Some(goal) = &brief.goal {
         out.push_str(&format!("\nGoal\n  {}\n", indent_rest(goal)));
     }
+    if let Some(background) = &brief.background {
+        out.push_str(&format!("\nBackground\n  {}\n", indent_rest(background)));
+    }
     if let Some(constraints) = &brief.constraints {
         out.push_str(&format!("\nConstraints\n  {}\n", indent_rest(constraints)));
+    }
+    if let Some(drawing) = &brief.drawing {
+        out.push_str(&format!("\nDrawing\n  {}\n", indent_rest(drawing)));
     }
     if !brief.resume.is_empty() {
         out.push_str("\nResume\n");
@@ -435,14 +447,24 @@ fn last_exam_summary(topic: &Topic, node_id: &str, now: Time) -> Option<ExamSumm
     })
 }
 
-/// Extracts `## Goal` and `## Constraints` from `<topic>/brief.md`, skipping template placeholders.
-fn read_brief_sections(path: &Path) -> (Option<String>, Option<String>) {
+/// Extracts `## Goal`, `## Background` / `## Starting point`, `## Constraints` and `## Drawing`
+/// from `<topic>/brief.md`, skipping template placeholders.
+fn read_brief_sections(
+    path: &Path,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return (None, None);
+        return (None, None, None, None);
     };
     let mut section = "";
     let mut goal = Vec::new();
+    let mut background = Vec::new();
     let mut constraints = Vec::new();
+    let mut drawing = Vec::new();
     for line in text.lines() {
         if let Some(heading) = line.strip_prefix("## ") {
             section = heading.trim();
@@ -458,7 +480,9 @@ fn read_brief_sections(path: &Path) -> (Option<String>, Option<String>) {
         }
         match section.to_ascii_lowercase().as_str() {
             "goal" => goal.push(trimmed),
+            "background" | "starting point" => background.push(trimmed),
             "constraints" => constraints.push(trimmed),
+            "drawing" => drawing.push(trimmed),
             _ => {}
         }
     }
@@ -472,10 +496,12 @@ fn read_brief_sections(path: &Path) -> (Option<String>, Option<String>) {
     };
     (
         clean(goal, "What they want to be able to do when they finish."),
+        clean(background, "What they already know, and how they know it."),
         clean(
             constraints,
             "Time per week, deadlines, tools they must use.",
         ),
+        clean(drawing, ""),
     )
 }
 
@@ -836,6 +862,76 @@ requires = ["a/a1"]
         assert!(
             !f.absorbed,
             "held topic foundation must not be absorbed in brief"
+        );
+    }
+
+    #[test]
+    fn brief_includes_drawing_and_background_from_brief_md() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::vault::init(dir.path()).unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.create_topic("elec", Some("Electronics")).unwrap();
+        std::fs::write(
+            dir.path().join("elec/graph.toml"),
+            r#"
+[[module]]
+id = "e1"
+title = "DC Circuits"
+[[node]]
+id = "e1.1"
+title = "Ohm's law"
+module = "e1"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("elec/brief.md"),
+            r#"# Brief
+
+## Goal
+Build and debug simple analog boards.
+
+## Starting point
+Comfortable with algebra and basic programming.
+
+## Constraints
+Evenings only, 45 minutes.
+
+## Drawing
+- Circuits: `schemdraw` to SVG, then `cairosvg` to `@2x.png`.
+"#,
+        )
+        .unwrap();
+        let topics = vault.load_topics().unwrap();
+        let now = at("2026-11-25T12:00:00+00:00");
+        let state = state::derive(&topics, &vault.config, now);
+        let brief = build(
+            &vault,
+            &topics,
+            &state,
+            &vault.config,
+            now,
+            "elec",
+            &["e1.1".to_string()],
+        )
+        .unwrap();
+        let rendered = text(&brief);
+        let json = serde_json::to_value(&brief).unwrap();
+        assert!(
+            rendered.contains("Background\n  Comfortable with algebra"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Drawing\n  - Circuits: `schemdraw`"),
+            "{rendered}"
+        );
+        assert_eq!(
+            json["background"],
+            "Comfortable with algebra and basic programming."
+        );
+        assert_eq!(
+            json["drawing"],
+            "- Circuits: `schemdraw` to SVG, then `cairosvg` to `@2x.png`."
         );
     }
 }
