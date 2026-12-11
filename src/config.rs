@@ -114,8 +114,8 @@ impl Default for Config {
             target_level: 4,
             gate_min_gap_hours: 20,
             max_active_modules: 2,
-            retention: 0.9,
-            stale_below: 0.7,
+            retention: 0.8,
+            stale_below: 0.6,
             schedule: Schedule::default(),
             agent: AgentConfig::default(),
             roles: BTreeMap::new(),
@@ -130,7 +130,7 @@ impl Default for Schedule {
             profile: Profile::Bursty,
             default_minutes: 45,
             review_share: 0.25,
-            review_minutes_each: 4,
+            review_minutes_each: 2,
             gate_minutes: 10,
             teach_minutes: 10,
             lesson_minutes: 30,
@@ -511,6 +511,9 @@ mod tests {
         config.agent = AgentConfig::default();
         config.roles.clear();
         assert_eq!(config, Config::default());
+        assert!((config.retention - 0.8).abs() < 1e-9);
+        assert!((config.stale_below - 0.6).abs() < 1e-9);
+        assert_eq!(config.schedule.review_minutes_each, 2);
     }
 
     #[test]

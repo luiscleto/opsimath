@@ -618,8 +618,15 @@ pub fn today(
             .then_with(|| covers(b).cmp(&covers(a)))
             .then_with(|| b.retrievability.total_cmp(&a.retrievability))
     });
+    let mut done = done_today(topics, config, now, taken);
+    let reviews_done: usize = done
+        .iter()
+        .filter(|step| step.kind == StepKind::Reviews)
+        .map(|step| step.nodes.len())
+        .sum();
     let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
-    let fit = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
+    let cap = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
+    let fit = cap.saturating_sub(reviews_done);
     // A due node is left out only when a review that is kept covers it, so two nodes
     // that cover each other cannot both drop out. That review stands in for it.
     let mut kept: Vec<ReviewItem> = Vec::new();
@@ -703,7 +710,6 @@ pub fn today(
 
     let focus = focus_by_topic(topics, state, config);
     let upcoming = upcoming(topics, state, now);
-    let mut done = done_today(topics, config, now, taken);
     // A lesson taught today that is still its topic's focus is under way, not done.
     let mut started = Vec::new();
     done.retain(|step| {
@@ -1579,7 +1585,7 @@ mod tests {
 
     #[test]
     fn reviews_fit_the_budget_and_report_the_rest() {
-        let nodes = ["a", "b", "c", "d", "e"];
+        let nodes = ["a", "b", "c", "d", "e", "f", "g"];
         let text = graph(&[("m", &nodes)]);
         let mut records = Vec::new();
         for node in nodes {
@@ -1590,12 +1596,12 @@ mod tests {
         let now = at("2026-11-10T12:00:00+00:00");
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
-        // 45 minutes * 0.25 = 11.25 minutes, at 4 minutes each.
-        assert_eq!(today.reviews.len(), 2);
-        assert_eq!(today.review_minutes, 8);
-        assert_eq!(today.reviews_left, 3);
-        let today = super::today(&topics, &state, &config, now, 120, &BTreeMap::new()).unwrap();
+        // 45 minutes * 0.25 = 11.25 minutes, at 2 minutes each.
         assert_eq!(today.reviews.len(), 5);
+        assert_eq!(today.review_minutes, 10);
+        assert_eq!(today.reviews_left, 2);
+        let today = super::today(&topics, &state, &config, now, 120, &BTreeMap::new()).unwrap();
+        assert_eq!(today.reviews.len(), 7);
         assert_eq!(today.reviews_left, 0);
     }
 
@@ -1724,7 +1730,7 @@ covers = { "a" = 0.5 }
         assert_eq!(order, vec!["t/b"]);
         assert_eq!(today.reviews_left, 0);
 
-        let today = super::today(&topics, &state, &config, now, 10, &BTreeMap::new()).unwrap();
+        let today = super::today(&topics, &state, &config, now, 4, &BTreeMap::new()).unwrap();
         assert!(today.reviews.is_empty());
         assert_eq!(today.reviews_left, 2);
     }
@@ -1894,7 +1900,7 @@ covers = { "a" = 1.0 }
                 (
                     "t/c",
                     UpcomingKind::Review,
-                    "2026-11-12T00:00:00+00:00".to_string()
+                    "2026-11-16T00:00:00+00:00".to_string()
                 ),
             ]
         );
@@ -1907,7 +1913,7 @@ covers = { "a" = 1.0 }
         let text = graph(&[("m", &["b"])]);
         let topics = vec![topic(&text, level_3("b", "10"))];
         let config = Config {
-            gate_min_gap_hours: 100,
+            gate_min_gap_hours: 200,
             ..Config::default()
         };
         let now = at("2026-11-10T12:00:00+00:00");
@@ -1919,12 +1925,12 @@ covers = { "a" = 1.0 }
                 (
                     "t/b",
                     UpcomingKind::Review,
-                    "2026-11-13T00:00:00+00:00".to_string()
+                    "2026-11-17T00:00:00+00:00".to_string()
                 ),
                 (
                     "t/b",
                     UpcomingKind::Gate,
-                    "2026-11-14T15:00:00+00:00".to_string()
+                    "2026-11-18T19:00:00+00:00".to_string()
                 ),
             ]
         );
@@ -1952,7 +1958,7 @@ covers = { "a" = 1.0 }
         let text = crate::render::today_text(&today);
         assert!(
             text.ends_with(
-                "\nComing up\n  Wed 2026-11-04        review  t/a a\n  Thu 2026-11-05        review  t/b b\n  Fri 2026-11-06        review  t/c c\n  Sat 2026-11-07        review  t/d d\n  Sun 2026-11-08        review  t/e e\n  and 1 more in the next 14 days\n"
+                "\nComing up\n  Sun 2026-11-08        review  t/a a\n  Mon 2026-11-09        review  t/b b\n  Tue 2026-11-10        review  t/c c\n  Wed 2026-11-11        review  t/d d\n  Thu 2026-11-12        review  t/e e\n  and 1 more in the next 14 days\n"
             ),
             "{text}"
         );
@@ -1963,14 +1969,14 @@ covers = { "a" = 1.0 }
         let text = graph(&[("m", &["a"])]);
         let topics = vec![topic(&text, vec![placed_at_4("a", "01")])];
         let config = Config::default();
-        // The review is due 2026-11-04 11:00. A plan made earlier than the record sees the
+        // The review is due 2026-11-08 11:00. A plan made earlier than the record sees the
         // same card, which places the review 14 or 15 days ahead.
         let state = derive(&topics, &config, at("2026-11-01T12:00:00+00:00"));
         let near = today(
             &topics,
             &state,
             &config,
-            at("2026-10-21T12:00:00+00:00"),
+            at("2026-10-25T12:00:00+00:00"),
             45,
             &BTreeMap::new(),
         )
@@ -1980,7 +1986,7 @@ covers = { "a" = 1.0 }
             &topics,
             &state,
             &config,
-            at("2026-10-20T12:00:00+00:00"),
+            at("2026-10-24T12:00:00+00:00"),
             45,
             &BTreeMap::new(),
         )
@@ -2317,7 +2323,7 @@ requires = ["a"]
         assert_eq!(
             steps(&today),
             vec![
-                "reviews today 4 t/a examiner",
+                "reviews today 2 t/a examiner",
                 "gate today 10 t/g -",
                 "lesson today 30 u/x tutor u x",
                 "lesson beyond 30 t/n tutor t n",
@@ -2392,13 +2398,13 @@ requires = ["a"]
         let config = Config::default();
         let now = at("2026-11-10T12:00:00+00:00");
         let state = derive(&topics, &config, now);
-        // The review share of 20 minutes holds one review of 4, then one exam of 10 fits and
+        // The review share of 15 minutes holds one review of 2, then one exam of 10 fits and
         // the second does not.
-        let today = today(&topics, &state, &config, now, 20, &BTreeMap::new()).unwrap();
+        let today = today(&topics, &state, &config, now, 15, &BTreeMap::new()).unwrap();
         assert_eq!(
             steps(&today),
             vec![
-                "reviews today 4 t/a examiner",
+                "reviews today 2 t/a examiner",
                 "gate today 10 t/g -",
                 "gate beyond 10 t/h -",
                 "lesson beyond 30 t/n tutor t n",
@@ -2446,10 +2452,10 @@ requires = ["a"]
         let state = derive(&topics, &config, now);
         let today = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
         let text = crate::render::today_text(&today);
-        assert!(text.starts_with("Today: 45 minutes, 4 done\n"), "{text}");
+        assert!(text.starts_with("Today: 45 minutes, 2 done\n"), "{text}");
         assert!(
             text.contains(
-                "\nReviews: 0 (0 minutes)\n  none due\n\nExams ready\n  t/g g  10 min\n\nNext\n  u/x x  30 min\n\nIf you have more time\n  lesson  t/n n  30 min\n\nDone today\n  reviews  t/a a  4 min\n"
+                "\nReviews: 0 (0 minutes)\n  none due\n\nExams ready\n  t/g g  10 min\n\nNext\n  u/x x  30 min\n\nIf you have more time\n  lesson  t/n n  30 min\n\nDone today\n  reviews  t/a a  2 min\n"
             ),
             "{text}"
         );
@@ -2754,7 +2760,7 @@ requires = ["a"]
                     "reason": "right", "ruled": "2026-11-03T09:00:00Z",
                     "ruled_by": "d1", "appealable": false, "note": null,
                     "level_before": 3, "level_after": 4,
-                    "next": {"after": "date", "kind": "review", "opens": "2026-11-06T00:00:00Z"}
+                    "next": {"after": "date", "kind": "review", "opens": "2026-11-10T00:00:00Z"}
                 },
                 {
                     "node": "t/b", "kind": "gate", "grade": "again", "passed": false,
@@ -2925,22 +2931,25 @@ requires = ["a"]
             Some(Grade::Again),
         );
         let records = vec![placed_at_4("a", "01"), failed];
-        let config = Config::default();
+        let config = Config {
+            gate_min_gap_hours: 48,
+            ..Config::default()
+        };
         let gate = Next::Date {
             kind: Kind::Gate,
-            opens: at("2026-11-05T05:00:00+00:00"),
+            opens: at("2026-11-06T09:00:00+00:00"),
         };
         let (result, card) = latest_result(records.clone(), &config, "2026-11-04T10:00:00+00:00");
         assert_eq!(
             result.next,
             Some(Next::Date {
                 kind: Kind::Review,
-                opens: at("2026-11-05T00:00:00+00:00"),
+                opens: at("2026-11-06T00:00:00+00:00"),
             }),
             "the review opens first"
         );
-        assert_eq!(card, Some(at("2026-11-05T00:00:00+00:00")));
-        let (result, _) = latest_result(records, &config, "2026-11-06T10:00:00+00:00");
+        assert_eq!(card, Some(at("2026-11-06T00:00:00+00:00")));
+        let (result, _) = latest_result(records, &config, "2026-11-07T10:00:00+00:00");
         assert_eq!(result.next, Some(gate), "the open exam is its review");
     }
 
@@ -3146,16 +3155,16 @@ module = "m"
             record.level = Some(4);
             record
         };
-        // With now on 2026-11-22: a, b, c, d are due and not stale (recall >= 0.70);
-        // e, f, g are stale (recall < 0.70), with recall f > e > g.
+        // With now on 2026-11-22: a, b, c, d are due and not stale (recall >= 0.60);
+        // e, f, g are stale (recall < 0.60), with recall f > e > g.
         let records = vec![
-            placed_on("a", "2026-11-15T11:00:00+00:00"),
-            placed_on("b", "2026-11-12T11:00:00+00:00"),
-            placed_on("c", "2026-11-11T11:00:00+00:00"),
-            placed_on("d", "2026-11-14T11:00:00+00:00"),
-            placed_on("e", "2026-10-25T11:00:00+00:00"),
-            placed_on("f", "2026-11-05T11:00:00+00:00"),
-            placed_on("g", "2026-10-20T11:00:00+00:00"),
+            placed_on("a", "2026-11-14T11:00:00+00:00"),
+            placed_on("b", "2026-11-11T11:00:00+00:00"),
+            placed_on("c", "2026-11-10T11:00:00+00:00"),
+            placed_on("d", "2026-11-13T11:00:00+00:00"),
+            placed_on("e", "2026-10-18T11:00:00+00:00"),
+            placed_on("f", "2026-10-28T11:00:00+00:00"),
+            placed_on("g", "2026-10-10T11:00:00+00:00"),
         ];
         let topics = vec![topic(text, records)];
         let config = Config::default();
@@ -3212,16 +3221,16 @@ module = "m"
             record
         };
         let records = vec![
-            placed_on("a", "2026-11-15T11:00:00+00:00"),
-            placed_on("b", "2026-11-05T11:00:00+00:00"),
-            placed_on("c", "2026-10-20T11:00:00+00:00"),
+            placed_on("a", "2026-11-14T11:00:00+00:00"),
+            placed_on("b", "2026-10-28T11:00:00+00:00"),
+            placed_on("c", "2026-10-15T11:00:00+00:00"),
         ];
         let topics = vec![topic(&text, records.clone())];
         let config = Config::default();
         let now = at("2026-11-22T12:00:00+00:00");
         let state = derive(&topics, &config, now);
-        // Budget 45 keeps 2 reviews: a (not stale) and b (stale); c (stale) is deferred.
-        let today = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        // Budget 20 keeps 2 reviews: a (not stale) and b (stale); c (stale) is deferred.
+        let today = today(&topics, &state, &config, now, 20, &BTreeMap::new()).unwrap();
         let shown = crate::render::today_text(&today);
         let a_line = shown.lines().find(|line| line.contains("t/a ")).unwrap();
         let b_line = shown.lines().find(|line| line.contains("t/b ")).unwrap();
@@ -3247,7 +3256,7 @@ module = "m"
         used_day.push(rec("2026-11-22T09:00:00+00:00", "a", Kind::Lesson, None));
         let topics = vec![topic(&text, used_day)];
         let state = derive(&topics, &config, now);
-        let today = super::today(&topics, &state, &config, now, 35, &BTreeMap::new()).unwrap();
+        let today = super::today(&topics, &state, &config, now, 20, &BTreeMap::new()).unwrap();
         let beyond = today
             .agenda
             .iter()
@@ -3267,5 +3276,46 @@ module = "m"
         assert!(shown.contains("none fit today's time"), "{shown}");
         assert!(!shown.contains("fading"), "{shown}");
         assert!(!shown.contains("t/c"), "{shown}");
+    }
+
+    #[test]
+    fn reviews_done_today_count_against_the_review_share() {
+        let nodes = ["a", "b", "c", "d", "e", "f", "g"];
+        let text = graph(&[("m", &nodes)]);
+        let mut records = Vec::new();
+        for node in nodes {
+            records.push(placed_at_4(node, "01"));
+        }
+        let topics = vec![topic(&text, records.clone())];
+        let config = Config::default();
+        let now = at("2026-11-20T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        // 45 min * 0.25 = 11.25 min; at 2 min each, cap is 5 reviews.
+        let first = today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        assert_eq!(first.reviews.len(), 5);
+        assert_eq!(first.reviews_left, 2);
+
+        // After completing 3 reviews today, only 2 more fit; after 5, none fit.
+        let mut after_three = records.clone();
+        for (i, node) in ["a", "b", "c"].iter().enumerate() {
+            let ts = format!("2026-11-20T09:0{i}:00+00:00");
+            after_three.push(rec(&ts, node, Kind::Review, Some(Grade::Good)));
+        }
+        let topics = vec![topic(&text, after_three)];
+        let state = derive(&topics, &config, now);
+        let second = super::today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        assert_eq!(second.reviews.len(), 2);
+        assert_eq!(second.reviews_left, 2);
+
+        let mut after_five = records;
+        for (i, node) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            let ts = format!("2026-11-20T09:0{i}:00+00:00");
+            after_five.push(rec(&ts, node, Kind::Review, Some(Grade::Good)));
+        }
+        let topics = vec![topic(&text, after_five)];
+        let state = derive(&topics, &config, now);
+        let third = super::today(&topics, &state, &config, now, 45, &BTreeMap::new()).unwrap();
+        assert!(third.reviews.is_empty());
+        assert_eq!(third.reviews_left, 2);
     }
 }

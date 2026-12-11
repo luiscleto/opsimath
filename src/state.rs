@@ -1372,33 +1372,33 @@ covers = { "a" = 0.5 }
         records.extend(three_passes("a", 1));
         let state = derive(&[topic(GRAPH, records.clone())], &config, at(1, 12));
         let card = state.node("t/a").unwrap().card.clone().unwrap();
-        assert_eq!(card.due(), at(4, 11));
+        assert_eq!(card.due(), at(8, 11));
         assert!(!state.node("t/a").unwrap().due);
-        let state = derive(&[topic(GRAPH, records.clone())], &config, at(3, 23));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(7, 23));
         assert!(!state.node("t/a").unwrap().due);
-        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 0));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(8, 0));
         assert!(
             state.node("t/a").unwrap().due,
             "due from the start of the day the card falls due"
         );
 
-        records.push(rec(at(4, 12), "a", Kind::Practice, Some(Grade::Good)));
-        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 13));
+        records.push(rec(at(8, 12), "a", Kind::Practice, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(8, 13));
         assert_eq!(
             state.node("t/a").unwrap().card.clone().unwrap().due(),
-            at(4, 11)
+            at(8, 11)
         );
         assert!(state.node("t/a").unwrap().due);
 
-        records.push(rec(at(4, 12), "a", Kind::Review, Some(Grade::Good)));
-        let state = derive(&[topic(GRAPH, records.clone())], &config, at(4, 13));
+        records.push(rec(at(8, 12), "a", Kind::Review, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(8, 13));
         let reviewed = state.node("t/a").unwrap().card.clone().unwrap();
-        assert!(reviewed.due() > at(10, 0));
+        assert!(reviewed.due() > at(15, 0));
         assert!(!state.node("t/a").unwrap().due);
 
         let scheduler = Scheduler::new(config.retention);
         let mut expected = scheduler.start(at(1, 11));
-        scheduler.rate(&mut expected, Grade::Good, at(4, 12));
+        scheduler.rate(&mut expected, Grade::Good, at(8, 12));
         assert_eq!(reviewed.due(), expected.due());
     }
 
@@ -1419,11 +1419,11 @@ covers = { "a" = 0.5 }
         let config = Config::default();
         let mut records = three_passes("a", 1);
         records.extend(three_passes("b", 3));
-        records.push(rec(at(4, 10), "b", Kind::Review, Some(Grade::Good)));
-        let state = derive(&[topic(GRAPH, records)], &config, at(4, 12));
-        // Half of a's 3 day interval, counted from the review.
+        records.push(rec(at(6, 10), "b", Kind::Review, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
+        // Half of a's 7 day interval, counted from the review.
         let card = state.node("t/a").unwrap().card.clone().unwrap();
-        assert_eq!(card.due(), at(5, 22));
+        assert_eq!(card.due(), at(9, 22));
         assert!(!state.node("t/a").unwrap().due);
     }
 
@@ -1432,14 +1432,14 @@ covers = { "a" = 0.5 }
         let config = Config::default();
         let mut records = three_passes("a", 1);
         records.extend(three_passes("b", 3));
-        records.push(rec(at(4, 10), "b", Kind::Review, Some(Grade::Hard)));
-        let mut lab = rec(at(4, 10), "b", Kind::Lab, Some(Grade::Good));
+        records.push(rec(at(6, 10), "b", Kind::Review, Some(Grade::Hard)));
+        let mut lab = rec(at(6, 10), "b", Kind::Lab, Some(Grade::Good));
         lab.assisted = true;
         records.push(lab);
-        let state = derive(&[topic(GRAPH, records)], &config, at(4, 12));
+        let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
         assert_eq!(
             state.node("t/a").unwrap().card.clone().unwrap().due(),
-            at(4, 11)
+            at(8, 11)
         );
     }
 
@@ -1447,11 +1447,11 @@ covers = { "a" = 0.5 }
     fn an_unassisted_lab_pass_gives_credit() {
         let config = Config::default();
         let mut records = three_passes("a", 1);
-        records.push(rec(at(3, 10), "b", Kind::Lab, Some(Grade::Good)));
-        let state = derive(&[topic(GRAPH, records)], &config, at(3, 12));
+        records.push(rec(at(6, 10), "b", Kind::Lab, Some(Grade::Good)));
+        let state = derive(&[topic(GRAPH, records)], &config, at(6, 12));
         assert_eq!(
             state.node("t/a").unwrap().card.clone().unwrap().due(),
-            at(4, 22)
+            at(9, 22)
         );
     }
 
@@ -1468,7 +1468,7 @@ covers = { "a" = 0.5 }
         assert!(state.node("t/a").unwrap().gate_ready);
         let state = derive(&[topic(GRAPH, Vec::new())], &config, at(2, 7));
         assert!(!state.node("t/b").unwrap().unlocked);
-        let stale = derive(&[topic(GRAPH, three_passes("a", 1))], &config, at(20, 7));
+        let stale = derive(&[topic(GRAPH, three_passes("a", 1))], &config, at(27, 7));
         assert!(stale.node("t/a").unwrap().stale);
     }
 

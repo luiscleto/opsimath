@@ -249,7 +249,7 @@ fn a_learner_across_several_days() {
     assert_eq!(
         third,
         "rust/r1.1: level 2 to 3 (can follow along to can do with help), next review \
-         2026-11-05\n",
+         2026-11-09\n",
         "the streak confirms the placement, so the level no longer waits on an examiner"
     );
     let afternoon = "2026-11-02T15:00:00+00:00";
@@ -341,14 +341,14 @@ fn a_learner_across_several_days() {
 
     // The review it gives is due from the first minute of the day it names.
     let review_day = gate.trim_end().rsplit(' ').next().unwrap().to_string();
-    let today = ok(vault, day2, "today", &["today"]);
+    let day = chrono::NaiveDate::parse_from_str(&review_day, "%Y-%m-%d").unwrap();
+    let eve = format!("{}T23:59:00+00:00", day.pred_opt().unwrap());
+    let today = ok(vault, &eve, "today", &["today"]);
     assert!(
         today.contains("        review  rust/r1.1 Moves and copies\n"),
         "{today}"
     );
     assert!(today.contains(&review_day), "{today}");
-    let day = chrono::NaiveDate::parse_from_str(&review_day, "%Y-%m-%d").unwrap();
-    let eve = format!("{}T23:59:00+00:00", day.pred_opt().unwrap());
     assert_eq!(ok(vault, &eve, "due", &["due"]), "Nothing due.\n");
     let morning = format!("{review_day}T00:01:00+00:00");
     let due = ok(vault, &morning, "due", &["due"]);
@@ -4643,7 +4643,7 @@ fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
     assert_eq!(
         placed,
         "beta/b: level 0 to 4 (not started to can do alone), placed, unconfirmed, next \
-         review 2026-11-05\n"
+         review 2026-11-09\n"
     );
 
     // For today: alpha is out of 3 November and back on the 4th.
@@ -5269,7 +5269,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     let ruled = role_ok(vault, later, "dean-1", "dean", &reason);
     assert_eq!(
         ruled,
-        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 2 (can follow along), next review 2026-11-04\n"
+        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 2 (can follow along), next review 2026-11-05\n"
     );
     let line = last_log_line(vault);
     assert_eq!(line["kind"], "ruling");
@@ -5526,7 +5526,7 @@ fn a_result_says_why_what_it_did_to_the_level_and_what_brings_it_back() {
     let next = &failed["next"];
     assert_eq!(
         (next["after"].clone(), next["kind"].clone()),
-        ("date".into(), "review".into())
+        ("date".into(), "gate".into())
     );
     assert!(
         next["opens"].as_str().unwrap() > later.as_str(),
@@ -14091,7 +14091,7 @@ fn a_lesson_step_says_how_many_sources_it_lists_and_whether_it_has_a_lab() {
 #[test]
 fn example_vault_lints_clean_and_plans_pinned_day() {
     let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/vault");
-    let now = "2026-11-12T09:00:00Z";
+    let now = "2026-11-14T09:00:00Z";
 
     let lint = ok(&vault, now, "test", &["graph", "lint"]);
     assert_eq!(lint.trim(), "0 errors, 0 warnings");

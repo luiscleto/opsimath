@@ -279,7 +279,8 @@ come up to a day before the card's due time. FSRS counts whole days since the
 last rating, so it sees such a review as a day earlier and raises the interval
 a little less.
 
-`opsi today` caps reviews at `review_share` of the session. It picks reviews in
+`opsi today` caps reviews at `review_share` of the session, counting reviews
+already done today toward that share. It picks reviews in
 order: those not stale before stale ones, then among the not stale the nodes
 that cover the most other due nodes with weight 0.5 or more, then highest recall
 first; a stale node's cover count does not lift it. A due node drops out only
