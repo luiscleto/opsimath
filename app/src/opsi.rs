@@ -458,8 +458,8 @@ impl Opsi {
     }
 
     pub fn start(&self, args: &[String]) -> Result<Started> {
-        let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        let full = with_words(&["start", "--json"], &words);
+        let owned = start_words(args);
+        let full: Vec<&str> = owned.iter().map(String::as_str).collect();
         let ran = self.run_with(&full, None, START_LIMIT)?;
         ran.answer("start")
     }
@@ -511,6 +511,24 @@ fn with_words<'a>(args: &[&'a str], words: &[&'a str]) -> Vec<&'a str> {
     if !words.is_empty() {
         full.push("--");
         full.extend(words);
+    }
+    full
+}
+
+/// Builds `opsi start --json` arguments, placing `--about=<node>` options before `--` so
+/// positional role/topic/node arguments stay protected from flag parsing.
+fn start_words(args: &[String]) -> Vec<String> {
+    let mut full = vec!["start".to_string(), "--json".to_string()];
+    let (positional, about) = match args.iter().position(|arg| arg == "--about") {
+        Some(index) => (&args[..index], &args[index + 1..]),
+        None => (args, &[][..]),
+    };
+    for node in about {
+        full.push(format!("--about={node}"));
+    }
+    if !positional.is_empty() {
+        full.push("--".to_string());
+        full.extend(positional.iter().cloned());
     }
     full
 }
@@ -1301,5 +1319,49 @@ pub mod tests {
         let (_dir, opsi) = scripted("unstarted", "echo 'error: no agent is set' >&2; exit 1");
         let error = opsi.start(&["dean".to_string()]).unwrap_err();
         assert_eq!(format!("{error:#}"), "no agent is set");
+    }
+
+    #[test]
+    fn start_places_about_flags_before_positional_separator() {
+        assert_eq!(
+            start_words(&["tutor".into(), "rust".into(), "r4.1".into()]),
+            ["start", "--json", "--", "tutor", "rust", "r4.1"]
+        );
+        assert_eq!(
+            start_words(&[
+                "tutor".into(),
+                "rust".into(),
+                "--about".into(),
+                "r4.1".into(),
+                "r4.2".into(),
+            ]),
+            [
+                "start",
+                "--json",
+                "--about=r4.1",
+                "--about=r4.2",
+                "--",
+                "tutor",
+                "rust",
+            ]
+        );
+        let (dir, opsi) = stand_in(
+            "start-about",
+            r#"{"id": "t9", "role": "tutor", "started": true, "shown": false}"#,
+        );
+        let started = opsi
+            .start(&[
+                "tutor".into(),
+                "rust".into(),
+                "--about".into(),
+                "r4.1".into(),
+            ])
+            .unwrap();
+        assert!(started.started);
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(
+            args.ends_with("start\n--json\n--about=r4.1\n--\ntutor\nrust\n"),
+            "{args}"
+        );
     }
 }

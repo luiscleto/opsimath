@@ -1820,7 +1820,11 @@ export default class Opsimath extends View {
     let started = null;
     let warnings = [];
     try {
-      const result = await call(this.vault, ["start", "--json", "--", ...args], START_TIMEOUT_MS);
+      const aboutAt = args.indexOf("--about");
+      const positional = aboutAt >= 0 ? args.slice(0, aboutAt) : args;
+      const about = aboutAt >= 0 ? args.slice(aboutAt + 1).map((node) => `--about=${node}`) : [];
+      const command = ["start", "--json", ...about, ...(positional.length ? ["--", ...positional] : [])];
+      const result = await call(this.vault, command, START_TIMEOUT_MS);
       let answer = { reason: firstLine(result.stderr) || "opsi did not say why." };
       try {
         if (result.stdout.trim()) answer = JSON.parse(result.stdout);

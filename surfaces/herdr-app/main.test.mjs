@@ -3145,7 +3145,7 @@ test("subjects show plain states, fading/faded hints, capstone rows, and Go over
   assert.match(p.text(), /Go over this lesson/);
   await p.click("start-review:rust:r1.1");
   assert.match(p.text(), /Starting…/);
-  assert.deepEqual(p.herdr.calls.at(-1), ["start", "--json", "--", "tutor", "rust", "--about", "r1.1"]);
+  assert.deepEqual(p.herdr.calls.at(-1), ["start", "--json", "--about=r1.1", "--", "tutor", "rust"]);
   start.give({ code: 1, stdout: "", stderr: "error: rust is on hold" });
   await flush();
   assert.match(p.text(), /Could not start: rust is on hold/);
