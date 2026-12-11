@@ -860,6 +860,7 @@ pub fn today_with_requests(
                 let measured = taken.get(node);
                 let charge = charge(estimate, measured);
                 let mut lesson = step(StepKind::Lesson, charge, vec![node.clone()]);
+                lesson.capstone = find_node(topics, node).is_some_and(|(_, n)| n.capstone);
                 lesson.started = started.contains(node);
                 if let Some(measured) = measured {
                     if lesson.started {
@@ -1246,10 +1247,7 @@ fn next_exam(
         return Some(Next::Ruling);
     }
     let offset = *now.offset();
-    let gate = match (node.level, node.gate_opens) {
-        (3, Some(opens)) => Some(opens.with_timezone(&offset)),
-        _ => None,
-    };
+    let gate = node.gate_opens.map(|opens| opens.with_timezone(&offset));
     let review = (node.level >= 3)
         .then(|| node.review_opens(offset))
         .flatten();
@@ -1432,12 +1430,13 @@ fn done_today(
             StepKind::Lesson => charge(lesson_minutes(topics, config, &key), measured.get(&key)),
             StepKind::Diagnostic => config.schedule.diagnostic_minutes,
         };
-        let module = topic
-            .graph
-            .node(&record.node)
-            .map(|node| node_key(&topic.name, &node.module));
+        let graph_node = topic.graph.node(&record.node);
+        let module = graph_node.map(|node| node_key(&topic.name, &node.module));
         let mut taken = step(kind, minutes, vec![key]);
         taken.status = StepStatus::Done;
+        if matches!(kind, StepKind::Gate | StepKind::Lesson) {
+            taken.capstone = graph_node.is_some_and(|node| node.capstone);
+        }
         if kind == StepKind::Diagnostic {
             taken.module = module;
         }
@@ -4273,6 +4272,96 @@ covers = { c1 = 0.6, c2 = 0.6 }
         assert!(
             shown.contains("capstone              t/c3 Part 3 capstone\n"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn capstone_is_focus_until_built_and_failed_gate_next_matches_upcoming() {
+        let text = r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a"
+title = "A"
+module = "m1"
+[[node]]
+id = "cap"
+title = "Part project"
+module = "m1"
+capstone = true
+check = "code"
+check_cmd = "sh check.sh"
+requires = ["a"]
+covers = { a = 0.6 }
+"#;
+        let config = Config::default();
+        let mut records = Vec::new();
+        let mut ov = rec("2026-11-01T09:00:00+00:00", "a", Kind::Override, None);
+        ov.level = Some(3);
+        ov.note = Some("done".to_string());
+        records.push(ov);
+
+        // Before building cap, cap is the focus lesson (part project), not a ready gate.
+        let now1 = at("2026-11-03T09:00:00+00:00");
+        let topics1 = vec![topic(text, records.clone())];
+        let state1 = derive(&topics1, &config, now1);
+        let plan1 = today(&topics1, &state1, &config, now1, 45, &BTreeMap::new(), None).unwrap();
+        assert_eq!(
+            plan1.focus,
+            vec![Focus::Continue {
+                node: "t/cap".to_string()
+            }]
+        );
+        assert!(plan1.gates.is_empty());
+        assert!(plan1.upcoming.is_empty());
+        let build_step = plan1
+            .agenda
+            .iter()
+            .find(|s| s.kind == StepKind::Lesson && s.nodes == vec!["t/cap"])
+            .expect("capstone build lesson step");
+        assert!(build_step.capstone);
+
+        // One unassisted Lab pass moves cap to level 3; upcoming opens 20h later.
+        let mut lab = rec(
+            "2026-11-03T10:00:00+00:00",
+            "cap",
+            Kind::Lab,
+            Some(Grade::Good),
+        );
+        lab.grader = Grader::Machine;
+        records.push(lab);
+        let now2 = at("2026-11-03T10:05:00+00:00");
+        let topics2 = vec![topic(text, records.clone())];
+        let state2 = derive(&topics2, &config, now2);
+        let plan2 = today(&topics2, &state2, &config, now2, 45, &BTreeMap::new(), None).unwrap();
+        assert!(plan2.focus.is_empty());
+        assert!(plan2.gates.is_empty());
+        assert_eq!(plan2.upcoming.len(), 1);
+        assert_eq!(plan2.upcoming[0].node, "t/cap");
+        assert!(plan2.upcoming[0].capstone);
+        assert_eq!(plan2.upcoming[0].opens, at("2026-11-04T06:00:00+00:00"));
+
+        // 20h later, walkthrough opens; failing it sets results[0].next == Date matching upcoming.
+        records.push(rec(
+            "2026-11-04T10:00:00+00:00",
+            "cap",
+            Kind::Gate,
+            Some(Grade::Again),
+        ));
+        let now3 = at("2026-11-04T10:05:00+00:00");
+        let topics3 = vec![topic(text, records)];
+        let state3 = derive(&topics3, &config, now3);
+        let plan3 = today(&topics3, &state3, &config, now3, 45, &BTreeMap::new(), None).unwrap();
+        assert_eq!(plan3.upcoming.len(), 1);
+        assert_eq!(plan3.upcoming[0].opens, at("2026-11-05T06:00:00+00:00"));
+        assert_eq!(plan3.results.len(), 1);
+        assert_eq!(
+            plan3.results[0].next,
+            Some(Next::Date {
+                kind: Kind::Gate,
+                opens: at("2026-11-05T06:00:00+00:00"),
+            })
         );
     }
 }

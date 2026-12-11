@@ -849,7 +849,12 @@ pub struct LogEntry {
 
 /// Records paired with their topic name, oldest first, from index `from` on. The records
 /// before it still tell where an earlier record stands on appeal.
-pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<LogEntry> {
+pub fn log_entries(
+    records: &[(String, Record)],
+    topics: &[Topic],
+    from: usize,
+    now: Time,
+) -> Vec<LogEntry> {
     let mut by_topic: Vec<(&str, Vec<Record>)> = Vec::new();
     for (topic, record) in records {
         match by_topic.iter_mut().find(|(name, _)| name == topic) {
@@ -860,7 +865,12 @@ pub fn log_entries(records: &[(String, Record)], from: usize, now: Time) -> Vec<
     // What counts, as every other command reads it.
     let counted: Vec<Vec<Record>> = by_topic
         .iter()
-        .map(|(_, log)| crate::state::counting(log))
+        .map(
+            |(name, log)| match topics.iter().find(|t| t.name == *name) {
+                Some(topic) => crate::state::counting_for_graph(log, name, &topic.graph),
+                None => crate::state::counting(log),
+            },
+        )
         .collect();
     let mut entries = Vec::new();
     for (topic, record) in records.iter().skip(from) {
@@ -1097,7 +1107,7 @@ mod tests {
             .map(|line| ("rust".to_string(), serde_json::from_str(line).unwrap()))
             .collect();
         let now = Time::parse_from_rfc3339("2026-11-15T10:00:00+00:00").unwrap();
-        let entries = log_entries(&entries, 0, now);
+        let entries = log_entries(&entries, &[], 0, now);
         assert_eq!(
             serde_json::to_value(&entries[1]).unwrap(),
             serde_json::json!({
@@ -1304,5 +1314,98 @@ mod tests {
         assert_eq!(json["modules"][0]["nodes"][0]["freshness"], "fading");
         assert_eq!(json["modules"][0]["nodes"][1]["freshness"], "faded");
         assert_eq!(json["modules"][0]["nodes"][2]["freshness"], "faded");
+    }
+
+    #[test]
+    fn log_entries_with_graph_keeps_capstone_gate_appeals_and_confirmed_teach_valid() {
+        let graph: crate::graph::Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a"
+title = "A"
+module = "m1"
+[[node]]
+id = "cap"
+title = "Capstone"
+module = "m1"
+capstone = true
+requires = ["a"]
+covers = { a = 0.6 }
+"#,
+        )
+        .unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap();
+        let make = |ts: &str, node: &str, kind: Kind, grade: Option<Grade>| Record {
+            ts: at(ts),
+            node: node.to_string(),
+            kind,
+            grade,
+            level: None,
+            assisted: false,
+            grader: Grader::Examiner,
+            session: "s1".to_string(),
+            role: None,
+            question: None,
+            note: None,
+            of: None,
+            ruling: None,
+            struck: None,
+            message: None,
+            since: None,
+            until: None,
+            run: None,
+        };
+        let mut ov = make("2026-11-01T09:00:00+00:00", "a", Kind::Override, None);
+        ov.level = Some(3);
+        ov.note = Some("done".to_string());
+        let mut cap_prac = make(
+            "2026-11-01T10:00:00+00:00",
+            "cap",
+            Kind::Practice,
+            Some(Grade::Good),
+        );
+        cap_prac.question = Some("work stands".to_string());
+        let gate_fail = make(
+            "2026-11-02T10:00:00+00:00",
+            "cap",
+            Kind::Gate,
+            Some(Grade::Again),
+        );
+        let mut appeal_rec = make("2026-11-02T10:05:00+00:00", "cap", Kind::Appeal, None);
+        appeal_rec.of = Some(gate_fail.ts);
+        appeal_rec.note = Some("answered".to_string());
+        let mut ruling_rec = make("2026-11-02T10:10:00+00:00", "cap", Kind::Ruling, None);
+        ruling_rec.of = Some(gate_fail.ts);
+        ruling_rec.ruling = Some(Ruling::Regraded);
+        ruling_rec.session = "dean-1".to_string();
+        ruling_rec.note = Some("fair pass".to_string());
+        let teach = make(
+            "2026-11-03T10:00:00+00:00",
+            "a",
+            Kind::Teach,
+            Some(Grade::Good),
+        );
+        let log = vec![ov, cap_prac, gate_fail, appeal_rec, ruling_rec, teach];
+        let pairs: Vec<(String, Record)> =
+            log.iter().cloned().map(|r| ("t".to_string(), r)).collect();
+        let topic = Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::new(),
+            graph,
+            records: log.clone(),
+            log,
+        };
+        let entries = log_entries(&pairs, &[topic], 0, at("2026-11-03T11:00:00+00:00"));
+        let gate_entry = entries.iter().find(|e| e.kind == "gate").unwrap();
+        assert!(!gate_entry.void, "capstone gate must not be void");
+        assert_eq!(gate_entry.appeal, Some("regraded"));
+        let teach_entry = entries.iter().find(|e| e.kind == "teach").unwrap();
+        assert!(
+            !teach_entry.void,
+            "capstone-confirmed teach must not be void"
+        );
     }
 }

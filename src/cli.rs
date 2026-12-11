@@ -1843,7 +1843,7 @@ fn log(only: Option<&str>, count: usize, json: bool) -> Result<i32> {
     }
     entries.sort_by_key(|entry| entry.1.ts);
     let skip = entries.len().saturating_sub(count);
-    let entries = render::log_entries(&entries, skip, now);
+    let entries = render::log_entries(&entries, &topics, skip, now);
     if json {
         print_json(&entries)?;
     } else {

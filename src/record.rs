@@ -307,6 +307,17 @@ pub fn validate(
         Kind::Gate => {
             let graph_node = topic_data.graph.node(&record.node);
             if let Some(cap) = graph_node.filter(|n| n.capstone) {
+                if level < 3 {
+                    let how = if cap.check_cmd.is_some() {
+                        "its check passes without help"
+                    } else {
+                        "one unassisted practice pass stands"
+                    };
+                    bail!(
+                        "{key} is a part project at level {level}; its walkthrough opens at \
+                         level 3, once {how}"
+                    );
+                }
                 let unfinished: Vec<&str> = topic_data
                     .graph
                     .module_nodes(&cap.module)
@@ -318,7 +329,7 @@ pub fn validate(
                     .collect();
                 if !unfinished.is_empty() {
                     bail!(
-                        "{key} is a capstone and waits until its part's lessons are worked \
+                        "{key} is a part project and waits until its part's lessons are worked \
                          through (still open: {})",
                         unfinished.join(", ")
                     );
@@ -331,6 +342,21 @@ pub fn validate(
                          another lesson or build",
                         config.gate_min_gap_hours,
                         opens
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M")
+                    );
+                }
+                if let Some((tutored_at, hold_at)) = tutor_hold
+                    && record.ts < hold_at
+                {
+                    bail!(
+                        "a tutor went over {key} at {}; its walkthrough opens {} hours later, at \
+                         {}. Spend the time on review or another lesson",
+                        tutored_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M"),
+                        config.gate_min_gap_hours,
+                        hold_at
                             .with_timezone(record.ts.offset())
                             .format("%Y-%m-%d %H:%M")
                     );
@@ -938,13 +964,19 @@ pub fn append(
     }
     let key = node_key(topic, &record.node);
     let node = after.node(&key);
+    let is_capstone = topics
+        .iter()
+        .find(|t| t.name == topic)
+        .and_then(|t| t.graph.node(&record.node))
+        .is_some_and(|n| n.capstone);
     let graded = matches!(record.kind, Kind::Practice | Kind::Lab);
     let passes_to_3 = node
-        .filter(|node| graded && node.level < 3)
+        .filter(|node| graded && !is_capstone && node.level < 3)
         .map(|node| node.progress.passes_to_3());
-    let answered_before = before
-        .node(&key)
-        .is_some_and(|node| graded && node.progress.answered_before(&record));
+    let answered_before = !is_capstone
+        && before
+            .node(&key)
+            .is_some_and(|node| graded && node.progress.answered_before(&record));
     Ok(Outcome {
         level_before: before.level(&key),
         level_after: after.level(&key),
@@ -1667,5 +1699,71 @@ covers = { f3 = 0.4, f4 = 0.5, low = 0.3 }
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn capstone_gate_requires_level_3_and_respects_tutor_hold() {
+        let graph: Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a"
+title = "A"
+module = "m1"
+[[node]]
+id = "cap"
+title = "Part project"
+module = "m1"
+capstone = true
+check = "code"
+check_cmd = "sh check.sh"
+requires = ["a"]
+covers = { a = 0.6 }
+"#,
+        )
+        .unwrap();
+        let config = Config::default();
+        let make = |records: Vec<Record>| {
+            vec![Topic {
+                name: "t".to_string(),
+                dir: std::path::PathBuf::new(),
+                graph: graph.clone(),
+                log: records.clone(),
+                records,
+            }]
+        };
+        let mut ov = rec(at(1, 9), Kind::Override, None, "manual");
+        ov.node = "a".to_string();
+        ov.level = Some(3);
+        ov.note = some("done");
+        let mut records = vec![ov];
+
+        // While cap is at level 0, examiner gate is refused even 48h after a reached 3.
+        let mut gate = rec(at(3, 9), Kind::Gate, Some(Grade::Good), "e1");
+        gate.node = "cap".to_string();
+        gate.role = some("examiner");
+        let topics = make(records.clone());
+        let state = state::derive(&topics, &config, gate.ts);
+        let err = validate(&topics, &state, &config, "t", &gate, None).unwrap_err();
+        assert!(err.to_string().contains("level 3"), "{err}");
+
+        // Once cap passes its check unassisted, gate waits 20h, then opens.
+        let mut lab = rec(at(3, 10), Kind::Lab, Some(Grade::Good), "manual");
+        lab.node = "cap".to_string();
+        lab.grader = Grader::Machine;
+        records.push(lab);
+        let mut early = gate.clone();
+        early.ts = at(3, 12);
+        let topics = make(records.clone());
+        let state = state::derive(&topics, &config, early.ts);
+        assert!(validate(&topics, &state, &config, "t", &early, None).is_err());
+
+        let mut on_time = gate;
+        on_time.ts = at(4, 6);
+        let topics = make(records);
+        let state = state::derive(&topics, &config, on_time.ts);
+        assert!(validate(&topics, &state, &config, "t", &on_time, None).is_ok());
     }
 }
