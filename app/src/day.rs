@@ -429,6 +429,17 @@ fn step(
                         .when_some(link, |el, link| el.child(link)),
                 ),
         )
+        .when_some(step.note.clone(), |el, note| {
+            el.child(
+                div()
+                    .pl(px(indent))
+                    .mt(px(2.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.4))
+                    .text_color(p.muted)
+                    .child(unbroken(&note)),
+            )
+        })
         .when_some(step.held_back.clone(), |el, why| {
             el.child(
                 div()
@@ -476,8 +487,8 @@ pub fn coming(coming: &[Coming], p: Palette) -> Div {
                 .text_color(p.ink2)
                 .child(
                     div()
-                        .min_w(px(82.))
-                        .pr(px(8.))
+                        .min_w(px(90.))
+                        .pr(px(10.))
                         .flex_none()
                         .whitespace_nowrap()
                         .font_weight(FontWeight::MEDIUM)

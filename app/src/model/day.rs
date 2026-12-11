@@ -67,6 +67,8 @@ pub struct DayStep {
     pub blocked: Option<Blocked>,
     /// Why it cannot be started today.
     pub held_back: Option<String>,
+    /// Quiet line under an examiner step when an optional quick check follows in that session.
+    pub note: Option<String>,
     /// The chapter of the examiner run that graded it, for a done examined step.
     pub chapter: Option<String>,
     /// The subjects it belongs to, in the plan's order.
@@ -273,6 +275,7 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
     let mut steps = Vec::new();
     let mut more = Vec::new();
     let mut waiting = Vec::new();
+    let mut last_examiner: Option<(bool, usize)> = None;
     let mut runs = Some(graded_runs(today, views, now));
     let mut agenda = today.agenda.iter().peekable();
     while let Some(first) = agenda.next() {
@@ -284,6 +287,25 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
         }
         if first.kind.examined() && first.status == StepStatus::Done {
             steps.extend(runs.take().into_iter().flatten());
+            continue;
+        }
+        if first.kind.examined() && first.status != StepStatus::Done && first.start.is_none() {
+            if first.kind == StepKind::Reviews
+                && first.optional
+                && let Some((in_more, idx)) = last_examiner
+            {
+                let target = if in_more {
+                    more.get_mut(idx)
+                } else {
+                    steps.get_mut(idx)
+                };
+                if let Some(target) = target {
+                    target.note = Some(format!(
+                        "then, if you like, a quick check, about {} min",
+                        first.minutes
+                    ));
+                }
+            }
             continue;
         }
         let mut group = vec![first];
@@ -301,9 +323,20 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
             group.push(next);
         }
         let step = day_step(today, views, &group);
+        let tracks_examiner = first.kind.examined() && first.status != StepStatus::Done;
         match first.status {
-            StepStatus::Beyond => more.push(step),
-            _ => steps.push(step),
+            StepStatus::Beyond => {
+                if tracks_examiner {
+                    last_examiner = Some((true, more.len()));
+                }
+                more.push(step);
+            }
+            _ => {
+                if tracks_examiner {
+                    last_examiner = Some((false, steps.len()));
+                }
+                steps.push(step);
+            }
         }
     }
     if let Some(runs) = runs {
@@ -396,6 +429,7 @@ fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
         live,
         blocked,
         held_back: None,
+        note: None,
         chapter: None,
         topics: active,
         lesson: None,
@@ -501,6 +535,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                 live: false,
                 blocked: None,
                 held_back: None,
+                note: None,
                 chapter: run.map(|run| chapter_key(session, run, false)),
                 topics: topics_of(results.iter().map(|r| r.node.as_str())),
                 lesson: None,
@@ -730,6 +765,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
         live,
         blocked,
         held_back: None,
+        note: None,
         chapter: None,
         topics: topics_of(
             group
@@ -900,6 +936,26 @@ fn subject_next(
     if let Some(focus) = focus {
         let key = focus.node();
         let (t, id) = key.split_once('/')?;
+        if matches!(focus, Focus::Diagnostic { .. }) {
+            let args = today
+                .agenda
+                .iter()
+                .find(|s| {
+                    s.kind == StepKind::Diagnostic
+                        && s.nodes.first().map(String::as_str) == Some(key)
+                })
+                .and_then(|s| s.start.clone())
+                .unwrap_or_else(|| vec!["dean".into(), t.into(), id.into()]);
+            return Some(SubjectNext {
+                title: "Placement check".to_string(),
+                start: LessonStart {
+                    args,
+                    underway: false,
+                    session: None,
+                    blocked: None,
+                },
+            });
+        }
         let title = find_node(views.map, key)
             .map(|n| n.title.clone())
             .unwrap_or_else(|| today.title(key).to_string());
@@ -1603,8 +1659,8 @@ mod tests {
 
         let go = day.subjects.iter().find(|s| s.topic == "go").unwrap();
         let go_next = go.next_lesson.as_ref().unwrap();
-        assert_eq!(go_next.title, "Errors as values");
-        assert_eq!(go_next.start.args, ["tutor", "go", "g3.1"]);
+        assert_eq!(go_next.title, "Placement check");
+        assert_eq!(go_next.start.args, ["dean", "go", "g3.1"]);
         assert!(!go_next.start.underway);
         assert_eq!(go_next.start.session, None);
 
@@ -1706,8 +1762,11 @@ mod tests {
                     false
                 ),
                 ("Find what has slipped", "optional · Rust", true),
-                ("Quick check", "optional · about 4 min", true),
             ]
+        );
+        assert_eq!(
+            d.steps[0].note.as_deref(),
+            Some("then, if you like, a quick check, about 4 min")
         );
         assert_eq!(d.home_lead(false), Some(HomeLead::Today(0)));
         assert_eq!(
@@ -1943,7 +2002,7 @@ mod tests {
         assert_eq!(done_day.steps[0].title, "Confirming the part · Slices");
         assert_eq!(done_day.steps[0].detail, "part confirmed");
 
-        // An exam step never repeats an optional quick check that already has its own quiet row.
+        // An exam step never repeats an optional quick check as a dead row; it folds under the exam.
         let mut exam_beyond = step(
             StepKind::Gate,
             StepStatus::Beyond,
@@ -1959,9 +2018,14 @@ mod tests {
         });
         let mut opt_beyond = step(StepKind::Reviews, StepStatus::Beyond, &["rust/r4.1"], None);
         opt_beyond.optional = true;
+        opt_beyond.minutes = 2;
         let beyond_plan = today(vec![exam_beyond, opt_beyond]);
         let beyond_day = super::day(&beyond_plan, &views(&[], &[], Some(&beyond_plan)), now());
+        assert_eq!(beyond_day.more.len(), 1);
         assert_eq!(beyond_day.more[0].title, "Exam");
-        assert_eq!(beyond_day.more[1].title, "Quick check");
+        assert_eq!(
+            beyond_day.more[0].note.as_deref(),
+            Some("then, if you like, a quick check, about 2 min")
+        );
     }
 }
