@@ -185,16 +185,23 @@ Home shows:
   "Continue" for a step begun today), "If you have more time", and "Coming up".
   A lesson or part project comes first with the one filled primary button (except
   while an exam is open "now", when no later step is promoted to the filled
-  lead). A lesson that absorbs due foundations into its warm-up notes at most
-  "starts with a short warm-up" and never gives a count. A recap after a miss
-  reads as "Recap: <lesson>". A part project step reads with "part project". When
-  `reentry` is set on `today`, one quiet step ("Find what has slipped",
+  lead). A part project is first the subject's build step ("build part
+  project · <subject> · <estimate>") in a tutor sitting; once built and checked,
+  its walkthrough opens later as an examiner step ("talk through part
+  project · <subject> · about 5–8 min"), and neither reads as an exam. A lesson
+  that absorbs due foundations into its warm-up notes at most "starts with a
+  short warm-up" and never gives a count. A missed lesson appears once as its
+  recap ("Recap: <lesson>") or absorbed into the next lesson's warm-up, never
+  also as an exam or in the quick check the same day. When `reentry` is set on
+  `today` for an active subject, one quiet step ("Find what has slipped",
   "optional · <subjects> · about 20 min") sits beside the lesson, never in its
-  place. An optional weekly quick check reads "Quick check"
-  ("optional · about 10 min"), quiet and last, with no count of items waiting
-  and never a warning colour. "Coming up" follows `coming_next` (the next
-  lesson and approaching part project) plus any dated part projects or exams,
-  lists no reviews, and adds the "not a deadline" note only when a date is shown.
+  place, and starts the tutor with `--about` for the latest finished faded part.
+  An optional weekly quick check reads "Quick check" ("optional · about 10 min"),
+  quiet and last, with no count of items waiting and never a warning colour;
+  once started, its remaining items stay open for the rest of the day. "Coming
+  up" follows `coming_next` (the next lesson and approaching part project) plus
+  any dated walkthroughs or exams, lists no reviews, and adds the "not a
+  deadline" note only when a date is shown.
 - **Where you left off:** the resume note of the next step's subject (or, for a
   multi-subject exam, the subject taught most recently), with role and time.
   Other subjects' closed notes sit beneath as wrapping inline chips and open in
@@ -402,26 +409,26 @@ focus-trapped sheet over the thread.
 *The exam room with an open question. Asking the examiner about the question
 sits under the card.*
 
-**The exam room.** Examiner sessions (part projects, exams, teach-backs and
-optional quick checks) leave the thread for a full-window room only when the
-learner enters it: by starting an exam, the hand-off button, "Exam in
-progress", the top bar's exam button, or the examiner's conversation on Home.
+**The exam room.** Examiner sessions (part project walkthroughs, exams,
+teach-backs and optional quick checks) leave the thread for a full-window room
+only when the learner enters it: by starting the step, the hand-off button, the
+in-progress card, the top bar's button, or the examiner's conversation on Home.
 An examiner started by a tutor or the dean never moves the learner. Thread
 drafts stay untouched while in the room.
 
 The room always uses a dark ground in both light and dark themes, with a top
-band reading "Stop for now", "Exam · no hints · feedback at the end", and "The
-examiner", and no day column, lesson name, reading or timer. Each question sits
-on a raised page-ground card numbered without a total ("Question 1", "Question
-2", or "The exam is starting" before the first). Open questions provide a
-multi-line Answer box (`Enter` starts a new line, `Ctrl+Enter` or "Send answer"
-sends), with "You can edit this until you send it. Once sent, it cannot be
-changed." above the button. A new question clears the answer draft and opens at
-its first line; Tabbing to the Answer or Ask box scrolls the box, its key hint
-and its button into view. While an Answer send is in flight, the Ask box stays
-open and no "Waiting for the examiner…" line appears until the answer lands.
-Once sent, the card shows "Your answer, sent" (or an unconfirmed note) while
-the examiner writes the next question.
+band reading "Stop for now", "<Exam / Part project walkthrough / Quick check> ·
+no hints · feedback at the end", and "The examiner", and no day column, lesson
+name, reading or timer. Each question sits on a raised page-ground card
+numbered without a total ("Question 1", "Question 2", or a starting line before
+the first). Open questions provide a multi-line Answer box (`Enter` starts a
+new line, `Ctrl+Enter` or "Send answer" sends), with "You can edit this until
+you send it. Once sent, it cannot be changed." above the button. A new question
+clears the answer draft and opens at its first line; Tabbing to the Answer or
+Ask box scrolls the box, its key hint and its button into view. While an Answer
+send is in flight, the Ask box stays open and no "Waiting for the examiner…"
+line appears until the answer lands. Once sent, the card shows "Your answer,
+sent" (or an unconfirmed note) while the examiner writes the next question.
 
 Under the card, "Ask the examiner about this question" ("not an answer · the
 question stays open") lets the learner ask what a question means (`Enter` sends
@@ -440,15 +447,20 @@ outcome, when an exam opens again, and an appeal option on a miss.*
 
 **Results.** A results card stands immediately after the examiner's feedback
 message (`opsi say --results`), or where the results were recorded if no
-feedback message is marked. Its heading names what ran ("Part project", "Quick
-check", "Exam and a quick check", etc.) with "independent check" on the right.
-Each entry names the lesson and its outcome ("Confirmed", "Part confirmed" for
-a passed part project, "Needs another look", or "Set aside", never red) using
-plain state words and never level numbers. A passed part project names the part
-it confirmed and the lessons confirmed with it. A miss lowers nothing and shows
-the examiner's note (or "The examiner's feedback above says why." when none is
-attached) and, for an exam, when the exam opens again; no scheduled review
-dates are shown.
+feedback message is marked. Its heading names what ran ("Part project
+walkthrough", "Quick check", "Exam and a quick check", etc.) with "independent
+check" on the right, and the chapter's end line matches ("The part project
+walkthrough ended at ...", "The quick check ended at ...", or "The exam ended
+at ..."). Each entry names the lesson and its outcome ("Confirmed", "Part
+confirmed" when a walkthrough confirmed every lesson of the part, "Walkthrough
+passed" when a walkthrough passed with an idea missed, "Needs another look", or
+"Set aside", never red) using plain state words and never level numbers. A
+passed walkthrough names the lessons confirmed and, if one idea was missed,
+plainly notes the lesson left worked through for a short recap. A miss lowers
+nothing, shows the examiner's note (or "The examiner's feedback above says
+why." when none is attached), notes for a missed check that the lesson stays in
+its state with a short recap on the plan, and for an exam or walkthrough shows
+when it opens again; no scheduled review dates are shown.
 
 An appealable miss carries "Think this result is wrong? Appeal it and the dean
 will rule on it." and "Appeal this result". The button drafts an appeal in the
@@ -520,9 +532,10 @@ to "Not today…".
 
 Lesson rows group by part with roving focus (`Up`/`Down` arrows) and show plain
 state words (`not started`, `in progress`, `worked through`, `confirmed`, `can
-teach it`), with no level numbers, score bars or recall percentages. A part
-project row is labelled with `part project` (and `part project ready` or
-`part project opens ...` when applicable). A faded lesson carries a quiet `fading` or `faded` hint
+teach it`), with no level numbers, score bars, percentages, `"locked"` marks,
+`"waits for"` labels, or review-due notes; an unreached lesson is simply `not
+started`. A part project row is labelled with `part project` (and `walkthrough
+ready` or `walkthrough opens ...` once built). A faded lesson carries a quiet `fading` or `faded` hint
 beside its state on Subjects and nowhere else. The keyboard-scrollable detail
 pane shows the lesson's plain state, prerequisites ("Builds on ..."), a quiet
 keyboard-reachable "Go over this lesson" button on lessons that are worked
