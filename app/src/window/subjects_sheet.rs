@@ -103,12 +103,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let now = Local::now();
-        let views = self.views();
-        let parts = views
-            .map
+        let parts = self
+            .map()
             .iter()
             .find(|t| t.name == topic)
-            .map(|t| model::parts(t, &views, now))
+            .map(|t| model::parts(t, self.map(), now))
             .unwrap_or_default();
         let open = parts
             .iter()
@@ -216,11 +215,10 @@ impl Workspace {
         let Some(topic_name) = self.subjects.as_ref().map(|s| s.topic.clone()) else {
             return;
         };
-        let views = self.views();
-        let Some(topic) = views.map.iter().find(|t| t.name == topic_name) else {
+        let Some(topic) = self.map().iter().find(|t| t.name == topic_name) else {
             return;
         };
-        let keys: Vec<String> = model::parts(topic, &views, Local::now())
+        let keys: Vec<String> = model::parts(topic, self.map(), Local::now())
             .into_iter()
             .flat_map(|part| part.lessons)
             .map(|lesson| lesson.key)
@@ -329,8 +327,6 @@ impl Workspace {
         let step_topic_entity = cx.entity();
         let lesson_entity = cx.entity();
         let step_lesson_entity = cx.entity();
-        let start_entity = cx.entity();
-        let views = self.views();
         let frame = page_frame(now, None, cx);
         let width = self.subjects_sheet_width(window);
         if sheet.last_width.replace(Some(width)) != Some(width) {
@@ -341,7 +337,7 @@ impl Workspace {
             subjects::Sheet {
                 topics,
                 topic: &sheet.topic,
-                parts: model::parts(topic, &views, now),
+                parts: model::parts(topic, topics, now),
                 no_lessons: model::no_lessons(topic, self.today.value.as_ref(), now),
                 on_ask_dean: Box::new(cx.listener(|this, _, window, cx| {
                     if this.settings.is_some() {
@@ -387,11 +383,6 @@ impl Workspace {
                 on_lesson: Rc::new(move |key, window, cx| {
                     lesson_entity.update(cx, |this, cx| this.open_lesson(key, window, cx))
                 }),
-                on_start: Rc::new(move |args, window, cx| {
-                    let args = args.to_vec();
-                    start_entity.update(cx, |this, cx| this.start_step(args, false, window, cx))
-                }),
-                starting: self.place.starting,
                 on_step_lesson: Rc::new(move |delta, window, cx| {
                     step_lesson_entity.update(cx, |this, cx| this.step_lesson(delta, window, cx))
                 }),
