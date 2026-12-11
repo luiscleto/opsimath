@@ -101,6 +101,7 @@ pub fn stepped_out(room: Option<&Room>, went: Option<&Went>) -> bool {
 pub enum RoomKind {
     Exam,
     Walkthrough,
+    ConfirmPart,
     QuickCheck,
 }
 
@@ -117,6 +118,9 @@ impl RoomKind {
         let has_walkthrough = open
             .iter()
             .any(|s| s.kind == crate::views::StepKind::Gate && s.capstone);
+        let has_confirm_part = open
+            .iter()
+            .any(|s| s.kind == crate::views::StepKind::Reviews && s.capstone);
         let has_other_exam = open.iter().any(|s| {
             (s.kind == crate::views::StepKind::Gate && !s.capstone)
                 || s.kind == crate::views::StepKind::Teach
@@ -126,7 +130,9 @@ impl RoomKind {
             .any(|s| s.kind == crate::views::StepKind::Reviews && s.optional);
         if has_walkthrough && !has_other_exam {
             RoomKind::Walkthrough
-        } else if has_quick_check && !has_other_exam && !has_walkthrough {
+        } else if has_confirm_part && !has_other_exam && !has_walkthrough {
+            RoomKind::ConfirmPart
+        } else if has_quick_check && !has_other_exam && !has_walkthrough && !has_confirm_part {
             RoomKind::QuickCheck
         } else {
             RoomKind::Exam
@@ -137,6 +143,7 @@ impl RoomKind {
         match self {
             RoomKind::Exam => "Exam",
             RoomKind::Walkthrough => "Part project walkthrough",
+            RoomKind::ConfirmPart => "Finishing the part",
             RoomKind::QuickCheck => "Quick check",
         }
     }
@@ -145,6 +152,7 @@ impl RoomKind {
         match self {
             RoomKind::Exam => "The exam is starting",
             RoomKind::Walkthrough => "The walkthrough is starting",
+            RoomKind::ConfirmPart => "The confirming check is starting",
             RoomKind::QuickCheck => "The quick check is starting",
         }
     }
@@ -153,7 +161,21 @@ impl RoomKind {
         match self {
             RoomKind::Exam => "Exam in progress",
             RoomKind::Walkthrough => "Part project walkthrough in progress",
+            RoomKind::ConfirmPart => "Confirming the part in progress",
             RoomKind::QuickCheck => "Quick check in progress",
+        }
+    }
+
+    pub fn enter_label(self, stepped_out: bool) -> &'static str {
+        match (self, stepped_out) {
+            (RoomKind::Exam, false) => "Go to the exam",
+            (RoomKind::Exam, true) => "Back to the exam",
+            (RoomKind::Walkthrough, false) => "Go to the walkthrough",
+            (RoomKind::Walkthrough, true) => "Back to the walkthrough",
+            (RoomKind::ConfirmPart, false) => "Go to the check",
+            (RoomKind::ConfirmPart, true) => "Back to the check",
+            (RoomKind::QuickCheck, false) => "Go to the quick check",
+            (RoomKind::QuickCheck, true) => "Back to the quick check",
         }
     }
 }
@@ -1218,6 +1240,35 @@ mod tests {
             RoomKind::Walkthrough.in_progress(),
             "Part project walkthrough in progress"
         );
+        assert_eq!(
+            RoomKind::Walkthrough.enter_label(false),
+            "Go to the walkthrough"
+        );
+        assert_eq!(
+            RoomKind::Walkthrough.enter_label(true),
+            "Back to the walkthrough"
+        );
+
+        let mut confirm = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.2"],
+            Some(&["examiner"]),
+        );
+        confirm.capstone = true;
+        let confirm_plan = today(vec![confirm]);
+        assert_eq!(RoomKind::of(Some(&confirm_plan)), RoomKind::ConfirmPart);
+        assert_eq!(RoomKind::ConfirmPart.title(), "Finishing the part");
+        assert_eq!(
+            RoomKind::ConfirmPart.starting(),
+            "The confirming check is starting"
+        );
+        assert_eq!(
+            RoomKind::ConfirmPart.in_progress(),
+            "Confirming the part in progress"
+        );
+        assert_eq!(RoomKind::ConfirmPart.enter_label(false), "Go to the check");
+        assert_eq!(RoomKind::ConfirmPart.enter_label(true), "Back to the check");
 
         let mut quick = step(
             StepKind::Reviews,
@@ -1228,6 +1279,10 @@ mod tests {
         quick.optional = true;
         let quick_plan = today(vec![quick]);
         assert_eq!(RoomKind::of(Some(&quick_plan)), RoomKind::QuickCheck);
+        assert_eq!(
+            RoomKind::QuickCheck.enter_label(false),
+            "Go to the quick check"
+        );
 
         let exam_plan = today(vec![step(
             StepKind::Gate,
@@ -1236,5 +1291,7 @@ mod tests {
             Some(&["examiner"]),
         )]);
         assert_eq!(RoomKind::of(Some(&exam_plan)), RoomKind::Exam);
+        assert_eq!(RoomKind::Exam.enter_label(false), "Go to the exam");
+        assert_eq!(RoomKind::Exam.enter_label(true), "Back to the exam");
     }
 }

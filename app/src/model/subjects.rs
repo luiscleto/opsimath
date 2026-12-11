@@ -236,7 +236,12 @@ fn waits(node: &MapNode, now: DateTime<Local>) -> (String, bool) {
     if node.focus {
         return ("next".into(), true);
     }
-    if node.gate_ready {
+    if node.gate_ready
+        && node
+            .annotation
+            .as_deref()
+            .is_none_or(|ann| ann == "gate_ready")
+    {
         let label = if node.capstone {
             "walkthrough ready"
         } else {
@@ -526,6 +531,19 @@ mod tests {
             (lessons[4].standing.as_str(), lessons[4].waits.as_str()),
             ("not started", "")
         );
+    }
+
+    #[test]
+    fn walkthrough_ready_is_hidden_when_annotation_suppresses_gate_ready() {
+        let mut cap = map_node("r4.4", "Ownership capstone", 3);
+        cap.capstone = true;
+        cap.gate_ready = true;
+        cap.freshness = Some(Freshness::Faded);
+        cap.annotation = Some("stale".into());
+        let map = rust_map(vec![cap]);
+        let lessons = &parts(&map[0], &map, now())[0].lessons;
+        assert_eq!(lessons[0].waits, "");
+        assert!(!lessons[0].now);
     }
 
     #[test]

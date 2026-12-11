@@ -74,6 +74,9 @@ pub struct MapNode {
     /// The subject's next lesson.
     pub focus: bool,
     pub appeal_open: bool,
+    /// The engine's row annotation (`focus`, `gate_ready`, `stale`, etc.), when present.
+    #[serde(default)]
+    pub annotation: Option<String>,
     /// The lessons it requires, as `topic/id`.
     #[serde(default)]
     pub requires: Vec<String>,

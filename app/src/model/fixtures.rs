@@ -263,6 +263,7 @@ pub(super) fn map_node(id: &str, title: &str, level: u8) -> MapNode {
         unlocked: true,
         focus: false,
         appeal_open: false,
+        annotation: None,
         requires: vec![],
         waits_for: vec![],
     }

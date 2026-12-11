@@ -566,6 +566,7 @@ impl Place<'_, '_> {
             }
             Role::Examiner => match results.map(|r| r.title.as_str()) {
                 Some("Part project walkthrough") => "The part project walkthrough",
+                Some("Confirming the part") => "The confirming check",
                 Some("Quick check") => "The quick check",
                 _ => "The exam",
             },

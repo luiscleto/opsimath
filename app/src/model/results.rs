@@ -126,8 +126,30 @@ fn in_walkthrough_part(views: &Views, graded: &[&GradedResult], key: &str) -> bo
     })
 }
 
-/// The heading for an examiner run's graded results: "Part project walkthrough", "Quick check",
-/// "Exam", or their plain combination without review counts.
+/// Whether `result` is a part-confirming review for a lesson left unconfirmed (`level_before == 3`)
+/// in a module whose part project walkthrough already passed (`capstone.level >= 4`), outside the
+/// walkthrough sitting itself.
+pub(super) fn part_confirm_module<'a>(
+    views: &'a Views,
+    graded: &[&GradedResult],
+    result: &GradedResult,
+) -> Option<&'a MapModule> {
+    if result.kind != Graded::Review
+        || result.level_before != Some(3)
+        || in_walkthrough_part(views, graded, &result.node)
+    {
+        return None;
+    }
+    let (topic_name, id) = result.node.split_once('/')?;
+    let topic = views.map.iter().find(|t| t.name == topic_name)?;
+    topic.modules.iter().find(|module| {
+        module.nodes.iter().any(|n| n.id == id && !n.capstone)
+            && module.nodes.iter().any(|n| n.capstone && n.level >= 4)
+    })
+}
+
+/// The heading for an examiner run's graded results: "Part project walkthrough", "Confirming the
+/// part", "Quick check", "Exam", or their plain combination without review counts.
 pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
     let capstones = graded
         .iter()
@@ -138,11 +160,22 @@ pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
         .filter(|r| r.kind == Graded::Gate && capstone_part(views, &r.node).is_none())
         .count();
     let teach = graded.iter().filter(|r| r.kind == Graded::Teach).count();
+    let part_confirms = graded
+        .iter()
+        .filter(|r| part_confirm_module(views, graded, r).is_some())
+        .count();
     let reviews = graded
         .iter()
-        .filter(|r| r.kind == Graded::Review && !in_walkthrough_part(views, graded, &r.node))
+        .filter(|r| {
+            r.kind == Graded::Review
+                && !in_walkthrough_part(views, graded, &r.node)
+                && part_confirm_module(views, graded, r).is_none()
+        })
         .count();
-    if capstones == 0 && exams == 0 && teach == 0 && reviews > 0 {
+    if capstones == 0 && exams == 0 && teach == 0 && part_confirms > 0 && reviews == 0 {
+        return "Confirming the part".to_string();
+    }
+    if capstones == 0 && exams == 0 && teach == 0 && part_confirms == 0 && reviews > 0 {
         return "Quick check".to_string();
     }
     let mut parts = Vec::new();
@@ -161,6 +194,9 @@ pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
             n => parts.push(format!("{} {many}", number(n))),
         }
     }
+    if part_confirms > 0 {
+        parts.push("confirming a part".to_string());
+    }
     if reviews > 0 {
         parts.push("a quick check".to_string());
     }
@@ -175,7 +211,8 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
         .map(|result| {
             let walkthrough_review =
                 result.kind == Graded::Review && in_walkthrough_part(views, graded, &result.node);
-            outcome_in(views, result, walkthrough_review, now)
+            let confirm_part = part_confirm_module(views, graded, result);
+            outcome_in(views, result, walkthrough_review, confirm_part, now)
         })
         .collect();
     Results {
@@ -192,13 +229,14 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
 /// One graded lesson on the card, with where it stands on appeal.
 #[cfg(test)]
 pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>) -> Outcome {
-    outcome_in(views, result, false, now)
+    outcome_in(views, result, false, None, now)
 }
 
 fn outcome_in(
     views: &Views,
     result: &GradedResult,
     walkthrough_review: bool,
+    confirm_part: Option<&MapModule>,
     now: DateTime<Local>,
 ) -> Outcome {
     let title = lesson_title(views, &result.node);
@@ -209,6 +247,8 @@ fn outcome_in(
     let capstone = cap.is_some();
     let kind_word = if capstone || walkthrough_review {
         "part project walkthrough"
+    } else if confirm_part.is_some() {
+        "confirming check"
     } else if result.kind == Graded::Review {
         "quick check"
     } else {
@@ -229,8 +269,8 @@ fn outcome_in(
         None => Appeal::None,
     };
     let (passed, set_aside) = counts_as(result);
-    let (level, part_confirmed) = match (passed, cap) {
-        (true, Some((module, node))) => {
+    let (level, part_confirmed) = match (passed, cap, confirm_part) {
+        (true, Some((module, node)), _) => {
             let mut confirmed = Vec::new();
             let mut unconfirmed = Vec::new();
             for other in &module.nodes {
@@ -266,7 +306,15 @@ fn outcome_in(
                 (Some(sentences.join(" ")), false)
             }
         }
-        (false, _) if !set_aside && result.kind == Graded::Review => {
+        (true, None, Some(module)) => {
+            let all_confirmed = module.nodes.iter().all(|n| n.level >= 4);
+            if all_confirmed {
+                (Some(format!("Part “{}” confirmed.", module.title)), true)
+            } else {
+                (level_moved(result), false)
+            }
+        }
+        (false, _, _) if !set_aside && result.kind == Graded::Review => {
             let line = result.level_after.filter(|&after| after >= 3).map(|after| {
                 format!(
                     "Still {}; a short recap is on your plan.",
@@ -281,7 +329,7 @@ fn outcome_in(
         detail: format!("{kind_word} · {}", subject_title(views, topic)),
         passed,
         set_aside,
-        capstone,
+        capstone: capstone || part_confirmed,
         part_confirmed,
         reason: result.note.clone().filter(|_| !passed && !set_aside),
         level,
@@ -1016,6 +1064,84 @@ mod tests {
             Some(
                 "Confirmed: Recoverable errors with Result. Still worked through for a short recap: Result and the ? operator."
             )
+        );
+    }
+
+    #[test]
+    fn a_part_confirming_check_reads_as_finishing_the_part_not_a_quick_check() {
+        let r1 = map_node("r9.1", "Recoverable errors with Result", 4);
+        let r2 = map_node("r9.2", "Result and the ? operator", 4);
+        let mut cap = map_node("r9.3", "Errors part project", 4);
+        cap.capstone = true;
+        let map = rust_map(vec![r1, r2, cap]);
+
+        let exam = session("t3", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut feedback = message("m2", &exam, Kind::Say, "2026-11-24T17:05:00Z");
+        feedback.results = true;
+        let messages = vec![feedback];
+
+        let mut confirmed = graded(
+            "rust/r9.2",
+            Graded::Review,
+            true,
+            "2026-11-24T17:04:00Z",
+            "t3",
+        );
+        confirmed.level_before = Some(3);
+        confirmed.level_after = Some(4);
+
+        let mut plan = today(vec![]);
+        plan.results = vec![confirmed];
+        let seen = Views {
+            map: &map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        assert_eq!(labels(&rows)[0], "v Confirming the part");
+        let card = results_card(&rows);
+        assert_eq!(card.title, "Confirming the part");
+        assert_eq!(card.outcomes[0].title, "Result and the ? operator");
+        assert_eq!(card.outcomes[0].verdict(), "Part confirmed");
+        assert_eq!(card.outcomes[0].detail, "confirming check · Rust");
+        assert_eq!(
+            card.outcomes[0].level.as_deref(),
+            Some("Part “Errors” confirmed.")
+        );
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            Row::Ended(line) if line.starts_with("The confirming check ended at ")
+        )));
+
+        // A miss on that check also stays labelled as a confirming check, not a quick check.
+        let mut missed = graded(
+            "rust/r9.2",
+            Graded::Review,
+            false,
+            "2026-11-24T17:04:00Z",
+            "t3",
+        );
+        missed.level_before = Some(3);
+        missed.level_after = Some(3);
+        missed.appealable = true;
+        plan.results = vec![missed];
+        let seen = Views {
+            map: &map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        let card = results_card(&rows);
+        assert_eq!(card.title, "Confirming the part");
+        assert_eq!(card.outcomes[0].verdict(), "Needs another look");
+        assert_eq!(card.outcomes[0].detail, "confirming check · Rust");
+        assert_eq!(
+            card.outcomes[0].level.as_deref(),
+            Some("Still worked through; a short recap is on your plan.")
+        );
+        assert_eq!(
+            card.outcomes[0].appeal,
+            Appeal::Open {
+                draft: "I want to appeal the result of the confirming check on Result and the ? operator: ".into()
+            }
         );
     }
 

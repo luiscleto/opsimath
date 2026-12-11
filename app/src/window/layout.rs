@@ -608,7 +608,9 @@ impl Workspace {
             ) {
                 Some(SettingsBack::Exam(label)) => (
                     Some(topbar::Action {
-                        label,
+                        label: open_room
+                            .as_ref()
+                            .map_or(label, |r| r.kind.enter_label(stepped_out).into()),
                         on_click: Box::new(cx.listener(|this, _, window, cx| {
                             this.try_leave_settings(LeaveTo::ExamRoom, window, cx);
                         })),
@@ -639,7 +641,9 @@ impl Workspace {
             match model::back_action(open_role, open_room.is_some(), stepped_out) {
                 Some(action) if action.enters_exam => (
                     Some(topbar::Action {
-                        label: action.label,
+                        label: open_room
+                            .as_ref()
+                            .map_or(action.label, |r| r.kind.enter_label(stepped_out).into()),
                         on_click: Box::new(cx.listener(|this, _, _, cx| {
                             this.notices.sent = None;
                             this.enter_thread();

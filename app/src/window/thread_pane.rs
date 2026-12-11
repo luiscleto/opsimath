@@ -106,7 +106,13 @@ impl Workspace {
                 ),
                 heading: Some(topbar::Heading { place, detail }),
                 exam: show_exam.then(|| topbar::Action {
-                    label: model::exam_label(stepped_out).into(),
+                    label: open_room
+                        .as_ref()
+                        .map_or_else(
+                            || model::exam_label(stepped_out),
+                            |r| r.kind.enter_label(stepped_out),
+                        )
+                        .into(),
                     on_click: Box::new(cx.listener(|this, _, _, cx| {
                         this.notices.sent = None;
                         this.go(Event::EnterRoom, cx);
@@ -684,10 +690,11 @@ impl Workspace {
         let blocked_focus = self.blocked_focus.clone();
         let exam_focus = self.exam_card_focus.clone();
         let open_room = model::room(self.views()).filter(|_| self.room().is_none());
-        let exam_label = model::exam_label(model::stepped_out(
-            open_room.as_ref(),
-            self.place.exam.as_ref(),
-        ));
+        let stepped_out = model::stepped_out(open_room.as_ref(), self.place.exam.as_ref());
+        let exam_label = open_room.as_ref().map_or_else(
+            || model::exam_label(stepped_out),
+            |r| r.kind.enter_label(stepped_out),
+        );
         let list_bounds = self.list_bounds.clone();
         let exam_card_seen = self.exam_card_seen.clone();
         let scroller = MessageScroller::new(

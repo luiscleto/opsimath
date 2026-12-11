@@ -11,7 +11,7 @@ use crate::views::{
 use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{chapter_key, lesson_title};
-use super::results::{capstone_part, counts_as, results_title};
+use super::results::{capstone_part, counts_as, part_confirm_module, results_title};
 use super::subjects::{LessonStart, lesson_start, reached};
 use super::words::{
     capitalise, capitalise_keep_article, examined_title, join_and, level_words, number,
@@ -463,15 +463,23 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                     let cap = (one.kind == Graded::Gate)
                         .then(|| capstone_part(views, &one.node))
                         .flatten();
+                    let confirm = part_confirm_module(views, &results, one);
                     let capstone = cap.is_some();
-                    let all_confirmed = cap.is_some_and(|(module, node)| {
-                        module
-                            .nodes
-                            .iter()
-                            .all(|other| other.id == node.id || other.level >= 4)
-                    });
+                    let all_confirmed = cap
+                        .map(|(module, node)| {
+                            module
+                                .nodes
+                                .iter()
+                                .all(|other| other.id == node.id || other.level >= 4)
+                        })
+                        .or_else(|| {
+                            confirm.map(|module| module.nodes.iter().all(|other| other.level >= 4))
+                        })
+                        .unwrap_or(false);
                     let label = if capstone {
                         "Part project walkthrough"
+                    } else if confirm.is_some() {
+                        "Confirming the part"
                     } else if one.kind == Graded::Review {
                         "Quick check"
                     } else {
@@ -479,12 +487,14 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                     };
                     (
                         format!("{} · {}", capitalise(label), lesson_title(views, &one.node)),
-                        match (counted[0], capstone, all_confirmed) {
-                            ((true, _), true, true) => "part confirmed",
-                            ((true, _), true, false) => "walkthrough passed",
-                            ((true, _), false, _) => "confirmed",
-                            ((false, true), _, _) => "set aside",
-                            ((false, false), _, _) => "needs another look",
+                        match (counted[0], capstone, confirm.is_some(), all_confirmed) {
+                            ((true, _), true, _, true) | ((true, _), _, true, true) => {
+                                "part confirmed"
+                            }
+                            ((true, _), true, _, false) => "walkthrough passed",
+                            ((true, _), false, _, _) => "confirmed",
+                            ((false, true), _, _, _) => "set aside",
+                            ((false, false), _, _, _) => "needs another look",
                         }
                         .to_string(),
                     )
@@ -649,6 +659,30 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 false,
             )
         }
+        StepKind::Reviews if first.capstone => {
+            let count = if first.nodes.len() <= 1 {
+                "one short question".to_string()
+            } else {
+                format!("{} short questions", number(first.nodes.len()))
+            };
+            let tail = if done {
+                "done".to_string()
+            } else {
+                format!("about {minutes} min")
+            };
+            let detail = [count]
+                .into_iter()
+                .chain(subject)
+                .chain([tail])
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (
+                "Finish the part".to_string(),
+                detail,
+                open(Role::Examiner, None),
+                false,
+            )
+        }
         StepKind::Reviews if first.optional => (
             "Quick check".to_string(),
             "optional · about 10 min".to_string(),
@@ -662,7 +696,38 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                     gates,
                     teach_checks,
                     ..
-                }) => examined_title(gates, teach_checks, reviews),
+                }) => {
+                    let separate_reviews: usize = today
+                        .agenda
+                        .iter()
+                        .filter(|s| {
+                            s.status == first.status
+                                && !s.daily_limit
+                                && s.kind == StepKind::Reviews
+                                && (s.optional || s.capstone)
+                        })
+                        .map(|s| s.nodes.len())
+                        .sum();
+                    let separate_gates: usize = today
+                        .agenda
+                        .iter()
+                        .filter(|s| {
+                            s.status == first.status
+                                && !s.daily_limit
+                                && s.kind == StepKind::Gate
+                                && s.capstone
+                        })
+                        .map(|s| s.nodes.len())
+                        .sum();
+                    let reviews = reviews.saturating_sub(separate_reviews);
+                    let gates = gates.saturating_sub(separate_gates);
+                    if gates == 0 && teach_checks == 0 && reviews == 0 {
+                        let parts: Vec<String> = group.iter().map(|s| examined_name(s)).collect();
+                        capitalise(&join_and(&parts))
+                    } else {
+                        examined_title(gates, teach_checks, reviews)
+                    }
+                }
                 None => {
                     let parts: Vec<String> = group.iter().map(|s| examined_name(s)).collect();
                     capitalise(&join_and(&parts))
@@ -1815,5 +1880,85 @@ mod tests {
                 .iter()
                 .all(|s| s.title != "Find what has slipped")
         );
+    }
+
+    #[test]
+    fn part_confirming_check_reads_as_finishing_the_part_and_can_lead_the_day() {
+        let mut confirm = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.2"],
+            Some(&["examiner"]),
+        );
+        confirm.capstone = true;
+        confirm.minutes = 2;
+        confirm.topic = Some("rust".into());
+
+        let mut plan = today(vec![confirm]);
+        plan.titles.insert("rust/r4.2".into(), "Slices".into());
+        let seen = views(&[], &[], Some(&plan));
+        let d = super::day(&plan, &seen, now());
+        assert_eq!(d.steps.len(), 1);
+        assert_eq!(d.steps[0].title, "Finish the part");
+        assert_eq!(d.steps[0].detail, "one short question · Rust · about 2 min");
+        assert!(!d.steps[0].optional);
+        assert!(!d.steps[0].title.contains("Slices"));
+        assert!(!d.steps[0].detail.contains("Slices"));
+        assert!(!d.steps[0].title.to_lowercase().contains("quick check"));
+        assert!(!d.steps[0].title.to_lowercase().contains("exam"));
+        assert_eq!(d.home_lead(false), Some(HomeLead::Today(0)));
+        assert_eq!(
+            next_step(&plan, &seen, now()).map(|n| n.step.title),
+            Some("Finish the part".into())
+        );
+
+        // Once passed, the done step names the lesson and confirms the part.
+        let r1 = map_node("r4.1", "Moves", 4);
+        let r2 = map_node("r4.2", "Slices", 4);
+        let mut cap = map_node("r4.3", "Ownership part project", 4);
+        cap.capstone = true;
+        let map = rust_map(vec![r1, r2, cap]);
+        let mut done_confirm = step(StepKind::Reviews, StepStatus::Done, &["rust/r4.2"], None);
+        done_confirm.capstone = true;
+        let mut done_plan = today(vec![done_confirm]);
+        done_plan.titles.insert("rust/r4.2".into(), "Slices".into());
+        let mut passed = graded(
+            "rust/r4.2",
+            Graded::Review,
+            true,
+            "2026-11-24T17:10:00Z",
+            "t3",
+        );
+        passed.level_before = Some(3);
+        passed.level_after = Some(4);
+        done_plan.results = vec![passed];
+        let done_views = Views {
+            map: &map,
+            ..views(&[], &[], Some(&done_plan))
+        };
+        let done_day = super::day(&done_plan, &done_views, now());
+        assert_eq!(done_day.steps[0].title, "Confirming the part · Slices");
+        assert_eq!(done_day.steps[0].detail, "part confirmed");
+
+        // An exam step never repeats an optional quick check that already has its own quiet row.
+        let mut exam_beyond = step(
+            StepKind::Gate,
+            StepStatus::Beyond,
+            &["rust/r9.1"],
+            Some(&["examiner"]),
+        );
+        exam_beyond.takes = Some(Takes {
+            reviews: 1,
+            fading: 0,
+            faded: 0,
+            gates: 1,
+            teach_checks: 0,
+        });
+        let mut opt_beyond = step(StepKind::Reviews, StepStatus::Beyond, &["rust/r4.1"], None);
+        opt_beyond.optional = true;
+        let beyond_plan = today(vec![exam_beyond, opt_beyond]);
+        let beyond_day = super::day(&beyond_plan, &views(&[], &[], Some(&beyond_plan)), now());
+        assert_eq!(beyond_day.more[0].title, "Exam");
+        assert_eq!(beyond_day.more[1].title, "Quick check");
     }
 }
