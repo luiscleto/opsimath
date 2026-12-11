@@ -1,6 +1,6 @@
 //! Review cards: the one place that talks to the FSRS crate.
 
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveTime, Utc};
+use chrono::{Duration, FixedOffset, NaiveDate, NaiveTime, Utc};
 use rs_fsrs::{Card, FSRS, Parameters, Rating};
 
 use crate::clock::Time;
@@ -14,8 +14,7 @@ pub struct Scheduler {
 #[derive(Debug, Clone)]
 struct DayCredit {
     day: NaiveDate,
-    start_s: f64,
-    start_lr: DateTime<Utc>,
+    start_card: Card,
     rem: f64,
 }
 
@@ -23,6 +22,7 @@ struct DayCredit {
 pub struct ReviewCard {
     card: Card,
     day_credit: Option<DayCredit>,
+    last_direct_day: Option<NaiveDate>,
 }
 
 impl Scheduler {
@@ -52,6 +52,7 @@ impl Scheduler {
         let mut card = ReviewCard {
             card: blank,
             day_credit: None,
+            last_direct_day: None,
         };
         self.rate(&mut card, Grade::Good, ts);
         card
@@ -64,9 +65,15 @@ impl Scheduler {
             Grade::Good => Rating::Good,
             Grade::Easy => Rating::Easy,
         };
+        let day = ts.date_naive();
+        if let Some(dc) = card.day_credit.take()
+            && dc.day == day
+        {
+            card.card = dc.start_card;
+        }
         let utc = ts.with_timezone(&Utc);
         card.card = self.fsrs.next(card.card.clone(), utc, rating).card;
-        card.day_credit = None;
+        card.last_direct_day = Some(day);
     }
 
     /// Resets a card after a tutor went over the lesson: keeps difficulty, reps, lapses
@@ -82,52 +89,51 @@ impl Scheduler {
         card.card.scheduled_days = days;
         card.card.due = utc + Duration::days(days);
         card.day_credit = None;
+        card.last_direct_day = Some(ts.date_naive());
     }
 
     /// Weighted credit from a covering node: updates stability geometrically and
     /// `last_review` linearly toward a direct `good` pass, combining same-day credits
-    /// via probabilistic union from the day's starting card state. Difficulty stays
-    /// untouched, and `due` never moves earlier.
+    /// via probabilistic union from the day's starting card state. Elapsed time is
+    /// measured in whole days as `rate` does; credit on a day already directly rated does
+    /// nothing. Difficulty stays untouched, and `due` never moves earlier.
     pub fn credit(&self, card: &mut ReviewCard, ts: Time, weight: f64) {
         let w = weight.clamp(0.0, 1.0);
         if w <= 0.0 {
             return;
         }
-        let utc = ts.with_timezone(&Utc);
         let day = ts.date_naive();
-        let same_day = card.day_credit.as_ref().is_some_and(|c| c.day == day);
-        let start_lr = if same_day {
-            card.day_credit
-                .as_ref()
-                .map_or(card.card.last_review, |c| c.start_lr)
-        } else {
-            card.card.last_review
-        };
-        if utc <= start_lr {
+        if card.last_direct_day == Some(day) {
+            return;
+        }
+        let utc = ts.with_timezone(&Utc);
+        let start_lr = card
+            .day_credit
+            .as_ref()
+            .filter(|c| c.day == day)
+            .map_or(card.card.last_review, |c| c.start_card.last_review);
+        if (utc - start_lr).num_days() <= 0 {
             return;
         }
         let state = match &mut card.day_credit {
             Some(existing) if existing.day == day => existing,
             slot => slot.insert(DayCredit {
                 day,
-                start_s: card.card.stability,
-                start_lr: card.card.last_review,
+                start_card: card.card.clone(),
                 rem: 1.0,
             }),
         };
         state.rem *= 1.0 - w;
         let w_eff = 1.0 - state.rem;
-        let elapsed_secs = (utc - state.start_lr).num_seconds() as f64;
-        let t_days = elapsed_secs / 86_400.0;
-        let r = Parameters::forgetting_curve(t_days, state.start_s);
-        let s_direct = self.parameters.next_recall_stability(
-            card.card.difficulty,
-            state.start_s,
-            r,
-            Rating::Good,
-        );
-        let s_new = state.start_s * (s_direct / state.start_s).powf(w_eff);
-        let lr_new = state.start_lr + Duration::seconds((w_eff * elapsed_secs).round() as i64);
+        let direct = self
+            .fsrs
+            .next(state.start_card.clone(), utc, Rating::Good)
+            .card;
+        let start_s = state.start_card.stability;
+        let s_new = start_s * (direct.stability / start_s).powf(w_eff);
+        let elapsed_secs = (utc - state.start_card.last_review).num_seconds() as f64;
+        let lr_new =
+            state.start_card.last_review + Duration::seconds((w_eff * elapsed_secs).round() as i64);
         let scheduled_days = (self.parameters.next_interval(s_new, 0).round() as i64).max(1);
         let candidate_due = lr_new + Duration::days(scheduled_days);
         card.card.stability = s_new;
@@ -227,6 +233,7 @@ mod tests {
                 ..Card::default()
             },
             day_credit: None,
+            last_direct_day: None,
         };
         let utc = *at("2026-11-01T00:00:00+00:00").offset();
         assert_eq!(card.opens(utc), at("2026-11-05T00:00:00+00:00"));
@@ -325,5 +332,90 @@ mod tests {
         scheduler.reset(&mut card, ts2);
         assert!((card.stability() - low).abs() < 1e-9);
         assert_eq!(card.due(), ts2 + Duration::days(card.interval_days()));
+    }
+
+    #[test]
+    fn credit_and_direct_rate_never_beat_or_distort_each_other_at_fractional_days() {
+        let scheduler = Scheduler::new(0.8);
+        let t0 = at("2026-11-01T00:00:00+00:00");
+        let utc = *t0.offset();
+
+        // Day 1 (23h after start) and Day 2 (47h after start): 0.75 credit never beats direct pass.
+        for ts_str in ["2026-11-01T23:00:00+00:00", "2026-11-02T23:00:00+00:00"] {
+            let ts = at(ts_str);
+            let mut direct = scheduler.start(t0);
+            scheduler.rate(&mut direct, Grade::Good, ts);
+            let mut credited = scheduler.start(t0);
+            scheduler.credit(&mut credited, ts, 0.75);
+            assert!(
+                credited.stability() <= direct.stability(),
+                "{ts_str}: credited S {} > direct S {}",
+                credited.stability(),
+                direct.stability()
+            );
+            assert!(
+                credited.opens(utc) <= direct.opens(utc),
+                "{ts_str}: credited due {} > direct due {}",
+                credited.opens(utc),
+                direct.opens(utc)
+            );
+        }
+
+        // Day 10 at 23:00Z: credit(1.0) and 10x credit(0.5) never beat direct pass at same time.
+        let d10_23 = at("2026-11-11T23:00:00+00:00");
+        let mut direct_10 = scheduler.start(t0);
+        scheduler.rate(&mut direct_10, Grade::Good, d10_23);
+
+        let mut credit_1 = scheduler.start(t0);
+        scheduler.credit(&mut credit_1, d10_23, 1.0);
+        assert!(credit_1.stability() <= direct_10.stability() + 1e-9);
+        assert!(credit_1.opens(utc) <= direct_10.opens(utc));
+
+        let mut burst = scheduler.start(t0);
+        for _ in 0..10 {
+            scheduler.credit(&mut burst, d10_23, 0.5);
+        }
+        assert!(burst.stability() < direct_10.stability());
+        assert!(burst.opens(utc) <= direct_10.opens(utc));
+
+        // Same-day credit -> direct equals direct alone (neither inflated nor penalized),
+        // and same-day direct -> credit does nothing (on both Day 10 and Day 60 overdue).
+        for (c_ts, r_ts, after_ts) in [
+            (
+                at("2026-11-11T09:00:00+00:00"),
+                at("2026-11-11T10:00:00+00:00"),
+                at("2026-11-11T21:00:00+00:00"),
+            ),
+            (
+                at("2026-12-31T09:00:00+00:00"),
+                at("2026-12-31T10:00:00+00:00"),
+                at("2026-12-31T21:00:00+00:00"),
+            ),
+        ] {
+            let mut direct_only = scheduler.start(t0);
+            scheduler.rate(&mut direct_only, Grade::Good, r_ts);
+
+            let mut credit_then_direct = scheduler.start(t0);
+            scheduler.credit(&mut credit_then_direct, c_ts, 0.5);
+            scheduler.rate(&mut credit_then_direct, Grade::Good, r_ts);
+            assert!(
+                (credit_then_direct.stability() - direct_only.stability()).abs() < 1e-9,
+                "credit->direct S {} != direct S {}",
+                credit_then_direct.stability(),
+                direct_only.stability()
+            );
+            assert_eq!(credit_then_direct.opens(utc), direct_only.opens(utc));
+
+            let mut direct_then_credit = scheduler.start(t0);
+            scheduler.rate(&mut direct_then_credit, Grade::Good, r_ts);
+            scheduler.credit(&mut direct_then_credit, after_ts, 0.8);
+            assert!(
+                (direct_then_credit.stability() - direct_only.stability()).abs() < 1e-9,
+                "direct->credit S {} != direct S {}",
+                direct_then_credit.stability(),
+                direct_only.stability()
+            );
+            assert_eq!(direct_then_credit.opens(utc), direct_only.opens(utc));
+        }
     }
 }
