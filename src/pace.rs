@@ -294,43 +294,7 @@ pub fn lines(
 /// The examiner's time in the study day of `now`, printed once it reaches `TELL_BY_MINUTES`
 /// or on a later sitting today.
 fn examiner_time_line(sittings: &[Sitting], run: &Entry, now: Time) -> Option<String> {
-    let mut seconds = 0;
-    let mut today = Vec::new();
-    let mut unmeasured = 0;
-    let mut own = None;
-    for sitting in sittings {
-        let Some(taken) = sitting.today(now) else {
-            continue;
-        };
-        if sitting.run.entry.same_run(run) {
-            own = Some(taken);
-            seconds += taken;
-        } else if taken < LEAST_MEASURED_SECONDS {
-            unmeasured += 1;
-        } else {
-            seconds += taken;
-        }
-        today.push(sitting);
-    }
-    let spent = minutes(seconds);
-    let later_sitting = today
-        .first()
-        .is_some_and(|first| !first.run.entry.same_run(run));
-    if spent < TELL_BY_MINUTES && !later_sitting {
-        return None;
-    }
-    let mut taken = match today.len() {
-        1 => format!("about {spent} min over 1 sitting"),
-        count => format!("about {spent} min over {count} sittings"),
-    };
-    if unmeasured > 0 {
-        taken.push_str(&format!(", {unmeasured} of them with no time to measure"));
-    }
-    if let Some(own) = own
-        && today.len() > 1
-    {
-        taken.push_str(&format!(", {} min in this one", minutes(own)));
-    }
+    let taken = sittings_summary(sittings, TELL_BY_MINUTES, run, now)?;
     Some(format!(
         "Examiner time today: {taken}. Local time {}.",
         now.format("%H:%M")
@@ -344,6 +308,20 @@ fn examiner_time_line(sittings: &[Sitting], run: &Entry, now: Time) -> Option<St
 /// second sitting on, the line also gives the time of the sitting of `run`, so a tutor that
 /// agreed a bound when it took over has a clock for it.
 fn time_line(sittings: &[Sitting], estimate: u32, run: &Entry, now: Time) -> Option<String> {
+    let taken = sittings_summary(sittings, estimate.min(TELL_BY_MINUTES), run, now)?;
+    Some(format!(
+        "Lesson time today: {taken}; estimate {estimate} min. Local time {}.",
+        now.format("%H:%M")
+    ))
+}
+
+/// Summarises today's sittings once they reach `threshold` minutes or a second sitting begins.
+fn sittings_summary(
+    sittings: &[Sitting],
+    threshold: u32,
+    run: &Entry,
+    now: Time,
+) -> Option<String> {
     let mut seconds = 0;
     let mut today = Vec::new();
     let mut unmeasured = 0;
@@ -366,7 +344,7 @@ fn time_line(sittings: &[Sitting], estimate: u32, run: &Entry, now: Time) -> Opt
     let later_sitting = today
         .first()
         .is_some_and(|first| !first.run.entry.same_run(run));
-    if spent < estimate.min(TELL_BY_MINUTES) && !later_sitting {
+    if spent < threshold && !later_sitting {
         return None;
     }
     let mut taken = match today.len() {
@@ -381,10 +359,7 @@ fn time_line(sittings: &[Sitting], estimate: u32, run: &Entry, now: Time) -> Opt
     {
         taken.push_str(&format!(", {} min in this one", minutes(own)));
     }
-    Some(format!(
-        "Lesson time today: {taken}; estimate {estimate} min. Local time {}.",
-        now.format("%H:%M")
-    ))
+    Some(taken)
 }
 
 /// The misses among the tutors' practice and lab grades of the lesson in the study day of

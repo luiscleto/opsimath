@@ -885,14 +885,16 @@ pub fn log_entries(
         }
     }
     // What counts, as every other command reads it.
+    let empty = crate::graph::Graph::default();
     let counted: Vec<Vec<Record>> = by_topic
         .iter()
-        .map(
-            |(name, log)| match topics.iter().find(|t| t.name == *name) {
-                Some(topic) => crate::state::counting_for_graph(log, name, &topic.graph),
-                None => crate::state::counting(log),
-            },
-        )
+        .map(|(name, log)| {
+            let graph = topics
+                .iter()
+                .find(|t| t.name == *name)
+                .map_or(&empty, |t| &t.graph);
+            crate::state::counting(log, name, graph)
+        })
         .collect();
     let mut entries = Vec::new();
     for (topic, record) in records.iter().skip(from) {

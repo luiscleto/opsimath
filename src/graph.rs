@@ -328,8 +328,9 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
 
     for node in &graph.nodes {
         let key = node_key(topic, &node.id);
-        if let Some(cycle) = covers_path_back(&key, &key, graphs, &mut BTreeSet::new())
-            && cycle.len() >= 3
+        if let Some(cycle) = path_back(&key, &key, graphs, &mut BTreeSet::new(), &|n| {
+            n.covers.keys().map(String::as_str)
+        }) && cycle.len() >= 3
         {
             let mut steps = vec![node.id.clone()];
             for step in cycle {
@@ -343,7 +344,9 @@ pub fn lint(topic: &str, graphs: &BTreeMap<&str, &Graph>) -> Lint {
 
     for node in &graph.nodes {
         let key = node_key(topic, &node.id);
-        if let Some(cycle) = path_back(&key, &key, graphs, &mut BTreeSet::new()) {
+        if let Some(cycle) = path_back(&key, &key, graphs, &mut BTreeSet::new(), &|n| {
+            n.requires.iter().map(String::as_str)
+        }) {
             let mut steps = vec![node.id.clone()];
             for step in cycle {
                 steps.push(relative(topic, &step).to_string());
@@ -410,49 +413,29 @@ fn relative<'a>(topic: &str, key: &'a str) -> &'a str {
     }
 }
 
-/// The `covers` steps from `from` that lead back to `target`, if any do, across topics.
-fn covers_path_back(
+/// The steps along `edges` from `from` that lead back to `target`, if any do, across topics.
+fn path_back<'a, F, I>(
     from: &str,
     target: &str,
-    graphs: &BTreeMap<&str, &Graph>,
+    graphs: &BTreeMap<&str, &'a Graph>,
     seen: &mut BTreeSet<String>,
-) -> Option<Vec<String>> {
+    edges: &F,
+) -> Option<Vec<String>>
+where
+    F: Fn(&'a Node) -> I,
+    I: IntoIterator<Item = &'a str>,
+{
     let (name, id) = from.split_once('/')?;
     let node = graphs.get(name)?.node(id)?;
-    for covered in node.covers.keys() {
-        let next = node_key(name, covered);
+    for edge in edges(node) {
+        let next = node_key(name, edge);
         if next == target {
             return Some(vec![next]);
         }
         if !seen.insert(next.clone()) {
             continue;
         }
-        if let Some(mut rest) = covers_path_back(&next, target, graphs, seen) {
-            rest.insert(0, next);
-            return Some(rest);
-        }
-    }
-    None
-}
-
-/// The `requires` steps from `from` that lead back to `target`, if any do, across topics.
-fn path_back(
-    from: &str,
-    target: &str,
-    graphs: &BTreeMap<&str, &Graph>,
-    seen: &mut BTreeSet<String>,
-) -> Option<Vec<String>> {
-    let (name, id) = from.split_once('/')?;
-    let node = graphs.get(name)?.node(id)?;
-    for required in &node.requires {
-        let next = node_key(name, required);
-        if next == target {
-            return Some(vec![next]);
-        }
-        if !seen.insert(next.clone()) {
-            continue;
-        }
-        if let Some(mut rest) = path_back(&next, target, graphs, seen) {
+        if let Some(mut rest) = path_back(&next, target, graphs, seen, edges) {
             rest.insert(0, next);
             return Some(rest);
         }

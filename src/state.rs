@@ -165,8 +165,8 @@ impl Progress {
             // Their effect is on the record they concern, which replay applies.
             Kind::Appeal | Kind::Ruling | Kind::Strike => {}
             Kind::Override => {
-                // Level 5 is level 4 held up by a teach-back and a long hold, so a failed
-                // exam or review takes an override to 5 back to 4 as it does an earned 5.
+                // Level 5 is level 4 held up by a teach-back and a long hold; once set, a
+                // later miss keeps the level and marks the node faded.
                 let level = record.level.unwrap_or(0);
                 self.level = level.min(4);
                 self.taught = level == 5;
@@ -399,7 +399,7 @@ fn examinable(
     node_id: &str,
     progress: &Progress,
     card: bool,
-    graph: Option<&Graph>,
+    graph: &Graph,
     nodes: &BTreeMap<&str, (Progress, bool, bool)>,
 ) -> bool {
     match kind {
@@ -408,18 +408,17 @@ fn examinable(
             if progress.level < 3 {
                 return false;
             }
-            graph.is_none_or(|g| {
-                g.node(node_id).is_none_or(|node| {
-                    !node.capstone
-                        || g.module_nodes(&node.module)
-                            .into_iter()
-                            .filter(|other| other.id != node.id)
-                            .all(|other| {
-                                nodes
-                                    .get(other.id.as_str())
-                                    .is_some_and(|(p, _, _)| p.level >= 3)
-                            })
-                })
+            graph.node(node_id).is_none_or(|node| {
+                !node.capstone
+                    || graph
+                        .module_nodes(&node.module)
+                        .into_iter()
+                        .filter(|other| other.id != node.id)
+                        .all(|other| {
+                            nodes
+                                .get(other.id.as_str())
+                                .is_some_and(|(p, _, _)| p.level >= 3)
+                        })
             })
         }
         Kind::Teach => progress.level >= 4,
@@ -427,27 +426,17 @@ fn examinable(
     }
 }
 
-/// The records of a topic's log that count, without graph context.
-pub fn counting(log: &[Record]) -> Vec<Record> {
-    counting_inner(log, None)
-}
-
 /// The records of a topic's log that count, the one view every command reads: those
 /// `evidence::counted` keeps, less each exam, review or teach-back that had nothing to
 /// examine. Graph context lets a capstone's exam count once it and its module's lessons are
 /// at level 3 and lets capstone-confirmed lessons take a later teach-back.
-pub fn counting_for_graph(log: &[Record], topic: &str, graph: &Graph) -> Vec<Record> {
-    counting_inner(log, Some((topic, graph)))
-}
-
-fn counting_inner(log: &[Record], context: Option<(&str, &Graph)>) -> Vec<Record> {
+pub fn counting(log: &[Record], topic: &str, graph: &Graph) -> Vec<Record> {
     let counted = evidence::counted(log);
     let rulings = appeal::rulings(&counted);
     let mut order: Vec<usize> = (0..counted.len()).collect();
     order.sort_by_key(|&index| counted[index].ts);
     let mut nodes: BTreeMap<&str, (Progress, bool, bool)> = BTreeMap::new();
     let mut void = vec![false; counted.len()];
-    let graph = context.map(|(_, g)| g);
     for index in order {
         let logged = &counted[index];
         if matches!(logged.kind, Kind::Appeal | Kind::Ruling) {
@@ -463,11 +452,11 @@ fn counting_inner(log: &[Record], context: Option<(&str, &Graph)>) -> Vec<Record
         let Some(record) = appeal::as_counted(logged, &rulings) else {
             continue;
         };
-        let node_def = graph.and_then(|g| g.node(&record.node));
+        let node_def = graph.node(&record.node);
         let capstone_confirmed = node_def.is_some_and(|n| {
             !n.capstone
                 && graph
-                    .and_then(|g| g.module_capstone(&n.module))
+                    .module_capstone(&n.module)
                     .and_then(|cap| nodes.get(cap.id.as_str()))
                     .is_some_and(|(p, _, _)| p.level >= 4)
         });
@@ -507,7 +496,6 @@ fn counting_inner(log: &[Record], context: Option<(&str, &Graph)>) -> Vec<Record
         }
         if record.kind == Kind::Gate
             && record.passed()
-            && let Some((topic, graph)) = context
             && let Some(capstone) = graph.node(&record.node).filter(|n| n.capstone)
         {
             for other in graph.module_nodes(&capstone.module) {
@@ -531,29 +519,10 @@ fn counting_inner(log: &[Record], context: Option<(&str, &Graph)>) -> Vec<Record
 }
 
 /// The level of `record`'s node just before it and just after it, as it counts now, with
-/// rulings applied.
-pub fn levels_around(records: &[Record], record: &Record) -> (u8, u8) {
-    levels_around_inner(records, record, None)
-}
-
-/// Like `levels_around`, also accounting for module lessons confirmed by passing a capstone.
-pub fn levels_around_for_graph(
-    records: &[Record],
-    record: &Record,
-    topic: &str,
-    graph: &Graph,
-) -> (u8, u8) {
-    levels_around_inner(records, record, Some((topic, graph)))
-}
-
-fn levels_around_inner(
-    records: &[Record],
-    record: &Record,
-    context: Option<(&str, &Graph)>,
-) -> (u8, u8) {
+/// rulings and capstone confirmations applied.
+pub fn levels_around(records: &[Record], record: &Record, topic: &str, graph: &Graph) -> (u8, u8) {
     let rulings = appeal::rulings(records);
-    let capstone_info = context.and_then(|(topic, graph)| {
-        let node = graph.node(&record.node)?;
+    let capstone_info = graph.node(&record.node).and_then(|node| {
         if node.capstone {
             return None;
         }
@@ -570,8 +539,8 @@ fn levels_around_inner(
         })
         .collect();
     relevant.sort_by_key(|logged| logged.ts);
-    let node_def = context.and_then(|(_, graph)| graph.node(&record.node));
-    let cap_def = context.and_then(|(_, graph)| capstone_info.and_then(|(cap, _)| graph.node(cap)));
+    let node_def = graph.node(&record.node);
+    let cap_def = capstone_info.and_then(|(cap, _)| graph.node(cap));
     let mut progress = Progress::default();
     let mut card = false;
     let mut unanswered_miss = false;
@@ -1460,7 +1429,8 @@ mod tests {
             asked(12, "q4", Grade::Good),
         ];
         records.push(rec(at(2, 15), "a", Kind::Gate, Some(Grade::Again)));
-        let counted = counting(&records);
+        let parsed: Graph = toml::from_str(GRAPH).unwrap();
+        let counted = counting(&records, "t", &parsed);
         assert!(
             counted.iter().any(|record| record.kind == Kind::Gate),
             "the gate came at level 3, so it is kept"
@@ -2111,9 +2081,10 @@ covers = { "a" = 0.5 }
     fn a_result_knows_the_level_before_and_after_it_as_it_counts_now() {
         let mut records = vec![with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 3)];
         records.push(rec(at(1, 12), "b", Kind::Lesson, None));
+        let parsed: Graph = toml::from_str(GRAPH).unwrap();
         let failed = rec(at(4, 9), "a", Kind::Gate, Some(Grade::Again));
         records.push(failed.clone());
-        assert_eq!(levels_around(&records, &failed), (3, 2));
+        assert_eq!(levels_around(&records, &failed, "t", &parsed), (3, 2));
 
         let mut appeal = rec(at(4, 10), "a", Kind::Appeal, None);
         appeal.of = Some(failed.ts);
@@ -2121,12 +2092,20 @@ covers = { "a" = 0.5 }
         ruling.of = Some(failed.ts);
         ruling.ruling = Some(crate::evidence::Ruling::Regraded);
         records.extend([appeal, ruling.clone()]);
-        assert_eq!(levels_around(&records, &failed), (3, 4), "regraded");
+        assert_eq!(
+            levels_around(&records, &failed, "t", &parsed),
+            (3, 4),
+            "regraded"
+        );
 
         ruling.ruling = Some(crate::evidence::Ruling::SetAside);
         let last = records.len() - 1;
         records[last] = ruling;
-        assert_eq!(levels_around(&records, &failed), (3, 3), "set aside");
+        assert_eq!(
+            levels_around(&records, &failed, "t", &parsed),
+            (3, 3),
+            "set aside"
+        );
     }
 
     #[test]
@@ -2664,6 +2643,20 @@ covers = { a = 0.5 }
             "tutor review good never earns long_hold"
         );
         assert_eq!(a.level, 4);
+
+        // Clears an unanswered miss (and its recap) when the learner answers cold.
+        let mut missed = base;
+        missed.push(rec(at(18, 9), "a", Kind::Review, Some(Grade::Again)));
+        let before_tr = derive(&[topic(graph, missed.clone())], &config, at(19, 9));
+        assert!(before_tr.node("t/a").unwrap().needs_recap());
+        missed.push(tr);
+        let after_tr = derive(&[topic(graph, missed)], &config, at(20, 10));
+        let a = after_tr.node("t/a").unwrap();
+        assert!(
+            !a.needs_recap(),
+            "tutor cold review good clears unanswered_miss"
+        );
+        assert!(a.tutor_hold.is_none());
     }
 
     #[test]
@@ -2814,7 +2807,7 @@ module = "m2"
 
         records.push(rec(at(5, 9), "cap", Kind::Gate, Some(Grade::Good)));
         let parsed: Graph = toml::from_str(graph).unwrap();
-        let counted = counting_for_graph(&records, "t", &parsed);
+        let counted = counting(&records, "t", &parsed);
         assert!(
             counted
                 .iter()
@@ -3033,10 +3026,7 @@ covers = { a = 0.6, b = 0.7 }
         let after_exam = derive(&[topic(graph, records.clone())], &config, at(8, 10));
         assert_eq!(after_exam.level("t/b"), 4);
         assert!(!after_exam.node("t/b").unwrap().needs_recap());
-        assert_eq!(
-            levels_around_for_graph(&records, &exam_rev, "t", &parsed),
-            (3, 4)
-        );
+        assert_eq!(levels_around(&records, &exam_rev, "t", &parsed), (3, 4));
     }
 
     #[test]
@@ -3067,10 +3057,7 @@ covers = { a = 0.6, b = 0.7 }
             at(2, 9) + Duration::days(34),
         );
         assert_eq!(derived.level("t/a"), 4);
-        assert_eq!(
-            levels_around_for_graph(&records, &review, "t", &graph),
-            (4, 4)
-        );
+        assert_eq!(levels_around(&records, &review, "t", &graph), (4, 4));
     }
 
     #[test]

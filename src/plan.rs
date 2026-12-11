@@ -15,7 +15,7 @@ use crate::lab;
 use crate::note;
 use crate::resources;
 use crate::runs;
-use crate::state::{Freshness, NodeState, State, levels_around_for_graph};
+use crate::state::{Freshness, NodeState, State, levels_around};
 use crate::strike;
 use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
@@ -363,14 +363,12 @@ pub struct Upcoming {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpcomingKind {
-    Review,
     Gate,
 }
 
 impl UpcomingKind {
     pub fn name(self) -> &'static str {
         match self {
-            UpcomingKind::Review => "review",
             UpcomingKind::Gate => "exam",
         }
     }
@@ -1210,7 +1208,7 @@ pub fn graded_result(
     let ruling = appealed.and_then(|item| item.ruling);
     let outcome = appealed.and_then(|item| item.outcome());
     let (level_before, level_after) =
-        levels_around_for_graph(&topic.records, record, &topic.name, &topic.graph);
+        levels_around(&topic.records, record, &topic.name, &topic.graph);
     let key = node_key(&topic.name, &record.node);
     let latest = appeal::latest_exam(&topic.records, &record.node) == Some(record);
     let next = match state.node(&key) {

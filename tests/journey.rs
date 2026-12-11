@@ -3533,7 +3533,7 @@ fn sessions_focus_brings_a_session_of_this_vault_to_the_front() {
 }
 
 #[test]
-fn a_failed_gate_at_level_5_costs_the_long_hold() {
+fn a_failed_gate_at_level_5_keeps_level_5_and_marks_faded() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     rust_vault(vault);

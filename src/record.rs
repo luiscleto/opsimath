@@ -1712,7 +1712,8 @@ covers = { f3 = 0.4, f4 = 0.5, low = 0.3 }
             );
             s_records.push(r);
         }
-        // Duplicate on f1 refused, nocard refused, after practice on low refused.
+        // Duplicate on f1 refused, nocard refused, and after practice on low refused even
+        // when gate_min_gap_hours = 0 so tutor_hold cannot mask the rule.
         let mut pr_low = practice(10, 9);
         pr_low.node = "low".to_string();
         pr_low.session = "t2".to_string();
@@ -1720,23 +1721,41 @@ covers = { f3 = 0.4, f4 = 0.5, low = 0.3 }
         pr_low.run = Some(at(10, 9));
         s_records.push(pr_low);
         let topics = make_topic(s_records);
-        let state = state::derive(&topics, &config, at(10, 10));
+        let no_gap = Config {
+            gate_min_gap_hours: 0,
+            ..Default::default()
+        };
+        let state = state::derive(&topics, &no_gap, at(10, 10));
+        let dup_err = validate(
+            &topics,
+            &state,
+            &no_gap,
+            "t",
+            &tutor_review("t2", "f1", Grade::Good, at(10, 10)),
+            Some(&subject_run),
+        )
+        .unwrap_err();
+        assert!(dup_err.to_string().contains("already checked"), "{dup_err}");
+        let order_err = validate(
+            &topics,
+            &state,
+            &no_gap,
+            "t",
+            &tutor_review("t2", "low", Grade::Good, at(10, 10)),
+            Some(&subject_run),
+        )
+        .unwrap_err();
         assert!(
-            validate(
-                &topics,
-                &state,
-                &config,
-                "t",
-                &tutor_review("t2", "low", Grade::Good, at(10, 10)),
-                Some(&subject_run)
-            )
-            .is_err()
+            order_err
+                .to_string()
+                .contains("comes before lesson, practice or lab"),
+            "{order_err}"
         );
         assert!(
             validate(
                 &topics,
                 &state,
-                &config,
+                &no_gap,
                 "t",
                 &tutor_review("t2", "nocard", Grade::Good, at(10, 10)),
                 Some(&subject_run)
