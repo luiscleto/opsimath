@@ -96,11 +96,74 @@ pub fn stepped_out(room: Option<&Room>, went: Option<&Went>) -> bool {
     room.is_some_and(|room| went.is_some_and(|went| !went.inside && went.is(&room.examiner)))
 }
 
+/// What kind of examiner sitting is open in the room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomKind {
+    Exam,
+    Walkthrough,
+    QuickCheck,
+}
+
+impl RoomKind {
+    pub fn of(today: Option<&Today>) -> RoomKind {
+        let Some(today) = today else {
+            return RoomKind::Exam;
+        };
+        let open: Vec<&Step> = today
+            .agenda
+            .iter()
+            .filter(|s| s.kind.examined() && s.status != StepStatus::Done)
+            .collect();
+        let has_walkthrough = open
+            .iter()
+            .any(|s| s.kind == crate::views::StepKind::Gate && s.capstone);
+        let has_other_exam = open.iter().any(|s| {
+            (s.kind == crate::views::StepKind::Gate && !s.capstone)
+                || s.kind == crate::views::StepKind::Teach
+        });
+        let has_quick_check = open
+            .iter()
+            .any(|s| s.kind == crate::views::StepKind::Reviews && s.optional);
+        if has_walkthrough && !has_other_exam {
+            RoomKind::Walkthrough
+        } else if has_quick_check && !has_other_exam && !has_walkthrough {
+            RoomKind::QuickCheck
+        } else {
+            RoomKind::Exam
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            RoomKind::Exam => "Exam",
+            RoomKind::Walkthrough => "Part project walkthrough",
+            RoomKind::QuickCheck => "Quick check",
+        }
+    }
+
+    pub fn starting(self) -> &'static str {
+        match self {
+            RoomKind::Exam => "The exam is starting",
+            RoomKind::Walkthrough => "The walkthrough is starting",
+            RoomKind::QuickCheck => "The quick check is starting",
+        }
+    }
+
+    pub fn in_progress(self) -> &'static str {
+        match self {
+            RoomKind::Exam => "Exam in progress",
+            RoomKind::Walkthrough => "Part project walkthrough in progress",
+            RoomKind::QuickCheck => "Quick check in progress",
+        }
+    }
+}
+
 /// The exam room: the open examiner's current question, the learner's answer to it, and
 /// what was said about it since.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Room {
     pub examiner: Session,
+    pub kind: RoomKind,
     /// The question's number in this run; 0 before the first.
     pub number: usize,
     pub question: Option<Message>,
@@ -366,6 +429,7 @@ pub fn room(views: Views) -> Option<Room> {
         .collect();
     Some(Room {
         examiner: examiner.clone(),
+        kind: RoomKind::of(views.today),
         number,
         question,
         answer,
@@ -1136,5 +1200,41 @@ mod tests {
             shown.waiting_line_while(false),
             Some("Waiting for the examiner…")
         );
+    }
+
+    #[test]
+    fn room_kind_distinguishes_walkthrough_quick_check_and_exam() {
+        let mut cap = step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r4.3"],
+            Some(&["examiner"]),
+        );
+        cap.capstone = true;
+        let walk_plan = today(vec![cap]);
+        assert_eq!(RoomKind::of(Some(&walk_plan)), RoomKind::Walkthrough);
+        assert_eq!(RoomKind::Walkthrough.title(), "Part project walkthrough");
+        assert_eq!(
+            RoomKind::Walkthrough.in_progress(),
+            "Part project walkthrough in progress"
+        );
+
+        let mut quick = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.1"],
+            Some(&["examiner"]),
+        );
+        quick.optional = true;
+        let quick_plan = today(vec![quick]);
+        assert_eq!(RoomKind::of(Some(&quick_plan)), RoomKind::QuickCheck);
+
+        let exam_plan = today(vec![step(
+            StepKind::Gate,
+            StepStatus::Today,
+            &["rust/r9.1"],
+            Some(&["examiner"]),
+        )]);
+        assert_eq!(RoomKind::of(Some(&exam_plan)), RoomKind::Exam);
     }
 }

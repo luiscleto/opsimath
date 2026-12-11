@@ -313,7 +313,7 @@ pub(super) fn chapters<'a>(views: &Views<'a>) -> Vec<Chapter<'a>> {
     out
 }
 
-/// "Lesson: Result and the ? operator", "Exam and a review", "Planning".
+/// "Lesson: Result and the ? operator", "Part project: Ownership", "Exam and a quick check", "Planning".
 pub(super) fn what_it_was(
     views: &Views,
     role: Role,
@@ -324,10 +324,14 @@ pub(super) fn what_it_was(
     match role {
         Role::Tutor => match (topic, node) {
             (Some(topic), Some(node)) => {
-                format!(
-                    "Lesson: {}",
-                    lesson_title(views, &format!("{topic}/{node}"))
-                )
+                let key = format!("{topic}/{node}");
+                let prefix = if crate::views::find_node(views.map, &key).is_some_and(|n| n.capstone)
+                {
+                    "Part project"
+                } else {
+                    "Lesson"
+                };
+                format!("{prefix}: {}", lesson_title(views, &key))
             }
             (Some(topic), None) => format!("Lesson: {}", subject_title(views, topic)),
             _ => "Lesson".to_string(),

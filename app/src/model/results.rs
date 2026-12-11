@@ -52,11 +52,13 @@ pub struct Outcome {
     pub set_aside: bool,
     /// This outcome is for a part capstone.
     pub capstone: bool,
-    /// "part project · Rust", "quick check · Rust", or "exam · Rust".
+    /// Every lesson of the part is confirmed by this capstone walkthrough.
+    pub part_confirmed: bool,
+    /// "part project walkthrough · Rust", "quick check · Rust", or "exam · Rust".
     pub detail: String,
     /// The examiner's note on a miss, when it left one.
     pub reason: Option<String>,
-    /// The lesson's standing when it moved up, or the part and lessons a capstone confirmed.
+    /// The lesson's standing when it moved up, or what a walkthrough confirmed and left for recap.
     pub level: Option<String>,
     /// What examines it next, or what it waits for.
     pub then: Option<String>,
@@ -65,11 +67,17 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn verdict(&self) -> &'static str {
-        match (self.passed, self.set_aside, self.capstone) {
-            (true, _, true) => "Part confirmed",
-            (true, _, false) => "Confirmed",
-            (false, true, _) => "Set aside",
-            (false, false, _) => "Needs another look",
+        match (
+            self.passed,
+            self.set_aside,
+            self.capstone,
+            self.part_confirmed,
+        ) {
+            (true, _, true, true) => "Part confirmed",
+            (true, _, true, false) => "Walkthrough passed",
+            (true, _, false, _) => "Confirmed",
+            (false, true, _, _) => "Set aside",
+            (false, false, _, _) => "Needs another look",
         }
     }
 }
@@ -104,8 +112,22 @@ pub(super) fn capstone_part<'a>(
     })
 }
 
-/// The heading for an examiner run's graded results: "Part project", "Quick check", "Exam",
-/// or their plain combination without review counts.
+/// Whether `key` (`topic/node`) belongs to a part that also has a capstone gate in `graded`.
+fn in_walkthrough_part(views: &Views, graded: &[&GradedResult], key: &str) -> bool {
+    let Some((topic, id)) = key.split_once('/') else {
+        return false;
+    };
+    graded.iter().any(|other| {
+        other.kind == Graded::Gate
+            && other.node.split_once('/').map(|(t, _)| t) == Some(topic)
+            && capstone_part(views, &other.node).is_some_and(|(module, cap)| {
+                cap.id != id && module.nodes.iter().any(|n| n.id == id)
+            })
+    })
+}
+
+/// The heading for an examiner run's graded results: "Part project walkthrough", "Quick check",
+/// "Exam", or their plain combination without review counts.
 pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
     let capstones = graded
         .iter()
@@ -116,13 +138,20 @@ pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
         .filter(|r| r.kind == Graded::Gate && capstone_part(views, &r.node).is_none())
         .count();
     let teach = graded.iter().filter(|r| r.kind == Graded::Teach).count();
-    let reviews = graded.iter().filter(|r| r.kind == Graded::Review).count();
+    let reviews = graded
+        .iter()
+        .filter(|r| r.kind == Graded::Review && !in_walkthrough_part(views, graded, &r.node))
+        .count();
     if capstones == 0 && exams == 0 && teach == 0 && reviews > 0 {
         return "Quick check".to_string();
     }
     let mut parts = Vec::new();
     for (count, one, many) in [
-        (capstones, "a part project", "part projects"),
+        (
+            capstones,
+            "a part project walkthrough",
+            "part project walkthroughs",
+        ),
         (exams, "an exam", "exams"),
         (teach, "a teach-back", "teach-backs"),
     ] {
@@ -143,7 +172,11 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
     let title = results_title(views, graded);
     let outcomes = graded
         .iter()
-        .map(|result| outcome(views, result, now))
+        .map(|result| {
+            let walkthrough_review =
+                result.kind == Graded::Review && in_walkthrough_part(views, graded, &result.node);
+            outcome_in(views, result, walkthrough_review, now)
+        })
         .collect();
     Results {
         title,
@@ -157,15 +190,25 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
 }
 
 /// One graded lesson on the card, with where it stands on appeal.
+#[cfg(test)]
 pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>) -> Outcome {
+    outcome_in(views, result, false, now)
+}
+
+fn outcome_in(
+    views: &Views,
+    result: &GradedResult,
+    walkthrough_review: bool,
+    now: DateTime<Local>,
+) -> Outcome {
     let title = lesson_title(views, &result.node);
     let topic = result.node.split('/').next().unwrap_or("");
     let cap = (result.kind == Graded::Gate)
         .then(|| capstone_part(views, &result.node))
         .flatten();
     let capstone = cap.is_some();
-    let kind_word = if capstone {
-        "part project"
+    let kind_word = if capstone || walkthrough_review {
+        "part project walkthrough"
     } else if result.kind == Graded::Review {
         "quick check"
     } else {
@@ -186,31 +229,60 @@ pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>
         None => Appeal::None,
     };
     let (passed, set_aside) = counts_as(result);
-    let level = match (passed, cap) {
+    let (level, part_confirmed) = match (passed, cap) {
         (true, Some((module, node))) => {
-            let confirmed: Vec<String> = module
-                .nodes
-                .iter()
-                .filter(|other| other.id != node.id && other.level >= 4)
-                .map(|other| other.title.clone())
-                .collect();
-            Some(if confirmed.is_empty() {
-                format!("Part “{}” confirmed.", module.title)
+            let mut confirmed = Vec::new();
+            let mut unconfirmed = Vec::new();
+            for other in &module.nodes {
+                if other.id == node.id {
+                    continue;
+                }
+                if other.level >= 4 {
+                    confirmed.push(other.title.clone());
+                } else {
+                    unconfirmed.push(other.title.clone());
+                }
+            }
+            if unconfirmed.is_empty() {
+                let line = if confirmed.is_empty() {
+                    format!("Part “{}” confirmed.", module.title)
+                } else {
+                    format!(
+                        "Part “{}” confirmed: {}.",
+                        module.title,
+                        join_and(&confirmed)
+                    )
+                };
+                (Some(line), true)
             } else {
-                format!(
-                    "Part “{}” confirmed: {}.",
-                    module.title,
-                    join_and(&confirmed)
-                )
-            })
+                let mut sentences = Vec::new();
+                if !confirmed.is_empty() {
+                    sentences.push(format!("Confirmed: {}.", join_and(&confirmed)));
+                }
+                sentences.push(format!(
+                    "Still worked through for a short recap: {}.",
+                    join_and(&unconfirmed)
+                ));
+                (Some(sentences.join(" ")), false)
+            }
         }
-        _ => level_moved(result),
+        (false, _) if !set_aside && result.kind == Graded::Review => {
+            let line = result.level_after.filter(|&after| after >= 3).map(|after| {
+                format!(
+                    "Still {}; a short recap is on your plan.",
+                    level_words(after)
+                )
+            });
+            (line, false)
+        }
+        _ => (level_moved(result), false),
     };
     Outcome {
         detail: format!("{kind_word} · {}", subject_title(views, topic)),
         passed,
         set_aside,
         capstone,
+        part_confirmed,
         reason: result.note.clone().filter(|_| !passed && !set_aside),
         level,
         then: result
@@ -267,7 +339,7 @@ fn next_words(
         _ => return None,
     };
     let name = if capstone && kind == Graded::Gate {
-        "part project"
+        "part project walkthrough"
     } else {
         kind.name()
     };
@@ -560,7 +632,7 @@ mod tests {
         );
         assert_eq!(
             next_words(&opened("gate"), &gate, true, now()).as_deref(),
-            Some("The part project is open again now.")
+            Some("The part project walkthrough is open again now.")
         );
         assert_eq!(
             next_words(&opened("teach"), &teach, false, now()).as_deref(),
@@ -794,7 +866,15 @@ mod tests {
             .iter()
             .map(|o| o.level.clone())
             .collect();
-        assert_eq!(level, [None, Some("Now: confirmed.".into()), None, None]);
+        assert_eq!(
+            level,
+            [
+                Some("Still worked through; a short recap is on your plan.".into()),
+                Some("Now: confirmed.".into()),
+                None,
+                None,
+            ]
+        );
     }
 
     #[test]
@@ -830,11 +910,11 @@ mod tests {
             ..views(&messages, &[], Some(&plan))
         };
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
-        assert_eq!(labels(&rows)[0], "v Part project");
+        assert_eq!(labels(&rows)[0], "v Part project walkthrough");
         let card = results_card(&rows);
-        assert_eq!(card.title, "Part project");
+        assert_eq!(card.title, "Part project walkthrough");
         assert_eq!(card.outcomes[0].verdict(), "Part confirmed");
-        assert_eq!(card.outcomes[0].detail, "part project · Rust");
+        assert_eq!(card.outcomes[0].detail, "part project walkthrough · Rust");
         assert_eq!(
             card.outcomes[0].level.as_deref(),
             Some(
@@ -843,7 +923,7 @@ mod tests {
         );
         assert_eq!(card.outcomes[0].then, None);
 
-        // A missed capstone uses capstone wording in its appeal draft and next line.
+        // A missed capstone uses walkthrough wording in its appeal draft and next line.
         let mut missed = graded(
             "rust/r9.3",
             Graded::Gate,
@@ -859,17 +939,83 @@ mod tests {
         });
         let out = outcome(&seen, &missed, now());
         assert_eq!(out.verdict(), "Needs another look");
-        assert_eq!(out.detail, "part project · Rust");
+        assert_eq!(out.detail, "part project walkthrough · Rust");
         assert_eq!(
             out.then.as_deref(),
-            Some("The part project opens again Wed 25 Nov.")
+            Some("The part project walkthrough opens again Wed 25 Nov.")
         );
         assert_eq!(
             out.appeal,
             Appeal::Open {
-                draft: "I want to appeal the result of the part project on Errors part project: "
+                draft: "I want to appeal the result of the part project walkthrough on Errors part project: "
                     .into()
             }
+        );
+    }
+
+    #[test]
+    fn a_passing_walkthrough_with_one_missed_idea_says_so_plainly() {
+        let mut r1 = map_node("r9.1", "Recoverable errors with Result", 4);
+        r1.level = 4;
+        let mut r2 = map_node("r9.2", "Result and the ? operator", 3);
+        r2.freshness = Some(crate::views::Freshness::Faded);
+        let mut cap = map_node("r9.3", "Errors part project", 4);
+        cap.capstone = true;
+        let map = rust_map(vec![r1, r2, cap]);
+
+        let exam = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        let mut feedback = message("m2", &exam, Kind::Say, "2026-11-24T17:07:00Z");
+        feedback.results = true;
+        let messages = vec![feedback];
+
+        let mut missed_idea = graded(
+            "rust/r9.2",
+            Graded::Review,
+            false,
+            "2026-11-24T17:04:00Z",
+            "t2",
+        );
+        missed_idea.level_before = Some(3);
+        missed_idea.level_after = Some(3);
+        missed_idea.note = Some("Needed a hint on From conversions.".into());
+        let mut passed_cap = graded(
+            "rust/r9.3",
+            Graded::Gate,
+            true,
+            "2026-11-24T17:06:00Z",
+            "t2",
+        );
+        passed_cap.level_before = Some(3);
+        passed_cap.level_after = Some(4);
+
+        let mut plan = today(vec![]);
+        plan.results = vec![missed_idea, passed_cap];
+        let seen = Views {
+            map: &map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
+        assert_eq!(labels(&rows)[0], "v Part project walkthrough");
+        let card = results_card(&rows);
+        assert_eq!(card.title, "Part project walkthrough");
+        assert_eq!(card.outcomes.len(), 2);
+
+        assert_eq!(card.outcomes[0].title, "Result and the ? operator");
+        assert_eq!(card.outcomes[0].verdict(), "Needs another look");
+        assert_eq!(card.outcomes[0].detail, "part project walkthrough · Rust");
+        assert_eq!(
+            card.outcomes[0].level.as_deref(),
+            Some("Still worked through; a short recap is on your plan.")
+        );
+
+        assert_eq!(card.outcomes[1].title, "Errors part project");
+        assert_eq!(card.outcomes[1].verdict(), "Walkthrough passed");
+        assert_eq!(card.outcomes[1].detail, "part project walkthrough · Rust");
+        assert_eq!(
+            card.outcomes[1].level.as_deref(),
+            Some(
+                "Confirmed: Recoverable errors with Result. Still worked through for a short recap: Result and the ? operator."
+            )
         );
     }
 

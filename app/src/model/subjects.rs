@@ -153,7 +153,7 @@ pub struct Lesson {
     /// Its state in words: "confirmed · fading", "part project · worked through".
     pub standing: String,
     pub fading: bool,
-    /// What it waits for: "next", "part project ready", "waits for Moves".
+    /// What it waits for: "next", "walkthrough ready", "walkthrough opens Thu 26 Nov".
     pub waits: String,
     /// It is the learner's to do now.
     pub now: bool,
@@ -162,15 +162,12 @@ pub struct Lesson {
 impl Lesson {
     /// Short statuses sit beside `standing`; longer lines take the full row width below.
     pub fn waits_inline(&self) -> bool {
-        !self.waits.is_empty()
-            && self.waits.chars().count() <= 20
-            && !self.waits.starts_with("waits for ")
-            && !self.waits.contains(" · ")
+        !self.waits.is_empty() && self.waits.chars().count() <= 20 && !self.waits.contains(" · ")
     }
 }
 
 /// A subject's parts, each with its lessons.
-pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
+pub fn parts(topic: &MapTopic, _map: &[MapTopic], now: DateTime<Local>) -> Vec<Part> {
     topic
         .modules
         .iter()
@@ -179,7 +176,7 @@ pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Pa
             lessons: module
                 .nodes
                 .iter()
-                .map(|node| lesson(topic, node, map, now))
+                .map(|node| lesson(topic, node, now))
                 .collect(),
         })
         .collect()
@@ -204,9 +201,9 @@ fn standing(node: &MapNode) -> (String, bool) {
     (parts.join(" · "), freshness.is_some())
 }
 
-fn lesson(topic: &MapTopic, node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> Lesson {
+fn lesson(topic: &MapTopic, node: &MapNode, now: DateTime<Local>) -> Lesson {
     let (standing, fading) = standing(node);
-    let (waits, urgent) = waits(node, map, now);
+    let (waits, urgent) = waits(node, now);
     Lesson {
         key: format!("{}/{}", topic.name, node.id),
         title: node.title.clone(),
@@ -232,7 +229,7 @@ fn titles(map: &[MapTopic], keys: &[String]) -> String {
     join_and(&names)
 }
 
-fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, bool) {
+fn waits(node: &MapNode, now: DateTime<Local>) -> (String, bool) {
     if node.appeal_open {
         return ("under appeal".into(), false);
     }
@@ -241,28 +238,18 @@ fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, boo
     }
     if node.gate_ready {
         let label = if node.capstone {
-            "part project ready"
+            "walkthrough ready"
         } else {
             "exam open"
         };
         return (label.into(), true);
     }
     if let Some(opens) = node.gate_opens
-        && ((node.capstone && node.level < 4) || (!node.capstone && node.level == 3))
+        && node.level == 3
     {
         let day = opens.with_timezone(&Local).date_naive();
-        let kind = if node.capstone {
-            "part project"
-        } else {
-            "exam"
-        };
+        let kind = if node.capstone { "walkthrough" } else { "exam" };
         return (format!("{kind} opens {}", on_day(day, now)), false);
-    }
-    if !node.unlocked && !node.waits_for.is_empty() {
-        return (format!("waits for {}", titles(map, &node.waits_for)), false);
-    }
-    if !node.unlocked {
-        return ("locked".into(), false);
     }
     (String::new(), false)
 }
@@ -272,7 +259,7 @@ fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, boo
 #[derive(Debug, Clone, PartialEq)]
 pub struct LessonDetail {
     pub title: String,
-    /// "Ownership · part project ready" or "Errors".
+    /// "Ownership · walkthrough ready" or "Errors".
     pub summary: String,
     /// Its state in words, with a quiet freshness hint when fading or faded.
     pub standing: String,
@@ -310,7 +297,7 @@ pub fn detail(
         .modules
         .iter()
         .find(|module| module.nodes.iter().any(|n| n.id == node.id))?;
-    let (waiting, _) = waits(node, map, now);
+    let (waiting, _) = waits(node, now);
     let summary = [Some(module.title.clone()), Some(waiting)]
         .into_iter()
         .flatten()
@@ -382,7 +369,14 @@ fn line(entry: &LogEntry, capstone: bool, now: DateTime<Local>) -> Option<Line> 
             format!("{who}{on_appeal}"),
         ),
         Evidence::Gate => (
-            outcome(if capstone { "Part project" } else { "Exam" }, "confirmed"),
+            outcome(
+                if capstone {
+                    "Part project walkthrough"
+                } else {
+                    "Exam"
+                },
+                "confirmed",
+            ),
             format!("{who}{on_appeal}"),
         ),
         Evidence::Teach => (
@@ -500,15 +494,15 @@ mod tests {
         let mut faded = map_node("r9.2", "Result and the ? operator", 4);
         faded.stale = true;
         faded.freshness = Some(Freshness::Faded);
-        let mut cap = map_node("r9.3", "Errors part project", 0);
+        let mut cap = map_node("r9.3", "Errors part project", 3);
         cap.capstone = true;
         cap.gate_ready = true;
-        let mut cap_soon = map_node("r9.4", "Later part project", 0);
+        let mut cap_soon = map_node("r9.4", "Later part project", 3);
         cap_soon.capstone = true;
         cap_soon.gate_opens = Some(at("2026-11-26T10:00:00Z"));
-        let mut locked = map_node("r9.5", "Errors in main", 0);
-        locked.unlocked = false;
-        let map = rust_map(vec![fading, faded, cap, cap_soon, locked]);
+        let mut unreached = map_node("r9.5", "Errors in main", 0);
+        unreached.unlocked = false;
+        let map = rust_map(vec![fading, faded, cap, cap_soon, unreached]);
         let parts = parts(&map[0], &map, now());
         assert_eq!(parts[0].title, "Errors");
         let lessons = &parts[0].lessons;
@@ -522,15 +516,15 @@ mod tests {
         assert_eq!(lessons[1].standing, "confirmed · faded");
         assert!(lessons[1].fading);
         assert!(lessons[2].capstone);
-        assert_eq!(lessons[2].standing, "part project · not started");
+        assert_eq!(lessons[2].standing, "part project · worked through");
         assert_eq!(
             (lessons[2].waits.as_str(), lessons[2].now),
-            ("part project ready", true)
+            ("walkthrough ready", true)
         );
-        assert_eq!(lessons[3].waits, "part project opens Thu 26 Nov");
+        assert_eq!(lessons[3].waits, "walkthrough opens Thu 26 Nov");
         assert_eq!(
             (lessons[4].standing.as_str(), lessons[4].waits.as_str()),
-            ("not started", "locked")
+            ("not started", "")
         );
     }
 
@@ -754,7 +748,7 @@ mod tests {
         done.provisional = true;
         let map = rust_map(vec![first, second, worked, done]);
         let lessons = &parts(&map[0], &map, now())[0].lessons;
-        assert_eq!(lessons[1].waits, "waits for Recoverable errors with Result");
+        assert_eq!(lessons[1].waits, "");
         assert_eq!(lessons[2].standing, "worked through · fading");
         assert_eq!(
             lessons[3].standing,
@@ -795,14 +789,11 @@ mod tests {
         };
         assert!(!with_waits("").waits_inline());
         assert!(with_waits("next").waits_inline());
-        assert!(with_waits("part project ready").waits_inline());
+        assert!(with_waits("walkthrough ready").waits_inline());
         assert!(with_waits("exam open").waits_inline());
-        assert!(with_waits("locked").waits_inline());
         assert!(with_waits("under appeal").waits_inline());
-        assert!(!with_waits("part project opens Thu 26 Nov").waits_inline());
+        assert!(!with_waits("walkthrough opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
-        assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
-        assert!(!with_waits("waits for X").waits_inline());
 
         assert_eq!(step_list(None, 0, 1), None);
         assert_eq!(step_list(None, 3, 1), Some(0));

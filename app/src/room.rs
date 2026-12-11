@@ -114,7 +114,7 @@ pub fn draw(parts: Parts, frame: &Frame, width: Pixels) -> Div {
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(x.band_ink)
-                .child("Exam")
+                .child(room.kind.title())
                 .child(div().text_color(x.band_muted).child("·"))
                 .child("no hints")
                 .child(div().text_color(x.band_muted).child("·"))
@@ -355,7 +355,7 @@ fn card(
         .font_weight(FontWeight::MEDIUM)
         .text_color(x.muted)
         .child(match room.number {
-            0 => "The exam is starting".to_string(),
+            0 => room.kind.starting().to_string(),
             n => format!("Question {n}"),
         });
     let mut body = v_flex().w_full().min_w_0().child(heading);

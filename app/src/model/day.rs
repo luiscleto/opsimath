@@ -326,22 +326,84 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
     }
 }
 
-/// One quiet re-entry sitting when `today.reentry` lists subjects with faded finished parts.
+/// Whether `topic` is still active (has an unfinished part) or opts in with `keep_fresh`.
+fn topic_active_or_keep_fresh(topic: &MapTopic) -> bool {
+    if topic.keep_fresh {
+        return true;
+    }
+    topic.modules.iter().any(|module| !module_finished(module))
+}
+
+/// Whether every lesson of `module` is confirmed (or its capstone is confirmed).
+fn module_finished(module: &crate::views::MapModule) -> bool {
+    if module.nodes.is_empty() {
+        return false;
+    }
+    if let Some(cap) = module.nodes.iter().find(|n| n.capstone) {
+        return cap.level >= 4;
+    }
+    module.nodes.iter().all(|n| n.level >= 4)
+}
+
+/// Lessons of the latest finished part of `topic` that hold faded material: its part project
+/// (when present) plus any faded lessons of that part, in graph order.
+fn reentry_about_nodes(topic: &MapTopic) -> Vec<String> {
+    let Some(module) = topic.modules.iter().rev().find(|module| {
+        module_finished(module)
+            && module
+                .nodes
+                .iter()
+                .any(|n| n.freshness == Some(crate::views::Freshness::Faded))
+    }) else {
+        return Vec::new();
+    };
+    module
+        .nodes
+        .iter()
+        .filter(|n| n.capstone || n.freshness == Some(crate::views::Freshness::Faded))
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+/// One quiet re-entry sitting when `today.reentry` lists active subjects with faded finished
+/// parts.
 fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
-    if today.reentry.is_empty() {
+    let active: Vec<String> = today
+        .reentry
+        .iter()
+        .filter(|name| {
+            views
+                .map
+                .iter()
+                .find(|t| t.name == **name)
+                .is_none_or(topic_active_or_keep_fresh)
+        })
+        .cloned()
+        .collect();
+    if active.is_empty() {
         return None;
     }
-    let names: Vec<String> = today
-        .reentry
+    let names: Vec<String> = active
         .iter()
         .map(|t| today.subject(t).to_string())
         .collect();
-    let (start, live) = if today.reentry.len() == 1 {
-        let topic = &today.reentry[0];
+    let (start, live) = if active.len() == 1 {
+        let topic = &active[0];
         let open = views.sessions.iter().find(|s| {
             s.role == Role::Tutor && s.topic.as_deref() == Some(topic.as_str()) && s.node.is_none()
         });
-        (vec!["tutor".to_string(), topic.clone()], open)
+        let about = views
+            .map
+            .iter()
+            .find(|t| t.name == *topic)
+            .map(reentry_about_nodes)
+            .unwrap_or_default();
+        let mut args = vec!["tutor".to_string(), topic.clone()];
+        if !about.is_empty() {
+            args.push("--about".to_string());
+            args.extend(about);
+        }
+        (args, open)
     } else {
         (vec!["dean".to_string()], None)
     };
@@ -360,7 +422,7 @@ fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
         blocked,
         held_back: None,
         chapter: None,
-        topics: today.reentry.clone(),
+        topics: active,
         lesson: None,
         optional: true,
     })
@@ -398,10 +460,18 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
             let aside = counted.iter().filter(|(_, aside)| *aside).count();
             let (title, detail) = match results[..] {
                 [one] => {
-                    let capstone =
-                        one.kind == Graded::Gate && capstone_part(views, &one.node).is_some();
+                    let cap = (one.kind == Graded::Gate)
+                        .then(|| capstone_part(views, &one.node))
+                        .flatten();
+                    let capstone = cap.is_some();
+                    let all_confirmed = cap.is_some_and(|(module, node)| {
+                        module
+                            .nodes
+                            .iter()
+                            .all(|other| other.id == node.id || other.level >= 4)
+                    });
                     let label = if capstone {
-                        "Part project"
+                        "Part project walkthrough"
                     } else if one.kind == Graded::Review {
                         "Quick check"
                     } else {
@@ -409,11 +479,12 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                     };
                     (
                         format!("{} · {}", capitalise(label), lesson_title(views, &one.node)),
-                        match (counted[0], capstone) {
-                            ((true, _), true) => "part confirmed",
-                            ((true, _), false) => "confirmed",
-                            ((false, true), _) => "set aside",
-                            ((false, false), _) => "needs another look",
+                        match (counted[0], capstone, all_confirmed) {
+                            ((true, _), true, true) => "part confirmed",
+                            ((true, _), true, false) => "walkthrough passed",
+                            ((true, _), false, _) => "confirmed",
+                            ((false, true), _, _) => "set aside",
+                            ((false, false), _, _) => "needs another look",
                         }
                         .to_string(),
                     )
@@ -527,7 +598,12 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
             if !done && first.absorbed > 0 {
                 tail.push("starts with a short warm-up".to_string());
             }
-            let detail = ["lesson".to_string()]
+            let kind_label = match (first.capstone, done) {
+                (true, false) => "build part project",
+                (true, true) => "part project",
+                (false, _) => "lesson",
+            };
+            let detail = [kind_label.to_string()]
                 .into_iter()
                 .chain(subject)
                 .chain(tail)
@@ -555,15 +631,15 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
         }
         StepKind::Gate if first.capstone => {
             let node = first.nodes.first().map(String::as_str).unwrap_or("");
-            let tail = if done {
-                "done".to_string()
+            let (kind_label, tail) = if done {
+                ("part project walkthrough", "done")
             } else {
-                format!("about {minutes} min")
+                ("talk through part project", "about 5–8 min")
             };
-            let detail = ["part project".to_string()]
+            let detail = [kind_label.to_string()]
                 .into_iter()
                 .chain(subject)
-                .chain([tail])
+                .chain([tail.to_string()])
                 .collect::<Vec<_>>()
                 .join(" · ");
             (
@@ -682,7 +758,11 @@ fn coming(today: &Today, upcoming: &[Upcoming], coming_next: &[ComingNext]) -> V
                 .count();
             let mut parts = Vec::new();
             for (count, one, many) in [
-                (capstones, "a part project", "part projects"),
+                (
+                    capstones,
+                    "a part project walkthrough",
+                    "part project walkthroughs",
+                ),
                 (exams, "an exam", "exams"),
                 (teach, "a teach-back", "teach-backs"),
             ] {
@@ -1051,7 +1131,11 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Thu 26 Nov", "A part project opens · Rust", true),
+                (
+                    "Thu 26 Nov",
+                    "A part project walkthrough opens · Rust",
+                    true
+                ),
                 ("Next", "Wrapping errors · Go", false),
                 ("Part project", "Errors part project · Rust", false),
             ]
@@ -1568,7 +1652,7 @@ mod tests {
             [
                 (
                     "Errors part project",
-                    "part project · Rust · about 15 min",
+                    "talk through part project · Rust · about 5–8 min",
                     false
                 ),
                 (
@@ -1613,5 +1697,123 @@ mod tests {
         );
         assert_eq!(quiet.steps[0].title, "Find what has slipped");
         assert_eq!(quiet.steps[1].title, "Quick check");
+    }
+
+    #[test]
+    fn part_project_build_quick_check_continuation_and_active_reentry() {
+        // 1. A part project being built is a lesson step with capstone=true, reading as build.
+        let mut build = step(
+            StepKind::Lesson,
+            StepStatus::Today,
+            &["rust/r9.3"],
+            Some(&["tutor", "rust", "r9.3"]),
+        );
+        build.capstone = true;
+        build.minutes = 40;
+        build.absorbed = 1;
+        // 2. A started quick check with remaining items keeps its quiet Quick check step beside
+        //    today's done quick check run.
+        let done_check = step(StepKind::Reviews, StepStatus::Done, &["rust/r4.1"], None);
+        let mut remaining_check = step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            &["rust/r4.2"],
+            Some(&["examiner"]),
+        );
+        remaining_check.optional = true;
+        remaining_check.minutes = 2;
+
+        let mut plan = today(vec![done_check, build, remaining_check]);
+        plan.titles
+            .insert("rust/r9.3".into(), "Errors part project".into());
+        plan.titles.insert("rust/r4.1".into(), "Moves".into());
+        plan.results = vec![graded(
+            "rust/r4.1",
+            Graded::Review,
+            true,
+            "2026-11-24T17:05:00Z",
+            "t2",
+        )];
+        plan.reentry = vec!["rust".into()];
+
+        let mut m1_a = map_node("r1.1", "Variables", 4);
+        m1_a.freshness = Some(crate::views::Freshness::Faded);
+        let mut m1_cap = map_node("r1.2", "Basics part project", 4);
+        m1_cap.capstone = true;
+        m1_cap.freshness = Some(crate::views::Freshness::Faded);
+        let mut m2_a = map_node("r4.1", "Moves", 4);
+        m2_a.freshness = Some(crate::views::Freshness::Faded);
+        let mut m2_cap = map_node("r4.2", "Ownership part project", 4);
+        m2_cap.capstone = true;
+        let m3_a = map_node("r9.1", "Errors", 1);
+        let active_map = vec![crate::views::MapTopic {
+            name: "rust".into(),
+            title: "Rust".into(),
+            target_level: None,
+            keep_fresh: false,
+            modules: vec![
+                crate::views::MapModule {
+                    id: "r1".into(),
+                    title: "Basics".into(),
+                    nodes: vec![m1_a, m1_cap],
+                },
+                crate::views::MapModule {
+                    id: "r4".into(),
+                    title: "Ownership".into(),
+                    nodes: vec![m2_a, m2_cap],
+                },
+                crate::views::MapModule {
+                    id: "r9".into(),
+                    title: "Errors".into(),
+                    nodes: vec![m3_a],
+                },
+            ],
+        }];
+        let active_views = Views {
+            map: &active_map,
+            ..views(&[], &[], Some(&plan))
+        };
+        let d = super::day(&plan, &active_views, now());
+        assert_eq!(d.steps[0].title, "Quick check · Moves");
+        assert_eq!(d.steps[0].state, StepState::Done);
+        assert_eq!(d.steps[1].title, "Errors part project");
+        assert_eq!(
+            d.steps[1].detail,
+            "build part project · Rust · 40 min · starts with a short warm-up"
+        );
+        assert_eq!(d.steps[2].title, "Find what has slipped");
+        assert_eq!(
+            d.steps[2].start.as_deref(),
+            Some(
+                &[
+                    "tutor".to_string(),
+                    "rust".to_string(),
+                    "--about".to_string(),
+                    "r4.1".to_string(),
+                    "r4.2".to_string(),
+                ][..]
+            )
+        );
+        assert_eq!(d.steps[3].title, "Quick check");
+        assert!(d.steps[3].optional);
+        assert_eq!(
+            d.steps[3].start.as_deref(),
+            Some(&["examiner".to_string()][..])
+        );
+
+        // 3. Re-entry is suppressed when the subject is finished and does not opt into keep_fresh.
+        let mut finished_map = active_map;
+        finished_map[0].modules.pop();
+        let finished_views = Views {
+            map: &finished_map,
+            ..views(&[], &[], Some(&plan))
+        };
+        let quiet = super::day(&plan, &finished_views, now());
+        assert!(
+            quiet
+                .steps
+                .iter()
+                .all(|s| s.title != "Find what has slipped")
+        );
     }
 }

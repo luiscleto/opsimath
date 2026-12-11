@@ -737,7 +737,9 @@ impl Workspace {
                     return thread::blocked_row(blocked, &terminals, focus, &frame);
                 }
                 if let Row::Exam {
-                    status, blocked, ..
+                    head,
+                    status,
+                    blocked,
                 } = row
                 {
                     let entity = entity.clone();
@@ -752,6 +754,7 @@ impl Workspace {
                         list_bounds: list_bounds.clone(),
                         seen: exam_card_seen.clone(),
                         inner: thread::exam_card(
+                            &head.what,
                             status,
                             exam_label,
                             *blocked,

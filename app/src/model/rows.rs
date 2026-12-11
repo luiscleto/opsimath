@@ -258,7 +258,7 @@ fn exam_row(exam: &Room) -> Row {
     Row::Exam {
         head: Head {
             key: chapter_key(&exam.examiner.id, exam.examiner.run, false),
-            what: "Exam in progress".to_string(),
+            what: exam.kind.in_progress().to_string(),
             role: Role::Examiner,
             at: Some(exam.examiner.run),
             day: None,
@@ -451,11 +451,12 @@ impl Place<'_, '_> {
                 rows.extend(said);
             }
             Some(results) => {
+                let ended = self.ended(chapter, Some(&results));
                 said.insert(feedback.unwrap_or(said.len()), Row::Results(results));
                 insert_on_the_way(&mut said, way);
                 rows.extend(said);
                 if !live {
-                    rows.push(Row::Ended(self.ended(chapter)));
+                    rows.push(Row::Ended(ended));
                     if offer
                         && let Some(today) = views.today
                         && let Some(next) = next_step(today, views, self.show.now)
@@ -467,7 +468,7 @@ impl Place<'_, '_> {
             None if !live => {
                 insert_on_the_way(&mut said, way);
                 rows.extend(said);
-                rows.push(Row::Ended(self.ended(chapter)));
+                rows.push(Row::Ended(self.ended(chapter, None)));
                 if offer
                     && let Some(today) = views.today
                     && let Some(next) = next_step(today, views, self.show.now)
@@ -545,12 +546,29 @@ impl Place<'_, '_> {
             .unwrap_or_else(|| chapter.last())
     }
 
-    /// "The lesson ended at 13:42."
-    fn ended(&self, chapter: &Chapter) -> String {
+    /// "The lesson ended at 13:42.", "The part project walkthrough ended at 14:28."
+    fn ended(&self, chapter: &Chapter, results: Option<&Results>) -> String {
         let closed = self.closed_at(chapter);
         let what = match chapter.role {
-            Role::Tutor => "The lesson",
-            Role::Examiner => "The exam",
+            Role::Tutor => {
+                let is_part_project = match (chapter.topic, chapter.node) {
+                    (Some(topic), Some(node)) => {
+                        crate::views::find_node(self.views.map, &format!("{topic}/{node}"))
+                            .is_some_and(|n| n.capstone)
+                    }
+                    _ => false,
+                };
+                if is_part_project {
+                    "The part project sitting"
+                } else {
+                    "The lesson"
+                }
+            }
+            Role::Examiner => match results.map(|r| r.title.as_str()) {
+                Some("Part project walkthrough") => "The part project walkthrough",
+                Some("Quick check") => "The quick check",
+                _ => "The exam",
+            },
             Role::Dean => "The conversation with the dean",
             Role::Other => "The conversation",
         };

@@ -15,6 +15,7 @@ use super::{Card, Frame, OnAppeal, OnClick};
 /// The unmistakable card shown in the thread when an exam is open and the learner is
 /// outside its room.
 pub fn exam_card(
+    heading: &str,
     status: &str,
     label: &str,
     blocked: bool,
@@ -45,7 +46,7 @@ pub fn exam_card(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.accent)
                 .child(div().size(px(7.)).rounded_full().bg(p.accent))
-                .child("Exam in progress"),
+                .child(heading.to_string()),
         )
         .child(
             div()
