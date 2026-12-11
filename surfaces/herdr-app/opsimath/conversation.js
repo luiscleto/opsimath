@@ -442,6 +442,22 @@ export function logged(messages, sent) {
   return typeof found?.delivered === "boolean" ? { delivered: found.delivered, reason: found.reason ?? null } : null;
 }
 
+// The id of the pending log entry (`delivered: null`) belonging to an in-flight send,
+// matched by cursor, run, kind and question rather than text.
+export function pendingSend(messages, sending) {
+  if (!sending) return null;
+  const list = records(messages);
+  const start = sending.after ? list.findIndex((m) => m.id === sending.after) + 1 : 0;
+  if (sending.after && start === 0) return null;
+  const found = list.slice(start).findLast((m) => !m.struck
+    && m.delivered === null
+    && m.kind === sending.kind
+    && m.session === sending.id
+    && (Number.isNaN(sending.run) ? Number.isNaN(ms(m.run)) : ms(m.run) === sending.run)
+    && (m.answers ?? null) === sending.question);
+  return typeof found?.id === "string" ? found.id : null;
+}
+
 // Why a send could not be made at all, when opsi could not be run; null when it ran or
 // may have, as after a timeout, so the log decides.
 export function cannotRun(error) {

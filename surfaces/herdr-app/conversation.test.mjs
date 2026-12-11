@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   runsOf, isRun, isLive, chapterOf, layout, closedAt, follows, whatItWas, who, continues, endLine, struckLine, sameMinute,
-  recipient, pinOf, delivery, boxLine, notReply, logged, cannotRun, appealText, webLink, settle,
+  recipient, pinOf, delivery, boxLine, notReply, logged, pendingSend, cannotRun, appealText, webLink, settle,
   enqueue, viewNote, capital, graded, ruling, codeColors, clockWords, INSTALL, startOfRun, afterSend, pinAfterSend,
   examinedTitle, examined, twin, opened, tooOld, TOO_OLD, END, appealing, heldTo, pastAsked, saysClosed, tint,
 } from "./opsimath/conversation.js";
@@ -1010,4 +1010,21 @@ test("a run kept as a row during a stay folds with the closed runs once struck",
   const v = layout(runsOf([struckDean, examiner]), [], [], { id: "t5", run: ms("14:30"), stay: true, offer: false, kept: [`t1@${ms("14:00")}`] }, NOW);
   assert.deepEqual(v.live.map((g) => g.id), []);
   assert.deepEqual(v.closed.map((g) => g.id), ["t1"]);
+});
+
+test("pendingSend matches only the pending log line after the cursor by run, kind and question", () => {
+  const run = at("14:30");
+  const ask = { id: "m1", ts: at("14:40"), session: "t5", role: "examiner", kind: "ask", text: "Ready?", run };
+  const sending = { role: "examiner", id: "t5", run: ms("14:30"), after: "m1", question: "m1", kind: "reply" };
+  const wrongKind = { id: "m2", ts: at("14:41"), session: "t5", role: "examiner", kind: "tell", text: "x", run, delivered: null };
+  const wrongAsk = { id: "m3", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m0", text: "x", run, delivered: null };
+  const wrongRun = { id: "m4", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "x", run: at("14:50"), delivered: null };
+  const struck = { id: "m5", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "x", run, struck: true, delivered: null };
+  const base = [ask, wrongKind, wrongAsk, wrongRun, struck];
+  assert.equal(pendingSend(base, sending), null);
+  const pending = { id: "m6", ts: at("14:42"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "different words", run, delivered: null };
+  assert.equal(pendingSend([...base, pending], sending), "m6");
+  assert.equal(pendingSend([...base, { ...pending, delivered: true }], sending), null);
+  assert.equal(pendingSend([...base, { ...pending, delivered: false }], sending), null);
+  assert.equal(pendingSend([...base, pending], null), null);
 });

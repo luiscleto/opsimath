@@ -4,7 +4,7 @@ import Prism from "./prism.js";
 import {
   ROLES, MONTHS, WEEKDAYS, END, byLearner, plural, clock, clockWords, ms, startOf, speaks, runsOf, isLive, chapterOf, layout, closedAt,
   follows, startOfRun, whatItWas, examined, who, isRun, continues, endLine, struckLine, sameMinute, recipient, pinOf, opened,
-  delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, cannotRun, tooOld, appealText,
+  delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, pendingSend, cannotRun, tooOld, appealText,
   webLink, plainError, fault, records, own, stayAfter, NO_STAY, TOO_OLD, appealing, drafts, heldTo, pastAsked, saysClosed, tint, settle, beginRead, newest, enqueue, viewNote, capital, graded, ruling, codeColors,
 } from "./conversation.js";
 import { parts, callouts, markdownOf, fileWords, opening, notOpened, limitsOf, INSPECT, inspected, take, sizeWords } from "./material.js";
@@ -691,7 +691,7 @@ export default class Opsimath extends View {
     // The start's token stays with the pin, so files given while it ran still find it.
     if (session) this.pin = { ...pinOf({ session }, { appeal: this.pin.appeal }), start: this.pin.start };
     this.observe(tab);
-    const count = this.views.messages.value === undefined ? undefined : list(this.views.messages.value).length;
+    const count = this.views.messages.value === undefined ? undefined : this.shownMessages().length;
     if (count !== undefined && this.seen === undefined) this.seen = count;
     if (tab === "conversation" && count !== undefined) {
       // New messages pull the view down only when the learner is at the end, and not while
@@ -718,7 +718,7 @@ export default class Opsimath extends View {
   // conversation, from where they are now: on that tab, and not scrolled up past it.
   observe(tab) {
     const speakers = this.speakers();
-    const groups = runsOf(list(this.views.messages.value));
+    const groups = runsOf(this.shownMessages());
     const at = this.to()?.session;
     const runKey = (run) => `${run.id}@${run.run}`;
     const was = this.stay.run;
@@ -885,7 +885,7 @@ export default class Opsimath extends View {
     // The log records seconds; a second early leaves no doubt the send's line counts.
     const sent = { after: messages.at(-1)?.id ?? null, since: Math.floor(Date.now() / 1000) * 1000 - 1000, session: session.id,
       run: startOf(session), question: how.question, kind: how.kind, text, files: this.attached.map((file) => file.path) };
-    this.sending = { role: session.role, id: session.id };
+    this.sending = { role: session.role, id: session.id, run: sent.run, after: sent.after, question: sent.question, kind: sent.kind };
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -972,12 +972,20 @@ export default class Opsimath extends View {
     return recipient(this.speakers(), list(this.views.messages.value), { pick: this.pick, pin: this.pin });
   }
 
+  // The messages shown in the conversation, leaving out the pending log line of a send
+  // still on its way so it never shows as unconfirmed before delivery settles.
+  shownMessages() {
+    const messages = list(this.views.messages.value);
+    const id = pendingSend(messages, this.sending);
+    return id ? messages.filter((m) => m.id !== id) : messages;
+  }
+
   // What the Conversation tab shows: the runs, how they stand above the box, and whom the
   // box writes to.
   pane() {
     const sessions = list(this.views.sessions.value);
     const past = list(this.views.past.value);
-    const groups = runsOf(list(this.views.messages.value));
+    const groups = runsOf(this.shownMessages());
     const to = this.to();
     // A box held to a session that has ended writes to no one, so the pane shows what has
     // ended as it would with nobody open.
@@ -1113,7 +1121,7 @@ export default class Opsimath extends View {
 
   tabs(t) {
     const current = this.tab();
-    const count = list(this.views.messages.value).length;
+    const count = this.shownMessages().length;
     const mark = current === "plan" && (this.speakers().some((s) => s.question) || count > (this.seen ?? count));
     const tab = (id, label, extra) => h_flex().id(`tab-${id}`).h_full().px(4).gap(6).items_center().border_b(2)
       .border_color(current === id ? t.accent : t.background)

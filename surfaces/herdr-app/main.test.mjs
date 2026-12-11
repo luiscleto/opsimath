@@ -3018,3 +3018,40 @@ test("the closed role gets its subject only when the one open next shares its ro
     messages: [say("m1", rustTutor, at("14:30")), say("m2", dean, at("14:50"))] }, BOTH);
   assert.match(p.text(), /The tutor has closed\. The dean is open and has written\./);
 });
+
+test("a pending reply logged while sending does not show as unconfirmed before delivery settles", async () => {
+  const asking = session("t5", "examiner", at("14:30"), { topic: "rust", question: "m1" });
+  const question = say("m1", asking, at("14:40"), { kind: "ask", state: "open", text: "Start those now, or stop for today?" });
+  const pending = { id: "m2", ts: at("15:00"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "Stop for today", run: asking.run, delivered: null };
+  const answer = deferred();
+  const p = await open({ sessions: [asking], messages: [question], answer: { reply: () => answer.promise } });
+  await p.type("Stop for today");
+  await p.enter();
+  assert.match(p.text(), /Sending to the examiner/);
+  await p.change({ messages: [question, pending] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Stop for today/);
+  assert.doesNotMatch(p.text(), /Could not confirm that it arrived/);
+  assert.equal(p.view.box.value(), "Stop for today");
+  const arrived = { ...pending, delivered: true };
+  await p.change({ messages: [question, arrived], sessions: [{ ...asking, question: null }] }, BOTH);
+  answer.give(json({ delivered: true }));
+  await flush();
+  assert.equal((p.text().match(/Stop for today/g) ?? []).length, 1);
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+  assert.equal(p.view.box.value(), "");
+});
+
+test("a pending line left behind once sending ends still shows as unconfirmed", async () => {
+  const asking = session("t5", "examiner", at("14:30"), { topic: "rust", question: "m1" });
+  const question = say("m1", asking, at("14:40"), { kind: "ask", state: "open", text: "Start those now, or stop for today?" });
+  const pending = { id: "m2", ts: at("15:00"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "Stop for today", run: asking.run, delivered: null };
+  const answer = deferred();
+  const p = await open({ sessions: [asking], messages: [question], answer: { reply: () => answer.promise } });
+  await p.type("Stop for today");
+  await p.enter();
+  await p.change({ messages: [question, pending] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Could not confirm that it arrived/);
+  answer.give({ code: 0, stdout: "", stderr: "" });
+  await flush();
+  assert.match(p.text(), /Could not confirm that it arrived/);
+});
