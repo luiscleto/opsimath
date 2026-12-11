@@ -12,12 +12,15 @@ To inspect a sample vault with no agent CLI or `hc`, clone this repository,
 install `opsi` (or run it from the build), and run:
 
 ```sh
-OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault map
-OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault today
+OPSI_NOW=2026-11-28T09:00:00Z opsi --vault examples/vault map
+OPSI_NOW=2026-11-28T09:00:00Z opsi --vault examples/vault today
 ```
 
 [`examples/vault`](../examples/vault/) has one Rust subject with five days of
-evidence and a runnable lab.
+evidence and a runnable lab. At `2026-11-28`, `today` prints the notes from the
+last session, the next lesson (`rust/r1.4 Structs and ownership`), one exam
+ready (`rust/r1.3 Slices`), an optional quick check (1 item, 2 minutes), and
+the next lesson coming up (`rust/r2.1 Recoverable errors with Result`).
 
 ## Agents and models
 
@@ -28,7 +31,7 @@ For any other CLI, give its command, with `{message}` where the first message
 goes if the CLI takes it through a flag. Passing `--agent` skips the prompt:
 
 ```sh
-opsi init ~/learning --agent claude
+opsi init ~/opsimath --agent claude
 ```
 
 No model is named by default, so each CLI uses its own default. To pin a model,
@@ -64,12 +67,14 @@ With `hc` and `[learner] channel = false` (the default), sessions run in
 terminals:
 
 - If the [Herdr app](https://herdr.dev) is installed, each new session opens in
-  its own tab and comes to the front.
+  its own tab and comes to the front. You can also add the optional
+  [Herdr sidebar panel](../surfaces/herdr-app/) to show the plan, subjects, and
+  conversation beside your terminals.
 - Without the Herdr app, `opsi start` prints an `hc attach <name>` line instead
   of opening a tab, and the calling session stays open to pass that line on.
 
 Without `hc`, `opsi init` does not offer to start the dean: run
-`cd ~/learning && opsi start dean` instead, or open your agent in `~/learning`.
+`cd ~/opsimath && opsi start dean` instead, or open your agent in `~/opsimath`.
 `opsi start` prints a first message to paste into a new agent session, plus a
 ready-to-run shell command with `OPSI_ROLE` and `OPSI_SESSION` set.
 
