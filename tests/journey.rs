@@ -136,12 +136,26 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
         .iter()
         .flat_map(|module| module["nodes"].as_array().unwrap());
     let view = nodes.find(|view| view["id"] == node).unwrap();
-    let named = match shown {
+    let (freshness, shown_ann) = if let Some(rest) = shown.strip_prefix("fading, ") {
+        (Some("fading"), rest)
+    } else if let Some(rest) = shown.strip_prefix("faded, ") {
+        (Some("faded"), rest)
+    } else if matches!(shown, "fading" | "faded") {
+        (Some(shown), shown)
+    } else {
+        (None, shown)
+    };
+    assert_eq!(
+        view.get("freshness").and_then(|v| v.as_str()),
+        freshness,
+        "{view}"
+    );
+    let named = match shown_ann {
         "" => serde_json::Value::Null,
         "<- next" => "focus".into(),
         "exam ready" => "gate_ready".into(),
         "review due" => "review_due".into(),
-        "fading" => "stale".into(),
+        "fading" | "faded" => "stale".into(),
         "placed, unconfirmed" => "provisional".into(),
         "under appeal" => "under_appeal".into(),
         text => text.into(),
@@ -387,11 +401,11 @@ fn a_learner_across_several_days() {
     assert_eq!(last[0]["by"], "machine");
     assert_eq!(last[0]["note"], "check_cmd: exit 3");
 
-    // A month later the review is due and fails.
+    // A month later the review is due and fails: the demonstrated level stays, marked faded.
     let later = "2026-12-20T09:00:00+00:00";
     assert_eq!(
         map_line(vault, later, "r1.1"),
-        "[████████░░]  4/5  review due"
+        "[████████░░]  4/5  fading, review due"
     );
     let due = ok(vault, later, "due", &["due"]);
     assert!(due.starts_with("rust/r1.1 Moves and copies  due "), "{due}");
@@ -402,34 +416,18 @@ fn a_learner_across_several_days() {
         &["record", "rust", "r1.1", "review", "fail"],
     );
     assert!(
-        failed.starts_with(
-            "rust/r1.1: level 4 to 3 (can do alone to can do with help), next review "
-        ),
+        failed.starts_with("rust/r1.1: stays at level 4 (can do alone), next review "),
         "{failed}"
     );
-    assert_eq!(map_line(vault, later, "r1.1"), "[██████░░░░]  3/5");
+    assert_eq!(map_line(vault, later, "r1.1"), "[████████░░]  4/5  faded");
 
-    // The lapse restarts the wait for the gate.
-    let regate = refused(
-        vault,
-        "2026-12-21T04:00:00+00:00",
-        "exam-3",
-        &["record", "rust", "r1.1", "gate", "pass"],
-    );
-    assert!(regate.contains("its exam opens 20 hours later"), "{regate}");
     let next = "2026-12-21T05:00:00+00:00";
-    assert_eq!(
-        map_line(vault, next, "r1.1"),
-        "[██████░░░░]  3/5  exam ready"
-    );
-
     let state: serde_json::Value =
         serde_json::from_str(&ok(vault, next, "state", &["state", "--json"])).unwrap();
     let node = &state["topics"][0]["modules"][0]["nodes"][0];
     assert_eq!(node["id"], "r1.1");
-    assert_eq!(node["level"], 3);
-    assert_eq!(state["today"]["gates"][0], "rust/r1.1");
-    assert_eq!(state["today"]["reviews"], serde_json::json!([]));
+    assert_eq!(node["level"], 4);
+    assert_eq!(node["freshness"], "faded");
     assert_eq!(state["today"]["focus"], serde_json::json!(["rust/r1.2"]));
     assert!(vault.join(".opsimath").join("state.json").is_file());
 }
@@ -3549,14 +3547,14 @@ fn a_failed_gate_at_level_5_costs_the_long_hold() {
 
     let lapse = "2026-12-06T10:00:00+00:00";
     record(lapse, "exam-3", &["gate", "fail"]);
-    assert_eq!(map_line(vault, lapse, "r1.1"), "[████████░░]  4/5");
+    assert_eq!(map_line(vault, lapse, "r1.1"), "[██████████]  5/5  faded");
     let again = "2026-12-08T10:00:00+00:00";
     record(again, "exam-4", &["gate", "pass"]);
-    assert_eq!(map_line(vault, again, "r1.1"), "[████████░░]  4/5");
+    assert_eq!(map_line(vault, again, "r1.1"), "[██████████]  5/5");
 }
 
 #[test]
-fn a_lapse_or_override_at_level_5_needs_a_new_30_day_review() {
+fn an_override_at_level_5_needs_a_new_30_day_review_while_a_miss_keeps_level_5() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path();
     rust_vault(vault);
@@ -3577,9 +3575,13 @@ fn a_lapse_or_override_at_level_5_needs_a_new_30_day_review() {
     assert_eq!(map_line(vault, held, "r1.1"), "[██████████]  5/5");
 
     record("2026-03-11T10:00:00Z", "e4", &["review", "again"]);
+    assert_eq!(
+        map_line(vault, "2026-03-11T10:00:00Z", "r1.1"),
+        "[██████████]  5/5  faded"
+    );
     let next_day = "2026-03-12T10:00:00Z";
     record(next_day, "e5", &["review", "good"]);
-    assert_eq!(map_line(vault, next_day, "r1.1"), "[████████░░]  4/5");
+    assert_eq!(map_line(vault, next_day, "r1.1"), "[██████████]  5/5");
 
     let overridden = "2026-04-15T10:00:00Z";
     ok(
@@ -5157,8 +5159,8 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
             "appealable": true,
             "note": null,
             "level_before": 3,
-            "level_after": 2,
-            "next": {"after": "level", "kind": "gate", "level": 3}
+            "level_after": 3,
+            "next": {"after": "date", "kind": "gate", "opens": "2026-11-04T05:00:00Z"}
         }])
     );
     let text = ok(vault, filed_at, "today", &["today"]);
@@ -5241,7 +5243,11 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     assert_eq!(node["gate_ready"], false);
     let due = ok(vault, later, "due", &["due"]);
     assert!(!due.contains("r1.1"), "{due}");
-    assert_eq!(node["level"], 2, "the grade counts until the ruling");
+    assert_eq!(
+        node["level"], 3,
+        "the grade keeps level 3 and marks it faded"
+    );
+    assert_eq!(node["freshness"], "faded");
 
     let reason = [
         "rule",
@@ -5269,7 +5275,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
     let ruled = role_ok(vault, later, "dean-1", "dean", &reason);
     assert_eq!(
         ruled,
-        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 2 (can follow along), next review 2026-11-05\n"
+        "rust/r1.1: appeal upheld; the exam of Tue 2026-11-03 09:00 stands as graded\nrust/r1.1: stays at level 3 (can do with help), next review 2026-11-05\n"
     );
     let line = last_log_line(vault);
     assert_eq!(line["kind"], "ruling");
@@ -5279,7 +5285,7 @@ fn an_appeal_takes_the_lesson_out_of_the_day_until_the_dean_upholds_the_grade() 
 
     let node = node_json(vault, later, "r1.1");
     assert_eq!(node["appeal_open"], false);
-    assert_eq!(node["level"], 2);
+    assert_eq!(node["level"], 3);
     let closed = role_refused(
         vault,
         later,
@@ -5521,12 +5527,12 @@ fn a_result_says_why_what_it_did_to_the_level_and_what_brings_it_back() {
             failed["level_before"].clone(),
             failed["level_after"].clone()
         ),
-        (4.into(), 3.into())
+        (4.into(), 4.into())
     );
     let next = &failed["next"];
     assert_eq!(
         (next["after"].clone(), next["kind"].clone()),
-        ("date".into(), "gate".into())
+        ("date".into(), "review".into())
     );
     assert!(
         next["opens"].as_str().unwrap() > later.as_str(),
@@ -6080,7 +6086,7 @@ fn an_examiners_queue_and_a_placement_check_need_only_the_answers_they_grade() {
             "rust",
             "r1.1",
             "review",
-            "hard",
+            "good",
             "--question",
             "g | h",
         ],
@@ -13449,7 +13455,7 @@ fn a_lesson_taught_again_after_a_failed_exam_counts_its_time_afresh() {
     );
     let log = vault.join("rust").join("log.jsonl");
     earlier_record(vault, "t7", run, run, "lesson");
-    for (time, question) in [("20:15", "a1"), ("20:30", "a2"), ("20:40", "a3")] {
+    for (time, question) in [("20:15", "a1"), ("20:30", "a2")] {
         let record = serde_json::json!({
             "ts": format!("2026-11-14T{time}:00+00:00"), "node": "r1.1", "kind": "practice",
             "grade": "good", "grader": "tutor", "session": "t7", "role": "tutor", "run": run,
@@ -13457,6 +13463,11 @@ fn a_lesson_taught_again_after_a_failed_exam_counts_its_time_afresh() {
         });
         append_line(&log, &record);
     }
+    let placed = serde_json::json!({
+        "ts": "2026-11-14T20:40:00+00:00", "node": "r1.1", "kind": "diagnostic", "level": 3,
+        "grader": "dean", "session": "d0", "role": "dean",
+    });
+    append_line(&log, &placed);
     let gate = serde_json::json!({
         "ts": "2026-11-16T10:00:00+00:00", "node": "r1.1", "kind": "gate", "grade": "again",
         "grader": "examiner", "session": "exam-1", "role": "examiner", "question": "a | b",
@@ -13677,7 +13688,7 @@ fn an_exam_set_aside_on_appeal_leaves_the_lessons_time_as_it_was() {
     );
     let log = vault.join("rust").join("log.jsonl");
     earlier_record(vault, "t7", first, first, "lesson");
-    for (time, question) in [("20:15", "a1"), ("20:30", "a2"), ("20:40", "a3")] {
+    for (time, question) in [("20:15", "a1"), ("20:30", "a2")] {
         let record = serde_json::json!({
             "ts": format!("2026-11-14T{time}:00+00:00"), "node": "r1.1", "kind": "practice",
             "grade": "good", "grader": "tutor", "session": "t7", "role": "tutor", "run": first,
@@ -13685,6 +13696,11 @@ fn an_exam_set_aside_on_appeal_leaves_the_lessons_time_as_it_was() {
         });
         append_line(&log, &record);
     }
+    let placed = serde_json::json!({
+        "ts": "2026-11-14T20:40:00+00:00", "node": "r1.1", "kind": "diagnostic", "level": 3,
+        "grader": "dean", "session": "d0", "role": "dean",
+    });
+    append_line(&log, &placed);
     let gate = serde_json::json!({
         "ts": "2026-11-16T10:00:00+00:00", "node": "r1.1", "kind": "gate", "grade": "again",
         "grader": "examiner", "session": "exam-1", "role": "examiner", "question": "a | b",

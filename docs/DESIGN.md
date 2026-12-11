@@ -79,7 +79,7 @@ so a struck appeal stays struck.
 
 ![The level ladder from 0 to 5 and the record that moves a node between levels](img/levels.svg)
 
-*Levels rise on passing evidence and fall one step on a failed review or gate.*
+*Levels rise on passing evidence; freshness tracks how a demonstrated level holds now.*
 
 | level | meaning | earned by |
 |---|---|---|
@@ -90,10 +90,12 @@ so a struck appeal stays struck.
 | 4 | can do alone | a passing `gate`, at least `gate_min_gap_hours` after reaching 3 |
 | 5 | can teach it | level 4, a passing `teach` check, and a passing review 30 or more days after the previous passing review, gate or teach check |
 
-A failed `review` or `gate` drops the level shown by one, never below 1. At
-level 5 that costs the 30-day review, so the node shows 4 and needs a new
-30-day review after its next passing exam to show 5 again. A failed gate also
-voids a 30-day review earned before it, so a later passing gate gives 4.
+A demonstrated level does not fall on a failed `review` or `gate`, does not
+restart the count to level 3, and locks nothing. A failed `gate` at level 3
+stays at 3 and waits `gate_min_gap_hours` again, and level 5 once earned stays
+5. Only an unconfirmed placement (`provisional`) drops one step (never below 1)
+and clears its count if it fails its first review or gate. The card is still
+rated on every exam, so a miss shortens spacing and marks the node `faded`.
 
 Assisted work never counts toward level 3, because work done with an AI present
 overstates what a learner can do alone. A task's first answer decides it: an
@@ -105,8 +107,8 @@ node's lab is one task, worked on until its check passes: a failed check decides
 nothing, and the first pass decides the lab. Practice is told apart by its
 question text, whatever its first letter's case, runs of spaces, a question mark or
 full stop at the end or end marks after a last letter, and practice in older logs without question text is a task of its own each time. Answers that add nothing are still logged and still give
-feedback. A placement, an override, or a failed gate or review below level 5
-starts the count afresh and forgets which tasks were answered.
+feedback. A placement, an override, or a failed gate or review on a provisional
+placement starts the count afresh and forgets which tasks were answered.
 
 While a tutor session teaches a lesson, only that tutor records unassisted
 practice and labs for it, since only the tutor knows whether it helped. A
@@ -286,8 +288,11 @@ that cover the most other due nodes with weight 0.5 or more, then highest recall
 first; a stale node's cover count does not lift it. A due node drops out only
 when a picked review covers it that way. `opsi graph lint` reports a node that
 covers itself, or two that cover each other, as errors. The rest wait for
-another day when they do not fit. A node with low recall shows as `stale`
-(`fading` in `today`'s text), but its level drops only on a failed review.
+another day when they do not fit. A card's freshness shows nothing at or above
+`stale_below`, `fading` below it, and `faded` below 0.4 or after an unanswered
+miss on a review or exam; `map` shows it beside the level and `today` on queued
+reviews. New `review` records take only `good` or `again`; older records replay
+as they were graded.
 After `new_per_day` new nodes in one day, `today` suggests lab work, because one
 long day does not give several days of spacing. Only a lesson begun while the
 node is below level 3 counts as new.
@@ -363,9 +368,9 @@ then the rest. Only the first open examiner step carries the `opsi start`
 arguments, since the same session takes the others. A lesson's are
 `tutor <topic> <node>`, and a diagnostic's `dean <topic> <node>`, with the
 lesson whose module it places. The first open examiner step for today, and the first beyond today's time, count
-what the session takes with it in `takes`: the reviews (and how many of them are
-`fading`), gates and teach checks of that status, which a surface can show
-without naming the nodes. Each lesson step, open or done, gives `sources`, how
+what the session takes with it in `takes`: the reviews (with how many are
+`fading` and how many are `faded`), gates and teach checks of that status, which
+a surface can show without naming the nodes. Each lesson step, open or done, gives `sources`, how
 many sources its subject's `resources.md` lists under it, as `opsi resources`
 lists them, and `has_lab`, whether it has a lab, as `opsi lab` says. `sources`
 is left out when `resources.md` cannot be read.

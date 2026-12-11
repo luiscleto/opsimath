@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{Hold, node_key};
 use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
-use crate::state::{NodeState, State};
+use crate::state::{Freshness, NodeState, State};
 use crate::vault::{self, Topic, Vault};
 
 const FULL: char = '\u{2588}';
@@ -70,6 +70,8 @@ pub struct NodeView {
     pub review_due: bool,
     pub retrievability: Option<f64>,
     pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<Freshness>,
     /// When the gate opens, for a node at level 3.
     pub gate_opens: Option<Time>,
     pub gate_ready: bool,
@@ -124,6 +126,7 @@ pub fn topic_view(topic: &Topic, state: &State, config: &Config, now: Time) -> T
                 review_due: node_state.review_due(),
                 retrievability: node_state.retrievability.map(round2),
                 stale: node_state.stale,
+                freshness: node_state.freshness,
                 gate_opens: node_state
                     .gate_opens
                     .map(|opens| opens.with_timezone(now.offset())),
@@ -228,6 +231,18 @@ fn annotation(node: &NodeView) -> Option<Annotation> {
     }
 }
 
+/// The note `opsi map` prints beside a node's level: freshness is shown beside the level
+/// even when another annotation (such as `review due`) also holds.
+fn map_note(node: &NodeView) -> String {
+    let other = annotation(node).filter(|mark| *mark != Annotation::Stale);
+    match (node.freshness, other) {
+        (Some(freshness), Some(mark)) => format!("{}, {}", freshness.word(), mark.text()),
+        (Some(freshness), None) => freshness.word().to_string(),
+        (None, Some(mark)) => mark.text().to_string(),
+        (None, None) => annotation(node).map_or("", Annotation::text).to_string(),
+    }
+}
+
 pub fn map_text(view: &TopicView) -> String {
     let mut out = String::new();
     let header = if view.title == view.name {
@@ -266,7 +281,7 @@ pub fn map_text(view: &TopicView) -> String {
                 "  {label:<label_width$}[{}]  {}/5  {}",
                 bar(usize::from(node.level) * 2, 10),
                 node.level,
-                annotation(node).map_or("", Annotation::text)
+                map_note(node)
             );
             out.push_str(line.trim_end());
             out.push('\n');
@@ -376,8 +391,8 @@ pub fn today_text(today: &Today) -> String {
             if item.covers_due > 0 {
                 line.push_str(&format!(", stands in for {} more", item.covers_due));
             }
-            if item.stale {
-                line.push_str(", fading");
+            if let Some(freshness) = item.freshness {
+                line.push_str(&format!(", {}", freshness.word()));
             }
             out.push_str(&line);
             out.push('\n');
@@ -1000,6 +1015,7 @@ mod tests {
             review_due: false,
             retrievability: None,
             stale: false,
+            freshness: None,
             gate_opens: None,
             gate_ready: false,
             unlocked: true,
@@ -1188,5 +1204,41 @@ mod tests {
         );
         assert_eq!(count(0, "error"), "0 errors");
         assert_eq!(count(1, "warning"), "1 warning");
+    }
+
+    #[test]
+    fn map_shows_freshness_beside_level_even_when_review_is_due() {
+        let mut fading_due = node("r1.1", 4);
+        fading_due.review_due = true;
+        fading_due.stale = true;
+        fading_due.freshness = Some(Freshness::Fading);
+        let mut faded_only = node("r1.2", 4);
+        faded_only.stale = true;
+        faded_only.freshness = Some(Freshness::Faded);
+        let mut faded_gate = node("r1.3", 3);
+        faded_gate.gate_ready = true;
+        faded_gate.stale = true;
+        faded_gate.freshness = Some(Freshness::Faded);
+        let view = TopicView {
+            name: "rust".to_string(),
+            title: "rust".to_string(),
+            hold: None,
+            percent: 73,
+            target_level: 4,
+            modules: vec![ModuleView {
+                id: "r1".to_string(),
+                title: "Ownership".to_string(),
+                started: true,
+                nodes: vec![fading_due, faded_only, faded_gate],
+            }],
+        };
+        let text = map_text(&view);
+        assert!(text.contains("4/5  fading, review due\n"), "{text}");
+        assert!(text.contains("4/5  faded\n"), "{text}");
+        assert!(text.contains("3/5  faded, exam ready\n"), "{text}");
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["modules"][0]["nodes"][0]["freshness"], "fading");
+        assert_eq!(json["modules"][0]["nodes"][1]["freshness"], "faded");
+        assert_eq!(json["modules"][0]["nodes"][2]["freshness"], "faded");
     }
 }

@@ -15,7 +15,7 @@ use crate::lab;
 use crate::note;
 use crate::resources;
 use crate::runs;
-use crate::state::{NodeState, State, levels_around};
+use crate::state::{Freshness, NodeState, State, levels_around};
 use crate::strike;
 use crate::vault::{self, RESUME_TEMPLATE, Topic};
 
@@ -246,6 +246,7 @@ pub struct Step {
 pub struct Takes {
     pub reviews: usize,
     pub fading: usize,
+    pub faded: usize,
     pub gates: usize,
     pub teach_checks: usize,
 }
@@ -332,6 +333,8 @@ pub struct ReviewItem {
     /// The due nodes this review stands in for, which the day leaves out.
     pub covers_due: usize,
     pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<Freshness>,
 }
 
 pub fn module_started(topic: &Topic, module: &str, state: &State) -> bool {
@@ -604,17 +607,24 @@ pub fn today(
         let node_state = state.node(key);
         let retrievability = node_state.and_then(|n| n.retrievability).unwrap_or(0.0);
         let stale = node_state.is_some_and(|n| n.stale);
+        let freshness = node_state.and_then(|n| n.freshness);
         ranked.push(ReviewItem {
             node: key.clone(),
             retrievability,
             covers_due,
             stale,
+            freshness,
         });
     }
     ranked.sort_by(|a, b| {
+        let tier = |item: &ReviewItem| match item.freshness {
+            None => 0u8,
+            Some(Freshness::Fading) => 1,
+            Some(Freshness::Faded) => 2,
+        };
         let covers = |item: &ReviewItem| if item.stale { 0 } else { item.covers_due };
-        a.stale
-            .cmp(&b.stale)
+        tier(a)
+            .cmp(&tier(b))
             .then_with(|| covers(b).cmp(&covers(a)))
             .then_with(|| b.retrievability.total_cmp(&a.retrievability))
     });
@@ -786,13 +796,21 @@ pub fn today(
     // The lesson under way comes first; the rest keep their turn.
     lessons.sort_by_key(|step| !step.started);
     open.extend(lessons);
-    let fading = kept.iter().filter(|item| item.stale).count();
+    let fading = kept
+        .iter()
+        .filter(|item| item.freshness == Some(Freshness::Fading))
+        .count();
+    let faded = kept
+        .iter()
+        .filter(|item| item.freshness == Some(Freshness::Faded))
+        .count();
     let minutes_done: u32 = done.iter().map(|step| step.minutes).sum();
     let mut agenda = agenda(
         done,
         open,
         budget_minutes.saturating_sub(minutes_done),
         fading,
+        faded,
     );
     for step in agenda
         .iter_mut()
@@ -1146,7 +1164,13 @@ fn done_today(
 /// then the new lessons that wait for tomorrow. A started step always fits, and its
 /// minutes come out of `left` first; a waiting one uses none and starts nothing. The
 /// first open examiner step starts the one examiner session that takes them all.
-fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32, fading: usize) -> Vec<Step> {
+fn agenda(
+    done: Vec<Step>,
+    open: Vec<Step>,
+    mut left: u32,
+    fading: usize,
+    faded: usize,
+) -> Vec<Step> {
     for step in &open {
         if step.started {
             left = left.saturating_sub(step.minutes);
@@ -1203,6 +1227,7 @@ fn agenda(done: Vec<Step>, open: Vec<Step>, mut left: u32, fading: usize) -> Vec
                 StepKind::Reviews => {
                     takes.reviews += step.nodes.len();
                     takes.fading += fading;
+                    takes.faded += faded;
                 }
                 StepKind::Gate => takes.gates += 1,
                 _ => takes.teach_checks += 1,
@@ -2411,19 +2436,23 @@ requires = ["a"]
             ]
         );
         let takes: Vec<Option<Takes>> = today.agenda.iter().map(|step| step.takes).collect();
-        let counted = |reviews, fading, gates| {
+        let counted = |reviews, fading, faded, gates| {
             Some(Takes {
                 reviews,
                 fading,
+                faded,
                 gates,
                 teach_checks: 0,
             })
         };
-        assert_eq!(takes, [counted(1, 0, 1), None, counted(0, 0, 1), None]);
+        assert_eq!(
+            takes,
+            [counted(1, 0, 0, 1), None, counted(0, 0, 0, 1), None]
+        );
         let json = serde_json::to_value(&today.agenda).unwrap();
         assert_eq!(
             json[0]["takes"],
-            serde_json::json!({"reviews": 1, "fading": 0, "gates": 1, "teach_checks": 0})
+            serde_json::json!({"reviews": 1, "fading": 0, "faded": 0, "gates": 1, "teach_checks": 0})
         );
         assert_eq!(json[1].get("takes"), None);
     }
@@ -2767,8 +2796,8 @@ requires = ["a"]
                     "at": "2026-11-02T09:00:00Z", "session": "e1", "appeal": null,
                     "reason": null, "ruled": null,
                     "ruled_by": null, "appealable": true, "note": null,
-                    "level_before": 3, "level_after": 2,
-                    "next": {"after": "level", "kind": "gate", "level": 3}
+                    "level_before": 3, "level_after": 3,
+                    "next": {"after": "date", "kind": "gate", "opens": "2026-11-03T05:00:00Z"}
                 }
             ])
         );
@@ -2967,13 +2996,13 @@ requires = ["a"]
         };
         let failed = |ts: &str, kind: Kind| rec(ts, "a", kind, Some(Grade::Again));
 
-        // An exam failed at level 5 takes it to 4, where reviews go on.
+        // An exam failed at level 5 keeps level 5, where reviews go on.
         let records = vec![
             set_level("2026-11-01T09:00:00+00:00", Kind::Override, 5),
             failed("2026-11-04T09:00:00+00:00", Kind::Gate),
         ];
         let (result, card) = latest_result(records, &target_5, "2026-11-04T10:00:00+00:00");
-        assert_eq!((result.level_before, result.level_after), (5, 4));
+        assert_eq!((result.level_before, result.level_after), (5, 5));
         assert!(card.is_some());
         assert_eq!(result.next, review(card));
 
@@ -2986,7 +3015,7 @@ requires = ["a"]
             let (result, card) = latest_result(records, &config, "2026-11-02T14:00:00+00:00");
             assert_eq!(
                 (result.level_before, result.level_after),
-                (3, 2),
+                (3, 3),
                 "{kind:?}"
             );
             assert!(card.is_some(), "{kind:?}");
@@ -3046,13 +3075,14 @@ requires = ["a"]
             latest_result(records, &Config::default(), "2026-11-03T10:00:00+00:00").0
         };
         let upheld = ruled(Ruling::Upheld);
-        assert_eq!((upheld.level_before, upheld.level_after), (3, 2));
+        assert_eq!((upheld.level_before, upheld.level_after), (3, 3));
         assert_eq!(
             upheld.next,
-            Some(Next::Level {
+            Some(Next::Date {
                 kind: Kind::Gate,
-                level: 3
-            })
+                opens: at("2026-11-03T08:00:00+00:00"),
+            }),
+            "a failed gate at 3 waits gate_min_gap_hours again"
         );
         let set_aside = ruled(Ruling::SetAside);
         assert_eq!((set_aside.level_before, set_aside.level_after), (3, 3));
@@ -3069,13 +3099,17 @@ requires = ["a"]
     #[test]
     fn a_lapsed_node_below_level_3_is_not_put_up_for_review() {
         let text = graph(&[("m", &["a"])]);
-        let mut records = level_3("a", "01");
-        records.push(rec(
-            "2026-11-02T12:00:00+00:00",
-            "a",
-            Kind::Gate,
-            Some(Grade::Again),
-        ));
+        let mut placed = rec("2026-11-01T11:00:00+00:00", "a", Kind::Diagnostic, None);
+        placed.level = Some(3);
+        let records = vec![
+            placed,
+            rec(
+                "2026-11-02T12:00:00+00:00",
+                "a",
+                Kind::Gate,
+                Some(Grade::Again),
+            ),
+        ];
         let topics = vec![topic(&text, records)];
         let config = Config::default();
         let now = at("2026-11-05T12:00:00+00:00");
@@ -3202,14 +3236,18 @@ module = "m"
             Some(Takes {
                 reviews: 5,
                 fading: 2,
+                faded: 0,
                 gates: 0,
                 teach_checks: 0,
             })
         );
         let json = serde_json::to_value(&today).unwrap();
         assert_eq!(json["reviews"][0]["stale"], false);
+        assert_eq!(json["reviews"][0].get("freshness"), None);
         assert_eq!(json["reviews"][3]["stale"], true);
+        assert_eq!(json["reviews"][3]["freshness"], "fading");
         assert_eq!(json["agenda"][0]["takes"]["fading"], 2);
+        assert_eq!(json["agenda"][0]["takes"]["faded"], 0);
     }
 
     #[test]
@@ -3245,6 +3283,7 @@ module = "m"
             Some(Takes {
                 reviews: 2,
                 fading: 1,
+                faded: 0,
                 gates: 0,
                 teach_checks: 0,
             })
@@ -3268,6 +3307,7 @@ module = "m"
             Some(Takes {
                 reviews: 2,
                 fading: 1,
+                faded: 0,
                 gates: 0,
                 teach_checks: 0,
             })

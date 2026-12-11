@@ -559,7 +559,18 @@ fn check_shape(record: &Record) -> Result<()> {
     );
     match (takes_grade, record.grade) {
         (false, Some(_)) => bail!("a {kind} takes no grade"),
+        (true, None) if record.kind == Kind::Review => {
+            bail!("a review takes good or again (pass or fail)")
+        }
         (true, None) => bail!("a {kind} needs a grade: again, hard, good or easy"),
+        (true, Some(grade))
+            if record.kind == Kind::Review && !matches!(grade, Grade::Good | Grade::Again) =>
+        {
+            bail!(
+                "a review takes good or again, not {}: reviews are pass or miss",
+                grade.name()
+            )
+        }
         _ => {}
     }
     let highest = match record.kind {
@@ -1163,5 +1174,22 @@ module = "m"
         ruling.note = some("fair");
         records.push(appeal_of(at(2, 10), at(2, 9), "examiner"));
         assert!(refusal(records, &ruling).contains(unknown));
+    }
+
+    #[test]
+    fn reviews_take_only_good_or_again() {
+        let records = level_3_on_day_1();
+        for grade in [Grade::Hard, Grade::Easy] {
+            let review = rec(at(9, 9), Kind::Review, Some(grade), "exam-1");
+            let err = refusal(records.clone(), &review);
+            assert!(
+                err.contains("a review takes good or again"),
+                "{grade:?}: {err}"
+            );
+        }
+        for grade in [Grade::Good, Grade::Again] {
+            let review = rec(at(9, 9), Kind::Review, Some(grade), "exam-1");
+            assert!(check(records.clone(), &review).is_ok(), "{grade:?}");
+        }
     }
 }
