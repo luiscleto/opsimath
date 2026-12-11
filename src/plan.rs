@@ -452,9 +452,10 @@ pub fn absorbed_foundations(topics: &[Topic], state: &State, lesson_key: &str) -
             continue;
         };
         if f_state.card.is_none()
-            || !f_state.review_due()
+            || f_state.tutor_held
             || f_state.progress.provisional
             || f_state.appeal_open
+            || !(f_state.review_due() || f_state.freshness == Some(Freshness::Faded))
         {
             continue;
         }
@@ -475,27 +476,31 @@ pub fn absorbed_foundations(topics: &[Topic], state: &State, lesson_key: &str) -
         .collect()
 }
 
-/// Whether `topic` is active (has work below `target_level`) or opts in with `keep_fresh`.
+/// Whether `topic` is active (has an unfinished module) or opts in with `keep_fresh`.
 fn subject_active_or_keep_fresh(topic: &Topic, state: &State, config: &Config) -> bool {
     if topic.graph.keep_fresh {
         return true;
     }
     topic
         .graph
-        .nodes
+        .modules
         .iter()
-        .any(|node| state.level(&node_key(&topic.name, &node.id)) < config.target_level)
+        .any(|module| !module_finished(topic, &module.id, state, config))
 }
 
-/// Whether at least `OPTIONAL_CHECK_DAYS` have passed since the last examiner review in `topic`.
+/// Whether at least `OPTIONAL_CHECK_DAYS` have passed since the last examiner review in `topic`
+/// on an earlier day. Once started today, the rest of the check stays open until the day ends.
 fn optional_check_ready(topic: &Topic, now: Time) -> bool {
+    let today = now.date_naive();
     let rulings = appeal::rulings(&topic.records);
     let last = topic
         .records
         .iter()
         .filter_map(|record| appeal::as_counted(record, &rulings))
         .filter(|record| {
-            record.kind == Kind::Review && !crate::state::is_tutor_review(record.as_ref())
+            record.kind == Kind::Review
+                && !crate::state::is_tutor_review(record.as_ref())
+                && record.ts.with_timezone(now.offset()).date_naive() < today
         })
         .map(|record| record.ts)
         .max();
@@ -770,7 +775,7 @@ pub fn today_with_requests(
 
     let mut gates = Vec::new();
     for (key, node_state) in nodes() {
-        if node_state.gate_ready && !node_state.appeal_open {
+        if node_state.gate_ready && !node_state.appeal_open && !node_state.needs_recap() {
             gates.push(key.clone());
         }
     }
@@ -921,6 +926,8 @@ pub fn today_with_requests(
             };
             if node_state.appeal_open
                 || node_state.tutor_held
+                || node_state.gate_ready
+                || node_state.needs_recap()
                 || node_state.level < 3
                 || node_state.card.is_none()
             {
@@ -968,7 +975,7 @@ pub fn today_with_requests(
         .sum();
     let review_budget = f64::from(budget_minutes) * config.schedule.review_share;
     let cap = (review_budget / f64::from(config.schedule.review_minutes_each)).floor() as usize;
-    let fit = cap.saturating_sub(reviews_done).min(OPTIONAL_CHECK_MAX);
+    let fit = cap.min(OPTIONAL_CHECK_MAX).saturating_sub(reviews_done);
     // A due node is left out only when a review that is kept covers it, so two nodes
     // that cover each other cannot both drop out. That review stands in for it.
     let mut kept: Vec<ReviewItem> = Vec::new();
@@ -995,11 +1002,13 @@ pub fn today_with_requests(
         let Some(topic) = topics.iter().find(|t| t.name == request.topic) else {
             continue;
         };
-        let remaining = open_recap_nodes(topic, request);
+        let remaining: Vec<String> = open_recap_nodes(topic, request)
+            .into_iter()
+            .filter(|key| requested_nodes.insert(key.clone()))
+            .collect();
         if remaining.is_empty() {
             continue;
         }
-        requested_nodes.extend(remaining.iter().cloned());
         let mut recap = step(StepKind::Lesson, RECAP_MINUTES, remaining);
         recap.topic = Some(topic.name.clone());
         recap.recap = true;
@@ -1614,8 +1623,9 @@ fn coming_next(
         let Some((topic, focus_node)) = find_node(topics, focus_key) else {
             continue;
         };
+        let mut next_lesson: Option<(usize, String)> = None;
         let mut seen_focus = false;
-        for node in &topic.graph.nodes {
+        for (index, node) in topic.graph.nodes.iter().enumerate() {
             if node.id == focus_node.id {
                 seen_focus = true;
                 continue;
@@ -1625,13 +1635,11 @@ fn coming_next(
             }
             let key = node_key(&topic.name, &node.id);
             if state.level(&key) < 3 {
-                items.push(ComingNext {
-                    node: key,
-                    capstone: false,
-                });
+                next_lesson = Some((index, key));
                 break;
             }
         }
+        let mut near_capstone: Option<(usize, String)> = None;
         if let Some(capstone) = topic.graph.module_capstone(&focus_node.module) {
             let cap_key = node_key(&topic.name, &capstone.id);
             let cap_state = state.node(&cap_key);
@@ -1644,12 +1652,36 @@ fn coming_next(
                 .filter(|n| n.id != capstone.id && state.level(&node_key(&topic.name, &n.id)) < 3)
                 .count();
             if !already_listed && capstone.id != focus_node.id && remaining <= 2 {
-                items.push(ComingNext {
-                    node: cap_key,
-                    capstone: true,
-                });
+                let cap_index = topic
+                    .graph
+                    .nodes
+                    .iter()
+                    .position(|n| n.id == capstone.id)
+                    .unwrap_or(usize::MAX);
+                near_capstone = Some((cap_index, cap_key));
             }
         }
+        let mut topic_items: Vec<(usize, ComingNext)> = Vec::new();
+        if let Some((index, node)) = next_lesson {
+            topic_items.push((
+                index,
+                ComingNext {
+                    node,
+                    capstone: false,
+                },
+            ));
+        }
+        if let Some((index, node)) = near_capstone {
+            topic_items.push((
+                index,
+                ComingNext {
+                    node,
+                    capstone: true,
+                },
+            ));
+        }
+        topic_items.sort_by_key(|(index, _)| *index);
+        items.extend(topic_items.into_iter().map(|(_, item)| item));
     }
     items
 }
@@ -1658,6 +1690,9 @@ fn coming_next(
 fn reentry_subjects(topics: &[Topic], state: &State, config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for topic in topics {
+        if !subject_active_or_keep_fresh(topic, state, config) {
+            continue;
+        }
         let faded_parts = topic
             .graph
             .modules
@@ -4367,6 +4402,296 @@ covers = { a = 0.6 }
                 kind: Kind::Gate,
                 opens: at("2026-11-05T06:00:00+00:00"),
             })
+        );
+    }
+
+    #[test]
+    fn unanswered_miss_appears_once_and_faded_foundation_stays_absorbed() {
+        let text = r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a"
+title = "A"
+module = "m1"
+[[node]]
+id = "b"
+title = "B"
+module = "m1"
+requires = ["a"]
+[[node]]
+id = "c"
+title = "C"
+module = "m1"
+"#;
+        let config = Config::default();
+        // a at level 3 fails its gate on Nov 2. Five minutes later, a must NOT enter quick check.
+        // Twenty hours later, a appears ONCE (recap OR absorbed into b, never also gate or review).
+        let mut records = Vec::new();
+        let mut ov = rec("2026-11-01T09:00:00+00:00", "a", Kind::Override, None);
+        ov.level = Some(3);
+        ov.note = Some("done".to_string());
+        records.push(ov);
+        records.push(rec(
+            "2026-11-02T09:00:00+00:00",
+            "a",
+            Kind::Gate,
+            Some(Grade::Again),
+        ));
+        let now_5m = at("2026-11-02T09:05:00+00:00");
+        let topics = vec![topic(text, records.clone())];
+        let state = derive(&topics, &config, now_5m);
+        let plan = today(&topics, &state, &config, now_5m, 45, &BTreeMap::new(), None).unwrap();
+        assert!(
+            plan.reviews.is_empty(),
+            "failed gate must not enter quick check"
+        );
+        assert!(plan.gates.is_empty());
+
+        // 20h later: a is gate_ready and needs_recap; b builds on a (requires = ["a"]), so a is
+        // absorbed into b (even though a is not review_due yet, it is faded!) and appears in
+        // neither gates, reviews, nor a separate recap step.
+        let now_21h = at("2026-11-03T06:00:00+00:00");
+        let state2 = derive(&topics, &config, now_21h);
+        let plan2 = today(
+            &topics,
+            &state2,
+            &config,
+            now_21h,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(plan2.reviews.is_empty(), "must not enter quick check");
+        assert!(
+            plan2.gates.is_empty(),
+            "must not double-queue as gate while recap is open"
+        );
+        assert!(
+            plan2.agenda.iter().all(|s| !s.recap),
+            "absorbed into b, so no separate recap"
+        );
+        let b_step = plan2
+            .agenda
+            .iter()
+            .find(|s| s.kind == StepKind::Lesson && s.nodes == vec!["t/b"])
+            .unwrap();
+        assert_eq!(b_step.absorbed, 1, "faded foundation a is absorbed into b");
+
+        // When b is already done (no lesson builds on a), a appears once as its recap, never as
+        // a gate or quick check.
+        let mut records_no_b = records;
+        let mut ov_b = rec("2026-11-01T09:00:00+00:00", "b", Kind::Override, None);
+        ov_b.level = Some(4);
+        ov_b.note = Some("done".to_string());
+        records_no_b.push(ov_b);
+        let topics3 = vec![topic(text, records_no_b)];
+        let state3 = derive(&topics3, &config, now_21h);
+        let plan3 = today(
+            &topics3,
+            &state3,
+            &config,
+            now_21h,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(plan3.reviews.is_empty());
+        assert!(plan3.gates.is_empty());
+        let a_steps: Vec<_> = plan3
+            .agenda
+            .iter()
+            .filter(|s| s.nodes.iter().any(|n| n == "t/a"))
+            .collect();
+        assert_eq!(a_steps.len(), 1, "t/a must appear only once: {a_steps:?}");
+        assert!(a_steps[0].recap);
+    }
+
+    #[test]
+    fn optional_quick_check_stays_open_today_after_first_item_and_caps_total_at_five() {
+        let text = r#"
+keep_fresh = true
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "n1"
+title = "N1"
+module = "m1"
+[[node]]
+id = "n2"
+title = "N2"
+module = "m1"
+[[node]]
+id = "n3"
+title = "N3"
+module = "m1"
+[[node]]
+id = "n4"
+title = "N4"
+module = "m1"
+[[node]]
+id = "n5"
+title = "N5"
+module = "m1"
+[[node]]
+id = "n6"
+title = "N6"
+module = "m1"
+"#;
+        let config = Config::default();
+        let mut records = Vec::new();
+        for id in ["n1", "n2", "n3", "n4", "n5", "n6"] {
+            let mut ov = rec("2026-11-01T09:00:00+00:00", id, Kind::Override, None);
+            ov.level = Some(4);
+            ov.note = Some("done".to_string());
+            records.push(ov);
+        }
+        // Budget 60 min (review_share 0.25 => 15 min => cap 7 > OPTIONAL_CHECK_MAX 5).
+        let now1 = at("2026-11-15T09:00:00+00:00");
+        let topics1 = vec![topic(text, records.clone())];
+        let state1 = derive(&topics1, &config, now1);
+        let plan1 = today(&topics1, &state1, &config, now1, 60, &BTreeMap::new(), None).unwrap();
+        assert_eq!(plan1.reviews.len(), 5);
+
+        // Recording item #1 today keeps the remaining 4 items open today (total 1 + 4 = 5, not 6!).
+        records.push(rec(
+            "2026-11-15T09:02:00+00:00",
+            "n1",
+            Kind::Review,
+            Some(Grade::Good),
+        ));
+        let now2 = at("2026-11-15T09:03:00+00:00");
+        let topics2 = vec![topic(text, records.clone())];
+        let state2 = derive(&topics2, &config, now2);
+        let plan2 = today(&topics2, &state2, &config, now2, 60, &BTreeMap::new(), None).unwrap();
+        assert_eq!(
+            plan2.reviews.len(),
+            4,
+            "remaining 4 items stay open today and total stays capped at 5"
+        );
+
+        // Tomorrow, the 7-day throttle suppresses the optional check.
+        let tomorrow = at("2026-11-16T09:00:00+00:00");
+        let state3 = derive(&topics2, &config, tomorrow);
+        let plan3 = today(
+            &topics2,
+            &state3,
+            &config,
+            tomorrow,
+            60,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(plan3.reviews.is_empty());
+    }
+
+    #[test]
+    fn finished_subject_is_quiet_for_reentry_and_coming_up_keeps_graph_order() {
+        let finished_capstone = r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a1"
+title = "A1"
+module = "m1"
+[[node]]
+id = "a2"
+title = "A2"
+module = "m1"
+requires = ["a1"]
+[[node]]
+id = "cap1"
+title = "Cap 1"
+module = "m1"
+capstone = true
+requires = ["a1", "a2"]
+covers = { a1 = 0.6, a2 = 0.3 }
+
+[[module]]
+id = "m2"
+title = "Part 2"
+[[node]]
+id = "b1"
+title = "B1"
+module = "m2"
+[[node]]
+id = "cap2"
+title = "Cap 2"
+module = "m2"
+capstone = true
+requires = ["b1"]
+covers = { b1 = 0.6 }
+"#;
+        let config = Config::default();
+        let mut records = Vec::new();
+        for (id, level) in [("a1", 4), ("a2", 3), ("cap1", 4), ("b1", 4), ("cap2", 4)] {
+            let mut ov = rec("2026-08-01T09:00:00+00:00", id, Kind::Override, None);
+            ov.level = Some(level);
+            ov.note = Some("done".to_string());
+            records.push(ov);
+        }
+        let now = at("2026-12-01T09:00:00+00:00");
+        let topics = vec![topic(finished_capstone, records)];
+        let state = derive(&topics, &config, now);
+        let plan = today(&topics, &state, &config, now, 45, &BTreeMap::new(), None).unwrap();
+        assert!(
+            plan.reentry.is_empty(),
+            "finished capstone subject (even with a <0.5 lesson at level 3) must not trigger reentry"
+        );
+        assert!(
+            plan.reviews.is_empty(),
+            "finished capstone subject with keep_fresh=false must stay quiet"
+        );
+
+        // Coming up lists a part's capstone BEFORE the next part's first lesson.
+        let two_parts = r#"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "a1"
+title = "A1"
+module = "m1"
+[[node]]
+id = "cap1"
+title = "Cap 1"
+module = "m1"
+capstone = true
+requires = ["a1"]
+covers = { a1 = 0.6 }
+[[module]]
+id = "m2"
+title = "Part 2"
+[[node]]
+id = "b1"
+title = "B1"
+module = "m2"
+"#;
+        let topics2 = vec![topic(
+            two_parts,
+            vec![rec("2026-11-01T09:00:00+00:00", "a1", Kind::Lesson, None)],
+        )];
+        let now2 = at("2026-11-02T09:00:00+00:00");
+        let state2 = derive(&topics2, &config, now2);
+        let plan2 = today(&topics2, &state2, &config, now2, 45, &BTreeMap::new(), None).unwrap();
+        assert_eq!(
+            plan2.coming_next,
+            vec![
+                ComingNext {
+                    node: "t/cap1".to_string(),
+                    capstone: true,
+                },
+                ComingNext {
+                    node: "t/b1".to_string(),
+                    capstone: false,
+                },
+            ]
         );
     }
 }

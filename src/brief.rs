@@ -190,7 +190,8 @@ pub fn build(
         let misconceptions = read_misconceptions(&topic.dir, topic_name, id);
 
         let foundations = if single_lesson {
-            let absorbed_set: BTreeSet<String> = plan::absorbed_foundations(topics, state, &key)
+            let unheld = crate::vault::unheld(topics, now);
+            let absorbed_set: BTreeSet<String> = plan::absorbed_foundations(&unheld, state, &key)
                 .into_iter()
                 .collect();
             let mut list = Vec::new();
@@ -756,5 +757,85 @@ module = "r1"
         assert_eq!(brief.lessons.len(), 2);
         assert_eq!(brief.lessons[0].id, "r1.1");
         assert_eq!(brief.lessons[1].id, "r1.2");
+    }
+
+    #[test]
+    fn brief_does_not_absorb_due_foundations_in_held_subjects() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::vault::init(dir.path()).unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.create_topic("a", Some("Topic A")).unwrap();
+        vault.create_topic("b", Some("Topic B")).unwrap();
+        std::fs::write(
+            dir.path().join("a/graph.toml"),
+            r#"
+hold = {}
+[[module]]
+id = "m1"
+title = "M1"
+[[node]]
+id = "a1"
+title = "A1"
+module = "m1"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("b/graph.toml"),
+            r#"
+[[module]]
+id = "m1"
+title = "M1"
+[[node]]
+id = "b1"
+title = "B1"
+module = "m1"
+requires = ["a/a1"]
+"#,
+        )
+        .unwrap();
+        let ov = Record {
+            ts: at("2026-11-01T09:00:00+00:00"),
+            node: "a1".to_string(),
+            kind: Kind::Override,
+            grade: None,
+            level: Some(4),
+            assisted: false,
+            grader: Grader::Learner,
+            session: "manual".to_string(),
+            role: None,
+            question: None,
+            note: Some("done".to_string()),
+            of: None,
+            ruling: None,
+            struck: None,
+            message: None,
+            since: None,
+            until: None,
+            run: None,
+        };
+        crate::evidence::append(&dir.path().join("a/log.jsonl"), &ov).unwrap();
+        let topics = vault.load_topics().unwrap();
+        let now = at("2026-11-20T09:00:00+00:00");
+        let state = state::derive(&topics, &vault.config, now);
+        let brief = build(
+            &vault,
+            &topics,
+            &state,
+            &vault.config,
+            now,
+            "b",
+            &["b1".to_string()],
+        )
+        .unwrap();
+        let f = brief.lessons[0]
+            .foundations
+            .iter()
+            .find(|f| f.node == "a/a1")
+            .unwrap();
+        assert!(
+            !f.absorbed,
+            "held topic foundation must not be absorbed in brief"
+        );
     }
 }

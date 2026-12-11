@@ -14222,3 +14222,82 @@ fn brief_command_outputs_text_and_json_for_one_or_several_lessons() {
     assert_eq!(json["lessons"][0]["id"], "r1.1");
     assert_eq!(json["lessons"][1]["id"], "r1.2");
 }
+
+#[test]
+fn recap_deduplicates_filters_completed_and_reports_empty_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-20T09:00:00Z";
+    ok(vault, now, "dean", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "dean", &["topic", "new", "rust"]);
+    std::fs::write(
+        vault.join("rust/graph.toml"),
+        r#"
+[[module]]
+id = "r1"
+title = "Ownership"
+[[node]]
+id = "r1.1"
+title = "Moves"
+module = "r1"
+[[node]]
+id = "r1.2"
+title = "Borrowing"
+module = "r1"
+"#,
+    )
+    .unwrap();
+
+    // Dropping when nothing is queued says so.
+    let empty_drop = ok(vault, now, "dean", &["recap", "--drop"]);
+    assert_eq!(empty_drop.trim(), "No review lessons queued.");
+
+    // Overlapping recap requests deduplicate r1.1 in both `recap` and `today`.
+    ok(
+        vault,
+        "2026-11-20T09:00:00Z",
+        "dean",
+        &["recap", "rust", "r1.1"],
+    );
+    ok(
+        vault,
+        "2026-11-20T09:01:00Z",
+        "dean",
+        &["recap", "rust", "r1.1", "r1.2"],
+    );
+    let plan = today_json(vault, "2026-11-20T09:02:00Z", &[]);
+    let recap_steps: Vec<_> = plan["agenda"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("recap") == Some(&serde_json::json!(true)))
+        .collect();
+    assert_eq!(
+        recap_steps.len(),
+        1,
+        "overlapping recaps must not duplicate"
+    );
+    assert_eq!(
+        recap_steps[0]["nodes"],
+        serde_json::json!(["rust/r1.1", "rust/r1.2"])
+    );
+
+    // After working on r1.1, `opsi recap` lists only r1.2; after r1.2, says none queued.
+    ok(
+        vault,
+        "2026-11-20T09:05:00Z",
+        "tutor",
+        &["record", "rust", "r1.1", "lesson"],
+    );
+    let listed = ok(vault, "2026-11-20T09:06:00Z", "dean", &["recap"]);
+    assert_eq!(listed.trim(), "rust  r1.2");
+
+    ok(
+        vault,
+        "2026-11-20T09:07:00Z",
+        "tutor",
+        &["record", "rust", "r1.2", "lesson"],
+    );
+    let listed_after = ok(vault, "2026-11-20T09:08:00Z", "dean", &["recap"]);
+    assert_eq!(listed_after.trim(), "No review lessons queued.");
+}

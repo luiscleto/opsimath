@@ -1278,8 +1278,28 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
 fn recap_command(topic: Option<&str>, nodes: &[String], drop: bool) -> Result<i32> {
     let vault = Vault::find()?;
     let now = clock::now()?;
-    let mut requests = vault.recap_requests();
+    let mut requests = Vec::new();
+    for req in vault.recap_requests() {
+        let Ok(loaded) = vault.load_topic(&req.topic) else {
+            continue;
+        };
+        let remaining: Vec<String> = plan::open_recap_nodes(&loaded, &req)
+            .into_iter()
+            .map(|key| {
+                key.split_once('/')
+                    .map_or(key.clone(), |(_, id)| id.to_string())
+            })
+            .collect();
+        if !remaining.is_empty() {
+            requests.push(plan::RecapRequest {
+                topic: req.topic,
+                nodes: remaining,
+                requested_at: req.requested_at,
+            });
+        }
+    }
     if drop {
+        let before = requests.clone();
         if let Some(topic) = topic {
             if nodes.is_empty() {
                 requests.retain(|r| r.topic != topic);
@@ -1295,7 +1315,11 @@ fn recap_command(topic: Option<&str>, nodes: &[String], drop: bool) -> Result<i3
             requests.clear();
         }
         vault.set_recap_requests(&requests)?;
-        println!("Dropped queued review lessons.");
+        if requests == before {
+            println!("No review lessons queued.");
+        } else {
+            println!("Dropped queued review lessons.");
+        }
         return Ok(0);
     }
     let Some(topic_name) = topic else {
@@ -1324,12 +1348,12 @@ fn recap_command(topic: Option<&str>, nodes: &[String], drop: bool) -> Result<i3
             unique.push(id.clone());
         }
     }
-    // Prune requests already worked on before saving the new one.
-    requests.retain(|req| {
-        vault
-            .load_topic(&req.topic)
-            .is_ok_and(|t| !plan::open_recap_nodes(&t, req).is_empty())
-    });
+    for request in &mut requests {
+        if request.topic == topic_name {
+            request.nodes.retain(|id| !unique.contains(id));
+        }
+    }
+    requests.retain(|r| !r.nodes.is_empty());
     requests.push(plan::RecapRequest {
         topic: topic_name.to_string(),
         nodes: unique.clone(),
