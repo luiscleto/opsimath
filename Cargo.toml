@@ -6,6 +6,8 @@ rust-version = "1.91"
 description = "Local, LLM-guided learning: a prerequisite graph, an evidence log, and levels the tutor cannot assign"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/luiscleto/opsimath"
+keywords = ["learning", "tutor", "llm", "cli", "spaced-repetition"]
+categories = ["command-line-utilities"]
 exclude = [
     "/AGENTS.md",
     "/CLAUDE.md",
