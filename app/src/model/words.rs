@@ -7,12 +7,31 @@ use crate::views::Time;
 
 /// "Exam and a quick check", "Quick check".
 pub(super) fn examined_title(gates: usize, teach: usize, reviews: usize) -> String {
-    if gates == 0 && teach == 0 && reviews > 0 {
+    examined_counts_title(0, gates, teach, 0, reviews)
+}
+
+/// Formats counts of graded/examined kinds into one plain heading without review counts.
+pub(super) fn examined_counts_title(
+    capstones: usize,
+    exams: usize,
+    teach: usize,
+    part_confirms: usize,
+    reviews: usize,
+) -> String {
+    if capstones == 0 && exams == 0 && teach == 0 && part_confirms > 0 && reviews == 0 {
+        return "Confirming the part".to_string();
+    }
+    if capstones == 0 && exams == 0 && teach == 0 && part_confirms == 0 && reviews > 0 {
         return "Quick check".to_string();
     }
     let mut parts = Vec::new();
     for (count, one, many) in [
-        (gates, "an exam", "exams"),
+        (
+            capstones,
+            "a part project walkthrough",
+            "part project walkthroughs",
+        ),
+        (exams, "an exam", "exams"),
         (teach, "a teach-back", "teach-backs"),
     ] {
         match count {
@@ -20,6 +39,9 @@ pub(super) fn examined_title(gates: usize, teach: usize, reviews: usize) -> Stri
             1 => parts.push(one.to_string()),
             n => parts.push(format!("{} {many}", number(n))),
         }
+    }
+    if part_confirms > 0 {
+        parts.push("confirming a part".to_string());
     }
     if reviews > 0 {
         parts.push("a quick check".to_string());

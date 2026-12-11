@@ -7,13 +7,23 @@ use crate::views::{Graded, GradedResult, MapModule, MapNode, NextExam, Role, Tim
 
 use super::Views;
 use super::chapters::{lesson_title, subject_title};
-use super::words::{capitalise, join_and, level_words, number, on_day};
+use super::words::{examined_counts_title, join_and, level_words, on_day};
+
+/// What kind of examiner sitting produced a results card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultsKind {
+    Walkthrough,
+    ConfirmPart,
+    QuickCheck,
+    Exam,
+}
 
 /// The results card of an examiner's run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Results {
-    /// "Exam and two reviews".
+    /// "Part project walkthrough", "Confirming the part", "Quick check", "Exam and a quick check".
     pub title: String,
+    pub kind: ResultsKind,
     /// When its last grade was given.
     pub at: Time,
     pub outcomes: Vec<Outcome>,
@@ -148,9 +158,35 @@ pub(super) fn part_confirm_module<'a>(
     })
 }
 
-/// The heading for an examiner run's graded results: "Part project walkthrough", "Confirming the
-/// part", "Quick check", "Exam", or their plain combination without review counts.
-pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
+/// Splits the non-capstone lessons of `module` into `(confirmed, unconfirmed)` for a
+/// walkthrough run, counting any lesson missed in `graded` as unconfirmed even if a later
+/// confirming check confirmed it in the live map.
+pub(super) fn walkthrough_confirmed(
+    topic: &str,
+    module: &MapModule,
+    cap_node: &MapNode,
+    graded: &[&GradedResult],
+) -> (Vec<String>, Vec<String>) {
+    let mut confirmed = Vec::new();
+    let mut unconfirmed = Vec::new();
+    for other in &module.nodes {
+        if other.id == cap_node.id {
+            continue;
+        }
+        let key = format!("{topic}/{}", other.id);
+        let missed_in_run = graded
+            .iter()
+            .any(|r| r.node == key && matches!(counts_as(r), (false, false)));
+        if !missed_in_run && other.level >= 4 {
+            confirmed.push(other.title.clone());
+        } else {
+            unconfirmed.push(other.title.clone());
+        }
+    }
+    (confirmed, unconfirmed)
+}
+
+fn results_kind_and_title(views: &Views, graded: &[&GradedResult]) -> (ResultsKind, String) {
     let capstones = graded
         .iter()
         .filter(|r| r.kind == Graded::Gate && capstone_part(views, &r.node).is_some())
@@ -172,51 +208,40 @@ pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
                 && part_confirm_module(views, graded, r).is_none()
         })
         .count();
-    if capstones == 0 && exams == 0 && teach == 0 && part_confirms > 0 && reviews == 0 {
-        return "Confirming the part".to_string();
-    }
-    if capstones == 0 && exams == 0 && teach == 0 && part_confirms == 0 && reviews > 0 {
-        return "Quick check".to_string();
-    }
-    let mut parts = Vec::new();
-    for (count, one, many) in [
-        (
-            capstones,
-            "a part project walkthrough",
-            "part project walkthroughs",
-        ),
-        (exams, "an exam", "exams"),
-        (teach, "a teach-back", "teach-backs"),
-    ] {
-        match count {
-            0 => {}
-            1 => parts.push(one.to_string()),
-            n => parts.push(format!("{} {many}", number(n))),
-        }
-    }
-    if part_confirms > 0 {
-        parts.push("confirming a part".to_string());
-    }
-    if reviews > 0 {
-        parts.push("a quick check".to_string());
-    }
-    capitalise(&join_and(&parts))
+    let kind = if capstones > 0 && exams == 0 && teach == 0 && part_confirms == 0 && reviews == 0 {
+        ResultsKind::Walkthrough
+    } else if part_confirms > 0 && capstones == 0 && exams == 0 && teach == 0 && reviews == 0 {
+        ResultsKind::ConfirmPart
+    } else if reviews > 0 && capstones == 0 && exams == 0 && teach == 0 && part_confirms == 0 {
+        ResultsKind::QuickCheck
+    } else {
+        ResultsKind::Exam
+    };
+    let title = examined_counts_title(capstones, exams, teach, part_confirms, reviews);
+    (kind, title)
+}
+
+/// The heading for an examiner run's graded results: "Part project walkthrough", "Confirming the
+/// part", "Quick check", "Exam", or their plain combination without review counts.
+pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
+    results_kind_and_title(views, graded).1
 }
 
 /// The results card of `graded`.
 pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Local>) -> Results {
-    let title = results_title(views, graded);
+    let (kind, title) = results_kind_and_title(views, graded);
     let outcomes = graded
         .iter()
         .map(|result| {
             let walkthrough_review =
                 result.kind == Graded::Review && in_walkthrough_part(views, graded, &result.node);
             let confirm_part = part_confirm_module(views, graded, result);
-            outcome_in(views, result, walkthrough_review, confirm_part, now)
+            outcome_in(views, graded, result, walkthrough_review, confirm_part, now)
         })
         .collect();
     Results {
         title,
+        kind,
         at: graded
             .iter()
             .map(|r| r.at)
@@ -229,11 +254,12 @@ pub(super) fn results(views: &Views, graded: &[&GradedResult], now: DateTime<Loc
 /// One graded lesson on the card, with where it stands on appeal.
 #[cfg(test)]
 pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>) -> Outcome {
-    outcome_in(views, result, false, None, now)
+    outcome_in(views, &[result], result, false, None, now)
 }
 
 fn outcome_in(
     views: &Views,
+    graded: &[&GradedResult],
     result: &GradedResult,
     walkthrough_review: bool,
     confirm_part: Option<&MapModule>,
@@ -271,18 +297,7 @@ fn outcome_in(
     let (passed, set_aside) = counts_as(result);
     let (level, part_confirmed) = match (passed, cap, confirm_part) {
         (true, Some((module, node)), _) => {
-            let mut confirmed = Vec::new();
-            let mut unconfirmed = Vec::new();
-            for other in &module.nodes {
-                if other.id == node.id {
-                    continue;
-                }
-                if other.level >= 4 {
-                    confirmed.push(other.title.clone());
-                } else {
-                    unconfirmed.push(other.title.clone());
-                }
-            }
+            let (confirmed, unconfirmed) = walkthrough_confirmed(topic, module, node, graded);
             if unconfirmed.is_empty() {
                 let line = if confirmed.is_empty() {
                     format!("Part “{}” confirmed.", module.title)
@@ -871,6 +886,7 @@ mod tests {
     fn each_cards_reasons_are_named_apart_from_another_cards() {
         let card = |when: &str| Results {
             title: "Exam".into(),
+            kind: ResultsKind::Exam,
             at: at(when),
             outcomes: Vec::new(),
         };
@@ -1061,6 +1077,24 @@ mod tests {
         assert_eq!(card.outcomes[1].detail, "part project walkthrough · Rust");
         assert_eq!(
             card.outcomes[1].level.as_deref(),
+            Some(
+                "Confirmed: Recoverable errors with Result. Still worked through for a short recap: Result and the ? operator."
+            )
+        );
+
+        // Even once a later confirming check raises r9.2 to level 4 in the live map,
+        // the earlier partial walkthrough card does not retroactively flip to "Part confirmed".
+        let mut later_map = map;
+        later_map[0].modules[0].nodes[1].level = 4;
+        let later_seen = Views {
+            map: &later_map,
+            ..views(&messages, &[], Some(&plan))
+        };
+        let later_rows = rows_of(later_seen, &Recipient::NewDean, &HashSet::new(), 0);
+        let later_card = results_card(&later_rows);
+        assert_eq!(later_card.outcomes[1].verdict(), "Walkthrough passed");
+        assert_eq!(
+            later_card.outcomes[1].level.as_deref(),
             Some(
                 "Confirmed: Recoverable errors with Result. Still worked through for a short recap: Result and the ? operator."
             )

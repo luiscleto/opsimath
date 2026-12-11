@@ -11,7 +11,9 @@ use crate::views::{
 use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{chapter_key, lesson_title};
-use super::results::{capstone_part, counts_as, part_confirm_module, results_title};
+use super::results::{
+    capstone_part, counts_as, part_confirm_module, results_title, walkthrough_confirmed,
+};
 use super::subjects::{LessonStart, lesson_start, open_subject_tutor, reached};
 use super::words::{
     capitalise, capitalise_keep_article, examined_title, join_and, level_words, number,
@@ -477,10 +479,10 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                     let capstone = cap.is_some();
                     let all_confirmed = cap
                         .map(|(module, node)| {
-                            module
-                                .nodes
-                                .iter()
-                                .all(|other| other.id == node.id || other.level >= 4)
+                            let topic = one.node.split('/').next().unwrap_or("");
+                            walkthrough_confirmed(topic, module, node, &results)
+                                .1
+                                .is_empty()
                         })
                         .or_else(|| {
                             confirm.map(|module| module.nodes.iter().all(|other| other.level >= 4))

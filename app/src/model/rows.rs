@@ -566,10 +566,10 @@ impl Place<'_, '_> {
                     "The lesson"
                 }
             }
-            Role::Examiner => match results.map(|r| r.title.as_str()) {
-                Some("Part project walkthrough") => "The part project walkthrough",
-                Some("Confirming the part") => "The confirming check",
-                Some("Quick check") => "The quick check",
+            Role::Examiner => match results.map(|r| r.kind) {
+                Some(super::results::ResultsKind::Walkthrough) => "The part project walkthrough",
+                Some(super::results::ResultsKind::ConfirmPart) => "The confirming check",
+                Some(super::results::ResultsKind::QuickCheck) => "The quick check",
                 _ => "The exam",
             },
             Role::Dean => "The conversation with the dean",
