@@ -303,7 +303,8 @@ pub fn validate(
             article(kind)
         );
     }
-    let separate_session = matches!(record.kind, Kind::Gate | Kind::Teach);
+    let separate_session = matches!(record.kind, Kind::Gate | Kind::Teach)
+        || (record.kind == Kind::Review && !state::is_tutor_review(record));
     if separate_session && record.session == MANUAL_SESSION {
         notes.push(format!(
             "session is \"{MANUAL_SESSION}\", so the {kind} was accepted without a session check"
@@ -499,6 +500,12 @@ fn check_tutor_review(
     {
         bail!("{key} is an unconfirmed placement, so only an examiner confirms or reviews it");
     }
+    if state.level(&key) < 3 {
+        bail!(
+            "{key} is at level {}; only a lesson already worked through takes a cold review",
+            state.level(&key)
+        );
+    }
     let check_node_order = || -> Result<()> {
         if let Some(topic_data) = topics.iter().find(|t| t.name == topic) {
             for earlier in &topic_data.records {
@@ -530,12 +537,6 @@ fn check_tutor_review(
     if let Some(lesson_id) = run.node.as_deref() {
         let own = node_key(run_topic, lesson_id);
         if key == own {
-            if state.level(&own) < 3 {
-                bail!(
-                    "this tutor teaches {own}, which is below level 3; only a lesson already \
-                     worked through takes a cold review"
-                );
-            }
             if record.grade != Some(Grade::Good) {
                 bail!(
                     "a tutor on {own} records only cold `review good` on it; if the learner \
@@ -575,7 +576,9 @@ fn check_tutor_review(
                     if candidate.name == topic && earlier.node == record.node {
                         bail!("{key} was already checked in this sitting");
                     }
-                    reviews_in_run += 1;
+                    if !(candidate.name == run_topic && earlier.node == lesson_id) {
+                        reviews_in_run += 1;
+                    }
                 }
             }
         }
@@ -2019,5 +2022,269 @@ requires = ["f1", "prov"]
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn examiner_review_is_refused_in_the_session_that_taught_practised_or_checked_the_lesson() {
+        let graph: Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+"#,
+        )
+        .unwrap();
+        let config = Config {
+            gate_min_gap_hours: 0,
+            ..Default::default()
+        };
+        for taught_kind in [Kind::Lesson, Kind::Practice, Kind::Lab] {
+            let mut ov = rec(at(1, 9), Kind::Override, None, "manual");
+            ov.node = "a".to_string();
+            ov.level = Some(4);
+            ov.note = some("done");
+
+            let mut taught = rec(
+                at(10, 9),
+                taught_kind,
+                matches!(taught_kind, Kind::Practice | Kind::Lab).then_some(Grade::Good),
+                "shared-1",
+            );
+            taught.node = "a".to_string();
+            if taught_kind == Kind::Practice {
+                taught.question = some("q1");
+            }
+            if taught_kind == Kind::Lab {
+                taught.grader = Grader::Machine;
+            }
+            let records = vec![ov, taught];
+            let topics = vec![Topic {
+                name: "t".to_string(),
+                dir: std::path::PathBuf::new(),
+                graph: graph.clone(),
+                log: records.clone(),
+                records,
+            }];
+            let state = state::derive(&topics, &config, at(10, 10));
+
+            let mut rev = rec(at(10, 10), Kind::Review, Some(Grade::Good), "shared-1");
+            rev.node = "a".to_string();
+            rev.role = some("examiner");
+            rev.grader = Grader::Examiner;
+            let err = validate(&topics, &state, &config, "t", &rev, None)
+                .expect_err("same-session examiner review must be refused");
+            assert!(
+                err.to_string().contains("fresh examiner session"),
+                "unexpected error for {taught_kind:?}: {err}"
+            );
+
+            // A fresh examiner session passes.
+            let mut fresh = rev;
+            fresh.session = "exam-2".to_string();
+            assert!(validate(&topics, &state, &config, "t", &fresh, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn tutor_cold_review_refuses_level_2_lesson_with_leftover_card() {
+        let graph: Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "f1"
+title = "F1"
+module = "m"
+[[node]]
+id = "own"
+title = "Own"
+module = "m"
+requires = ["f1"]
+"#,
+        )
+        .unwrap();
+        let config = Config {
+            gate_min_gap_hours: 0,
+            ..Default::default()
+        };
+        // Diagnostic places f1 provisionally at level 3 (creating a review card), then examiner
+        // review `again` drops f1 to level 2 while keeping the card and clearing provisional.
+        let mut diag = rec(at(1, 9), Kind::Diagnostic, None, "dean-1");
+        diag.node = "f1".to_string();
+        diag.level = Some(3);
+        let mut drop = rec(at(2, 9), Kind::Review, Some(Grade::Again), "exam-1");
+        drop.node = "f1".to_string();
+        drop.role = some("examiner");
+        drop.grader = Grader::Examiner;
+        let records = vec![diag, drop];
+        let topics = vec![Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::new(),
+            graph,
+            log: records.clone(),
+            records,
+        }];
+        let state = state::derive(&topics, &config, at(10, 9));
+        assert_eq!(state.level("t/f1"), 2);
+        assert!(state.node("t/f1").and_then(|n| n.card.as_ref()).is_some());
+
+        let make_tr = |session: &str, run_ts: Option<Time>| {
+            let mut r = rec(at(10, 10), Kind::Review, Some(Grade::Good), session);
+            r.node = "f1".to_string();
+            r.role = some("tutor");
+            r.grader = Grader::Tutor;
+            r.run = run_ts;
+            r
+        };
+
+        // Outside hc, review tutor, and lesson tutor foundation check must all refuse.
+        assert!(
+            validate(&topics, &state, &config, "t", &make_tr("t-out", None), None).is_err(),
+            "outside-hc tutor cold review must refuse level 2"
+        );
+        let review_run = Entry {
+            id: "t-rev".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-t".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("t".to_string()),
+            node: None,
+            started: at(10, 9),
+            instance: None,
+            claimed: false,
+        };
+        assert!(
+            validate(
+                &topics,
+                &state,
+                &config,
+                "t",
+                &make_tr("t-rev", Some(at(10, 9))),
+                Some(&review_run)
+            )
+            .is_err(),
+            "review tutor cold review must refuse level 2"
+        );
+        let own_run = Entry {
+            id: "t-own".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-t-own".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("t".to_string()),
+            node: Some("own".to_string()),
+            started: at(10, 9),
+            instance: None,
+            claimed: false,
+        };
+        assert!(
+            validate(
+                &topics,
+                &state,
+                &config,
+                "t",
+                &make_tr("t-own", Some(at(10, 9))),
+                Some(&own_run)
+            )
+            .is_err(),
+            "lesson tutor foundation check must refuse level 2"
+        );
+    }
+
+    #[test]
+    fn tutor_own_lesson_cold_review_does_not_count_against_foundation_cap() {
+        let graph: Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "f1"
+title = "F1"
+module = "m"
+[[node]]
+id = "f2"
+title = "F2"
+module = "m"
+[[node]]
+id = "f3"
+title = "F3"
+module = "m"
+[[node]]
+id = "f4"
+title = "F4"
+module = "m"
+[[node]]
+id = "own"
+title = "Own"
+module = "m"
+requires = ["f1", "f2", "f3", "f4"]
+"#,
+        )
+        .unwrap();
+        let config = Config {
+            gate_min_gap_hours: 0,
+            ..Default::default()
+        };
+        let mut base = Vec::new();
+        for id in ["f1", "f2", "f3", "f4", "own"] {
+            let mut ov = rec(at(1, 9), Kind::Override, None, "manual");
+            ov.node = id.to_string();
+            ov.level = Some(4);
+            ov.note = some("done");
+            base.push(ov);
+        }
+        let own_run = Entry {
+            id: "t-own".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-t-own".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("t".to_string()),
+            node: Some("own".to_string()),
+            started: at(10, 9),
+            instance: None,
+            claimed: false,
+        };
+        let make_tr = |node: &str, hour: u32| {
+            let mut r = rec(at(10, hour), Kind::Review, Some(Grade::Good), "t-own");
+            r.node = node.to_string();
+            r.role = some("tutor");
+            r.grader = Grader::Tutor;
+            r.run = Some(at(10, 9));
+            r
+        };
+
+        // Check `own` first, then 3 foundations: all 4 succeed, and a 4th foundation is refused.
+        let mut records = base;
+        for (i, id) in ["own", "f1", "f2", "f3"].iter().enumerate() {
+            let r = make_tr(id, 10 + i as u32);
+            let topics = vec![Topic {
+                name: "t".to_string(),
+                dir: std::path::PathBuf::new(),
+                graph: graph.clone(),
+                log: records.clone(),
+                records: records.clone(),
+            }];
+            let state = state::derive(&topics, &config, r.ts);
+            assert!(
+                validate(&topics, &state, &config, "t", &r, Some(&own_run)).is_ok(),
+                "checking {id} after earlier reviews should succeed"
+            );
+            records.push(r);
+        }
+        let fourth = make_tr("f4", 15);
+        let topics = vec![Topic {
+            name: "t".to_string(),
+            dir: std::path::PathBuf::new(),
+            graph,
+            log: records.clone(),
+            records,
+        }];
+        let state = state::derive(&topics, &config, fourth.ts);
+        assert!(validate(&topics, &state, &config, "t", &fourth, Some(&own_run)).is_err());
     }
 }
