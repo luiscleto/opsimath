@@ -5,19 +5,24 @@ use chrono::{DateTime, Local, NaiveDate};
 
 use crate::views::Time;
 
-/// "Exam and two reviews".
+/// "Exam and a quick check", "Quick check".
 pub(super) fn examined_title(gates: usize, teach: usize, reviews: usize) -> String {
+    if gates == 0 && teach == 0 && reviews > 0 {
+        return "Quick check".to_string();
+    }
     let mut parts = Vec::new();
     for (count, one, many) in [
         (gates, "an exam", "exams"),
         (teach, "a teach-back", "teach-backs"),
-        (reviews, "a review", "reviews"),
     ] {
         match count {
             0 => {}
             1 => parts.push(one.to_string()),
             n => parts.push(format!("{} {many}", number(n))),
         }
+    }
+    if reviews > 0 {
+        parts.push("a quick check".to_string());
     }
     capitalise(&join_and(&parts))
 }

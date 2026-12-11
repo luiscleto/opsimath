@@ -678,7 +678,7 @@ go_note() {
 case $scene in
 asking | dean-blocked)
   printf '%s\n' \
-    "Result and the ? operator reached 'can follow along'." \
+    "Result and the ? operator is in progress." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
   as t5 30 say "Yesterday's lesson ended with one point to clear up. Today starts with an exam."
@@ -715,7 +715,7 @@ chapters)
   ;;
 home | earlier | hold | placements | empty | empty-held | ten-subjects)
   printf '%s\n' \
-    "Result and the ? operator reached 'can follow along'." \
+    "Result and the ? operator is in progress." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
     "The tutor starts next time from \`?\` inside \`main\`." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
@@ -744,7 +744,7 @@ home | earlier | hold | placements | empty | empty-held | ten-subjects)
 ended | next)
   as "" 12 tell t1 "Got it: in main I need main to return a Result too."
   as t1 10 say "Exactly. That is the lesson for today: \`?\` needs a function that returns a \`Result\`, and \`main\` can be one. Next time we write our own error type."
-  printf '%s\n' "Result and the ? operator reached 'can follow along'." \
+  printf '%s\n' "Result and the ? operator is in progress." \
     "Next: our own error type." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago 9) "$opsi" --vault "$dir" note resume rust >/dev/null
   if [ "$scene" = next ]; then

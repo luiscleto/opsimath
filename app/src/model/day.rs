@@ -648,8 +648,7 @@ fn examined_name(step: &Step) -> String {
         (StepKind::Gate, n) => format!("{} exams", number(n)),
         (StepKind::Teach, 1) => "a teach-back".to_string(),
         (StepKind::Teach, n) => format!("{} teach-backs", number(n)),
-        (_, 1) => "a review".to_string(),
-        (_, n) => format!("{} reviews", number(n)),
+        _ => "a quick check".to_string(),
     }
 }
 
@@ -893,7 +892,7 @@ mod tests {
         let titles: Vec<&str> = day.steps.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Exam and two reviews", "Result and the ? operator"]
+            ["Exam and a quick check", "Result and the ? operator"]
         );
         assert_eq!(day.steps[0].detail, "about 15 min");
         assert_eq!(day.steps[1].detail, "lesson · Rust · 5 min");
@@ -923,7 +922,7 @@ mod tests {
         });
         let plan = today(vec![first]);
         let day = day(&plan, &views(&[], &[], Some(&plan)), now());
-        assert_eq!(day.steps[0].title, "Exam and two reviews");
+        assert_eq!(day.steps[0].title, "Exam and a quick check");
     }
 
     #[test]
