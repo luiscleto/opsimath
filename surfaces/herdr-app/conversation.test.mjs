@@ -350,7 +350,9 @@ test("heads, rows and the end line use the app's words", () => {
   assert.equal(examinedTitle(["teach", "gate", "gate", "review"]), "Two exams, a teach-back and a quick check");
   assert.equal(examinedTitle(["review", "review"]), "Quick check");
   assert.equal(examinedTitle(["capstone"]), "Part project walkthrough");
+  assert.equal(examinedTitle(["part_confirm"]), "Confirming the part");
   assert.equal(endLine("examiner", ms("10:41"), "Part project walkthrough"), "The part project walkthrough ended at 10:41.");
+  assert.equal(endLine("examiner", ms("10:41"), "Confirming the part"), "The confirming check ended at 10:41.");
   assert.equal(endLine("examiner", ms("10:41"), "Quick check"), "The quick check ended at 10:41.");
   assert.equal(endLine("tutor", ms("10:41"), "Part project: Ownership"), "The part project sitting ended at 10:41.");
   assert.equal(stateWords(0), "not started");

@@ -238,18 +238,21 @@ export function stateWords(level) {
   return "can teach it";
 }
 
-// "Part project walkthrough", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
+// "Part project walkthrough", "Confirming the part", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
 export function examinedTitle(kinds) {
   const capstones = kinds.filter((k) => k === "capstone").length;
   const gates = kinds.filter((k) => k === "gate").length;
   const teach = kinds.filter((k) => k === "teach").length;
+  const partConfirms = kinds.filter((k) => k === "part_confirm").length;
   const reviews = kinds.filter((k) => k === "review").length;
-  if (!capstones && !gates && !teach && reviews > 0) return "Quick check";
-  if (capstones === 1 && !gates && !teach && !reviews) return "Part project walkthrough";
+  if (!capstones && !gates && !teach && partConfirms > 0 && !reviews) return "Confirming the part";
+  if (!capstones && !gates && !teach && !partConfirms && reviews > 0) return "Quick check";
+  if (capstones === 1 && !gates && !teach && !partConfirms && !reviews) return "Part project walkthrough";
   const parts = [["capstone", "a part project walkthrough", "part project walkthroughs"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
     .map(([kind, one, many]) => [kinds.filter((k) => k === kind).length, one, many])
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => (count === 1 ? one : `${NUMBERS[count] ?? count} ${many}`));
+  if (partConfirms > 0) parts.push("confirming a part");
   if (reviews > 0) parts.push("a quick check");
   return capital(parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
 }
@@ -257,13 +260,14 @@ export function examinedTitle(kinds) {
 // The kinds of result a closed examiner's run gave: as opsi lists them under the run, else
 // those of `results`, today's, it gave from its start until its session's next run or its
 // close.
-export function examined(group, groups, sessions, past, results, isCapstone = () => false, samePartAs = () => false) {
+export function examined(group, groups, sessions, past, results, isCapstone = () => false, samePartAs = () => false, isPartConfirm = () => false) {
   if (group.role !== "examiner" || group.run === null) return null;
   const filterKinds = (items) => {
     const capNodes = items.filter((r) => r.kind === "gate" && isCapstone(r.node)).map((r) => r.node);
     return items
       .filter((r) => !(r.kind === "review" && capNodes.some((cap) => samePartAs(r.node, cap))))
-      .map((r) => (r.kind === "gate" && isCapstone(r.node) ? "capstone" : r.kind));
+      .map((r) => (r.kind === "gate" && isCapstone(r.node) ? "capstone"
+        : r.kind === "review" && isPartConfirm(r, items) ? "part_confirm" : r.kind));
   };
   const start = startOfRun(group);
   const known = records(past).find((p) => isRun(group, p.id, ms(p.run)));
@@ -291,6 +295,9 @@ export function endLine(role, closed, title = null) {
   }
   if (role === "examiner" && title === "Part project walkthrough") {
     return `The part project walkthrough ended at ${clock(closed)}.`;
+  }
+  if (role === "examiner" && title === "Confirming the part") {
+    return `The confirming check ended at ${clock(closed)}.`;
   }
   if (role === "examiner" && title === "Quick check") {
     return `The quick check ended at ${clock(closed)}.`;

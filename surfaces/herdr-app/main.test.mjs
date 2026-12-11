@@ -3185,7 +3185,7 @@ test("the day orders capstone/lesson first, shows warm-up, recap, quiet Quick ch
   const p = await open({ plan });
   await p.show("plan");
   const text = p.text();
-  assert.match(text, /Part project walkthrough · Rust · about 5–8 min/);
+  assert.match(text, /Talk through part project · Rust · about 5–8 min/);
   assert.match(text, /Start walkthrough/);
   assert.match(text, /Recap · Rust/);
   assert.match(text, /Find what has slipped/);
@@ -3300,4 +3300,56 @@ test("part project build, partial walkthrough with one idea missed, quick check 
   assert.match(conv, /Part project walkthrough on Borrowing: needs another look\. Still worked through; a short recap is on your plan\./);
   assert.match(conv, /Part project walkthrough on Ownership part project: walkthrough passed\. Confirmed: Moves\. Still worked through for a short recap: Borrowing\./);
   assert.doesNotMatch(conv, /Part project walkthrough and a quick check/);
+});
+
+test("a part-confirming check shows as finishing the part (never an optional quick check or exam) and confirms the part when passed", async () => {
+  const topics = [{
+    name: "rust", title: "Rust", hold: null,
+    modules: [{
+      id: "r2", title: "Ownership", started: true,
+      nodes: [
+        { id: "r2.1", title: "Moves", level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        { id: "r2.2", title: "Borrowing", level: 3, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        { id: "r2.3", title: "Ownership part project", capstone: true, level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+      ],
+    }, {
+      id: "r3", title: "Errors", started: true,
+      nodes: [
+        { id: "r3.2", title: "Errors part project", capstone: true, level: 3, gate_ready: true, freshness: "faded", annotation: "stale", provisional: false, review_due: false, stale: true, unlocked: true, focus: false, appeal_open: false },
+      ],
+    }],
+  }];
+  const plan = today({
+    topic_titles: { rust: "Rust" },
+    titles: { "rust/r2.1": "Moves", "rust/r2.2": "Borrowing", "rust/r2.3": "Ownership part project" },
+    agenda: [
+      { kind: "reviews", status: "today", minutes: 2, nodes: ["rust/r2.2"], topic: "rust", start: ["examiner"], started: false, daily_limit: false, capstone: true },
+    ],
+  });
+  const p = await open({ plan, map: topics });
+  await p.show("plan");
+  const text = p.text();
+  assert.match(text, /Finish the part/);
+  assert.match(text, /One short question · Rust · 2 min/);
+  assert.match(text, /One short question on the lesson left unconfirmed after your walkthrough, to finish the part\./);
+  assert.match(text, /Start check/);
+  assert.doesNotMatch(text, /Quick check|optional|Exam|Borrowing/);
+  // Walkthrough ready is hidden while annotation suppresses gate_ready during recap.
+  await p.click("subject:rust");
+  assert.doesNotMatch(p.text(), /walkthrough ready/);
+
+  // Once the confirming check passes, the run reads as confirming the part and confirms the part.
+  topics[0].modules[0].nodes[1].level = 4;
+  const results = [{
+    kind: "review", node: "rust/r2.2", passed: true, at: at("14:35"), session: "t5",
+    appeal: null, appealable: false, level_before: 3, level_after: 4,
+  }];
+  const p2 = await open({ sessions: [examiner], messages: [lastWords], plan, map: topics });
+  await p2.show("conversation");
+  await p2.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
+  const conv = p2.text();
+  assert.match(conv, /Confirming the part · the examiner/);
+  assert.match(conv, /The confirming check ended at 14:45\./);
+  assert.match(conv, /Confirming check on Borrowing: part confirmed\. Part “Ownership” confirmed\./);
+  assert.doesNotMatch(conv, /Quick check|The exam ended/);
 });
