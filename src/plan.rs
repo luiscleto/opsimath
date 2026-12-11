@@ -469,6 +469,7 @@ fn is_part_confirm_check(topic: &Topic, node: &Node, state: &State) -> bool {
         && node_state.card.is_some()
         && !node_state.needs_recap()
         && !node_state.tutor_held
+        && !node_state.miss_held
         && !node_state.appeal_open
 }
 
@@ -976,6 +977,7 @@ pub fn today_with_requests(
             };
             if node_state.appeal_open
                 || node_state.tutor_held
+                || node_state.miss_held
                 || node_state.gate_ready
                 || node_state.needs_recap()
                 || node_state.level < 3
@@ -4960,5 +4962,214 @@ requires = ["a"]
             .find(|s| s.kind == StepKind::Lesson && s.nodes == ["t/b"])
             .unwrap();
         assert_eq!(b.absorbed, 0);
+    }
+
+    #[test]
+    fn part_confirming_check_waits_for_miss_hold_even_after_tutor_cold_review_and_failed_recheck() {
+        let graph = r#"
+title = "Signals"
+[[module]]
+id = "m1"
+title = "Part 1"
+[[node]]
+id = "m.1"
+title = "Lesson 1"
+module = "m1"
+[[node]]
+id = "m.2"
+title = "Lesson 2"
+module = "m1"
+requires = ["m.1"]
+[[node]]
+id = "cap"
+title = "Part Project"
+module = "m1"
+capstone = true
+requires = ["m.1", "m.2"]
+covers = { "m.1" = 0.6, "m.2" = 0.6 }
+"#;
+        let config = Config::default(); // gate_min_gap_hours = 20
+        let mut records = Vec::new();
+        for id in ["m.1", "m.2", "cap"] {
+            let mut ov = rec("2026-11-01T09:00:00+00:00", id, Kind::Override, None);
+            ov.level = Some(3);
+            ov.note = Some("done".to_string());
+            records.push(ov);
+        }
+        // Day 2 10:00: walkthrough misses m.1, then passes cap at 10:05.
+        records.push(rec(
+            "2026-11-02T10:00:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Again),
+        ));
+        records.push(rec(
+            "2026-11-02T10:05:00+00:00",
+            "cap",
+            Kind::Gate,
+            Some(Grade::Good),
+        ));
+        // Day 2 10:10: tutor cold `review good` clears unanswered_miss with no tutor_hold.
+        let mut tutor_ok = rec(
+            "2026-11-02T10:10:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        tutor_ok.role = Some("tutor".to_string());
+        tutor_ok.grader = crate::evidence::Grader::Tutor;
+        tutor_ok.session = "t1".to_string();
+        records.push(tutor_ok);
+
+        // Day 2 10:11 (11 min after miss): today must NOT offer confirming check or optional check.
+        let same_day = at("2026-11-02T10:11:00+00:00");
+        let topics1 = vec![topic(graph, records.clone())];
+        let state1 = derive(&topics1, &config, same_day);
+        let plan1 = today(
+            &topics1,
+            &state1,
+            &config,
+            same_day,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !plan1
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today),
+            "confirming check must wait gate_min_gap_hours after the walkthrough miss"
+        );
+
+        // Day 2 10:12: fresh examiner review confirming m.1 must be refused by validate().
+        let mut early_exam = rec(
+            "2026-11-02T10:12:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        early_exam.role = Some("examiner".to_string());
+        early_exam.session = "e2".to_string();
+        let state_early = derive(&topics1, &config, early_exam.ts);
+        assert!(
+            crate::record::validate(&topics1, &state_early, &config, "t", &early_exam, None)
+                .is_err(),
+            "confirming examiner review must be refused before gate_min_gap_hours after miss"
+        );
+
+        // Day 3 06:00 (+20h after Day 2 10:00 miss): confirming check opens.
+        let day3_open = at("2026-11-03T06:00:00+00:00");
+        let state_open = derive(&topics1, &config, day3_open);
+        let plan_open = today(
+            &topics1,
+            &state_open,
+            &config,
+            day3_open,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            plan_open.agenda.iter().any(|s| s.kind == StepKind::Reviews
+                && s.capstone
+                && !s.optional
+                && s.nodes == ["t/m.1"]),
+            "confirming check should open once gate_min_gap_hours after the miss passes"
+        );
+
+        // Loop after a failed confirming check: Day 3 06:05 examiner misses m.1 again,
+        // Day 3 06:10 tutor records cold `review good` again.
+        let mut fail2 = rec(
+            "2026-11-03T06:05:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Again),
+        );
+        fail2.role = Some("examiner".to_string());
+        fail2.session = "e3".to_string();
+        records.push(fail2);
+        let mut tutor_ok2 = rec(
+            "2026-11-03T06:10:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        tutor_ok2.role = Some("tutor".to_string());
+        tutor_ok2.grader = crate::evidence::Grader::Tutor;
+        tutor_ok2.session = "t2".to_string();
+        records.push(tutor_ok2);
+
+        // Day 3 06:11: still closed in today and refused by validate().
+        let loop_now = at("2026-11-03T06:11:00+00:00");
+        let topics2 = vec![topic(graph, records.clone())];
+        let state2 = derive(&topics2, &config, loop_now);
+        let plan2 = today(
+            &topics2,
+            &state2,
+            &config,
+            loop_now,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !plan2
+                .agenda
+                .iter()
+                .any(|s| s.kind == StepKind::Reviews && s.status == StepStatus::Today),
+            "confirming check must stay closed for gate_min_gap_hours after a failed confirming check"
+        );
+        let mut early_loop = rec(
+            "2026-11-03T06:12:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        early_loop.role = Some("examiner".to_string());
+        early_loop.session = "e4".to_string();
+        let state_loop_exam = derive(&topics2, &config, early_loop.ts);
+        assert!(
+            crate::record::validate(&topics2, &state_loop_exam, &config, "t", &early_loop, None)
+                .is_err(),
+            "confirming examiner review must be refused before gate_min_gap_hours after failed recheck"
+        );
+
+        // Day 4 02:05 (+20h after Day 3 06:05 miss): opens and confirms m.1 to level 4.
+        let day4_open = at("2026-11-04T02:05:00+00:00");
+        let state3 = derive(&topics2, &config, day4_open);
+        let plan3 = today(
+            &topics2,
+            &state3,
+            &config,
+            day4_open,
+            45,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(plan3.agenda.iter().any(|s| s.kind == StepKind::Reviews
+            && s.capstone
+            && !s.optional
+            && s.nodes == ["t/m.1"]));
+        let mut pass_exam = rec(
+            "2026-11-04T02:06:00+00:00",
+            "m.1",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        pass_exam.role = Some("examiner".to_string());
+        pass_exam.session = "e5".to_string();
+        let state_pass = derive(&topics2, &config, pass_exam.ts);
+        assert!(
+            crate::record::validate(&topics2, &state_pass, &config, "t", &pass_exam, None).is_ok()
+        );
+        records.push(pass_exam);
+        let topics3 = vec![topic(graph, records)];
+        let state_final = derive(&topics3, &config, at("2026-11-04T02:07:00+00:00"));
+        assert_eq!(state_final.level("t/m.1"), 4);
     }
 }

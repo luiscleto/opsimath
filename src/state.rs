@@ -329,6 +329,12 @@ pub struct NodeState {
     pub tutor_hold: Option<Time>,
     /// Whether `now` is still before `tutor_hold`.
     pub tutor_held: bool,
+    /// When the latest counted review or exam miss occurred on this node.
+    pub last_miss_at: Option<Time>,
+    /// When a confirming check opens after that miss.
+    pub miss_hold: Option<Time>,
+    /// Whether `now` is still before `miss_hold`.
+    pub miss_held: bool,
     /// When a teach-back opens while held back by a tutor sitting.
     pub teach_opens: Option<Time>,
     pub unlocked: bool,
@@ -671,12 +677,18 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             // A cold tutor check handles the node in place: no separate recap is asked for,
             // and any recap already waiting on it is cleared.
             state.unanswered_miss = false;
+            if !record.passed() {
+                state.last_miss_at = Some(record.ts);
+            }
         } else if matches!(record.kind, Kind::Review | Kind::Gate) && !record.passed() {
             state.unanswered_miss = true;
+            state.last_miss_at = Some(record.ts);
         } else if (record.kind.is_exam() && record.passed())
-            || tutored(record)
             || matches!(record.kind, Kind::Override | Kind::Diagnostic)
         {
+            state.unanswered_miss = false;
+            state.last_miss_at = None;
+        } else if tutored(record) {
             state.unanswered_miss = false;
         }
         let placed = matches!(record.kind, Kind::Override | Kind::Diagnostic);
@@ -774,6 +786,8 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
         }
         state.tutor_hold = state.last_tutored_at.map(|ts| ts + gap);
         state.tutor_held = state.tutor_hold.is_some_and(|opens| now < opens);
+        state.miss_hold = state.last_miss_at.map(|ts| ts + gap);
+        state.miss_held = state.miss_hold.is_some_and(|opens| now < opens);
         if state.level == 4 && !state.progress.taught {
             state.teach_opens = state.tutor_hold.filter(|opens| *opens > now);
         }

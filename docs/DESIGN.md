@@ -115,13 +115,17 @@ have passed. Passing the capstone confirms it (level 4) and confirms every
 lesson of that module it `covers` at 0.5 or more from 3 to 4, along with
 `covers` credit — except any module lesson with an unanswered miss, which stays
 at level 3 (`faded`, with its recap) and is neither confirmed nor credited until
-a later passing examiner `review` confirms it. Once its recap is done and the
-tutor hold has passed, `today` offers that lesson to the examiner as a one-item
+a later passing examiner `review` confirms it. A miss on a lesson starts the
+same `gate_min_gap_hours` wait as a failed exam, whatever a tutor records in
+between; once its recap is done and both that post-miss wait and any tutor hold
+have passed, `today` offers that lesson to the examiner as a one-item
 part-confirming quick check (`"kind": "reviews"`, `"capstone": true`, outside
 the weekly limit and even in the last part or a finished subject) until it is
-confirmed; a capstone module is not finished until every lesson covered at 0.5
-or more reaches level 4. A module without a capstone uses per-lesson gates.
-Lessons already at level 4 are never asked again.
+confirmed (and `opsi record` refuses a confirming examiner `review` before
+`gate_min_gap_hours` after the latest miss). A capstone module is not finished
+until every lesson covered at 0.5 or more reaches level 4. A module without a
+capstone uses per-lesson gates. Lessons already at level 4 are never asked
+again.
 
 A demonstrated level does not fall on a failed `review` or `gate`, does not
 restart the count to level 3, and locks nothing. A failed `gate` at level 3 (or

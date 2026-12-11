@@ -453,6 +453,32 @@ pub fn validate(
                         .format("%Y-%m-%d %H:%M")
                 );
             }
+            let capstone_confirmed = topic_data
+                .graph
+                .node(&record.node)
+                .filter(|graph_node| !graph_node.capstone)
+                .and_then(|graph_node| topic_data.graph.module_capstone(&graph_node.module))
+                .is_some_and(|cap| state.level(&node_key(topic, &cap.id)) >= 4);
+            if !state::is_tutor_review(record)
+                && level == 3
+                && capstone_confirmed
+                && let Some(missed_at) = node.and_then(|n| n.last_miss_at)
+            {
+                let hold_at = missed_at + gap;
+                if record.ts < hold_at {
+                    bail!(
+                        "{key} missed a check at {}; its confirming check opens {} hours later, \
+                         at {}. Spend the time on review or another lesson",
+                        missed_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M"),
+                        config.gate_min_gap_hours,
+                        hold_at
+                            .with_timezone(record.ts.offset())
+                            .format("%Y-%m-%d %H:%M")
+                    );
+                }
+            }
         }
         Kind::Teach => {
             if level < 4 {
