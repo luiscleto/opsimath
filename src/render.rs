@@ -15,10 +15,7 @@ use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, Week
 use crate::state::{Freshness, NodeState, State};
 use crate::vault::{self, Topic, Vault};
 
-const FULL: char = '\u{2588}';
-const EMPTY: char = '\u{2591}';
 const RULE_WIDTH: usize = 68;
-const HEADER_WIDTH: usize = 40;
 
 #[derive(Debug, Serialize)]
 pub struct StateFile {
@@ -182,15 +179,7 @@ fn percent(topic: &Topic, state: &State) -> u32 {
     sum * 100 / (count * 5)
 }
 
-fn bar(filled: usize, width: usize) -> String {
-    let mut text = String::new();
-    for i in 0..width {
-        text.push(if i < filled { FULL } else { EMPTY });
-    }
-    text
-}
-
-/// The one note `opsi map` shows beside a node, and gives as `annotation` in its JSON.
+/// The one note `opsi map --json` gives as `annotation`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Annotation {
@@ -201,20 +190,6 @@ pub enum Annotation {
     Stale,
     Provisional,
     Locked,
-}
-
-impl Annotation {
-    fn text(self) -> &'static str {
-        match self {
-            Annotation::UnderAppeal => "under appeal",
-            Annotation::Focus => "<- next",
-            Annotation::GateReady => "exam ready",
-            Annotation::ReviewDue => "review due",
-            Annotation::Stale => "fading",
-            Annotation::Provisional => "placed, unconfirmed",
-            Annotation::Locked => "locked",
-        }
-    }
 }
 
 /// The first of the node's flags in the order the map ranks them.
@@ -238,16 +213,30 @@ fn annotation(node: &NodeView) -> Option<Annotation> {
     }
 }
 
-/// The note `opsi map` prints beside a node's level: freshness is shown beside the level
-/// even when another annotation (such as `review due`) also holds.
+/// The note `opsi map` prints beside a node's state: freshness (`fading` / `faded`) and
+/// action marks only — nothing about reviews being due, and unreached lessons stay unmarked.
 fn map_note(node: &NodeView) -> String {
-    let other = annotation(node).filter(|mark| *mark != Annotation::Stale);
-    match (node.freshness, other) {
-        (Some(freshness), Some(mark)) => format!("{}, {}", freshness.word(), mark.text()),
-        (Some(freshness), None) => freshness.word().to_string(),
-        (None, Some(mark)) => mark.text().to_string(),
-        (None, None) => annotation(node).map_or("", Annotation::text).to_string(),
+    let mut parts = Vec::new();
+    if let Some(freshness) = node.freshness {
+        parts.push(freshness.word());
     }
+    if node.appeal_open {
+        parts.push("under appeal");
+    } else if node.focus {
+        if node.capstone {
+            parts.push("part project");
+        }
+        parts.push("<- next");
+    } else if node.gate_ready {
+        if node.capstone {
+            parts.push("part project ready");
+        } else {
+            parts.push("exam ready");
+        }
+    } else if node.provisional {
+        parts.push("placed, unconfirmed");
+    }
+    parts.join(", ")
 }
 
 pub fn map_text(view: &TopicView) -> String {
@@ -257,12 +246,27 @@ pub fn map_text(view: &TopicView) -> String {
     } else {
         format!("Subject: {} ({})", view.title, view.name)
     };
-    let filled = (view.percent as usize + 5) / 10;
-    out.push_str(&format!(
-        "{header:<HEADER_WIDTH$}overall: {} {}%\n",
-        bar(filled, 10),
-        view.percent
-    ));
+    let total: usize = view.modules.iter().map(|m| m.nodes.len()).sum();
+    let worked: usize = view
+        .modules
+        .iter()
+        .flat_map(|m| &m.nodes)
+        .filter(|n| n.level >= 3)
+        .count();
+    let confirmed: usize = view
+        .modules
+        .iter()
+        .flat_map(|m| &m.nodes)
+        .filter(|n| n.level >= 4)
+        .count();
+    if total == 0 {
+        out.push_str(&format!("{header}\n"));
+    } else {
+        let noun = if total == 1 { "lesson" } else { "lessons" };
+        out.push_str(&format!(
+            "{header}  {worked} of {total} {noun} worked through, {confirmed} confirmed\n"
+        ));
+    }
     if let Some(hold) = &view.hold {
         out.push_str(&format!("On hold {}\n", hold_text(hold.until)));
     }
@@ -385,15 +389,20 @@ pub fn today_text(today: &Today) -> String {
         })
         .collect();
     let has_today_focus = next.iter().any(|step| !step.recap);
-    if today.focus.is_empty() && next.is_empty() {
-        out.push_str("  no open lesson below your target level\n");
+    let beyond_next = today.agenda.iter().find(|step| {
+        step.status == StepStatus::Beyond
+            && ((matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic) && !step.recap)
+                || (step.kind == StepKind::Gate && step.capstone))
+    });
+    if today.focus.is_empty() && next.is_empty() && beyond_next.is_none() {
+        out.push_str("  no open lessons\n");
     } else if next.is_empty() {
         out.push_str("  nothing more fits today's time\n");
     }
     for step in &next {
         if step.kind == StepKind::Gate && step.capstone {
             out.push_str(&format!(
-                "  {}  capstone, {} min\n",
+                "  {}  part project, {} min\n",
                 step_label(today, step),
                 step.minutes
             ));
@@ -414,6 +423,12 @@ pub fn today_text(today: &Today) -> String {
                 "  {}  waits for tomorrow\n",
                 step_label(today, step)
             )),
+            None if step.capstone => out.push_str(&format!(
+                "  {}  part project, {}{}\n",
+                step_label(today, step),
+                estimate_text(step),
+                if step.started { ", started" } else { "" }
+            )),
             None => out.push_str(&format!(
                 "  {}  {}{}\n",
                 step_label(today, step),
@@ -422,24 +437,31 @@ pub fn today_text(today: &Today) -> String {
             )),
         }
     }
-    if !has_today_focus
-        && let Some(beyond_next) = today.agenda.iter().find(|step| {
-            matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
-                && step.status == StepStatus::Beyond
-                && !step.recap
-        })
-    {
-        match &beyond_next.module {
-            Some(module) => out.push_str(&format!(
-                "  {}  (part {module} starts with a placement check, beyond today's time)  {} min\n",
+    if !has_today_focus && let Some(beyond_next) = beyond_next {
+        if beyond_next.kind == StepKind::Gate && beyond_next.capstone {
+            out.push_str(&format!(
+                "  {}  part project, {} min, beyond today's time\n",
                 step_label(today, beyond_next),
                 beyond_next.minutes
-            )),
-            None => out.push_str(&format!(
-                "  {}  {}, beyond today's time\n",
-                step_label(today, beyond_next),
-                estimate_text(beyond_next),
-            )),
+            ));
+        } else {
+            match &beyond_next.module {
+                Some(module) => out.push_str(&format!(
+                    "  {}  (part {module} starts with a placement check, beyond today's time)  {} min\n",
+                    step_label(today, beyond_next),
+                    beyond_next.minutes
+                )),
+                None if beyond_next.capstone => out.push_str(&format!(
+                    "  {}  part project, {}, beyond today's time\n",
+                    step_label(today, beyond_next),
+                    estimate_text(beyond_next),
+                )),
+                None => out.push_str(&format!(
+                    "  {}  {}, beyond today's time\n",
+                    step_label(today, beyond_next),
+                    estimate_text(beyond_next),
+                )),
+            }
         }
     }
     if today.new_today >= today.new_per_day {
@@ -480,21 +502,6 @@ pub fn today_text(today: &Today) -> String {
             count(today.reviews.len(), "item"),
             today.review_minutes
         ));
-        for item in &today.reviews {
-            let mut line = format!(
-                "  {}  recall {}",
-                labelled(today, &item.node),
-                percent_text(item.retrievability)
-            );
-            if item.covers_due > 0 {
-                line.push_str(&format!(", stands in for {} more", item.covers_due));
-            }
-            if let Some(freshness) = item.freshness {
-                line.push_str(&format!(", {}", freshness.word()));
-            }
-            out.push_str(&line);
-            out.push('\n');
-        }
     }
 
     let listed = |status: StepStatus, heading: &str, out: &mut String| {
@@ -519,7 +526,7 @@ pub fn today_text(today: &Today) -> String {
             let word = if step.recap {
                 "recap"
             } else if step.capstone {
-                "capstone"
+                "part project"
             } else {
                 step_word(step.kind)
             };
@@ -534,6 +541,21 @@ pub fn today_text(today: &Today) -> String {
     };
     listed(StepStatus::Beyond, "If you have more time", &mut out);
     listed(StepStatus::Done, "Done today", &mut out);
+
+    if !today.reentry.is_empty() {
+        out.push_str("\nRe-entry suggested\n");
+        for topic in &today.reentry {
+            let title = today.topic_titles.get(topic).unwrap_or(topic);
+            let name = if title == topic {
+                topic.clone()
+            } else {
+                format!("{title} ({topic})")
+            };
+            out.push_str(&format!(
+                "  {name}  two or more finished parts have faded; offer a short refresher sitting\n"
+            ));
+        }
+    }
 
     if !today.held.is_empty() {
         out.push_str("\nOn hold\n");
@@ -555,12 +577,12 @@ pub fn today_text(today: &Today) -> String {
         for item in today.upcoming.iter().take(UPCOMING_LINES) {
             let when = item.opens.format("%a %Y-%m-%d %H:%M").to_string();
             let label = if item.capstone {
-                "capstone"
+                "part project"
             } else {
                 item.kind.name()
             };
             out.push_str(&format!(
-                "  {when:<20}  {label:<8}  {}\n",
+                "  {when:<20}  {label:<12}  {}\n",
                 labelled(today, &item.node)
             ));
         }
@@ -573,7 +595,7 @@ pub fn today_text(today: &Today) -> String {
         }
         for item in &today.coming_next {
             let label = if item.capstone {
-                "capstone"
+                "part project"
             } else {
                 "next lesson"
             };
@@ -597,7 +619,7 @@ pub fn hold_text(until: Option<NaiveDate>) -> String {
 /// A step as the learner reads it.
 fn step_word(kind: StepKind) -> &'static str {
     match kind {
-        StepKind::Reviews => "reviews",
+        StepKind::Reviews => "quick check",
         StepKind::Gate => "exam",
         StepKind::Teach => "teach-back",
         StepKind::Lesson => "lesson",
@@ -1216,7 +1238,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[0],
-            "Subject: rust                           overall: ███░░░░░░░ 28%"
+            "Subject: rust  2 of 4 lessons worked through, 1 confirmed"
         );
         assert_eq!(lines[1], "-".repeat(68));
         assert_eq!(lines[2], "r1 Ownership");
@@ -1229,10 +1251,7 @@ mod tests {
             lines[5],
             "  r1.3 Node r1.3                in progress     <- next"
         );
-        assert_eq!(
-            lines[6],
-            "  r1.5 Node r1.5                not started     locked"
-        );
+        assert_eq!(lines[6], "  r1.5 Node r1.5                not started");
     }
 
     #[test]
@@ -1301,15 +1320,13 @@ mod tests {
             }],
         };
         let text = map_text(&view);
-        assert!(
-            text.contains("confirmed       fading, review due\n"),
-            "{text}"
-        );
+        assert!(text.contains("confirmed       fading\n"), "{text}");
         assert!(text.contains("confirmed       faded\n"), "{text}");
         assert!(
             text.contains("worked through  faded, exam ready\n"),
             "{text}"
         );
+        assert!(!text.contains("review due"), "{text}");
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["modules"][0]["nodes"][0]["freshness"], "fading");
         assert_eq!(json["modules"][0]["nodes"][1]["freshness"], "faded");
@@ -1407,5 +1424,168 @@ covers = { a = 0.6 }
             !teach_entry.void,
             "capstone-confirmed teach must not be void"
         );
+    }
+
+    #[test]
+    fn learner_text_uses_part_project_quick_check_plain_map_and_reentry_line() {
+        let mut confirmed_due = node("r1.1", 4);
+        confirmed_due.review_due = true;
+        let mut fading_due = node("r1.2", 4);
+        fading_due.review_due = true;
+        fading_due.stale = true;
+        fading_due.freshness = Some(Freshness::Fading);
+        let mut ready_cap = node("r1.3", 3);
+        ready_cap.capstone = true;
+        ready_cap.gate_ready = true;
+        let mut unreached = node("r2.1", 0);
+        unreached.unlocked = false;
+        let view = TopicView {
+            name: "rust".to_string(),
+            title: "Rust programming".to_string(),
+            hold: None,
+            keep_fresh: false,
+            percent: 55,
+            target_level: 4,
+            modules: vec![ModuleView {
+                id: "r1".to_string(),
+                title: "Part 1".to_string(),
+                started: true,
+                nodes: vec![confirmed_due, fading_due, ready_cap, unreached],
+            }],
+        };
+        let map = map_text(&view);
+        assert!(
+            map.contains("3 of 4 lessons worked through, 2 confirmed"),
+            "{map}"
+        );
+        assert!(!map.contains("overall:"), "{map}");
+        assert!(!map.contains('%'), "{map}");
+        assert!(!map.contains("review due"), "{map}");
+        assert!(!map.contains("locked"), "{map}");
+        assert!(!map.contains("capstone"), "{map}");
+        assert!(map.contains("part project ready"), "{map}");
+        assert!(map.contains("confirmed       fading\n"), "{map}");
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-20T09:00:00+00:00").unwrap();
+        let make_step = |kind: StepKind, status: StepStatus, nodes: Vec<&str>, minutes: u32| Step {
+            kind,
+            status,
+            minutes,
+            nodes: nodes.into_iter().map(String::from).collect(),
+            topic: Some("rust".to_string()),
+            module: None,
+            start: None,
+            started: false,
+            daily_limit: false,
+            takes: None,
+            spent_minutes: None,
+            unmeasured_sittings: None,
+            estimate_minutes: None,
+            recap: false,
+            absorbed: 0,
+            optional: false,
+            capstone: false,
+            sources: None,
+            has_lab: None,
+        };
+        let mut beyond_cap = make_step(StepKind::Gate, StepStatus::Beyond, vec!["rust/r1.3"], 10);
+        beyond_cap.capstone = true;
+        let mut open_check = make_step(
+            StepKind::Reviews,
+            StepStatus::Today,
+            vec!["rust/r1.1", "rust/r1.2"],
+            4,
+        );
+        open_check.optional = true;
+        open_check.topic = None;
+        let mut done_check = make_step(StepKind::Reviews, StepStatus::Done, vec!["rust/r1.1"], 2);
+        done_check.topic = None;
+        let mut done_cap = make_step(StepKind::Gate, StepStatus::Done, vec!["rust/r1.3"], 10);
+        done_cap.capstone = true;
+        let mut titles = BTreeMap::new();
+        titles.insert("rust/r1.1".to_string(), "Moves".to_string());
+        titles.insert("rust/r1.2".to_string(), "Borrowing".to_string());
+        titles.insert("rust/r1.3".to_string(), "Mini-project".to_string());
+        let mut topic_titles = BTreeMap::new();
+        topic_titles.insert("rust".to_string(), "Rust programming".to_string());
+        let today = Today {
+            budget_minutes: 5,
+            resumes: Vec::new(),
+            held_resumes: Vec::new(),
+            reviews: vec![
+                plan::ReviewItem {
+                    node: "rust/r1.1".to_string(),
+                    retrievability: 0.71,
+                    covers_due: 1,
+                    stale: false,
+                    freshness: None,
+                },
+                plan::ReviewItem {
+                    node: "rust/r1.2".to_string(),
+                    retrievability: 0.35,
+                    covers_due: 0,
+                    stale: true,
+                    freshness: Some(Freshness::Faded),
+                },
+            ],
+            review_minutes: 4,
+            reviews_left: 0,
+            gates: vec!["rust/r1.3".to_string()],
+            teach_checks: Vec::new(),
+            focus: Vec::new(),
+            new_today: 0,
+            new_per_day: 2,
+            warnings: Vec::new(),
+            warning_items: Vec::new(),
+            upcoming: vec![plan::Upcoming {
+                node: "rust/r1.3".to_string(),
+                kind: plan::UpcomingKind::Gate,
+                opens: now,
+                capstone: true,
+            }],
+            coming_next: vec![plan::ComingNext {
+                node: "rust/r1.3".to_string(),
+                capstone: true,
+            }],
+            reentry: vec!["rust".to_string()],
+            agenda: vec![done_check, done_cap, open_check, beyond_cap],
+            minutes_done: 12,
+            minutes_under_way: 0,
+            titles,
+            held: Vec::new(),
+            topic_titles,
+            channel: false,
+            appeals: Vec::new(),
+            results: Vec::new(),
+        };
+        let shown = today_text(&today);
+        assert!(!shown.contains("target level"), "{shown}");
+        assert!(!shown.contains("capstone"), "{shown}");
+        assert!(!shown.contains("recall "), "{shown}");
+        assert!(!shown.contains("  reviews  "), "{shown}");
+        assert!(
+            shown.contains(
+                "nothing more fits today's time\n  rust/r1.3 Mini-project  part project, 10 min, beyond today's time\n"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Quick check (optional): 2 items (4 minutes)\n"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("Quick check (optional): 2 items (4 minutes)\n  rust/r1.1"),
+            "quick check text must not name lessons:\n{shown}"
+        );
+        assert!(
+            shown.contains("  quick check  rust/r1.1 Moves  2 min\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  part project  rust/r1.3 Mini-project  10 min\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("Re-entry"), "{shown}");
+        assert!(shown.contains("Rust programming (rust)"), "{shown}");
     }
 }

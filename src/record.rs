@@ -892,18 +892,16 @@ impl Outcome {
     /// learner's words, whether it is a placement not yet confirmed, and its next review.
     pub fn line(&self) -> String {
         let (before, after) = (self.level_before, self.level_after);
+        let before_words = state::level_words(before);
+        let after_words = state::level_words(after);
         let mut line = if before == after {
-            format!(
-                "{}: stays at level {after} ({})",
-                self.key,
-                state::level_words(after)
-            )
+            format!("{}: stays at level {after} ({after_words})", self.key)
+        } else if before_words == after_words {
+            format!("{}: level {before} to {after} ({after_words})", self.key)
         } else {
             format!(
-                "{}: level {before} to {after} ({} to {})",
-                self.key,
-                state::level_words(before),
-                state::level_words(after)
+                "{}: level {before} to {after} ({before_words} to {after_words})",
+                self.key
             )
         };
         if self.provisional {
@@ -1328,7 +1326,7 @@ module = "m"
         };
         assert_eq!(
             first_counted.line(),
-            "t/a: level 1 to 2 (in progress to in progress), no review scheduled yet; \
+            "t/a: level 1 to 2 (in progress), no review scheduled yet; \
              this task was answered before, so its pass adds nothing toward level 3; \
              three more new tasks passed without help earn level 3, if none is missed"
         );

@@ -297,7 +297,7 @@ pub fn text(brief: &Brief) -> String {
         ));
         let mut status = format!("  Status: {}", lesson.state);
         if lesson.capstone {
-            status.push_str(", capstone");
+            status.push_str(", part project");
         }
         if lesson.provisional {
             status.push_str(", placed, unconfirmed");

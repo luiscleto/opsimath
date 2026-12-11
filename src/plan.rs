@@ -2408,7 +2408,7 @@ covers = { "a" = 1.0 }
         let text = crate::render::today_text(&today);
         assert!(
             text.ends_with(
-                "\nComing up\n  Mon 2026-11-02 07:00  exam      t/a a\n  Tue 2026-11-03 07:00  exam      t/b b\n  Wed 2026-11-04 07:00  exam      t/c c\n  Thu 2026-11-05 07:00  exam      t/d d\n  Fri 2026-11-06 07:00  exam      t/e e\n  and 1 more in the next 14 days\n"
+                "\nComing up\n  Mon 2026-11-02 07:00  exam          t/a a\n  Tue 2026-11-03 07:00  exam          t/b b\n  Wed 2026-11-04 07:00  exam          t/c c\n  Thu 2026-11-05 07:00  exam          t/d d\n  Fri 2026-11-06 07:00  exam          t/e e\n  and 1 more in the next 14 days\n"
             ),
             "{text}"
         );
@@ -2910,7 +2910,7 @@ requires = ["a"]
         assert!(text.starts_with("Today: 45 minutes, 2 done\n"), "{text}");
         assert!(
             text.contains(
-                "\nNext\n  u/x x  30 min\n\nExams ready\n  t/g g  10 min\n\nIf you have more time\n  lesson  t/n n  30 min\n\nDone today\n  reviews  t/a a  2 min\n"
+                "\nNext\n  u/x x  30 min\n\nExams ready\n  t/g g  10 min\n\nIf you have more time\n  lesson  t/n n  30 min\n\nDone today\n  quick check  t/a a  2 min\n"
             ),
             "{text}"
         );
@@ -3707,15 +3707,22 @@ module = "m"
         let state = derive(&topics, &config, now);
         // Budget 20 keeps 2 reviews: a (not stale) and b (stale); c (stale) is deferred.
         let today = today(&topics, &state, &config, now, 20, &BTreeMap::new(), None).unwrap();
+        assert_eq!(today.reviews.len(), 2);
+        assert_eq!(today.reviews[0].node, "t/a");
+        assert_eq!(today.reviews[0].freshness, None);
+        assert_eq!(today.reviews[1].node, "t/b");
+        assert_eq!(today.reviews[1].freshness, Some(Freshness::Fading));
         let shown = crate::render::today_text(&today);
-        let a_line = shown.lines().find(|line| line.contains("t/a ")).unwrap();
-        let b_line = shown.lines().find(|line| line.contains("t/b ")).unwrap();
-        assert!(!a_line.contains("fading"), "{a_line}");
-        assert!(b_line.ends_with(", fading"), "{b_line}");
         assert!(
-            !shown.contains("t/c"),
-            "deferred fading node must not be named:\n{shown}"
+            shown.contains("Quick check (optional): 2 items (4 minutes)\n"),
+            "{shown}"
         );
+        for hidden in ["t/a", "t/b", "t/c"] {
+            assert!(
+                !shown.contains(hidden),
+                "quick check text must not name {hidden}:\n{shown}"
+            );
+        }
         assert_eq!(
             today.agenda[0].takes,
             Some(Takes {
@@ -4310,7 +4317,7 @@ covers = { c1 = 0.6, c2 = 0.6 }
         assert!(shown.contains("Coming up\n"), "{shown}");
         assert!(shown.contains("next lesson           t/c2 C2\n"), "{shown}");
         assert!(
-            shown.contains("capstone              t/c3 Part 3 capstone\n"),
+            shown.contains("part project          t/c3 Part 3 capstone\n"),
             "{shown}"
         );
     }

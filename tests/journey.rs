@@ -166,17 +166,29 @@ fn map_line(vault: &Path, now: &str, node: &str) -> String {
         freshness,
         "{view}"
     );
-    let named = match shown_ann {
-        "" => serde_json::Value::Null,
-        "<- next" => "focus".into(),
-        "exam ready" => "gate_ready".into(),
-        "review due" => "review_due".into(),
-        "fading" | "faded" => "stale".into(),
-        "placed, unconfirmed" => "provisional".into(),
-        "under appeal" => "under_appeal".into(),
-        text => text.into(),
-    };
-    assert_eq!(view["annotation"], named, "{view}");
+    match shown_ann {
+        "" => assert!(
+            matches!(
+                view["annotation"].as_str(),
+                None | Some("review_due") | Some("locked")
+            ),
+            "{view}"
+        ),
+        "<- next" => assert_eq!(view["annotation"], "focus", "{view}"),
+        "exam ready" | "part project ready" => {
+            assert_eq!(view["annotation"], "gate_ready", "{view}");
+        }
+        "fading" | "faded" => assert!(
+            matches!(
+                view["annotation"].as_str(),
+                Some("stale") | Some("review_due")
+            ),
+            "{view}"
+        ),
+        "placed, unconfirmed" => assert_eq!(view["annotation"], "provisional", "{view}"),
+        "under appeal" => assert_eq!(view["annotation"], "under_appeal", "{view}"),
+        text => assert_eq!(view["annotation"], text, "{view}"),
+    }
     for flag in [
         "focus",
         "gate_ready",
@@ -289,13 +301,13 @@ fn a_learner_across_several_days() {
     let afternoon = "2026-11-02T15:00:00+00:00";
     assert_eq!(map_line(vault, afternoon, "r1.1"), "worked through");
     assert_eq!(map_line(vault, afternoon, "r1.2"), "not started  <- next");
-    assert_eq!(map_line(vault, afternoon, "r1.3"), "not started  locked");
+    assert_eq!(map_line(vault, afternoon, "r1.3"), "not started");
 
     // Its gate opens tomorrow, and the next lesson after the current focus is listed under Coming up.
     let today = ok(vault, afternoon, "today", &["today"]);
     assert!(
         today.ends_with(
-            "\nComing up\n  Tue 2026-11-03 06:30  exam      rust/r1.1 Moves and copies\n  next lesson           rust/r1.3 Lifetimes\n"
+            "\nComing up\n  Tue 2026-11-03 06:30  exam          rust/r1.1 Moves and copies\n  next lesson           rust/r1.3 Lifetimes\n"
         ),
         "{today}"
     );
@@ -377,7 +389,7 @@ fn a_learner_across_several_days() {
         due.starts_with(&format!("rust/r1.1 Moves and copies  due {review_day}")),
         "{due}"
     );
-    assert_eq!(map_line(vault, &morning, "r1.1"), "confirmed  review due");
+    assert_eq!(map_line(vault, &morning, "r1.1"), "confirmed");
 
     // A check that fails, first without recording, then recorded as a lab.
     std::fs::create_dir_all(vault.join("rust").join("labs").join("r1.4")).unwrap();
@@ -407,10 +419,7 @@ fn a_learner_across_several_days() {
 
     // A month later the review is due and fails: the demonstrated level stays, marked faded.
     let later = "2026-12-20T09:00:00+00:00";
-    assert_eq!(
-        map_line(vault, later, "r1.1"),
-        "confirmed  fading, review due"
-    );
+    assert_eq!(map_line(vault, later, "r1.1"), "confirmed  fading");
     let due = ok(vault, later, "due", &["due"]);
     assert!(due.starts_with("rust/r1.1 Moves and copies  due "), "{due}");
     let failed = ok(
@@ -4207,7 +4216,7 @@ fn a_topic_shows_under_its_title_and_commands_take_its_name() {
         text.starts_with("Subject: Rust programming (rust) "),
         "{text}"
     );
-    assert!(without_hc(vault, &[], &["map", "go"]).starts_with("Subject: go "));
+    assert!(without_hc(vault, &[], &["map", "go"]).starts_with("Subject: go\n"));
 
     let today: serde_json::Value =
         serde_json::from_str(&without_hc(vault, &[], &["today", "--json"])).unwrap();
@@ -14126,8 +14135,14 @@ fn example_vault_lints_clean_and_plans_pinned_day() {
     assert_eq!(lint.trim(), "0 errors, 0 warnings");
 
     let today = ok(&vault, now, "test", &["today"]);
-    assert!(today.contains("Quick check (optional): 1 item"), "{today}");
-    assert!(today.contains("rust/r1.2"), "{today}");
+    assert!(
+        today.contains("Quick check (optional): 1 item (2 minutes)"),
+        "{today}"
+    );
+    assert!(
+        !today.contains("rust/r1.2"),
+        "quick check text must not name checked lessons:\n{today}"
+    );
     assert!(today.contains("Exams ready"), "{today}");
     assert!(today.contains("rust/r1.3"), "{today}");
     assert!(today.contains("Next\n  rust/r1.4"), "{today}");
