@@ -3211,7 +3211,7 @@ test("a passed capstone result reads as the part being confirmed with the lesson
       nodes: [
         { id: "r1.1", title: "Moves", level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
         { id: "r1.2", title: "Borrowing", level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
-        { id: "r1.3", title: "Ownership capstone", capstone: true, level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        { id: "r1.3", title: "Ownership part project", capstone: true, level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
       ],
     }],
   }];
@@ -3221,11 +3221,11 @@ test("a passed capstone result reads as the part being confirmed with the lesson
     appeal: null, appealable: false, level_before: 0, level_after: 4,
     next: { after: "date", kind: "review", opens },
   }];
-  const plan = today({ titles: { "rust/r1.3": "Ownership capstone" } });
+  const plan = today({ titles: { "rust/r1.3": "Ownership part project" } });
   const p = await open({ sessions: [examiner], messages: [lastWords], plan, map: topics });
   await p.show("conversation");
   await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
   const text = p.text();
-  assert.match(text, /Capstone on Ownership capstone: part confirmed\. Part “Ownership” confirmed: Moves and Borrowing\./);
+  assert.match(text, /Part project on Ownership part project: part confirmed\. Part “Ownership” confirmed: Moves and Borrowing\./);
   assert.doesNotMatch(text, /Next: a review|Level went up/);
 });
