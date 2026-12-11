@@ -998,7 +998,7 @@ pub fn state_file(
     day: Option<&Day>,
 ) -> Result<StateFile> {
     let budget = plan::day_budget(config, now, None, day)?;
-    let today = plan::today(topics, state, config, now, budget, &BTreeMap::new())?;
+    let today = plan::today(topics, state, config, now, budget, &BTreeMap::new(), None)?;
     let mut views = Vec::new();
     for topic in topics {
         views.push(topic_view(topic, state, config, now));

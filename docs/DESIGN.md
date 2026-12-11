@@ -765,11 +765,15 @@ on its next command. Each write drops the hashes of runs no longer registered.
 A tutor has no clock, does not see when the learner's messages came, and loses
 count over a long lesson or a takeover. opsi keeps every time and every grade,
 so it tells a tutor two facts about the lesson it teaches, each as one line on
-stderr after the command's own output, the time first. Neither changes stdout
-or the exit code, and the dean, examiners, builders and scouts never get them.
-Both count the study day, which turns over at 04:00 in the offset of now, so a
-lesson begun at 23:30 and carried on at 00:15 is one day's work. The plan's
-day, for `opsi today` and the day's minutes, turns over at midnight.
+stderr after the command's own output, the time first, and tells an examiner
+its time today once it reaches 45 minutes or on a later sitting. Neither
+changes stdout or the exit code, and the dean, builders and scouts never get
+them. Both count the study day, which turns over at 04:00 in the offset of now,
+so a lesson begun at 23:30 and carried on at 00:15 is one day's work. The
+plan's day, for `opsi today` and the day's minutes, turns over at midnight;
+when examiner sittings have measurable time today, `today`'s done examiner
+minutes use the minutes spent while open step estimates stay the configured
+settings.
 
     Lesson time today: about 77 min over 2 sittings, 12 min in this one; estimate 30 min. Local time 00:54.
 

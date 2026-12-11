@@ -1185,12 +1185,22 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
     // The plan stands without what lessons have taken, so a runs or messages file that
     // cannot be read leaves every lesson its whole estimate.
     let taken = pace::taken(&loaded.vault, &loaded.topics, &keys, loaded.now).unwrap_or_default();
+    let examiner_minutes =
+        pace::examiner_today(&loaded.vault, &loaded.topics, loaded.now).unwrap_or(None);
     let mut requested = minutes;
     if let Some(more) = more {
         if !(1..=1440).contains(&more) {
             bail!("--more takes from 1 minute to 24 hours: 1 to 1440");
         }
-        let done = plan::today(&loaded.topics, &loaded.state, config, loaded.now, 0, &taken)?;
+        let done = plan::today(
+            &loaded.topics,
+            &loaded.state,
+            config,
+            loaded.now,
+            0,
+            &taken,
+            examiner_minutes,
+        )?;
         // A lesson under way has used part of what the day charges it, so the minutes from
         // now leave it only what is left of it.
         let used = done.minutes_done + done.minutes_under_way;
@@ -1227,6 +1237,7 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
         loaded.now,
         budget,
         &taken,
+        examiner_minutes,
     )?;
     if json {
         print_json(&today)?;

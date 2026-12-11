@@ -177,6 +177,60 @@ fn sittings<'a>(
     sittings
 }
 
+/// The examiner runs across `topics`, oldest first, each with what it did: its records
+/// across every topic, its messages when the channel is on, and its start and close. A
+/// struck run, and one that did nothing of its own, is no sitting.
+fn examiner_sittings<'a>(
+    runs: &'a [Run],
+    strikes: &[Struck],
+    topics: &[Topic],
+    messages: &[Message],
+    caller: Option<(&Entry, Time)>,
+) -> Vec<Sitting<'a>> {
+    let mut sittings = Vec::new();
+    for run in runs {
+        let entry = &run.entry;
+        let struck = strikes.iter().any(|strike| strike.takes_run(entry));
+        if entry.role != session::EXAMINER || struck {
+            continue;
+        }
+        let of_run = |session: &str, line_run: Option<Time>, ts: Time| {
+            session == entry.id
+                && runs::of_line(runs, session, line_run, ts)
+                    .is_some_and(|of| std::ptr::eq(of, run))
+        };
+        let mut times: Vec<Time> = topics
+            .iter()
+            .flat_map(|topic| topic.records.iter())
+            .filter(|record| of_run(&record.session, record.run, record.ts))
+            .map(|record| record.ts)
+            .collect();
+        times.extend(
+            messages
+                .iter()
+                .filter(|message| {
+                    !message.pending
+                        && message.delivered != Some(false)
+                        && of_run(&message.session, message.run, message.ts)
+                })
+                .map(|message| message.ts),
+        );
+        if times.is_empty() {
+            continue;
+        }
+        times.push(entry.started);
+        let close = run.closed.map(|closed| closed.max(entry.started));
+        if let Some((caller, now)) = caller
+            && caller.same_run(entry)
+        {
+            times.push(now);
+        }
+        times.sort();
+        sittings.push(Sitting { run, times, close });
+    }
+    sittings
+}
+
 fn minutes(seconds: i64) -> u32 {
     u32::try_from((seconds + 30) / 60).unwrap_or(u32::MAX)
 }
@@ -224,9 +278,63 @@ pub fn lines(
         let sittings = sittings(&sources, &topic.name, &record.node, Some((run, now)));
         let estimate = estimate(topic, &record.node, vault);
         lines.extend(time_line(&sittings, estimate, run, now));
+    } else if let Some(run) = run
+        && record.kind.is_exam()
+        && run.role == session::EXAMINER
+    {
+        let runs = runs::all(&vault.root)?;
+        let strikes = strike::struck_runs(topics);
+        let sittings = examiner_sittings(&runs, &strikes, topics, messages, Some((run, now)));
+        lines.extend(examiner_time_line(&sittings, run, now));
     }
     lines.extend(misses_line(&topic.records, record, now));
     Ok(lines)
+}
+
+/// The examiner's time in the study day of `now`, printed once it reaches `TELL_BY_MINUTES`
+/// or on a later sitting today.
+fn examiner_time_line(sittings: &[Sitting], run: &Entry, now: Time) -> Option<String> {
+    let mut seconds = 0;
+    let mut today = Vec::new();
+    let mut unmeasured = 0;
+    let mut own = None;
+    for sitting in sittings {
+        let Some(taken) = sitting.today(now) else {
+            continue;
+        };
+        if sitting.run.entry.same_run(run) {
+            own = Some(taken);
+            seconds += taken;
+        } else if taken < LEAST_MEASURED_SECONDS {
+            unmeasured += 1;
+        } else {
+            seconds += taken;
+        }
+        today.push(sitting);
+    }
+    let spent = minutes(seconds);
+    let later_sitting = today
+        .first()
+        .is_some_and(|first| !first.run.entry.same_run(run));
+    if spent < TELL_BY_MINUTES && !later_sitting {
+        return None;
+    }
+    let mut taken = match today.len() {
+        1 => format!("about {spent} min over 1 sitting"),
+        count => format!("about {spent} min over {count} sittings"),
+    };
+    if unmeasured > 0 {
+        taken.push_str(&format!(", {unmeasured} of them with no time to measure"));
+    }
+    if let Some(own) = own
+        && today.len() > 1
+    {
+        taken.push_str(&format!(", {} min in this one", minutes(own)));
+    }
+    Some(format!(
+        "Examiner time today: {taken}. Local time {}.",
+        now.format("%H:%M")
+    ))
 }
 
 /// The lesson's time in the study day of `now`: in the day's first sitting once it reaches
@@ -407,6 +515,34 @@ pub fn taken(
     Ok(taken)
 }
 
+/// Minutes spent in examiner sittings on the plan's day of `now`, measured the same way as
+/// tutor sittings. None when no examiner sitting had measurable time today.
+pub fn examiner_today(vault: &Vault, topics: &[Topic], now: Time) -> Result<Option<u32>> {
+    let runs = runs::all(&vault.root)?;
+    let messages = match vault.config.learner.channel {
+        true => channel::read(&vault.root)?,
+        false => Vec::new(),
+    };
+    let strikes = strike::struck_runs(topics);
+    let day = now.date_naive();
+    let mut total_seconds = 0;
+    let mut measured = false;
+    for sitting in examiner_sittings(&runs, &strikes, topics, &messages, None) {
+        let seconds: i64 = sitting
+            .gaps(None)
+            .iter()
+            .filter(|(end, _)| end.with_timezone(now.offset()).date_naive() == day)
+            .map(|(_, seconds)| *seconds)
+            .sum();
+        if seconds < LEAST_MEASURED_SECONDS {
+            continue;
+        }
+        total_seconds += seconds;
+        measured = true;
+    }
+    Ok(measured.then(|| minutes(total_seconds)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +560,123 @@ mod tests {
         assert_eq!(day("2026-11-15T04:00:00+01:00"), "2026-11-15");
         assert_eq!(day("2026-11-15T02:30:00+00:00"), "2026-11-14");
         assert_eq!(day("2026-11-15T03:00:00+00:00"), "2026-11-15");
+    }
+
+    #[test]
+    fn examiner_sittings_measure_time_today_and_skip_struck_or_short_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::vault::init(dir.path()).unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let runs_file = vault.root.join(".opsimath").join("runs.json");
+        std::fs::create_dir_all(runs_file.parent().unwrap()).unwrap();
+        let run_start = at("2026-11-15T09:00:00+00:00");
+        let run_close = at("2026-11-15T11:30:00+00:00");
+        let runs = vec![Run {
+            entry: Entry {
+                id: "e1".to_string(),
+                host: "fake".to_string(),
+                name: "opsi-examiner".to_string(),
+                role: session::EXAMINER.to_string(),
+                topic: None,
+                node: None,
+                started: run_start,
+                instance: None,
+                claimed: false,
+            },
+            closed: Some(run_close),
+            follows: None,
+        }];
+        std::fs::write(&runs_file, serde_json::to_string(&runs).unwrap()).unwrap();
+
+        let rec = |ts: &str, kind: Kind| Record {
+            ts: at(ts),
+            node: "a".to_string(),
+            kind,
+            grade: Some(Grade::Good),
+            level: None,
+            assisted: false,
+            grader: crate::evidence::Grader::Examiner,
+            session: "e1".to_string(),
+            role: Some(session::EXAMINER.to_string()),
+            question: None,
+            note: None,
+            of: None,
+            ruling: None,
+            struck: None,
+            message: None,
+            since: None,
+            until: None,
+            run: Some(run_start),
+        };
+        // Gaps: 09:00->09:10 (10m), 09:10->09:35 (25m -> capped at 15m),
+        // 09:35->11:20 (105m -> break, 0m), 11:20->close 11:30 (10m). Total = 35m.
+        let records = vec![
+            rec("2026-11-15T09:10:00+00:00", Kind::Review),
+            rec("2026-11-15T09:35:00+00:00", Kind::Review),
+            rec("2026-11-15T11:20:00+00:00", Kind::Gate),
+        ];
+        let graph: crate::graph::Graph = toml::from_str(
+            "[[module]]\nid=\"m\"\ntitle=\"M\"\n[[node]]\nid=\"a\"\ntitle=\"A\"\nmodule=\"m\"\n",
+        )
+        .unwrap();
+        let topic = Topic {
+            name: "t".to_string(),
+            dir: dir.path().join("t"),
+            graph,
+            records: records.clone(),
+            log: records,
+        };
+        let now = at("2026-11-15T12:00:00+00:00");
+        assert_eq!(
+            examiner_today(&vault, std::slice::from_ref(&topic), now).unwrap(),
+            Some(35)
+        );
+
+        // A struck examiner run counts nothing.
+        let mut struck_topic = topic.clone();
+        struck_topic.log.push(Record {
+            ts: at("2026-11-15T11:40:00+00:00"),
+            node: "a".to_string(),
+            kind: Kind::Strike,
+            grade: None,
+            level: None,
+            assisted: false,
+            grader: crate::evidence::Grader::Dean,
+            session: "d1".to_string(),
+            role: Some(session::DEAN.to_string()),
+            question: None,
+            note: Some("mistake".to_string()),
+            of: None,
+            ruling: None,
+            struck: Some("e1".to_string()),
+            message: None,
+            since: Some(run_start),
+            until: None,
+            run: None,
+        });
+        assert_eq!(examiner_today(&vault, &[struck_topic], now).unwrap(), None);
+
+        // Once an examiner sitting reaches 45 minutes, `lines` reports the time.
+        let line_now = at("2026-11-15T11:45:00+00:00");
+        let mid = rec("2026-11-15T11:35:00+00:00", Kind::Review);
+        let last = rec("2026-11-15T11:45:00+00:00", Kind::Gate);
+        let mut long_topic = topic;
+        long_topic.records.push(mid);
+        long_topic.records.push(last.clone());
+        let out = lines(
+            &vault,
+            &[long_topic],
+            &[],
+            "t",
+            &last,
+            Some(&runs[0].entry),
+            line_now,
+        )
+        .unwrap();
+        assert!(
+            out.iter()
+                .any(|line| line.starts_with("Examiner time today: about 50 min")),
+            "{out:?}"
+        );
     }
 }
