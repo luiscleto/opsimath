@@ -58,11 +58,20 @@ Builder and scout work without you. With Claude Code they start with
 `--permission-mode auto`. With other CLIs they may stop at a permission prompt,
 unless `[agent] unattended` in `opsimath.toml` gives them their own command.
 
-## Without herdr-core (hc)
+## Terminal sessions: with and without hc
+
+With `hc` and `[learner] channel = false` (the default), sessions run in
+terminals:
+
+- If the [Herdr app](https://herdr.dev) is installed, each new session opens in
+  its own tab and comes to the front.
+- Without the Herdr app, `opsi start` prints an `hc attach <name>` line instead
+  of opening a tab, and the calling session stays open to pass that line on.
 
 Without `hc`, `opsi init` does not offer to start the dean: run
 `cd ~/learning && opsi start dean` instead, or open your agent in `~/learning`.
-`opsi start` prints a first message to paste into a new agent session.
+`opsi start` prints a first message to paste into a new agent session, plus a
+ready-to-run shell command with `OPSI_ROLE` and `OPSI_SESSION` set.
 
 `opsi --skill` prints a manual for agents. Saved as an Agent Skill
 ([`skills/opsimath/SKILL.md`](../skills/opsimath/SKILL.md)), it lets an agent
@@ -76,8 +85,9 @@ desktop app or the Herdr panel) that shows the conversation instead of their
 terminals. The surface sends your answers with `opsi reply`, and anything you
 say first with `opsi tell`, each with any files you attach. A session can send
 you files too, such as a diagram or a plot, and place each in its words. New
-sessions then open their tabs in the background. A session cannot post again,
-or grade you, until you have answered it.
+sessions then start in the background (in background tabs if `herdr-app` is
+running, or headless under `hc`). A session cannot post again, or grade you,
+until you have answered it.
 
 The channel is off by default, and while it is off `say`, `ask`, `reply`,
 `tell` and `poke` refuse. Builders and scouts never use it.
@@ -106,13 +116,14 @@ opsi topic hold <name> [--today | --until DATE]
 opsi topic resume <name>              bring a held subject back
 opsi graph lint [topic]               check graph.toml
 opsi map [topic]                      progress per subject and state per lesson
-opsi brief <topic> [node...] [--json] read-only tutor briefing with exam isolation
+opsi brief <topic> [node...] [--json] tutor briefing for a lesson or review,
+                                      without exam notes or rubrics
 opsi recap [topic] [node...] [--drop] queue, list or drop requested review lessons
 opsi today [--minutes N | --hours H | --more N]
                                       the day in order, sized to its minutes (--more:
                                       N from now, on top of those done and those
-                                      lessons under way have used), and what opens
-                                      in the next 14 days
+                                      lessons under way have used), and what is coming
+                                      up (next lesson plus exams/projects in 14 days)
 opsi week                             this week's slots (fixed profile)
 opsi due                              lessons due for review
 opsi resources <topic> [node]         sources listed for each lesson
@@ -153,8 +164,9 @@ opsi role release                     stop being the dean; the terminal stays
 opsi roles install [--dry-run] [--overwrite]
                                       in a vault, write hc templates, so
                                       `hc run opsi-tutor` starts a role by hand
-opsi start dean [--dry-run]           open the dean, or show it if open
-opsi start dean <topic> <node> [--dry-run]
+opsi start dean [--dry-run] [--with A]
+                                      open the dean, or show it if open
+opsi start dean <topic> <node> [--dry-run] [--with A]
                                       the same, for the placement check of
                                       that lesson's part
 opsi start tutor <topic> --about <node>... [--dry-run] [--with A]
