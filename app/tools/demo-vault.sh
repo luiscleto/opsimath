@@ -62,6 +62,12 @@
 #   price in it, and a hint with formulas in it.
 # exam-math: an examiner's question holds formulas, and so does its answer to the
 #   learner's question about it.
+# capstone-ready: a part whose lessons are worked through and whose capstone is ready.
+# capstone-confirmed: a capstone just confirmed, with its examiner results card and next step.
+# recap: a recap step after a missed quick check, alongside the next lesson.
+# quick-check: a week-old optional quick check quietly at the end of today's plan.
+# faded: a subject with fading and faded lessons, for the Subjects sheet and Go over.
+# reentry: two finished parts with faded lessons, offering the quiet re-entry sitting.
 # long-SCENE: SCENE with 40-character subject names and 60-character lesson titles.
 #
 # Run the app with the PATH it prints, so `opsi` finds the stand-in `hc` and starts no
@@ -283,6 +289,278 @@ if [ "$scene" = ten-subjects ]; then
       "$title" "$first" >"$dir/$topic/graph.toml"
   done
 fi
+case $scene in
+capstone-ready | capstone-confirmed | recap | quick-check | faded | reentry)
+  if [ "$scene" = reentry ]; then
+    cat >"$dir/rust/graph.toml" <<EOF
+title = "$rust"
+
+[[module]]
+id = "r1"
+title = "Basics"
+
+[[node]]
+id = "r1.1"
+title = "Variables and types"
+module = "r1"
+
+[[node]]
+id = "r1.2"
+title = "Basics capstone"
+module = "r1"
+capstone = true
+requires = ["r1.1"]
+covers = { "r1.1" = 0.8 }
+
+[[module]]
+id = "r4"
+title = "Ownership"
+
+[[node]]
+id = "r4.1"
+title = "$moves"
+module = "r4"
+requires = ["r1.2"]
+
+[[node]]
+id = "r4.2"
+title = "Ownership capstone"
+module = "r4"
+capstone = true
+requires = ["r4.1"]
+covers = { "r4.1" = 0.8 }
+
+[[module]]
+id = "r9"
+title = "Errors"
+
+[[node]]
+id = "r9.1"
+title = "$recoverable"
+module = "r9"
+requires = ["r4.2"]
+
+[[node]]
+id = "r9.2"
+title = "$question"
+module = "r9"
+requires = ["r9.1"]
+EOF
+  elif [ "$scene" = faded ]; then
+    cat >"$dir/rust/graph.toml" <<EOF
+title = "$rust"
+
+[[module]]
+id = "r4"
+title = "Ownership"
+
+[[node]]
+id = "r4.1"
+title = "$moves"
+module = "r4"
+
+[[node]]
+id = "r4.2"
+title = "Borrowing and slices"
+module = "r4"
+requires = ["r4.1"]
+
+[[node]]
+id = "r4.3"
+title = "Ownership capstone"
+module = "r4"
+capstone = true
+requires = ["r4.1", "r4.2"]
+covers = { "r4.1" = 0.8, "r4.2" = 0.8 }
+
+[[module]]
+id = "r9"
+title = "Errors"
+
+[[node]]
+id = "r9.1"
+title = "$recoverable"
+module = "r9"
+requires = ["r4.3"]
+
+[[node]]
+id = "r9.2"
+title = "$question"
+module = "r9"
+requires = ["r9.1"]
+
+[[node]]
+id = "r9.3"
+title = "Errors capstone"
+module = "r9"
+capstone = true
+requires = ["r9.1", "r9.2"]
+covers = { "r9.1" = 0.8, "r9.2" = 0.8 }
+EOF
+  else
+    cat >"$dir/rust/graph.toml" <<EOF
+title = "$rust"
+
+[[module]]
+id = "r4"
+title = "Ownership"
+
+[[node]]
+id = "r4.1"
+title = "$moves"
+module = "r4"
+
+[[node]]
+id = "r4.2"
+title = "Borrowing and slices"
+module = "r4"
+requires = ["r4.1"]
+
+[[node]]
+id = "r4.3"
+title = "Ownership capstone"
+module = "r4"
+capstone = true
+requires = ["r4.1", "r4.2"]
+covers = { "r4.1" = 0.8, "r4.2" = 0.8 }
+
+[[module]]
+id = "r9"
+title = "Errors"
+
+[[node]]
+id = "r9.1"
+title = "$recoverable"
+module = "r9"
+requires = ["r4.3"]
+
+[[node]]
+id = "r9.2"
+title = "$question"
+module = "r9"
+requires = ["r9.1"]
+
+[[node]]
+id = "r9.3"
+title = "Errors capstone"
+module = "r9"
+capstone = true
+requires = ["r9.1", "r9.2"]
+covers = { "r9.1" = 0.8, "r9.2" = 0.8 }
+EOF
+  fi
+  mkdir -p "$dir/.opsimath"
+  dean=$(entry t5 opsi-dean dean "" 40)
+  echo '{"address":"t5","name":"opsi-dean","labels":{}}' >"$fake/get-t5"
+  echo '{"address":"t2","name":"opsi-examiner","labels":{}}' >"$fake/get-t2"
+  register "$dean"
+  live "$(term t5 opsi-dean idle)"
+  exam_record() {
+    local at_min=$1
+    shift
+    local ex
+    ex=$(entry t2 opsi-examiner examiner "" $((at_min + 10)))
+    register "$dean,$ex"
+    live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+    local q
+    q=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago $((at_min + 5))) "$opsi" --vault "$dir" ask "Explain the key idea.")
+    as "" $((at_min + 2)) reply "$q" "Answered in full."
+    as t2 "$at_min" "$@"
+    keep "$ex" $((at_min - 2))
+  }
+  case $scene in
+  capstone-ready)
+    OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    as t5 30 say "Ownership is worked through. Its capstone is open whenever you are ready."
+    register ""
+    live ""
+    keep "$dean" 28
+    ;;
+  capstone-confirmed)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 2900) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    exam=$(entry t2 opsi-examiner examiner "" 30)
+    register "$dean,$exam"
+    live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+    as t2 28 say "Capstone on Ownership. One scenario covering moves, borrows and slices. No hints, and feedback at the end."
+    q=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 26) "$opsi" --vault "$dir" ask "Walk through why returning a \`&str\` slice into a local \`String\` fails to compile, and show how moving ownership or borrowing from the caller fixes it.")
+    as "" 15 reply "$q" "The local String is dropped when the function returns, so a slice into it would dangle. Either return the owned String or take a &str borrowed from the caller so the slice lives as long as the input."
+    as t2 11 record rust r4.3 gate pass --question "ownership capstone" \
+      --note "Clear on ownership transfer, borrowed slices and lifetime tie-back to the caller."
+    as t2 9 say --results "Part “Ownership” is confirmed: Moves and copies, and Borrowing and slices. Next is Recoverable errors with Result."
+    register "$dean"
+    live "$(term t5 opsi-dean idle)"
+    keep "$dean"
+    keep "$exam" 5
+    "$opsi" --vault "$dir" today --minutes 60 >/dev/null
+    ;;
+  recap)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    "$opsi" --vault "$dir" today --minutes 60 >/dev/null
+    OPSI_NOW=$(ago 20000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 19000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    exam_record 14400 record rust r4.3 gate pass --question "ownership capstone"
+    OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    exam=$(entry t2 opsi-examiner examiner "" 30)
+    register "$dean,$exam"
+    live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
+    as t2 25 say "A quick check on Ownership."
+    q=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 24) "$opsi" --vault "$dir" ask "Does assigning a \`String\` to a second binding copy its bytes or move ownership?")
+    as "" 22 reply "$q" "It copies the header and shares the buffer, so both bindings stay valid."
+    as t2 20 record rust r4.1 review fail --question "String move vs copy" \
+      --note "String moves ownership on assignment; the first binding is no longer usable."
+    as t2 18 say --results "Quick check finished. Moves and copies slipped; a short recap is on today's plan."
+    register ""
+    live ""
+    keep "$dean" 28
+    keep "$exam" 15
+    ;;
+  quick-check)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 50000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 49000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    exam_record 45000 record rust r4.3 gate pass --question "ownership capstone"
+    exam_record 14400 record rust r4.2 review good --question "borrowing and slices"
+    OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    as t5 30 say "Today starts with Recoverable errors with Result. An optional quick check is at the end if you feel like one."
+    register ""
+    live ""
+    keep "$dean" 28
+    ;;
+  faded)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 400000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 399000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
+    exam_record 395000 record rust r4.3 gate pass --question "ownership capstone"
+    exam_record 180000 record rust r4.2 review good --question "borrowing and slices"
+    OPSI_NOW=$(ago 45000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
+    OPSI_NOW=$(ago 1500) "$opsi" --vault "$dir" override rust r9.2 2 --note "placed by hand" >/dev/null
+    as t5 30 say "Continue with Result and the ? operator whenever you are ready."
+    register ""
+    live ""
+    keep "$dean" 28
+    ;;
+  reentry)
+    "$opsi" --vault "$dir" topic hold go >/dev/null
+    OPSI_NOW=$(ago 140000) "$opsi" --vault "$dir" override rust r1.1 3 --note "placed by hand" >/dev/null
+    exam_record 138000 record rust r1.2 gate pass --question "basics capstone"
+    OPSI_NOW=$(ago 135000) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
+    exam_record 130000 record rust r4.2 gate pass --question "ownership capstone"
+    OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.1 1 --note "placed by hand" >/dev/null
+    as t5 30 say "Welcome back. You can pick up with Recoverable errors with Result, or start with a sitting to see what has slipped."
+    register ""
+    live ""
+    keep "$dean" 28
+    ;;
+  esac
+  echo "PATH=$dir/fake-bin:\$PATH"
+  exit 0
+  ;;
+esac
+
 OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
 OPSI_NOW=$(ago 43200) "$opsi" --vault "$dir" override rust r4.1 4 --note "placed by hand" >/dev/null
 cat >>"$dir/rust/resources.md" <<'EOF'
