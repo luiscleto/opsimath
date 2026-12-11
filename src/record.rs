@@ -149,10 +149,14 @@ fn check_role(record: &Record, topic: &str) -> Result<()> {
     for kind in kinds {
         names.push(kind.name());
     }
-    let allowed = match names.as_slice() {
-        [] => "notes, not evidence".to_string(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    let allowed = if role == "tutor" {
+        "lesson, practice, lab and cold review".to_string()
+    } else {
+        match names.as_slice() {
+            [] => "notes, not evidence".to_string(),
+            [one] => one.to_string(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        }
     };
     bail!(
         "a {role} records only {allowed}; `{}` comes from {}",
@@ -259,6 +263,23 @@ pub fn validate(
         _ => {}
     }
 
+    if record.role.as_deref() == Some("tutor") {
+        if matches!(record.kind, Kind::Review | Kind::Lesson | Kind::Practice)
+            && record.grader != Grader::Tutor
+        {
+            bail!(
+                "a tutor records {} as grader `tutor`, not `{}`",
+                record.kind.name(),
+                record.grader.name()
+            );
+        }
+        if record.kind == Kind::Lab && !matches!(record.grader, Grader::Tutor | Grader::Machine) {
+            bail!(
+                "a tutor records lab as grader `tutor` or `machine`, not `{}`",
+                record.grader.name()
+            );
+        }
+    }
     if record.role.as_deref() == Some("tutor") && record.kind == Kind::Review {
         check_tutor_review(topics, state, topic, record, run, &same_session)?;
     } else {
@@ -453,9 +474,11 @@ pub fn validate(
 }
 
 /// A tutor opened on a lesson may record cold `review` checks on up to three non-provisional
-/// one-hop foundations before any `practice` or `lab` in the run; a tutor opened on a subject
-/// with no lesson may record cold `review` checks on any card-bearing lesson of that subject,
-/// once per node per run, before `practice` or `lab` on that node.
+/// one-hop foundations before teaching (`lesson`, `practice` or `lab`) in the run, or a cold
+/// `review good` on its own lesson when already at level 3 or above before teaching it. A
+/// subject-scoped review tutor or a tutor outside `hc` (`OPSI_ROLE=tutor` with `OPSI_SESSION`)
+/// may record cold `review` checks on any non-provisional card-bearing lesson once per node
+/// per sitting, before teaching that node.
 fn check_tutor_review(
     topics: &[Topic],
     state: &State,
@@ -464,20 +487,57 @@ fn check_tutor_review(
     run: Option<&Entry>,
     same_session: &dyn Fn(&Record) -> bool,
 ) -> Result<()> {
+    let key = node_key(topic, &record.node);
+    if state
+        .node(&key)
+        .is_some_and(|node| node.progress.provisional)
+    {
+        bail!("{key} is an unconfirmed placement, so only an examiner confirms or reviews it");
+    }
+    let check_node_order = || -> Result<()> {
+        if let Some(topic_data) = topics.iter().find(|t| t.name == topic) {
+            for earlier in &topic_data.records {
+                if !same_session(earlier) || earlier.node != record.node {
+                    continue;
+                }
+                if earlier.kind == Kind::Review {
+                    bail!("{key} was already checked in this sitting");
+                }
+                if matches!(earlier.kind, Kind::Lesson | Kind::Practice | Kind::Lab) {
+                    bail!(
+                        "a cold review of {key} comes before lesson, practice or lab on it in \
+                         this sitting"
+                    );
+                }
+            }
+        }
+        Ok(())
+    };
     let Some(run) = run.filter(|entry| entry.role == "tutor") else {
-        return check_role(record, topic);
+        if record.session == MANUAL_SESSION {
+            bail!("set OPSI_SESSION to record a tutor's cold review outside hc");
+        }
+        return check_node_order();
     };
     let Some(run_topic) = run.topic.as_deref() else {
-        return check_role(record, topic);
+        return check_node_order();
     };
-    let key = node_key(topic, &record.node);
     if let Some(lesson_id) = run.node.as_deref() {
         let own = node_key(run_topic, lesson_id);
         if key == own {
-            bail!(
-                "this tutor teaches {own}, so it cannot record a cold review on it; \
-                 an examiner examines the lesson"
-            );
+            if state.level(&own) < 3 {
+                bail!(
+                    "this tutor teaches {own}, which is below level 3; only a lesson already \
+                     worked through takes a cold review"
+                );
+            }
+            if record.grade != Some(Grade::Good) {
+                bail!(
+                    "a tutor on {own} records only cold `review good` on it; if the learner \
+                     missed it, teach it with `lesson`"
+                );
+            }
+            return check_node_order();
         }
         let is_foundation = topics
             .iter()
@@ -494,22 +554,16 @@ fn check_tutor_review(
                  (requires, or covers 0.4 and up); {key} is not one"
             );
         }
-        if state
-            .node(&key)
-            .is_some_and(|node| node.progress.provisional)
-        {
-            bail!("{key} is an unconfirmed placement, so only an examiner confirms or reviews it");
-        }
         let mut reviews_in_run = 0usize;
         for candidate in topics {
             for earlier in &candidate.records {
                 if !same_session(earlier) {
                     continue;
                 }
-                if matches!(earlier.kind, Kind::Practice | Kind::Lab) {
+                if matches!(earlier.kind, Kind::Lesson | Kind::Practice | Kind::Lab) {
                     bail!(
-                        "a tutor's cold foundation check comes before practice or lab in the \
-                         sitting"
+                        "a tutor's cold foundation check comes before lesson, practice or lab in \
+                         the sitting"
                     );
                 }
                 if earlier.kind == Kind::Review {
@@ -530,22 +584,7 @@ fn check_tutor_review(
         if topic != run_topic {
             bail!("this review tutor is opened on {run_topic}, not {topic}");
         }
-        if let Some(topic_data) = topics.iter().find(|t| t.name == topic) {
-            for earlier in &topic_data.records {
-                if !same_session(earlier) || earlier.node != record.node {
-                    continue;
-                }
-                if earlier.kind == Kind::Review {
-                    bail!("{key} was already checked in this sitting");
-                }
-                if matches!(earlier.kind, Kind::Practice | Kind::Lab) {
-                    bail!(
-                        "a cold review of {key} comes before practice or lab on it in this \
-                         sitting"
-                    );
-                }
-            }
-        }
+        check_node_order()?;
     }
     Ok(())
 }
@@ -1158,12 +1197,19 @@ module = "m"
 
     #[test]
     fn rule_2_tutor_cannot_examine() {
-        let mut review = rec(at(5, 9), Kind::Review, Some(Grade::Good), "exam-1");
-        assert!(check(level_3_on_day_1(), &review).is_ok());
-        review.role = Some("tutor".to_string());
-        assert!(refusal(level_3_on_day_1(), &review).contains(
-            "a tutor records only lesson, practice and lab; `review` comes from an examiner"
+        let mut gate = rec(at(5, 9), Kind::Gate, Some(Grade::Good), "exam-1");
+        assert!(check(level_3_on_day_1(), &gate).is_ok());
+        gate.role = Some("tutor".to_string());
+        assert!(refusal(level_3_on_day_1(), &gate).contains(
+            "a tutor records only lesson, practice, lab and cold review; `gate` comes from an \
+             examiner"
         ));
+        let mut review = rec(at(5, 9), Kind::Review, Some(Grade::Good), "exam-1");
+        review.role = Some("tutor".to_string());
+        assert!(
+            refusal(level_3_on_day_1(), &review)
+                .contains("a tutor records review as grader `tutor`, not `examiner`")
+        );
         let mut lesson = rec(at(5, 9), Kind::Lesson, None, "exam-1");
         lesson.role = Some("tutor".to_string());
         assert!(check(level_3_on_day_1(), &lesson).is_ok());
@@ -1765,5 +1811,191 @@ covers = { a = 0.6 }
         let topics = make(records);
         let state = state::derive(&topics, &config, on_time.ts);
         assert!(validate(&topics, &state, &config, "t", &on_time, None).is_ok());
+    }
+
+    #[test]
+    fn tutor_cold_review_works_outside_hc_on_own_level_3_and_closes_boundary_gaps() {
+        let graph: Graph = toml::from_str(
+            r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "f1"
+title = "F1"
+module = "m"
+[[node]]
+id = "prov"
+title = "Prov"
+module = "m"
+[[node]]
+id = "own"
+title = "Own"
+module = "m"
+requires = ["f1", "prov"]
+"#,
+        )
+        .unwrap();
+        let make = |records: Vec<Record>| {
+            vec![Topic {
+                name: "t".to_string(),
+                dir: std::path::PathBuf::new(),
+                graph: graph.clone(),
+                log: records.clone(),
+                records,
+            }]
+        };
+        let mut base = Vec::new();
+        for id in ["f1", "own"] {
+            let mut ov = rec(at(1, 9), Kind::Override, None, "manual");
+            ov.node = id.to_string();
+            ov.level = Some(4);
+            ov.note = some("done");
+            base.push(ov);
+        }
+        let mut diag = rec(at(1, 9), Kind::Diagnostic, None, "dean-1");
+        diag.node = "prov".to_string();
+        diag.level = Some(4);
+        base.push(diag);
+
+        let config = Config {
+            gate_min_gap_hours: 0,
+            ..Default::default()
+        };
+
+        let make_tr = |session: &str, node: &str, grade: Grade, ts: Time, run_ts: Option<Time>| {
+            let mut r = rec(ts, Kind::Review, Some(grade), session);
+            r.node = node.to_string();
+            r.role = some("tutor");
+            r.grader = Grader::Tutor;
+            r.run = run_ts;
+            r
+        };
+
+        // Outside hc (run = None, OPSI_ROLE=tutor, OPSI_SESSION=tutor-rev): allowed on f1,
+        // refused on provisional, refused if grader != Tutor, refused without OPSI_SESSION,
+        // refused after Lesson on f1 in same session.
+        let topics = make(base.clone());
+        let state = state::derive(&topics, &config, at(10, 9));
+        let ok_outside = make_tr("tutor-rev", "f1", Grade::Good, at(10, 9), None);
+        assert!(validate(&topics, &state, &config, "t", &ok_outside, None).is_ok());
+        assert!(
+            validate(
+                &topics,
+                &state,
+                &config,
+                "t",
+                &make_tr("tutor-rev", "prov", Grade::Good, at(10, 9), None),
+                None
+            )
+            .is_err()
+        );
+        let mut bad_grader = ok_outside.clone();
+        bad_grader.grader = Grader::Examiner;
+        assert!(validate(&topics, &state, &config, "t", &bad_grader, None).is_err());
+        let no_session = make_tr(MANUAL_SESSION, "f1", Grade::Good, at(10, 9), None);
+        assert!(validate(&topics, &state, &config, "t", &no_session, None).is_err());
+
+        let mut after_lesson = base.clone();
+        let mut les = rec(at(10, 8), Kind::Lesson, None, "tutor-rev");
+        les.node = "f1".to_string();
+        les.role = some("tutor");
+        after_lesson.push(les);
+        let topics_l = make(after_lesson);
+        let state_l = state::derive(&topics_l, &config, at(10, 9));
+        assert!(validate(&topics_l, &state_l, &config, "t", &ok_outside, None).is_err());
+
+        // Single-lesson tutor on level-3+ node `own`: allows cold `review good` on `own` once
+        // before Lesson/Practice/Lab, refuses `review again` on `own`, refuses after Lesson.
+        let own_run = Entry {
+            id: "t-own".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-t-own".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("t".to_string()),
+            node: Some("own".to_string()),
+            started: at(10, 9),
+            instance: None,
+            claimed: false,
+        };
+        let own_good = make_tr("t-own", "own", Grade::Good, at(10, 10), Some(at(10, 9)));
+        assert!(validate(&topics, &state, &config, "t", &own_good, Some(&own_run)).is_ok());
+        let own_again = make_tr("t-own", "own", Grade::Again, at(10, 10), Some(at(10, 9)));
+        assert!(validate(&topics, &state, &config, "t", &own_again, Some(&own_run)).is_err());
+
+        // After recording Lesson on `own`, neither `own` nor foundation `f1` accepts cold review.
+        let mut own_taught = base.clone();
+        let mut own_les = rec(at(10, 10), Kind::Lesson, None, "t-own");
+        own_les.node = "own".to_string();
+        own_les.role = some("tutor");
+        own_les.run = Some(at(10, 9));
+        own_taught.push(own_les);
+        let topics_own = make(own_taught);
+        let state_own = state::derive(&topics_own, &config, at(10, 11));
+        assert!(
+            validate(
+                &topics_own,
+                &state_own,
+                &config,
+                "t",
+                &make_tr("t-own", "own", Grade::Good, at(10, 11), Some(at(10, 9))),
+                Some(&own_run)
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                &topics_own,
+                &state_own,
+                &config,
+                "t",
+                &make_tr("t-own", "f1", Grade::Good, at(10, 11), Some(at(10, 9))),
+                Some(&own_run)
+            )
+            .is_err()
+        );
+
+        // Subject-scoped review tutor refuses provisional placement and refuses after Lesson.
+        let review_run = Entry {
+            id: "t-rev".to_string(),
+            host: "fake".to_string(),
+            name: "opsi-tutor-t".to_string(),
+            role: "tutor".to_string(),
+            topic: Some("t".to_string()),
+            node: None,
+            started: at(10, 9),
+            instance: None,
+            claimed: false,
+        };
+        assert!(
+            validate(
+                &topics,
+                &state,
+                &config,
+                "t",
+                &make_tr("t-rev", "prov", Grade::Good, at(10, 10), Some(at(10, 9))),
+                Some(&review_run)
+            )
+            .is_err()
+        );
+        let mut rev_taught = base;
+        let mut rev_les = rec(at(10, 10), Kind::Lesson, None, "t-rev");
+        rev_les.node = "f1".to_string();
+        rev_les.role = some("tutor");
+        rev_les.run = Some(at(10, 9));
+        rev_taught.push(rev_les);
+        let topics_rev = make(rev_taught);
+        let state_rev = state::derive(&topics_rev, &config, at(10, 11));
+        assert!(
+            validate(
+                &topics_rev,
+                &state_rev,
+                &config,
+                "t",
+                &make_tr("t-rev", "f1", Grade::Good, at(10, 11), Some(at(10, 9))),
+                Some(&review_run)
+            )
+            .is_err()
+        );
     }
 }

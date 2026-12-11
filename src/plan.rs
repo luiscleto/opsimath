@@ -1524,16 +1524,14 @@ fn agenda(
                     Some(vec!["examiner".to_string()])
                 }
             }
-            StepKind::Lesson if step.recap && step.nodes.len() > 1 => {
-                step.topic.as_ref().map(|topic| {
-                    let mut args = vec!["tutor".to_string(), topic.clone(), "--about".to_string()];
-                    for node in &step.nodes {
-                        let id = node.split_once('/').map_or(node.as_str(), |(_, id)| id);
-                        args.push(id.to_string());
-                    }
-                    args
-                })
-            }
+            StepKind::Lesson if step.recap => step.topic.as_ref().map(|topic| {
+                let mut args = vec!["tutor".to_string(), topic.clone(), "--about".to_string()];
+                for node in &step.nodes {
+                    let id = node.split_once('/').map_or(node.as_str(), |(_, id)| id);
+                    args.push(id.to_string());
+                }
+                args
+            }),
             StepKind::Lesson => on_lesson("tutor"),
             _ => on_lesson("dean"),
         };
@@ -1950,7 +1948,7 @@ mod tests {
             grade,
             level: None,
             assisted: false,
-            grader: Grader::Tutor,
+            grader: crate::record::default_grader(kind),
             session: "s".to_string(),
             role: None,
             question: None,
@@ -3089,13 +3087,13 @@ requires = ["a"]
         // stands in for its review. h is held until Tuesday 11-10, with b due.
         let mut records = vec![placed_at_4("a", "01")];
         records.extend(level_3("g", "02"));
-        records.push(rec("2026-11-06T19:10:00+00:00", "a", Kind::Lesson, None));
+        records.push(rec("2026-11-06T19:10:00+00:00", "n", Kind::Lesson, None));
         let held = format!(
             "hold = {{ until = \"2026-11-10\" }}\n{}",
             graph(&[("m", &["b"])])
         );
         let topics = vec![
-            named_topic("t", &graph(&[("m", &["a", "g"])]), records),
+            named_topic("t", &graph(&[("m", &["a", "g", "n"])]), records),
             named_topic("h", &held, vec![placed_at_4("b", "01")]),
         ];
         let mut config = Config::default();
@@ -3883,7 +3881,14 @@ module = "m"
         assert!(!recap.daily_limit, "recap is outside new_per_day");
         assert_eq!(
             recap.start.as_deref(),
-            Some(&["tutor".to_string(), "t".to_string(), "a".to_string()][..])
+            Some(
+                &[
+                    "tutor".to_string(),
+                    "t".to_string(),
+                    "--about".to_string(),
+                    "a".to_string()
+                ][..]
+            )
         );
         let next = today
             .agenda

@@ -208,7 +208,16 @@ pub fn check_record(
         }
         Kind::Review if run.role == "tutor" => {
             // A tutor's warm-up reply can carry several cold review checks on distinct nodes,
-            // never two on the same node and never sharing a reply with another grade kind.
+            // never after teaching has begun, never two on the same node, and never sharing a
+            // reply with another grade kind.
+            let taught_already = mine.iter().any(|(earlier_topic, earlier)| {
+                matches!(earlier.kind, Kind::Lesson | Kind::Practice | Kind::Lab)
+                    && (run.node.is_some()
+                        || (*earlier_topic == topic && earlier.node == record.node))
+            });
+            if taught_already {
+                bail!("a tutor's cold review check comes before teaching in the sitting");
+            }
             let clash = mine.iter().any(|(earlier_topic, earlier)| {
                 is_grade(earlier)
                     && rests_here(earlier)
@@ -397,5 +406,38 @@ mod tests {
         let mut examiner = tutor;
         examiner.role = "examiner".to_string();
         assert!(check_record(&replied, &topics, "rust", &second, &examiner, true).is_err());
+    }
+
+    #[test]
+    fn tutor_multi_review_reply_is_refused_after_teaching_begins() {
+        let tutor = run();
+        let replied = vec![
+            msg("m1", 1, MessageKind::Ask),
+            msg("m2", 2, MessageKind::Reply),
+            msg("m3", 3, MessageKind::Ask),
+            msg("m4", 4, MessageKind::Reply),
+        ];
+        let mut taught = lesson();
+        taught.node = "r1.1".to_string();
+        taught.kind = Kind::Lesson;
+        let topics = vec![Topic {
+            name: "rust".to_string(),
+            dir: std::path::PathBuf::from("rust"),
+            graph: crate::graph::Graph::default(),
+            records: vec![taught.clone()],
+            log: vec![taught],
+        }];
+        let mut rev = lesson();
+        rev.node = "r1.0".to_string();
+        rev.kind = Kind::Review;
+        rev.grade = Some(crate::evidence::Grade::Good);
+        assert!(check_record(&replied, &topics, "rust", &rev, &tutor, true).is_err());
+
+        // Review tutor (run.node = None): teaching r1.1 blocks review on r1.1, not on r1.0.
+        let mut review_tutor = tutor;
+        review_tutor.node = None;
+        assert!(check_record(&replied, &topics, "rust", &rev, &review_tutor, true).is_ok());
+        rev.node = "r1.1".to_string();
+        assert!(check_record(&replied, &topics, "rust", &rev, &review_tutor, true).is_err());
     }
 }

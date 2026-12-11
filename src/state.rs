@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::appeal;
 use crate::clock::Time;
 use crate::config::Config;
-use crate::evidence::{self, Grade, Kind, Record};
+use crate::evidence::{self, Grade, Grader, Kind, Record};
 use crate::graph::{CAPSTONE_COVER_MIN, Graph, Node, cover_weight, node_key};
 use crate::schedule::{ReviewCard, Scheduler};
 use crate::vault::Topic;
@@ -964,13 +964,21 @@ fn gives_credit(record: &Record) -> bool {
 
 /// Whether `record` is a tutor's cold review check.
 pub(crate) fn is_tutor_review(record: &Record) -> bool {
-    record.kind == Kind::Review && record.role.as_deref() == Some(crate::session::TUTOR)
+    record.kind == Kind::Review
+        && (record.role.as_deref() == Some(crate::session::TUTOR) || record.grader == Grader::Tutor)
 }
 
 /// Whether a tutor taught the node here (not a solo unassisted lab check).
 pub(crate) fn tutored(record: &Record) -> bool {
-    matches!(record.kind, Kind::Lesson | Kind::Practice | Kind::Lab)
-        && (record.role.as_deref() == Some(crate::session::TUTOR) || record.assisted)
+    match record.kind {
+        Kind::Lesson | Kind::Practice => true,
+        Kind::Lab => {
+            record.role.as_deref() == Some(crate::session::TUTOR)
+                || record.assisted
+                || record.grader == Grader::Tutor
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1852,7 +1860,9 @@ covers = { "a" = 0.5 }
             "due from the start of the day the card falls due"
         );
 
-        records.push(rec(at(8, 12), "a", Kind::Practice, Some(Grade::Good)));
+        let mut solo_lab = rec(at(8, 12), "a", Kind::Lab, Some(Grade::Good));
+        solo_lab.grader = Grader::Machine;
+        records.push(solo_lab);
         let state = derive(&[topic(GRAPH, records.clone())], &config, at(8, 13));
         assert_eq!(
             state.node("t/a").unwrap().card.clone().unwrap().due(),
@@ -3060,6 +3070,53 @@ covers = { a = 0.6, b = 0.7 }
         assert_eq!(
             levels_around_for_graph(&records, &review, "t", &graph),
             (4, 4)
+        );
+    }
+
+    #[test]
+    fn manual_lesson_and_tutor_graded_review_obey_role_boundaries() {
+        let config = Config::default();
+        let s0 = Scheduler::new(config.retention).start(at(1, 9)).stability();
+        // Manual `lesson` with no role resets grown stability back to S0 and starts tutor hold.
+        let mut grown = Vec::new();
+        let mut ov = rec(at(1, 9), "a", Kind::Override, None);
+        ov.level = Some(4);
+        ov.note = Some("done".to_string());
+        grown.push(ov.clone());
+        grown.push(rec(at(10, 9), "a", Kind::Review, Some(Grade::Good)));
+        grown.push(rec(at(12, 9), "a", Kind::Lesson, None));
+        let state = derive(&[topic(GRAPH, grown)], &config, at(12, 10));
+        let a = state.node("t/a").unwrap();
+        assert!((a.card.as_ref().unwrap().stability() - s0).abs() < 1e-9);
+        assert_eq!(a.last_tutored_at, Some(at(12, 9)));
+        assert!(a.tutor_held);
+
+        // Manual `lesson` with no role also clears `needs_recap` after a missed review.
+        let missed = vec![
+            ov,
+            rec(at(10, 9), "a", Kind::Review, Some(Grade::Again)),
+            rec(at(12, 9), "a", Kind::Lesson, None),
+        ];
+        let state = derive(&[topic(GRAPH, missed)], &config, at(12, 10));
+        let a = state.node("t/a").unwrap();
+        assert!(a.card.as_ref().unwrap().stability() <= s0);
+        assert!(a.tutor_held);
+        assert!(!a.needs_recap());
+
+        // Manual `--grader tutor` review on a provisional diagnostic placement does not confirm.
+        let mut diag = rec(at(1, 9), "a", Kind::Diagnostic, None);
+        diag.level = Some(4);
+        let mut manual_tutor_rev = rec(at(10, 9), "a", Kind::Review, Some(Grade::Good));
+        manual_tutor_rev.grader = Grader::Tutor;
+        let state = derive(
+            &[topic(GRAPH, vec![diag, manual_tutor_rev])],
+            &config,
+            at(10, 10),
+        );
+        let a = state.node("t/a").unwrap();
+        assert!(
+            a.progress.provisional,
+            "tutor-graded review must never confirm a provisional placement"
         );
     }
 }
