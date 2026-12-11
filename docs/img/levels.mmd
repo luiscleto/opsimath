@@ -1,18 +1,17 @@
 stateDiagram-v2
   direction TB
-  L0: 0 unaware
-  L1: 1 heard of it
-  L2: 2 can follow along
-  L3: 3 can do with help
-  L4: 4 can do alone
+  L0: 0 not started
+  L1: 1 in progress
+  L2: 2 in progress
+  L3: 3 worked through
+  L4: 4 confirmed
   L5: 5 can teach it
   [*] --> L0
   L0 --> L1: lesson
   L1 --> L2: practice or lab pass
-  L2 --> L3: 3 tasks passed unassisted at first answer, at most one miss or help between
-  L3 --> L4: gate pass, 20+ hours later by default
-  L4 --> L5: teach pass, and a review passed 30+ days after the last pass
-  L2 --> L1: review fail
-  L3 --> L2: review or gate fail
-  L4 --> L3: review or gate fail
-  L5 --> L4: review or gate fail
+  L2 --> L3: 3 unassisted passes (1 slip ok), or 1 unassisted part-project check
+  L3 --> L4: part-project walkthrough or exam pass, 20+ hours later by default
+  L4 --> L5: teach pass, and review 30+ days after last exam pass
+  L3 --> L3: review or gate miss (stays, faded + recap)
+  L4 --> L4: review or gate miss (stays, faded + recap)
+  L5 --> L5: review or gate miss (stays, faded + recap)

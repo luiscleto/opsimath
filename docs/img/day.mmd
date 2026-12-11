@@ -2,30 +2,23 @@ sequenceDiagram
   actor learner as Learner
   participant dean
   participant opsi
-  participant examiner
   participant tutor
   participant checker
+  participant examiner
   learner->>dean: what is next?
   dean->>opsi: opsi today
-  opsi-->>dean: notes, reviews, exams, next lesson
-  dean->>opsi: opsi start examiner
-  opsi->>examiner: tab Examiner
-  loop each review due
-    examiner->>learner: recall, then application
-    learner->>examiner: answers
-    examiner->>opsi: record review good
-  end
-  examiner->>learner: feedback
-  examiner->>opsi: opsi today
-  examiner->>learner: next is Slices. Start now, or stop for today?
-  learner->>examiner: now
-  examiner->>opsi: opsi start tutor rust r1.3
+  opsi-->>dean: notes, next lesson, optional quick check
+  dean->>opsi: opsi start tutor rust r1.3
   opsi->>tutor: tab Tutor rust/r1.3
-  opsi-xexaminer: close
+  tutor->>opsi: opsi brief rust r1.3
+  opsi-->>tutor: goal, notes, absorbed foundations
+  opt absorbed foundations
+    tutor->>learner: cold warm-up task
+    learner->>tutor: attempt
+    tutor->>opsi: record review good|again
+  end
   tutor->>opsi: record lesson
-  tutor->>learner: what would you do first?
-  learner->>tutor: attempt
-  loop each practice question
+  loop teach and practise
     tutor->>learner: one question
     learner->>tutor: answer
     tutor->>opsi: record practice pass --question
@@ -34,5 +27,16 @@ sequenceDiagram
   tutor->>opsi: opsi check rust r1.3
   opsi->>checker: run check_cmd
   checker-->>opsi: exit 0
-  opsi-->>tutor: check passed, level 3
-  tutor->>learner: your exam is on a later day
+  opsi-->>tutor: check passed, worked through
+  tutor->>opsi: opsi today
+  opt optional quick check, or part project on a later day
+    tutor->>learner: optional quick check (4 min). Start now, or stop?
+    learner->>tutor: now
+    tutor->>opsi: opsi start examiner
+    opsi->>examiner: tab Examiner
+    opsi-xtutor: close
+    examiner->>learner: one applied item
+    learner->>examiner: answer
+    examiner->>opsi: record review good|again
+    examiner->>learner: wrap-up
+  end
