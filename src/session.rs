@@ -752,6 +752,21 @@ mod tests {
             examiner.contains("right when that answer arrives") && examiner.contains("graph.toml"),
             "examiner must document review-again-then-gate-pass order and reading graph.toml"
         );
+        assert!(
+            examiner.contains("opsi today --json")
+                && examiner.contains("confirming the part")
+                && examiner.contains("talk through part project")
+                && examiner.contains("build part project"),
+            "examiner must read quick-check items from opsi today --json and distinguish part project build from talk-through"
+        );
+        assert!(
+            tutor.contains("build part project") && tutor.contains("talk through part project"),
+            "tutor hand-off must distinguish build part project from talk through part project"
+        );
+        assert!(
+            dean.contains("build part project") && dean.contains("talk through part project"),
+            "dean must distinguish build part project from talk through part project"
+        );
         let channel = include_str!("../roles/learner-channel.md")
             .split_whitespace()
             .collect::<Vec<_>>()

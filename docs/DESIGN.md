@@ -115,8 +115,13 @@ have passed. Passing the capstone confirms it (level 4) and confirms every
 lesson of that module it `covers` at 0.5 or more from 3 to 4, along with
 `covers` credit — except any module lesson with an unanswered miss, which stays
 at level 3 (`faded`, with its recap) and is neither confirmed nor credited until
-a later passing examiner `review` confirms it. A module without a capstone uses
-per-lesson gates. Lessons already at level 4 are never asked again.
+a later passing examiner `review` confirms it. Once its recap is done and the
+tutor hold has passed, `today` offers that lesson to the examiner as a one-item
+part-confirming quick check (`"kind": "reviews"`, `"capstone": true`, outside
+the weekly limit and even in the last part or a finished subject) until it is
+confirmed; a capstone module is not finished until every lesson covered at 0.5
+or more reaches level 4. A module without a capstone uses per-lesson gates.
+Lessons already at level 4 are never asked again.
 
 A demonstrated level does not fall on a failed `review` or `gate`, does not
 restart the count to level 3, and locks nothing. A failed `gate` at level 3 (or
@@ -354,10 +359,11 @@ credit and no placement confirmation. An `again` check rates the card with
 clears any recap already waiting on that node.
 
 `opsi today` absorbs up to three due or faded, non-provisional one-hop
-foundations of the suggested lesson (from unheld subjects) out of the review
+foundations of the suggested lesson (from unheld subjects, excluding lessons
+with a ready gate or waiting on a part-confirming check) out of the review
 pool, reporting only their count as `absorbed` on the lesson step and never
-naming them to the learner. For anything left unabsorbed without an open recap
-or ready gate, `today` offers at most one optional quick check
+naming them to the learner. For anything left unabsorbed without an open recap,
+part-confirming check or ready gate, `today` offers at most one optional quick check
 (`"optional": true`, at most five items, best remembered first, capped at
 `min(review_share capacity, 5) - reviews_done`) only when a subject is active
 (has an unfinished module) or sets `keep_fresh = true`, at least one due or
@@ -365,7 +371,8 @@ faded lesson remains, and at least seven days have passed since the last
 examiner review on an earlier day (once started today, the remaining items stay
 until taken or the day ends). No count of leftover reviews is shown anywhere
 (`reviews_left` stays `0` in JSON), and `today`'s text shows only the item
-count and minutes with no lesson names or recall figures. `opsi graph lint`
+count and minutes with no lesson names or recall figures (the examiner reads the
+exact lesson ids from `opsi today --json`). `opsi graph lint`
 reports any `covers` cycle (self, mutual or longer) and any module with more
 than one capstone or a capstone not placed last as errors, and warns on `covers`
 weights above 0.8, below 0.2, summing above 3.0 on a non-capstone node, or
@@ -373,7 +380,10 @@ module lessons a capstone covers below 0.5. A card's freshness shows nothing at
 or above `stale_below`, `fading` below it, and `faded` below 0.4 or after an
 unanswered examiner miss; `map`'s text shows a subject's lessons worked through
 and confirmed (no percentage bar), each lesson's plain state with `fading` or
-`faded` where it applies, no `review due`, and unreached lessons unmarked. New
+`faded` where it applies, no `review due`, no `exam ready` or
+`talk through part project` while a recap is pending, `build part project` vs
+`talk through part project` for the two part-project steps, and unreached
+lessons unmarked. New
 `review` records take only `good` or `again`; older records replay as they were
 graded.
 After `new_per_day` new nodes in one day, `today` suggests lab work, because one
@@ -401,9 +411,11 @@ locked.
    `"kind": "lesson"` with `"recap": true` until a tutor works on those nodes
    or `opsi recap --drop` clears them. Review lessons and recaps (one node or
    several) start `opsi start tutor <topic> --about <node>...`.
-2. The suggested lesson (started lessons first, including a part project build
-   `"kind": "lesson"`, `"capstone": true`) or a ready part project walkthrough
-   (`"kind": "gate"`, `"capstone": true`), with one lesson or diagnostic per
+2. The suggested lesson (started lessons first, including `build part project`
+   `"kind": "lesson"`, `"capstone": true`), a ready `talk through part project`
+   (`"kind": "gate"`, `"capstone": true`), and any one-item part-confirming
+   check (`"kind": "reviews"`, `"capstone": true`, listed as `confirming the
+   part` in text without naming the lesson), with one lesson or diagnostic per
    topic rotating oldest-taught first. Up to three due or faded foundations
    ride on the suggested lesson as `absorbed`.
 3. Short post-miss recaps (`"kind": "lesson"`, `"recap": true`, 15 minutes,
@@ -529,7 +541,7 @@ They differ only in planning and display.
 | `profile` | `opsi today` budget | `opsi week` | streaks |
 |---|---|---|---|
 | `bursty` (default) | the minutes given today, or `default_minutes` | no slots | never shown |
-| `fixed` | the minutes given today, or the slot that covers now or comes later today | slots, `done` or `missed` | with `show_streak` |
+| `fixed` | the minutes given today, or the slot that covers now or comes later today | slots, `done`, `missed` or `upcoming` (no review counts) | with `show_streak` |
 
 A slot is `done` only on a day of study. Overrides, appeals, rulings and
 strikes are not study.

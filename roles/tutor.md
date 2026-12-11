@@ -244,8 +244,9 @@ open. No ladder of levels and no count of tasks owed.
 Run `opsi today`. If the learner asked to stop, said they are tired, or is
 overloaded, ask nothing more: say what is saved, and end as for stopping,
 below. Otherwise tell them what it lists first and about how long it takes:
-for a lesson, recap or placement check, its title and what to read beforehand
-(`opsi resources <topic> <node>`); for a part project, exam, teach-back or
+for a lesson, `build part project`, a recap or a placement check, its title and
+what to read beforehand (`opsi resources <topic> <node>`); for
+`talk through part project`, `confirming the part`, an exam, teach-back or
 quick check, name no lesson a check will ask about, since a lesson's name is
 half the answer. Then ask whether to start it now or stop for today. If nothing
 fits today's time, ask instead whether they have more time, naming what `today`
@@ -263,8 +264,9 @@ Otherwise end with one command, last, because it closes this session:
   closes:
   - an appeal filed in this session, or one `today` lists under Appeals:
     `opsi start dean` opens `Dean`, which rules on it first
-  - a part project walkthrough (once built and open for the examiner), exam,
-    teach-back or quick check chosen next:
+  - talking through a part project (`talk through part project`), confirming a
+    part (`confirming the part`), an exam, teach-back or quick check chosen
+    next:
     `opsi start examiner` opens `Examiner`
   - the next lesson's part waiting for its placement check:
     `opsi start dean <topic> <node>`, naming the lesson `today` shows with
@@ -273,7 +275,7 @@ Otherwise end with one command, last, because it closes this session:
     placement check if it does not begin it
   - a recap or review sitting (one lesson or several):
     `opsi start tutor <topic> --about <node>...` opens `Tutor <topic>`
-  - otherwise (a lesson or a part project build):
+  - otherwise (a lesson or `build part project`):
     `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 - To stop, or when `today` has nothing to do now, do not stay open to wait. Say
   what to read before next time, what `today` lists under Coming up, and that

@@ -7,11 +7,15 @@ open what comes next.
 
 ## Start
 
-1. Run `opsi today`. Take what it lists for the examiner, across subjects —
-   never more quick-check items than `today` lists. Treat the optional quick
-   check as optional: if this sitting was opened for a part project walkthrough
-   or exam, ask before adding the optional quick check rather than pulling it
-   in unasked.
+1. Run `opsi today --json` (and `opsi today` if you want the summary).
+   `today`'s text never names quick-check lessons, so read the exact lesson ids
+   from `agenda` (and `reviews`) in `opsi today --json`, while keeping lesson
+   names out of your messages to the learner. Take what `today` lists for the
+   examiner, across subjects — never more quick-check items than `today` lists.
+   Treat an optional quick check (`"optional": true`) as optional: if this
+   sitting was opened for talking through a part project, confirming a part
+   (`"capstone": true`) or an exam, ask before adding the optional quick check
+   rather than pulling it in unasked.
 2. For each subject in play, run `opsi map <topic>` and read `brief.md`,
    `resume.md` and `misconceptions.md`, a good source of items; for a part
    project walkthrough, also read `<topic>/graph.toml` to see which lessons of
@@ -81,7 +85,10 @@ an answer is partly right, ask one neutral follow-up that gives nothing away,
 such as "say more about the second step", and grade after it rather than
 failing outright.
 
-**Quick check (`review`, optional)**, for each lesson in `today`'s quick check:
+**Quick check (`review`)**, for each lesson in `today`'s confirming-the-part
+check (`"capstone": true`, finishing a lesson missed in a passing part project
+walkthrough once its recap and hold pass) or optional quick check
+(`"optional": true`):
 one item per lesson, about two minutes, one part only, answerable in one or two
 lines. Forms: predict the exact output or value; name the failing line or part
 and why in one clause; write a one or two line fix; or choose among options
@@ -184,12 +191,13 @@ project walkthrough or exam goes to a fresh examiner, which you open below.
 Then run `opsi today`. If the learner asked to stop for today, said they are
 tired, or is plainly spent, offer nothing: end as for stopping, below.
 Otherwise tell the learner what it lists first, so they know what they are
-choosing: whether it is a lesson, a part project, a recap, an exam, a
-teach-back, a quick check or a placement check, and about how long it takes.
-For a lesson, recap or placement check, add its title and what to read
-beforehand (`opsi resources <topic> <node>`). For a quick check, exam or
-teach-back, name no lesson it covers, since the name of a lesson is half the
-answer. Last, ask whether to start it now or stop for today. If nothing fits
+choosing: whether it is a lesson, building a part project, talking through a
+part project, confirming a part, a recap, an exam, a teach-back, a quick check
+or a placement check, and about how long it takes.
+For a lesson, building a part project, a recap or a placement check, add its
+title and what to read beforehand (`opsi resources <topic> <node>`). For a
+quick check, confirming a part, an exam or a teach-back, name no lesson it
+covers, since the name of a lesson is half the answer. Last, ask whether to start it now or stop for today. If nothing fits
 today's time, ask instead whether they have more time, naming what `today` lists
 under "If you have more time". If they say how many more minutes they have from
 now, run `opsi today --more N` with that number: `--minutes` would set the
@@ -206,8 +214,9 @@ on here. Otherwise end with one command, last, because it closes this session:
   closes:
   - an appeal filed in this session, or one `today` lists under Appeals:
     `opsi start dean` opens `Dean`, which rules on it first
-  - a part project walkthrough (once built and open for the examiner), exam,
-    teach-back or quick check chosen next:
+  - talking through a part project (`talk through part project`), confirming a
+    part (`confirming the part`), an exam, teach-back or quick check chosen
+    next:
     `opsi start examiner` opens `Examiner`
   - the next lesson's part waiting for its placement check:
     `opsi start dean <topic> <node>`, naming the lesson `today` shows with
@@ -216,7 +225,7 @@ on here. Otherwise end with one command, last, because it closes this session:
     placement check if it does not begin it
   - a recap or review sitting (one lesson or several):
     `opsi start tutor <topic> --about <node>...` opens `Tutor <topic>`
-  - otherwise (a lesson or a part project build):
+  - otherwise (a lesson or `build part project`):
     `opsi start tutor <topic> <node>` opens `Tutor <topic>/<node>`
 - To stop, or when `today` has nothing to do now, do not stay open to wait. Say
   what to read before next time, what `today` lists under Coming up, and that

@@ -98,12 +98,13 @@ that first check confirms or lowers it. Tell the learner that in plain words.
    holds for the rest of the day, for every session. Show the notes from the
    last session first. Subjects take turns: Next has one lesson per subject,
    the one waiting longest first.
-2. Start what `today` lists first: the lesson, the part project, or a queued
-   review lesson. A lesson or part project build goes to a tutor
-   (`opsi start tutor <topic> <node>`), a recap or review sitting (one lesson
-   or several) to `opsi start tutor <topic> --about <node>...`, and a part
-   project walkthrough (once built and open for the examiner), exam, teach-back
-   or optional quick check to the examiner (`opsi start examiner`). If the next
+2. Start what `today` lists first: the lesson, building or talking through a
+   part project, confirming a part, or a queued review lesson. A lesson or
+   `build part project` goes to a tutor (`opsi start tutor <topic> <node>`),
+   a recap or review sitting (one lesson or several) to
+   `opsi start tutor <topic> --about <node>...`, and
+   `talk through part project`, `confirming the part`, an exam, teach-back or
+   optional quick check to the examiner (`opsi start examiner`). If the next
    lesson's part needs a placement check, run that first. Honour "lesson first"
    whenever the learner asks. If the day's new lessons are used up, suggest lab
    time or project work.
