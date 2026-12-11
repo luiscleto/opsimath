@@ -12,7 +12,7 @@ use super::Views;
 use super::alerts::Blocked;
 use super::chapters::{chapter_key, lesson_title};
 use super::results::{capstone_part, counts_as, part_confirm_module, results_title};
-use super::subjects::{LessonStart, lesson_start, reached};
+use super::subjects::{LessonStart, lesson_start, open_subject_tutor, reached};
 use super::words::{
     capitalise, capitalise_keep_article, examined_title, join_and, level_words, number,
 };
@@ -75,6 +75,8 @@ pub struct DayStep {
     pub lesson: Option<String>,
     /// An optional step (weekly quick check or re-entry): quiet, never takes the filled lead.
     pub optional: bool,
+    /// Optional weekly quick check, kept last among open steps.
+    pub quick_check: bool,
 }
 
 /// The day lengths offered by default, in minutes.
@@ -314,8 +316,8 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
         steps.insert(at, reentry);
     }
     // Keep optional quick checks last within today's steps and within "If you have more time".
-    steps.sort_by_key(|s| s.optional && s.title == "Quick check");
-    more.sort_by_key(|s| s.optional && s.title == "Quick check");
+    steps.sort_by_key(|s| s.quick_check);
+    more.sort_by_key(|s| s.quick_check);
     more.extend(waiting);
     Day {
         budget_minutes: today.budget_minutes,
@@ -326,23 +328,9 @@ pub fn day(today: &Today, views: &Views, now: DateTime<Local>) -> Day {
     }
 }
 
-/// Whether `topic` is still active (has an unfinished part) or opts in with `keep_fresh`.
-fn topic_active_or_keep_fresh(topic: &MapTopic) -> bool {
-    if topic.keep_fresh {
-        return true;
-    }
-    topic.modules.iter().any(|module| !module_finished(module))
-}
-
-/// Whether every lesson of `module` is confirmed (or its capstone is confirmed).
+/// Whether every lesson of `module` is confirmed (`level >= 4`).
 fn module_finished(module: &crate::views::MapModule) -> bool {
-    if module.nodes.is_empty() {
-        return false;
-    }
-    if let Some(cap) = module.nodes.iter().find(|n| n.capstone) {
-        return cap.level >= 4;
-    }
-    module.nodes.iter().all(|n| n.level >= 4)
+    !module.nodes.is_empty() && module.nodes.iter().all(|n| n.level >= 4)
 }
 
 /// Lessons of the latest finished part of `topic` that hold faded material: its part project
@@ -365,33 +353,19 @@ fn reentry_about_nodes(topic: &MapTopic) -> Vec<String> {
         .collect()
 }
 
-/// One quiet re-entry sitting when `today.reentry` lists active subjects with faded finished
-/// parts.
+/// One quiet re-entry sitting when `today.reentry` lists subjects from `opsi`.
 fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
-    let active: Vec<String> = today
-        .reentry
-        .iter()
-        .filter(|name| {
-            views
-                .map
-                .iter()
-                .find(|t| t.name == **name)
-                .is_none_or(topic_active_or_keep_fresh)
-        })
-        .cloned()
-        .collect();
-    if active.is_empty() {
+    if today.reentry.is_empty() {
         return None;
     }
+    let active = today.reentry.clone();
     let names: Vec<String> = active
         .iter()
         .map(|t| today.subject(t).to_string())
         .collect();
     let (start, live) = if active.len() == 1 {
         let topic = &active[0];
-        let open = views.sessions.iter().find(|s| {
-            s.role == Role::Tutor && s.topic.as_deref() == Some(topic.as_str()) && s.node.is_none()
-        });
+        let open = open_subject_tutor(views.sessions, topic);
         let about = views
             .map
             .iter()
@@ -405,13 +379,14 @@ fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
         }
         (args, open)
     } else {
-        (vec!["dean".to_string()], None)
+        let open = views.sessions.iter().find(|s| s.role == Role::Dean);
+        (vec!["dean".to_string()], open)
     };
     let blocked = live.and_then(Blocked::of);
     let live = live.is_some();
     Some(DayStep {
         title: "Find what has slipped".to_string(),
-        detail: format!("optional · {} · about 20 min", join_and(&names)),
+        detail: format!("optional · {}", join_and(&names)),
         state: if live {
             StepState::Now
         } else {
@@ -425,6 +400,7 @@ fn reentry_step(today: &Today, views: &Views) -> Option<DayStep> {
         topics: active,
         lesson: None,
         optional: true,
+        quick_check: false,
     })
 }
 
@@ -529,6 +505,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                 topics: topics_of(results.iter().map(|r| r.node.as_str())),
                 lesson: None,
                 optional: false,
+                quick_check: false,
             }
         })
         .collect()
@@ -584,17 +561,14 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
                 .chain([tail])
                 .collect::<Vec<_>>()
                 .join(" · ");
+            let subject_tutor = first
+                .topic
+                .as_deref()
+                .and_then(|topic| open_subject_tutor(views.sessions, topic));
             let live = if first.nodes.len() > 1 {
-                views
-                    .sessions
-                    .iter()
-                    .find(|s| s.role == Role::Tutor && s.topic == first.topic && s.node.is_none())
+                subject_tutor
             } else {
-                open(Role::Tutor, first.nodes.first().map(String::as_str)).or_else(|| {
-                    views.sessions.iter().find(|s| {
-                        s.role == Role::Tutor && s.topic == first.topic && s.node.is_none()
-                    })
-                })
+                open(Role::Tutor, first.nodes.first().map(String::as_str)).or(subject_tutor)
             };
             (title, detail, live, false)
         }
@@ -642,14 +616,14 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
         StepKind::Gate if first.capstone => {
             let node = first.nodes.first().map(String::as_str).unwrap_or("");
             let (kind_label, tail) = if done {
-                ("part project walkthrough", "done")
+                ("part project walkthrough", "done".to_string())
             } else {
-                ("talk through part project", "about 5–8 min")
+                ("talk through part project", format!("about {minutes} min"))
             };
             let detail = [kind_label.to_string()]
                 .into_iter()
                 .chain(subject)
-                .chain([tail.to_string()])
+                .chain([tail])
                 .collect::<Vec<_>>()
                 .join(" · ");
             (
@@ -685,7 +659,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
         }
         StepKind::Reviews if first.optional => (
             "Quick check".to_string(),
-            "optional · about 10 min".to_string(),
+            format!("optional · about {minutes} min"),
             open(Role::Examiner, None),
             true,
         ),
@@ -767,6 +741,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
             .then(|| first.nodes.first().cloned())
             .flatten(),
         optional,
+        quick_check: first.kind == StepKind::Reviews && first.optional,
     }
 }
 
@@ -1717,7 +1692,7 @@ mod tests {
             [
                 (
                     "Errors part project",
-                    "talk through part project · Rust · about 5–8 min",
+                    "talk through part project · Rust · about 15 min",
                     false
                 ),
                 (
@@ -1730,12 +1705,8 @@ mod tests {
                     "Rust · 15 min",
                     false
                 ),
-                (
-                    "Find what has slipped",
-                    "optional · Rust · about 20 min",
-                    true
-                ),
-                ("Quick check", "optional · about 10 min", true),
+                ("Find what has slipped", "optional · Rust", true),
+                ("Quick check", "optional · about 4 min", true),
             ]
         );
         assert_eq!(d.home_lead(false), Some(HomeLead::Today(0)));
@@ -1866,20 +1837,52 @@ mod tests {
             Some(&["examiner".to_string()][..])
         );
 
-        // 3. Re-entry is suppressed when the subject is finished and does not opt into keep_fresh.
-        let mut finished_map = active_map;
-        finished_map[0].modules.pop();
-        let finished_views = Views {
-            map: &finished_map,
+        // 3. Re-entry trusts `today.reentry` from opsi, picks only finished parts (all lessons >= 4),
+        //    and reflects an open dean when multiple subjects are listed.
+        let mut partial_map = active_map;
+        partial_map[0].modules.pop();
+        partial_map[0].modules[1].nodes[0].level = 3; // partial walkthrough: cap=4, lesson=3 faded
+        let partial_views = Views {
+            map: &partial_map,
             ..views(&[], &[], Some(&plan))
         };
-        let quiet = super::day(&plan, &finished_views, now());
-        assert!(
-            quiet
-                .steps
-                .iter()
-                .all(|s| s.title != "Find what has slipped")
+        let partial = super::day(&plan, &partial_views, now());
+        let reentry = partial
+            .steps
+            .iter()
+            .find(|s| s.title == "Find what has slipped")
+            .expect("reentry trusts opsi's today.reentry");
+        assert_eq!(reentry.detail, "optional · Rust");
+        assert_eq!(
+            reentry.start.as_deref(),
+            Some(
+                &[
+                    "tutor".to_string(),
+                    "rust".to_string(),
+                    "--about".to_string(),
+                    "r1.1".to_string(),
+                    "r1.2".to_string(),
+                ][..]
+            ),
+            "skips the unfinished partial-walkthrough part and selects the latest finished faded part"
         );
+
+        let mut multi_plan = plan.clone();
+        multi_plan.reentry = vec!["rust".into(), "go".into()];
+        let open_dean = [session("t5", Role::Dean, "2026-11-24T17:00:00Z")];
+        let multi_day = super::day(
+            &multi_plan,
+            &views(&[], &open_dean, Some(&multi_plan)),
+            now(),
+        );
+        let multi_reentry = multi_day
+            .steps
+            .iter()
+            .find(|s| s.title == "Find what has slipped")
+            .unwrap();
+        assert_eq!(multi_reentry.detail, "optional · Rust and Go");
+        assert!(multi_reentry.live);
+        assert_eq!(multi_reentry.state, StepState::Now);
     }
 
     #[test]

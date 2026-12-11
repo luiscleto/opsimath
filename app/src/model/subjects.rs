@@ -99,11 +99,16 @@ pub fn open_lesson_session<'a>(sessions: &'a [Session], args: &[String]) -> Opti
     })
 }
 
+/// The live subject-scoped tutor session open for `topic`, if any.
+pub(super) fn open_subject_tutor<'a>(sessions: &'a [Session], topic: &str) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .find(|s| s.role == Role::Tutor && s.topic.as_deref() == Some(topic) && s.node.is_none())
+}
+
 /// How to open a review tutor on `topic/node_id` (`opsi start tutor <topic> --about <node>`).
 fn go_over_start(topic: &str, node_id: &str, sessions: &[Session]) -> LessonStart {
-    let live = sessions
-        .iter()
-        .find(|s| s.role == Role::Tutor && s.topic.as_deref() == Some(topic) && s.node.is_none());
+    let live = open_subject_tutor(sessions, topic);
     LessonStart {
         args: vec![
             "tutor".into(),
