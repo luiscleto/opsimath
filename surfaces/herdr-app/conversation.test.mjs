@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   runsOf, isRun, isLive, chapterOf, layout, closedAt, follows, whatItWas, who, continues, endLine, struckLine, sameMinute,
-  recipient, pinOf, delivery, boxLine, notReply, logged, pendingSend, cannotRun, appealText, webLink, settle,
+  recipient, pinOf, delivery, boxLine, notReply, logged, matchSend, cannotRun, appealText, webLink, settle,
   enqueue, viewNote, capital, graded, ruling, codeColors, clockWords, INSTALL, startOfRun, afterSend, pinAfterSend,
   examinedTitle, examined, twin, opened, tooOld, TOO_OLD, END, appealing, heldTo, pastAsked, saysClosed, tint,
 } from "./opsimath/conversation.js";
@@ -446,7 +446,9 @@ test("a send opsi gave no answer to is confirmed only by a message that can be i
   assert.equal(logged([before, reply({ ts: at("09:58") })], sent), null, "written before the send began");
   assert.equal(logged([before, reply({ kind: "tell" })], sent), null, "a tell is not this reply");
   assert.equal(logged([reply({})], sent), null, "the message read last is gone, so nothing can be told apart");
-  assert.equal(logged([before, reply({ run: undefined })], sent), null, "a message of no run is not this run's");
+  assert.deepEqual(logged([before, reply({ run: undefined })], sent), { delivered: false, reason: "closed" }, "a reply to an ask with no run still matches");
+  assert.equal(logged([before, reply({ kind: "tell", answers: null, run: undefined })], { ...sent, kind: "tell", question: null }), null, "a tell of no run is not this run's");
+  assert.equal(logged([before, reply({ struck: true })], sent), null, "a struck message is not this send");
   assert.deepEqual(logged([reply({})], { ...sent, after: null }), { delivered: false, reason: "closed" });
   const withFiles = { ...sent, files: ["/home/learner/plot.png"] };
   assert.deepEqual(logged([before, reply({ attachments: [{ name: "plot.png" }] })], withFiles), { delivered: false, reason: "closed" });
@@ -1012,19 +1014,32 @@ test("a run kept as a row during a stay folds with the closed runs once struck",
   assert.deepEqual(v.closed.map((g) => g.id), ["t1"]);
 });
 
-test("pendingSend matches only the pending log line after the cursor by run, kind and question", () => {
+test("matchSend finds only this send's line after the cursor, even if another tell lands first", () => {
   const run = at("14:30");
-  const ask = { id: "m1", ts: at("14:40"), session: "t5", role: "examiner", kind: "ask", text: "Ready?", run };
-  const sending = { role: "examiner", id: "t5", run: ms("14:30"), after: "m1", question: "m1", kind: "reply" };
-  const wrongKind = { id: "m2", ts: at("14:41"), session: "t5", role: "examiner", kind: "tell", text: "x", run, delivered: null };
-  const wrongAsk = { id: "m3", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m0", text: "x", run, delivered: null };
-  const wrongRun = { id: "m4", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "x", run: at("14:50"), delivered: null };
-  const struck = { id: "m5", ts: at("14:41"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "x", run, struck: true, delivered: null };
-  const base = [ask, wrongKind, wrongAsk, wrongRun, struck];
-  assert.equal(pendingSend(base, sending), null);
-  const pending = { id: "m6", ts: at("14:42"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "different words", run, delivered: null };
-  assert.equal(pendingSend([...base, pending], sending), "m6");
-  assert.equal(pendingSend([...base, { ...pending, delivered: true }], sending), null);
-  assert.equal(pendingSend([...base, { ...pending, delivered: false }], sending), null);
-  assert.equal(pendingSend([...base, pending], null), null);
+  const sayLine = { id: "m1", ts: at("14:40"), session: "t1", role: "dean", kind: "say", text: "Hello", run };
+  const outside = { id: "m2", ts: at("14:42"), session: "t1", role: "dean", kind: "tell", text: "First tell outside", run, delivered: true };
+  const pending = { id: "m3", ts: at("14:42", 0, 1), session: "t1", role: "dean", kind: "tell", text: "Second tell from app", run, delivered: null };
+  const sent = { after: "m1", since: ms("14:42") - 1000, session: "t1", run: ms("14:30"), question: null, kind: "tell", text: "Second tell from app", files: [] };
+
+  assert.equal(matchSend([sayLine, outside], sent), null, "an earlier tell with other words does not match");
+  assert.equal(matchSend([sayLine, outside, pending], sent)?.id, "m3", "only the in-flight tell matches");
+  assert.equal(matchSend([sayLine, { ...outside, text: "Second tell from app" }, pending], sent)?.id, "m3", "reverse scan picks the newest when text matches");
+  assert.equal(matchSend([sayLine, outside, { ...pending, delivered: true }], sent)?.id, "m3", "matches after delivery settles too");
+  assert.equal(matchSend([sayLine, outside, { ...pending, delivered: false }], sent)?.id, "m3", "matches after refusal too");
+  assert.equal(matchSend([sayLine, outside, { ...pending, struck: true }], sent), null, "a struck line does not match");
+  assert.equal(matchSend([sayLine, outside, pending], null), null);
+
+  // Files-only sends are distinguished by attachment names.
+  const filesSent = { after: "m1", since: ms("14:42") - 1000, session: "t1", run: ms("14:30"), question: null, kind: "tell", text: "", files: ["/tmp/b.png"] };
+  const firstFiles = { id: "m4", ts: at("14:42"), session: "t1", role: "dean", kind: "tell", text: "", attachments: [{ name: "a.png" }], run, delivered: true };
+  const secondFiles = { id: "m5", ts: at("14:42", 0, 1), session: "t1", role: "dean", kind: "tell", text: "", attachments: [{ name: "b.png" }], run, delivered: null };
+  assert.equal(matchSend([sayLine, firstFiles], filesSent), null);
+  assert.equal(matchSend([sayLine, firstFiles, secondFiles], filesSent)?.id, "m5");
+
+  // Replies match a runless ask's log line; tells do not.
+  const replySent = { after: "m1", since: ms("14:42") - 1000, session: "t5", run: ms("14:30"), question: "m1", kind: "reply", text: "Yes", files: [] };
+  const runlessReply = { id: "m6", ts: at("14:42"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "Yes", delivered: null };
+  assert.equal(matchSend([sayLine, runlessReply], replySent)?.id, "m6");
+  const runlessTell = { id: "m7", ts: at("14:42"), session: "t1", role: "dean", kind: "tell", text: "Second tell from app", delivered: null };
+  assert.equal(matchSend([sayLine, runlessTell], sent), null);
 });

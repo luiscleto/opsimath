@@ -426,36 +426,38 @@ function sameFiles(attachments, paths) {
   return names.length === paths.length && paths.every((path, i) => path.split(/[\\/]/).at(-1) === names[i]);
 }
 
-// The outcome the log holds of the reply or tell `sent`, for a send opsi gave no answer to.
-// Only what came after `after`, the newest message read before sending, counts.
-export function logged(messages, sent) {
+// Whether `m` belongs to `sent`'s run: a reply to an ask with no run matches a runless
+// log line too, while a tell always names its run.
+function sameSendRun(m, sent) {
+  const run = ms(m.run);
+  if (Number.isNaN(sent.run)) return Number.isNaN(run);
+  if (sent.kind === "reply" && Number.isNaN(run)) return true;
+  return run === sent.run;
+}
+
+// The log line of the reply or tell `sent`, pending or settled. Only what came after
+// `after`, the newest message read before sending, counts.
+export function matchSend(messages, sent) {
+  if (!sent) return null;
   const list = records(messages);
   const start = sent.after ? list.findIndex((m) => m.id === sent.after) + 1 : 0;
   if (sent.after && start === 0) return null;
-  const found = list.slice(start).findLast((m) => m.kind === sent.kind
+  const want = String(sent.text ?? "").trim();
+  const files = sent.files ?? [];
+  return list.slice(start).findLast((m) => !m.struck
+    && m.kind === sent.kind
     && m.session === sent.session
     && ms(m.ts) >= sent.since
-    && ms(m.run) === sent.run
+    && sameSendRun(m, sent)
     && (m.answers ?? null) === sent.question
-    && String(m.text ?? "").trim() === sent.text.trim()
-    && sameFiles(m.attachments, sent.files ?? []));
-  return typeof found?.delivered === "boolean" ? { delivered: found.delivered, reason: found.reason ?? null } : null;
+    && String(m.text ?? "").trim() === want
+    && sameFiles(m.attachments, files)) ?? null;
 }
 
-// The id of the pending log entry (`delivered: null`) belonging to an in-flight send,
-// matched by cursor, run, kind and question rather than text.
-export function pendingSend(messages, sending) {
-  if (!sending) return null;
-  const list = records(messages);
-  const start = sending.after ? list.findIndex((m) => m.id === sending.after) + 1 : 0;
-  if (sending.after && start === 0) return null;
-  const found = list.slice(start).findLast((m) => !m.struck
-    && m.delivered === null
-    && m.kind === sending.kind
-    && m.session === sending.id
-    && (Number.isNaN(sending.run) ? Number.isNaN(ms(m.run)) : ms(m.run) === sending.run)
-    && (m.answers ?? null) === sending.question);
-  return typeof found?.id === "string" ? found.id : null;
+// The outcome the log holds of the reply or tell `sent`, for a send opsi gave no answer to.
+export function logged(messages, sent) {
+  const found = matchSend(messages, sent);
+  return typeof found?.delivered === "boolean" ? { delivered: found.delivered, reason: found.reason ?? null } : null;
 }
 
 // Why a send could not be made at all, when opsi could not be run; null when it ran or

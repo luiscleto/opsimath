@@ -4,7 +4,7 @@ import Prism from "./prism.js";
 import {
   ROLES, MONTHS, WEEKDAYS, END, byLearner, plural, clock, clockWords, ms, startOf, speaks, runsOf, isLive, chapterOf, layout, closedAt,
   follows, startOfRun, whatItWas, examined, who, isRun, continues, endLine, struckLine, sameMinute, recipient, pinOf, opened,
-  delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, pendingSend, cannotRun, tooOld, appealText,
+  delivery, afterSend, pinAfterSend, twin, boxLine, notReply, rowKey, folded, logged, matchSend, cannotRun, tooOld, appealText,
   webLink, plainError, fault, records, own, stayAfter, NO_STAY, TOO_OLD, appealing, drafts, heldTo, pastAsked, saysClosed, tint, settle, beginRead, newest, enqueue, viewNote, capital, graded, ruling, codeColors,
 } from "./conversation.js";
 import { parts, callouts, markdownOf, fileWords, opening, notOpened, limitsOf, INSPECT, inspected, take, sizeWords } from "./material.js";
@@ -837,9 +837,9 @@ export default class Opsimath extends View {
     if (target.waiting) {
       if (!pin || pin.start !== target.start) return `the box no longer waits for the ${target.role}`;
       if (pin.waiting) return pin.failed ? `the ${target.role} did not open` : null;
-      return recipient(this.speakers(), list(this.views.messages.value), { pin })?.session ? null : `the ${target.role} has closed`;
+      return recipient(this.speakers(), this.shownMessages(), { pin })?.session ? null : `the ${target.role} has closed`;
     }
-    if (!recipient(this.speakers(), list(this.views.messages.value), { pin: target })?.session) return `the ${target.role} has closed`;
+    if (!recipient(this.speakers(), this.shownMessages(), { pin: target })?.session) return `the ${target.role} has closed`;
     const same = Boolean(pin) && !pin.waiting && pin.id === target.id && Object.is(pin.run, target.run);
     if (pin && !same) return `they were for the ${target.role}, and the box now holds a message for the ${pin.role}`;
     return null;
@@ -885,7 +885,7 @@ export default class Opsimath extends View {
     // The log records seconds; a second early leaves no doubt the send's line counts.
     const sent = { after: messages.at(-1)?.id ?? null, since: Math.floor(Date.now() / 1000) * 1000 - 1000, session: session.id,
       run: startOf(session), question: how.question, kind: how.kind, text, files: this.attached.map((file) => file.path) };
-    this.sending = { role: session.role, id: session.id, run: sent.run, after: sent.after, question: sent.question, kind: sent.kind };
+    this.sending = { role: session.role, sent };
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -969,15 +969,15 @@ export default class Opsimath extends View {
 
   // Whom the box writes to.
   to() {
-    return recipient(this.speakers(), list(this.views.messages.value), { pick: this.pick, pin: this.pin });
+    return recipient(this.speakers(), this.shownMessages(), { pick: this.pick, pin: this.pin });
   }
 
-  // The messages shown in the conversation, leaving out the pending log line of a send
-  // still on its way so it never shows as unconfirmed before delivery settles.
+  // The messages shown in the panel, leaving out the log line of a send still in flight
+  // until delivery settles so it never shows as unconfirmed or beside the locked box.
   shownMessages() {
     const messages = list(this.views.messages.value);
-    const id = pendingSend(messages, this.sending);
-    return id ? messages.filter((m) => m.id !== id) : messages;
+    const hidden = this.sending ? matchSend(messages, this.sending.sent) : null;
+    return hidden ? messages.filter((m) => m !== hidden) : messages;
   }
 
   // What the Conversation tab shows: the runs, how they stand above the box, and whom the
@@ -1528,7 +1528,7 @@ export default class Opsimath extends View {
     const { subject } = this.index();
     const closed = this.stay.run;
     const speakers = this.speakers();
-    const next = recipient(speakers, list(this.views.messages.value))?.session ?? null;
+    const next = recipient(speakers, this.shownMessages())?.session ?? null;
     const opening = next ? null : this.openingRole();
     // "Has written" when that session itself has said something in its run.
     const spoke = Boolean(next) && Boolean(chapterOf(pane.groups, next)?.messages.some((m) => !byLearner(m) && m.kind !== "poke"));

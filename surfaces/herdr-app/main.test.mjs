@@ -3034,10 +3034,59 @@ test("a pending reply logged while sending does not show as unconfirmed before d
   assert.equal(p.view.box.value(), "Stop for today");
   const arrived = { ...pending, delivered: true };
   await p.change({ messages: [question, arrived], sessions: [{ ...asking, question: null }] }, BOTH);
+  // While the send is still settling, the delivered line stays out of the conversation so
+  // text does not appear both in the conversation and in the locked box.
+  assert.doesNotMatch(p.text(), /Stop for today/);
+  assert.match(p.text(), /Sending to the examiner/);
+  assert.equal(p.view.box.value(), "Stop for today");
   answer.give(json({ delivered: true }));
   await flush();
   assert.equal((p.text().match(/Stop for today/g) ?? []).length, 1);
   assert.doesNotMatch(p.text(), /Could not confirm/);
+  assert.equal(p.view.box.value(), "");
+});
+
+test("a refused reply logged before delivery settles does not show both in the conversation and under Sending", async () => {
+  const asking = session("t5", "examiner", at("14:30"), { topic: "rust", question: "m1" });
+  const question = say("m1", asking, at("14:40"), { kind: "ask", state: "open", text: "Start those now, or stop for today?" });
+  const refused = { id: "m2", ts: at("15:00"), session: "t5", role: "examiner", kind: "reply", answers: "m1", text: "Stop for today", run: asking.run, delivered: false, reason: "the examiner is still working" };
+  const answer = deferred();
+  const p = await open({ sessions: [asking], messages: [question], answer: { reply: () => answer.promise } });
+  await p.type("Stop for today");
+  await p.enter();
+  await p.change({ messages: [question, refused] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Stop for today/);
+  assert.doesNotMatch(p.text(), /Not delivered/);
+  assert.match(p.text(), /Sending to the examiner/);
+  answer.give(json({ delivered: false, reason: "the examiner is still working" }));
+  await flush();
+  assert.match(p.text(), /Not delivered to the examiner/);
+  assert.equal(p.view.box.value(), "Stop for today");
+});
+
+test("an external tell landing before an in-app tell stays visible while only the in-app tell is hidden", async () => {
+  const hello = say("m1", dean, at("14:40"), { text: "Hello" });
+  const outside = { id: "m2", ts: at("15:00"), session: "t1", role: "dean", kind: "tell", text: "First tell outside", run: dean.run, delivered: true };
+  const pending = { id: "m3", ts: at("15:00"), session: "t1", role: "dean", kind: "tell", text: "Second tell from app", run: dean.run, delivered: null };
+  const answer = deferred();
+  const p = await open({ sessions: [dean], messages: [hello], answer: { tell: () => answer.promise } });
+  await p.show("conversation");
+  await p.type("Second tell from app");
+  await p.enter();
+  await p.change({ messages: [hello, outside] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.match(p.text(), /First tell outside/);
+  assert.doesNotMatch(p.text(), /Second tell from app/);
+  await p.change({ messages: [hello, outside, pending] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.match(p.text(), /First tell outside/);
+  assert.doesNotMatch(p.text(), /Second tell from app/);
+  assert.doesNotMatch(p.text(), /Could not confirm/);
+  const settled = { ...pending, delivered: true };
+  await p.change({ messages: [hello, outside, settled] }, ["/vault/.opsimath/messages.jsonl"]);
+  assert.doesNotMatch(p.text(), /Second tell from app/);
+  answer.give(json({ delivered: true }));
+  await flush();
+  assert.match(p.text(), /First tell outside/);
+  assert.equal((p.text().match(/Second tell from app/g) ?? []).length, 1);
   assert.equal(p.view.box.value(), "");
 });
 
