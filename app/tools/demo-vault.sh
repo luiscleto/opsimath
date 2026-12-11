@@ -306,7 +306,7 @@ module = "r1"
 
 [[node]]
 id = "r1.2"
-title = "Basics capstone"
+title = "Basics part project"
 module = "r1"
 capstone = true
 requires = ["r1.1"]
@@ -324,7 +324,7 @@ requires = ["r1.2"]
 
 [[node]]
 id = "r4.2"
-title = "Ownership capstone"
+title = "Ownership part project"
 module = "r4"
 capstone = true
 requires = ["r4.1"]
@@ -367,7 +367,7 @@ requires = ["r4.1"]
 
 [[node]]
 id = "r4.3"
-title = "Ownership capstone"
+title = "Ownership part project"
 module = "r4"
 capstone = true
 requires = ["r4.1", "r4.2"]
@@ -391,7 +391,7 @@ requires = ["r9.1"]
 
 [[node]]
 id = "r9.3"
-title = "Errors capstone"
+title = "Errors part project"
 module = "r9"
 capstone = true
 requires = ["r9.1", "r9.2"]
@@ -418,7 +418,7 @@ requires = ["r4.1"]
 
 [[node]]
 id = "r4.3"
-title = "Ownership capstone"
+title = "Ownership part project"
 module = "r4"
 capstone = true
 requires = ["r4.1", "r4.2"]
@@ -442,7 +442,7 @@ requires = ["r9.1"]
 
 [[node]]
 id = "r9.3"
-title = "Errors capstone"
+title = "Errors part project"
 module = "r9"
 capstone = true
 requires = ["r9.1", "r9.2"]
@@ -472,7 +472,7 @@ EOF
   capstone-ready)
     OPSI_NOW=$(ago 4320) "$opsi" --vault "$dir" override rust r4.1 3 --note "placed by hand" >/dev/null
     OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r4.2 3 --note "placed by hand" >/dev/null
-    as t5 30 say "Ownership is worked through. Its capstone is open whenever you are ready."
+    as t5 30 say "Ownership is worked through. Its part project is open whenever you are ready."
     register ""
     live ""
     keep "$dean" 28
@@ -485,7 +485,7 @@ EOF
     exam=$(entry t2 opsi-examiner examiner "" 30)
     register "$dean,$exam"
     live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner idle)"
-    as t2 28 say "Capstone on Ownership. One scenario covering moves, borrows and slices. No hints, and feedback at the end."
+    as t2 28 say "Part project on Ownership. One scenario covering moves, borrows and slices. No hints, and feedback at the end."
     q=$(HC_TERMINAL_ID=t2 OPSI_NOW=$(ago 26) "$opsi" --vault "$dir" ask "Walk through why returning a \`&str\` slice into a local \`String\` fails to compile, and show how moving ownership or borrowing from the caller fixes it.")
     as "" 15 reply "$q" "The local String is dropped when the function returns, so a slice into it would dangle. Either return the owned String or take a &str borrowed from the caller so the slice lives as long as the input."
     as t2 11 record rust r4.3 gate pass --question "ownership capstone" \

@@ -91,7 +91,7 @@ async function showSession(vault, id) {
 function marks(t) {
   return {
     focus: { label: "next", color: t.accent, pill: true },
-    capstone_ready: { label: "capstone ready", color: t.done, pill: true },
+    capstone_ready: { label: "part project ready", color: t.done, pill: true },
     gate_ready: { label: "exam ready", color: t.done, pill: true },
     teach: { label: "teach-back", color: t.working, pill: true },
     provisional: { label: "placed, unconfirmed", color: t.dim },
@@ -125,7 +125,7 @@ function moved(result, capstonePart = null) {
 // What examines a lesson next, omitting scheduled review dates because there is no review queue.
 function nextOf(next, capstone = false) {
   if (!next || next.kind === "review") return null;
-  const work = (kind) => (kind === "gate" && capstone ? "the capstone"
+  const work = (kind) => (kind === "gate" && capstone ? "the part project"
     : own({ gate: "an exam", teach: "a teach-back" }, kind) ?? `a ${graded(kind)}`);
   if (next?.after === "date" && !Number.isNaN(ms(next.opens))) {
     return ms(next.opens) <= Date.now() ? `Next: ${work(next.kind)}, open now.` : `Next: ${work(next.kind)} ${opensIn(next.opens, next.kind)}.`;
@@ -141,11 +141,11 @@ const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString(
 
 const SAY = {
   review: "A short optional check across recent lessons.",
-  capstone: "Capstone: build one small real piece of work and walk through it with the examiner to confirm the part.",
+  capstone: "Part project: build one small real piece of work and walk through it with the examiner to confirm the part.",
   exam: "Exam: a fresh examiner checks you can do it alone.",
   teach: "Teach-back: explain it to the examiner.",
   placement: "A few questions on what you already know, so the lessons start at the right place.",
-  pale: "Placed, unconfirmed marks a placement that a check or capstone has not confirmed yet.",
+  pale: "Placed, unconfirmed marks a placement that a check or part project has not confirmed yet.",
 };
 const subjectOf = (key) => String(key ?? "").split("/")[0];
 const list = records;
@@ -1285,7 +1285,7 @@ export default class Opsimath extends View {
     const { title } = this.index();
     const label = (r) => {
       const cap = r.kind === "gate" && Boolean(this.capstonePart(r.node));
-      const kind = cap ? "capstone" : graded(r.kind);
+      const kind = cap ? "part project" : graded(r.kind);
       return `${capital(kind)} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at) === "Yesterday" ? "yesterday" : calendarDay(r.at)}`}`;
     };
     const card = Boolean(today) && (outcomes.length > 0 || marked.length > 0 || offer);
@@ -1332,7 +1332,7 @@ export default class Opsimath extends View {
     const { title } = this.index();
     const item = list(today.upcoming).find((u) => u.kind !== "review");
     if ((first && !this.waits(first)) || !item) return null;
-    const what = item.capstone ? `the capstone ${title(item.node)}` : `the exam on ${title(item.node)}`;
+    const what = item.capstone ? `the part project ${title(item.node)}` : `the exam on ${title(item.node)}`;
     return `Opens next: ${what}, ${opensIn(item.opens, item.kind)}.`;
   }
 
@@ -1988,7 +1988,7 @@ export default class Opsimath extends View {
       };
     }
     if (step.kind === "gate" && step.capstone) {
-      return { what: `Capstone · ${named}`, title: title(node), label: "Start capstone", go: "Go to the capstone", say: SAY.capstone };
+      return { what: `Part project · ${named}`, title: title(node), label: "Start part project", go: "Go to the part project", say: SAY.capstone };
     }
     if (step.kind === "gate") return { what: `Exam · ${named}`, title: title(node), label: "Start exam", go: "Go to the exam", say: SAY.exam };
     if (step.kind === "teach") return { what: `Teach-back · ${named}`, title: title(node), label: "Start teach-back", go: "Go to the teach-back", say: SAY.teach };
@@ -2165,7 +2165,7 @@ export default class Opsimath extends View {
       return;
     }
     const cap = result.kind === "gate" && Boolean(this.capstonePart(result.node));
-    const draft = `I want to appeal the result of the ${cap ? "capstone" : graded(result.kind)} on ${this.index().title(result.node)}: `;
+    const draft = `I want to appeal the result of the ${cap ? "part project" : graded(result.kind)} on ${this.index().title(result.node)}: `;
     const already = appealing(this.pin, this.box.value());
     const text = this.attached.length && !already ? null : appealText(this.box.value(), draft, already);
     if (text === null) {
@@ -2351,7 +2351,7 @@ export default class Opsimath extends View {
     return v_flex().gap(8)
       .child(heading("Coming up", t))
       .when(dated.length > 0, (el) => el.child(v_flex().children((open ? dated : dated.slice(0, SOON)).map((item) => this.shielded("An item coming up", () => {
-        const what = `${item.capstone ? "Capstone" : "Exam"} · ${title(item.node)}`;
+        const what = `${item.capstone ? "Part project" : "Exam"} · ${title(item.node)}`;
         return h_flex().id(`soon-${item.kind}-${item.node}`).h(26).gap(10).items_center().tooltip(what)
           .child(div().flex_none().w(136).text_color(t.muted).child(opensAt(item.opens, item.kind)))
           .child(div().flex_1().min_w(0).truncate().child(what))
@@ -2363,9 +2363,9 @@ export default class Opsimath extends View {
         .child(chevron(open, t))
         .child(div().text_size(12.5).text_color(t.muted).child(open ? "Show fewer" : `Show ${hidden} more`))))
       .when(next.length > 0, (el) => el.child(v_flex().children(next.map((item) => this.shielded("An item coming up", () => {
-        const what = `${item.capstone ? "Capstone" : "Next lesson"} · ${title(item.node)}`;
+        const what = `${item.capstone ? "Part project" : "Next lesson"} · ${title(item.node)}`;
         return h_flex().id(`next-${item.node}`).h(26).gap(10).items_center().tooltip(what)
-          .child(div().flex_none().w(136).text_color(t.dim).child(item.capstone ? "Capstone" : "Next"))
+          .child(div().flex_none().w(136).text_color(t.dim).child(item.capstone ? "Part project" : "Next"))
           .child(div().flex_1().min_w(0).truncate().child(what))
           .when(several, (el) => el.child(div().flex_none().max_w(110).truncate().text_size(12).text_color(t.dim)
             .child(subject(subjectOf(item.node)))));
@@ -2538,7 +2538,7 @@ export default class Opsimath extends View {
         const result = older.get(key);
         const freshness = node.freshness === "fading" || node.freshness === "faded" ? node.freshness : (node.stale ? "fading" : null);
         const stateParts = [
-          node.capstone ? "capstone" : null,
+          node.capstone ? "part project" : null,
           stateWords(node.level),
           node.provisional ? "placed, unconfirmed" : null,
           freshness,
@@ -2555,9 +2555,9 @@ export default class Opsimath extends View {
               .child(div().truncate().text_color(node.unlocked ? t.foreground : t.dim).child(firstText(node.title, node.id)))
               .child(div().text_size(11.5).text_color(t.dim).truncate().child(stateParts.join(" · ")))
               .when(waits, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
-                .child(`${node.capstone ? "Capstone" : "Exam"} ${opensIn(node.gate_opens, "gate")}`)))
+                .child(`${node.capstone ? "Part project" : "Exam"} ${opensIn(node.gate_opens, "gate")}`)))
               .when(Boolean(result), (el) => el.child(div().pt(3)
-                .child(this.result(result, t, `${capital(node.capstone && result.kind === "gate" ? "capstone" : graded(result?.kind))} ${result ? when(result.at) : ""}`, "subject", null, { capstone: Boolean(node.capstone && result?.kind === "gate") })))))
+                .child(this.result(result, t, `${capital(node.capstone && result.kind === "gate" ? "part project" : graded(result?.kind))} ${result ? when(result.at) : ""}`, "subject", null, { capstone: Boolean(node.capstone && result?.kind === "gate") })))))
             .child(tag(mark)))
           .when(expanded && canGoOver, (el) => el.child(div().pb(8).pt(2).child(this.work(t, {
             key: `review:${topic.name}:${node.id}`,

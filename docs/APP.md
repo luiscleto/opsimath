@@ -183,18 +183,18 @@ Home shows:
 - **Today:** "Time today" chips ("30 min", "45 min", "1 h", "2 h", plus any
   custom day budget in sorted order), today's steps in order with "Start" (or
   "Continue" for a step begun today), "If you have more time", and "Coming up".
-  A lesson or capstone comes first with the one filled primary button (except
+  A lesson or part project comes first with the one filled primary button (except
   while an exam is open "now", when no later step is promoted to the filled
   lead). A lesson that absorbs due foundations into its warm-up notes at most
   "starts with a short warm-up" and never gives a count. A recap after a miss
-  reads as "Recap: <lesson>". A capstone step reads with "capstone". When
+  reads as "Recap: <lesson>". A part project step reads with "part project". When
   `reentry` is set on `today`, one quiet step ("Find what has slipped",
   "optional · <subjects> · about 20 min") sits beside the lesson, never in its
   place. An optional weekly quick check reads "Quick check"
   ("optional · about 10 min"), quiet and last, with no count of items waiting
   and never a warning colour. "Coming up" follows `coming_next` (the next
-  lesson and approaching capstone) plus any dated capstones or exams, lists no
-  reviews, and adds the "not a deadline" note only when a date is shown.
+  lesson and approaching part project) plus any dated part projects or exams,
+  lists no reviews, and adds the "not a deadline" note only when a date is shown.
 - **Where you left off:** the resume note of the next step's subject (or, for a
   multi-subject exam, the subject taught most recently), with role and time.
   Other subjects' closed notes sit beneath as wrapping inline chips and open in
@@ -402,7 +402,7 @@ focus-trapped sheet over the thread.
 *The exam room with an open question. Asking the examiner about the question
 sits under the card.*
 
-**The exam room.** Examiner sessions (capstones, exams, teach-backs and
+**The exam room.** Examiner sessions (part projects, exams, teach-backs and
 optional quick checks) leave the thread for a full-window room only when the
 learner enters it: by starting an exam, the hand-off button, "Exam in
 progress", the top bar's exam button, or the examiner's conversation on Home.
@@ -440,12 +440,12 @@ outcome, when an exam opens again, and an appeal option on a miss.*
 
 **Results.** A results card stands immediately after the examiner's feedback
 message (`opsi say --results`), or where the results were recorded if no
-feedback message is marked. Its heading names what ran ("Capstone", "Quick
+feedback message is marked. Its heading names what ran ("Part project", "Quick
 check", "Exam and a quick check", etc.) with "independent check" on the right.
 Each entry names the lesson and its outcome ("Confirmed", "Part confirmed" for
-a passed capstone, "Needs another look", or "Set aside", never red) using plain
-state words and never level numbers. A passed capstone names the part it
-confirmed and the lessons confirmed with it. A miss lowers nothing and shows
+a passed part project, "Needs another look", or "Set aside", never red) using
+plain state words and never level numbers. A passed part project names the part
+it confirmed and the lessons confirmed with it. A miss lowers nothing and shows
 the examiner's note (or "The examiner's feedback above says why." when none is
 attached) and, for an exam, when the exam opens again; no scheduled review
 dates are shown.
@@ -520,9 +520,9 @@ to "Not today…".
 
 Lesson rows group by part with roving focus (`Up`/`Down` arrows) and show plain
 state words (`not started`, `in progress`, `worked through`, `confirmed`, `can
-teach it`), with no level numbers, score bars or recall percentages. A capstone
-row is labelled with `capstone` (and `capstone ready` or `capstone opens ...`
-when applicable). A faded lesson carries a quiet `fading` or `faded` hint
+teach it`), with no level numbers, score bars or recall percentages. A part
+project row is labelled with `part project` (and `part project ready` or
+`part project opens ...` when applicable). A faded lesson carries a quiet `fading` or `faded` hint
 beside its state on Subjects and nowhere else. The keyboard-scrollable detail
 pane shows the lesson's plain state, prerequisites ("Builds on ..."), a quiet
 keyboard-reachable "Go over this lesson" button on lessons that are worked

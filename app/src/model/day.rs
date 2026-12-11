@@ -207,7 +207,7 @@ impl Day {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Coming {
-    /// Formatted date ("Sat 12 Dec") for a dated opening, or "Next" / "Capstone" for look-ahead.
+    /// Formatted date ("Sat 12 Dec") for a dated opening, or "Next" / "Part project" for look-ahead.
     pub when: String,
     pub text: String,
     /// True for a dated opening, which carries the "not a deadline" note.
@@ -401,7 +401,7 @@ fn graded_runs(today: &Today, views: &Views, now: DateTime<Local>) -> Vec<DaySte
                     let capstone =
                         one.kind == Graded::Gate && capstone_part(views, &one.node).is_some();
                     let label = if capstone {
-                        "Capstone"
+                        "Part project"
                     } else if one.kind == Graded::Review {
                         "Quick check"
                     } else {
@@ -560,7 +560,7 @@ fn day_step(today: &Today, views: &Views, group: &[&Step]) -> DayStep {
             } else {
                 format!("about {minutes} min")
             };
-            let detail = ["capstone".to_string()]
+            let detail = ["part project".to_string()]
                 .into_iter()
                 .chain(subject)
                 .chain([tail])
@@ -682,7 +682,7 @@ fn coming(today: &Today, upcoming: &[Upcoming], coming_next: &[ComingNext]) -> V
                 .count();
             let mut parts = Vec::new();
             for (count, one, many) in [
-                (capstones, "a capstone", "capstones"),
+                (capstones, "a part project", "part projects"),
                 (exams, "an exam", "exams"),
                 (teach, "a teach-back", "teach-backs"),
             ] {
@@ -719,7 +719,12 @@ fn coming(today: &Today, upcoming: &[Upcoming], coming_next: &[ComingNext]) -> V
             title.to_string()
         };
         out.push(Coming {
-            when: if item.capstone { "Capstone" } else { "Next" }.to_string(),
+            when: if item.capstone {
+                "Part project"
+            } else {
+                "Next"
+            }
+            .to_string(),
             text,
             dated: false,
         });
@@ -1005,7 +1010,7 @@ mod tests {
     fn coming_up_follows_coming_next_and_lists_no_reviews() {
         let mut plan = today(vec![]);
         plan.titles
-            .insert("rust/r9.3".into(), "Errors capstone".into());
+            .insert("rust/r9.3".into(), "Errors part project".into());
         plan.titles
             .insert("go/g3.2".into(), "Wrapping errors".into());
         plan.upcoming = vec![
@@ -1046,9 +1051,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Thu 26 Nov", "A capstone opens · Rust", true),
+                ("Thu 26 Nov", "A part project opens · Rust", true),
                 ("Next", "Wrapping errors · Go", false),
-                ("Capstone", "Errors capstone · Rust", false),
+                ("Part project", "Errors part project · Rust", false),
             ]
         );
     }
@@ -1549,7 +1554,7 @@ mod tests {
         plan.titles
             .insert("rust/r9.1".into(), "Recoverable errors with Result".into());
         plan.titles
-            .insert("rust/r9.3".into(), "Errors capstone".into());
+            .insert("rust/r9.3".into(), "Errors part project".into());
         plan.reentry = vec!["rust".into()];
 
         let d = super::day(&plan, &views(&[], &[], Some(&plan)), now());
@@ -1561,7 +1566,11 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Errors capstone", "capstone · Rust · about 15 min", false),
+                (
+                    "Errors part project",
+                    "part project · Rust · about 15 min",
+                    false
+                ),
                 (
                     "Result and the ? operator",
                     "lesson · Rust · 30 min · starts with a short warm-up",

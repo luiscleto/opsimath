@@ -476,7 +476,7 @@ pub fn coming(coming: &[Coming], p: Palette) -> Div {
                 .text_color(p.ink2)
                 .child(
                     div()
-                        .min_w(px(74.))
+                        .min_w(px(82.))
                         .pr(px(8.))
                         .flex_none()
                         .whitespace_nowrap()

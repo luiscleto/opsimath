@@ -235,15 +235,15 @@ export function stateWords(level) {
   return "can teach it";
 }
 
-// "Capstone", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
+// "Part project", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
 export function examinedTitle(kinds) {
   const capstones = kinds.filter((k) => k === "capstone").length;
   const gates = kinds.filter((k) => k === "gate").length;
   const teach = kinds.filter((k) => k === "teach").length;
   const reviews = kinds.filter((k) => k === "review").length;
   if (!capstones && !gates && !teach && reviews > 0) return "Quick check";
-  if (capstones === 1 && !gates && !teach && !reviews) return "Capstone";
-  const parts = [["capstone", "a capstone", "capstones"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
+  if (capstones === 1 && !gates && !teach && !reviews) return "Part project";
+  const parts = [["capstone", "a part project", "part projects"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
     .map(([kind, one, many]) => [kinds.filter((k) => k === kind).length, one, many])
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => (count === 1 ? one : `${NUMBERS[count] ?? count} ${many}`));
@@ -574,7 +574,7 @@ export function viewNote(name, view) {
 
 // A graded record and where it stands on appeal, in the learner's words. A kind or ruling
 // from a newer opsi shows as opsi names it.
-const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "capstone" };
+const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "part project" };
 const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: confirmed", "set-aside": "set aside" };
 const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
 export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");

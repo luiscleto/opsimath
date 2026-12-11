@@ -52,7 +52,7 @@ pub struct Outcome {
     pub set_aside: bool,
     /// This outcome is for a part capstone.
     pub capstone: bool,
-    /// "capstone · Rust", "quick check · Rust", or "exam · Rust".
+    /// "part project · Rust", "quick check · Rust", or "exam · Rust".
     pub detail: String,
     /// The examiner's note on a miss, when it left one.
     pub reason: Option<String>,
@@ -104,7 +104,7 @@ pub(super) fn capstone_part<'a>(
     })
 }
 
-/// The heading for an examiner run's graded results: "Capstone", "Quick check", "Exam",
+/// The heading for an examiner run's graded results: "Part project", "Quick check", "Exam",
 /// or their plain combination without review counts.
 pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
     let capstones = graded
@@ -122,7 +122,7 @@ pub(super) fn results_title(views: &Views, graded: &[&GradedResult]) -> String {
     }
     let mut parts = Vec::new();
     for (count, one, many) in [
-        (capstones, "a capstone", "capstones"),
+        (capstones, "a part project", "part projects"),
         (exams, "an exam", "exams"),
         (teach, "a teach-back", "teach-backs"),
     ] {
@@ -165,7 +165,7 @@ pub(super) fn outcome(views: &Views, result: &GradedResult, now: DateTime<Local>
         .flatten();
     let capstone = cap.is_some();
     let kind_word = if capstone {
-        "capstone"
+        "part project"
     } else if result.kind == Graded::Review {
         "quick check"
     } else {
@@ -267,7 +267,7 @@ fn next_words(
         _ => return None,
     };
     let name = if capstone && kind == Graded::Gate {
-        "capstone"
+        "part project"
     } else {
         kind.name()
     };
@@ -560,7 +560,7 @@ mod tests {
         );
         assert_eq!(
             next_words(&opened("gate"), &gate, true, now()).as_deref(),
-            Some("The capstone is open again now.")
+            Some("The part project is open again now.")
         );
         assert_eq!(
             next_words(&opened("teach"), &teach, false, now()).as_deref(),
@@ -801,7 +801,7 @@ mod tests {
     fn a_capstone_result_confirms_its_part_and_lists_confirmed_lessons() {
         let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
         let messages = exam_run(&examiner);
-        let mut cap = map_node("r9.3", "Errors capstone", 4);
+        let mut cap = map_node("r9.3", "Errors part project", 4);
         cap.capstone = true;
         let map = rust_map(vec![
             map_node("r9.1", "Recoverable errors with Result", 4),
@@ -830,11 +830,11 @@ mod tests {
             ..views(&messages, &[], Some(&plan))
         };
         let rows = rows_of(seen, &Recipient::NewDean, &HashSet::new(), 0);
-        assert_eq!(labels(&rows)[0], "v Capstone");
+        assert_eq!(labels(&rows)[0], "v Part project");
         let card = results_card(&rows);
-        assert_eq!(card.title, "Capstone");
+        assert_eq!(card.title, "Part project");
         assert_eq!(card.outcomes[0].verdict(), "Part confirmed");
-        assert_eq!(card.outcomes[0].detail, "capstone · Rust");
+        assert_eq!(card.outcomes[0].detail, "part project · Rust");
         assert_eq!(
             card.outcomes[0].level.as_deref(),
             Some(
@@ -859,15 +859,16 @@ mod tests {
         });
         let out = outcome(&seen, &missed, now());
         assert_eq!(out.verdict(), "Needs another look");
-        assert_eq!(out.detail, "capstone · Rust");
+        assert_eq!(out.detail, "part project · Rust");
         assert_eq!(
             out.then.as_deref(),
-            Some("The capstone opens again Wed 25 Nov.")
+            Some("The part project opens again Wed 25 Nov.")
         );
         assert_eq!(
             out.appeal,
             Appeal::Open {
-                draft: "I want to appeal the result of the capstone on Errors capstone: ".into()
+                draft: "I want to appeal the result of the part project on Errors part project: "
+                    .into()
             }
         );
     }

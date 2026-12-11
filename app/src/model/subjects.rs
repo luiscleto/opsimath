@@ -150,10 +150,10 @@ pub struct Lesson {
     pub key: String,
     pub title: String,
     pub capstone: bool,
-    /// Its state in words: "confirmed · fading", "capstone · worked through".
+    /// Its state in words: "confirmed · fading", "part project · worked through".
     pub standing: String,
     pub fading: bool,
-    /// What it waits for: "next", "capstone ready", "waits for Moves".
+    /// What it waits for: "next", "part project ready", "waits for Moves".
     pub waits: String,
     /// It is the learner's to do now.
     pub now: bool,
@@ -163,7 +163,7 @@ impl Lesson {
     /// Short statuses sit beside `standing`; longer lines take the full row width below.
     pub fn waits_inline(&self) -> bool {
         !self.waits.is_empty()
-            && self.waits.chars().count() <= 16
+            && self.waits.chars().count() <= 20
             && !self.waits.starts_with("waits for ")
             && !self.waits.contains(" · ")
     }
@@ -188,7 +188,7 @@ pub fn parts(topic: &MapTopic, map: &[MapTopic], now: DateTime<Local>) -> Vec<Pa
 fn standing(node: &MapNode) -> (String, bool) {
     let mut parts: Vec<&str> = Vec::new();
     if node.capstone {
-        parts.push("capstone");
+        parts.push("part project");
     }
     parts.push(level_words(node.level));
     if node.provisional {
@@ -241,7 +241,7 @@ fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, boo
     }
     if node.gate_ready {
         let label = if node.capstone {
-            "capstone ready"
+            "part project ready"
         } else {
             "exam open"
         };
@@ -251,7 +251,11 @@ fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, boo
         && ((node.capstone && node.level < 4) || (!node.capstone && node.level == 3))
     {
         let day = opens.with_timezone(&Local).date_naive();
-        let kind = if node.capstone { "capstone" } else { "exam" };
+        let kind = if node.capstone {
+            "part project"
+        } else {
+            "exam"
+        };
         return (format!("{kind} opens {}", on_day(day, now)), false);
     }
     if !node.unlocked && !node.waits_for.is_empty() {
@@ -268,7 +272,7 @@ fn waits(node: &MapNode, map: &[MapTopic], now: DateTime<Local>) -> (String, boo
 #[derive(Debug, Clone, PartialEq)]
 pub struct LessonDetail {
     pub title: String,
-    /// "Ownership · capstone ready" or "Errors".
+    /// "Ownership · part project ready" or "Errors".
     pub summary: String,
     /// Its state in words, with a quiet freshness hint when fading or faded.
     pub standing: String,
@@ -378,7 +382,7 @@ fn line(entry: &LogEntry, capstone: bool, now: DateTime<Local>) -> Option<Line> 
             format!("{who}{on_appeal}"),
         ),
         Evidence::Gate => (
-            outcome(if capstone { "Capstone" } else { "Exam" }, "confirmed"),
+            outcome(if capstone { "Part project" } else { "Exam" }, "confirmed"),
             format!("{who}{on_appeal}"),
         ),
         Evidence::Teach => (
@@ -496,10 +500,10 @@ mod tests {
         let mut faded = map_node("r9.2", "Result and the ? operator", 4);
         faded.stale = true;
         faded.freshness = Some(Freshness::Faded);
-        let mut cap = map_node("r9.3", "Errors capstone", 0);
+        let mut cap = map_node("r9.3", "Errors part project", 0);
         cap.capstone = true;
         cap.gate_ready = true;
-        let mut cap_soon = map_node("r9.4", "Later capstone", 0);
+        let mut cap_soon = map_node("r9.4", "Later part project", 0);
         cap_soon.capstone = true;
         cap_soon.gate_opens = Some(at("2026-11-26T10:00:00Z"));
         let mut locked = map_node("r9.5", "Errors in main", 0);
@@ -518,12 +522,12 @@ mod tests {
         assert_eq!(lessons[1].standing, "confirmed · faded");
         assert!(lessons[1].fading);
         assert!(lessons[2].capstone);
-        assert_eq!(lessons[2].standing, "capstone · not started");
+        assert_eq!(lessons[2].standing, "part project · not started");
         assert_eq!(
             (lessons[2].waits.as_str(), lessons[2].now),
-            ("capstone ready", true)
+            ("part project ready", true)
         );
-        assert_eq!(lessons[3].waits, "capstone opens Thu 26 Nov");
+        assert_eq!(lessons[3].waits, "part project opens Thu 26 Nov");
         assert_eq!(
             (lessons[4].standing.as_str(), lessons[4].waits.as_str()),
             ("not started", "locked")
@@ -745,7 +749,7 @@ mod tests {
         second.waits_for = vec!["rust/r9.1".into()];
         let mut worked = map_node("r9.3", "Custom error types", 3);
         worked.freshness = Some(Freshness::Fading);
-        let mut done = map_node("r9.4", "Errors capstone", 4);
+        let mut done = map_node("r9.4", "Errors part project", 4);
         done.capstone = true;
         done.provisional = true;
         let map = rust_map(vec![first, second, worked, done]);
@@ -754,7 +758,7 @@ mod tests {
         assert_eq!(lessons[2].standing, "worked through · fading");
         assert_eq!(
             lessons[3].standing,
-            "capstone · confirmed · placed, unconfirmed"
+            "part project · confirmed · placed, unconfirmed"
         );
 
         let in_progress = detail(&map[0], &map, "rust/r9.1", &[], &[], now()).unwrap();
@@ -791,11 +795,11 @@ mod tests {
         };
         assert!(!with_waits("").waits_inline());
         assert!(with_waits("next").waits_inline());
-        assert!(with_waits("capstone ready").waits_inline());
+        assert!(with_waits("part project ready").waits_inline());
         assert!(with_waits("exam open").waits_inline());
         assert!(with_waits("locked").waits_inline());
         assert!(with_waits("under appeal").waits_inline());
-        assert!(!with_waits("capstone opens Thu 26 Nov").waits_inline());
+        assert!(!with_waits("part project opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("exam opens Thu 26 Nov").waits_inline());
         assert!(!with_waits("waits for Recoverable errors with Result").waits_inline());
         assert!(!with_waits("waits for X").waits_inline());

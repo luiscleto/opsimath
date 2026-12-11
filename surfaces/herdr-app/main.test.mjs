@@ -3136,7 +3136,7 @@ test("subjects show plain states, fading/faded hints, capstone rows, and Go over
   assert.match(text, /confirmed · fading/);
   assert.match(text, /worked through · faded/);
   assert.match(text, /in progress/);
-  assert.match(text, /capstone ready/);
+  assert.match(text, /part project ready/);
   // Open detail of in-progress lesson: no Go over this lesson button.
   await p.click("lesson-rust/r1.3");
   assert.doesNotMatch(p.text(), /Go over this lesson/);
@@ -3163,7 +3163,7 @@ test("the day orders capstone/lesson first, shows warm-up, recap, quiet Quick ch
   const plan = today({
     topic_titles: { rust: "Rust" },
     titles: {
-      "rust/r1.1": "Moves", "rust/r1.2": "Borrowing", "rust/r1.3": "Slices", "rust/r1.4": "Ownership capstone", "rust/r2.1": "Structs",
+      "rust/r1.1": "Moves", "rust/r1.2": "Borrowing", "rust/r1.3": "Slices", "rust/r1.4": "Ownership part project", "rust/r2.1": "Structs",
     },
     reentry: ["rust"],
     upcoming: [
@@ -3184,15 +3184,15 @@ test("the day orders capstone/lesson first, shows warm-up, recap, quiet Quick ch
   const p = await open({ plan });
   await p.show("plan");
   const text = p.text();
-  assert.match(text, /Capstone · Rust/);
-  assert.match(text, /Start capstone/);
+  assert.match(text, /Part project · Rust/);
+  assert.match(text, /Start part project/);
   assert.match(text, /Recap · Rust/);
   assert.match(text, /Find what has slipped/);
   assert.match(text, /optional · Rust · about 20 min/);
   assert.match(text, /Quick check/);
   assert.match(text, /optional · about 10 min/);
   assert.doesNotMatch(text, /2 lessons in Rust|Review · Moves/);
-  assert.match(text, /Capstone · Ownership capstone/);
+  assert.match(text, /Part project · Ownership part project/);
   assert.match(text, /Next lesson · Structs/);
   // Open lesson step to see warm-up without a number.
   await p.click("row-step:lesson:rust/r1.3");

@@ -349,7 +349,7 @@ test("heads, rows and the end line use the app's words", () => {
   assert.equal(whatItWas({ role: "examiner" }, title, title, []), "Exam", "results that name nothing leave Exam");
   assert.equal(examinedTitle(["teach", "gate", "gate", "review"]), "Two exams, a teach-back and a quick check");
   assert.equal(examinedTitle(["review", "review"]), "Quick check");
-  assert.equal(examinedTitle(["capstone"]), "Capstone");
+  assert.equal(examinedTitle(["capstone"]), "Part project");
   assert.equal(stateWords(0), "not started");
   assert.equal(stateWords(1), "in progress");
   assert.equal(stateWords(2), "in progress");
