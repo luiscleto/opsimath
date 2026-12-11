@@ -91,11 +91,10 @@ async function showSession(vault, id) {
 function marks(t) {
   return {
     focus: { label: "next", color: t.accent, pill: true },
-    capstone_ready: { label: "part project ready", color: t.done, pill: true },
+    capstone_ready: { label: "walkthrough ready", color: t.done, pill: true },
     gate_ready: { label: "exam ready", color: t.done, pill: true },
     teach: { label: "teach-back", color: t.working, pill: true },
     provisional: { label: "placed, unconfirmed", color: t.dim },
-    locked: { label: "locked", color: t.dim },
     under_appeal: { label: "under appeal", color: t.muted },
   };
 }
@@ -105,18 +104,28 @@ function joinAnd(parts) {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
-// How a result moved its lesson's standing, or the part and lessons a capstone confirmed.
+// How a result moved its lesson's standing, or what a walkthrough confirmed and left for recap.
 function moved(result, capstonePart = null) {
   const passed = Boolean(result.passed) || result.appeal === "regraded";
+  const setAside = result.appeal === "set-aside";
   if (capstonePart && passed) {
-    const confirmed = list(capstonePart.module.nodes)
-      .filter((other) => other.id !== capstonePart.node.id && other.level >= 4)
-      .map((other) => firstText(other.title, other.id));
-    return confirmed.length
-      ? `Part “${firstText(capstonePart.module.title, capstonePart.module.id)}” confirmed: ${joinAnd(confirmed)}.`
-      : `Part “${firstText(capstonePart.module.title, capstonePart.module.id)}” confirmed.`;
+    const others = list(capstonePart.module.nodes).filter((other) => other.id !== capstonePart.node.id);
+    const confirmed = others.filter((other) => other.level >= 4).map((other) => firstText(other.title, other.id));
+    const unconfirmed = others.filter((other) => other.level < 4).map((other) => firstText(other.title, other.id));
+    if (!unconfirmed.length) {
+      return confirmed.length
+        ? `Part “${firstText(capstonePart.module.title, capstonePart.module.id)}” confirmed: ${joinAnd(confirmed)}.`
+        : `Part “${firstText(capstonePart.module.title, capstonePart.module.id)}” confirmed.`;
+    }
+    const parts = [];
+    if (confirmed.length) parts.push(`Confirmed: ${joinAnd(confirmed)}.`);
+    parts.push(`Still worked through for a short recap: ${joinAnd(unconfirmed)}.`);
+    return parts.join(" ");
   }
   const [before, after] = [result.level_before, result.level_after];
+  if (!passed && !setAside && result.kind === "review" && Number.isInteger(after) && after >= 3) {
+    return `Still ${stateWords(after)}; a short recap is on your plan.`;
+  }
   if (!Number.isInteger(before) || !Number.isInteger(after) || after <= before) return null;
   const word = stateWords(after);
   return word !== stateWords(before) ? `Now: ${word}.` : null;
@@ -125,7 +134,7 @@ function moved(result, capstonePart = null) {
 // What examines a lesson next, omitting scheduled review dates because there is no review queue.
 function nextOf(next, capstone = false) {
   if (!next || next.kind === "review") return null;
-  const work = (kind) => (kind === "gate" && capstone ? "the part project"
+  const work = (kind) => (kind === "gate" && capstone ? "the part project walkthrough"
     : own({ gate: "an exam", teach: "a teach-back" }, kind) ?? `a ${graded(kind)}`);
   if (next?.after === "date" && !Number.isNaN(ms(next.opens))) {
     return ms(next.opens) <= Date.now() ? `Next: ${work(next.kind)}, open now.` : `Next: ${work(next.kind)} ${opensIn(next.opens, next.kind)}.`;
@@ -141,7 +150,8 @@ const isToday = (ts) => new Date(ts).toDateString() === new Date().toDateString(
 
 const SAY = {
   review: "A short optional check across recent lessons.",
-  capstone: "Part project: build one small real piece of work and walk through it with the examiner to confirm the part.",
+  capstoneBuild: "Build the part project with the tutor. Once it passes its check, a short walkthrough opens later.",
+  capstone: "Talk through what you built with the examiner (about five to eight minutes) to confirm the part.",
   exam: "Exam: a fresh examiner checks you can do it alone.",
   teach: "Teach-back: explain it to the examiner.",
   placement: "A few questions on what you already know, so the lessons start at the right place.",
@@ -1161,7 +1171,9 @@ export default class Opsimath extends View {
     const { groups, sessions, past, to, view } = pane;
     const exact = sameMinute(groups);
     const results = this.views.today.value?.results;
-    const what = (g) => whatItWas(g, title, subject, isLive(g, sessions) ? null : examined(g, groups, sessions, past, results, (node) => Boolean(this.capstonePart(node))));
+    const isCap = (node) => Boolean(this.capstonePart(node));
+    const samePart = (a, b) => this.samePart(a, b);
+    const what = (g) => whatItWas(g, title, subject, isLive(g, sessions) ? null : examined(g, groups, sessions, past, results, isCap, samePart), isCap);
     const when = (g) => who(g.role, startOfRun(g), isLive(g, sessions) ? null : closedAt(g, past), now, exact.has(g));
     const from = (g) => {
       const earlier = follows(g, groups, sessions, past);
@@ -1283,22 +1295,28 @@ export default class Opsimath extends View {
       && ((r.session ? r.session === group.id && inRun(r.at) : during(r.at))
         || (r.ruled_by !== undefined ? r.ruled_by === group.id && inRun(r.ruled) : role === "dean" && during(r.ruled))));
     const { title } = this.index();
+    const capNodes = outcomes.filter((r) => r.kind === "gate" && Boolean(this.capstonePart(r.node))).map((r) => r.node);
+    const inWalkthrough = (r) => r.kind === "review" && capNodes.some((cap) => this.samePart(r.node, cap));
     const label = (r) => {
-      const cap = r.kind === "gate" && Boolean(this.capstonePart(r.node));
-      const kind = cap ? "part project" : graded(r.kind);
+      const cap = (r.kind === "gate" && Boolean(this.capstonePart(r.node))) || inWalkthrough(r);
+      const kind = cap ? "part project walkthrough" : graded(r.kind);
       return `${capital(kind)} on ${title(r.node)}${isToday(r.at) ? "" : `, ${calendarDay(r.at) === "Yesterday" ? "yesterday" : calendarDay(r.at)}`}`;
     };
+    const isCap = (node) => Boolean(this.capstonePart(node));
+    const runKinds = role === "examiner" ? examined(group, pane.groups, pane.sessions, pane.past, list(today?.results), isCap, (a, b) => this.samePart(a, b)) : null;
+    const runTitle = whatItWas(group, title, this.index().subject, runKinds, isCap);
     const card = Boolean(today) && (outcomes.length > 0 || marked.length > 0 || offer);
     return v_flex().gap(12).pt(14)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().h(1).bg(t.border))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(endLine(role, closedAt(group, pane.past))))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(endLine(role, closedAt(group, pane.past), runTitle)))
         .child(div().flex_1().h(1).bg(t.border)))
       .when(card, (el) => el.child(v_flex().w_full().max_w(520).p(14).gap(10).rounded(12).border_1().border_color(t.border)
         .when(outcomes.length > 0, (c) => c.child(v_flex().gap(6)
           .children(outcomes.map((r) => {
             const cap = r.kind === "gate" ? this.capstonePart(r.node) : null;
-            return this.result(r, t, label(r), "end", [moved(r, cap), nextOf(r.next, Boolean(cap))].filter(Boolean).join(" "), { capstone: Boolean(cap) });
+            const allConfirmed = Boolean(cap) && list(cap.module.nodes).every((n) => n.id === cap.node.id || n.level >= 4);
+            return this.result(r, t, label(r), "end", [moved(r, cap), nextOf(r.next, Boolean(cap))].filter(Boolean).join(" "), { capstone: Boolean(cap), allConfirmed, walkthrough: inWalkthrough(r) });
           }))))
         .when(marked.length > 0, (c) => c.child(v_flex().gap(4)
           .children(marked.map((r) => this.result(r, t, label(r), "end", null, { capstone: r.kind === "gate" && Boolean(this.capstonePart(r.node)) })))))
@@ -1332,7 +1350,7 @@ export default class Opsimath extends View {
     const { title } = this.index();
     const item = list(today.upcoming).find((u) => u.kind !== "review");
     if ((first && !this.waits(first)) || !item) return null;
-    const what = item.capstone ? `the part project ${title(item.node)}` : `the exam on ${title(item.node)}`;
+    const what = item.capstone ? `the part project walkthrough ${title(item.node)}` : `the exam on ${title(item.node)}`;
     return `Opens next: ${what}, ${opensIn(item.opens, item.kind)}.`;
   }
 
@@ -1719,6 +1737,48 @@ export default class Opsimath extends View {
     return null;
   }
 
+  // Whether `a` and `b` (`topic/id`) are distinct lessons of the same module in the map.
+  samePart(a, b) {
+    if (typeof a !== "string" || typeof b !== "string" || a === b || !a.includes("/") || !b.includes("/")) return false;
+    const [topicA, idA] = a.split("/", 2);
+    const [topicB, idB] = b.split("/", 2);
+    if (topicA !== topicB) return false;
+    const topic = list(this.views.map.value).find((t) => t.name === topicA);
+    return list(topic?.modules).some((module) => {
+      const ids = list(module.nodes).map((n) => n.id);
+      return ids.includes(idA) && ids.includes(idB);
+    });
+  }
+
+  // Whether `module` is finished (its capstone is confirmed, or all its lessons are confirmed).
+  moduleFinished(module) {
+    const nodes = list(module?.nodes);
+    if (!nodes.length) return false;
+    const cap = nodes.find((n) => n.capstone);
+    return cap ? cap.level >= 4 : nodes.every((n) => n.level >= 4);
+  }
+
+  // Whether `topic` is active (has an unfinished module) or opts in with `keep_fresh`.
+  topicActiveOrKeepFresh(topic) {
+    if (topic?.keep_fresh) return true;
+    return list(topic?.modules).some((module) => !this.moduleFinished(module));
+  }
+
+  // Lessons of the latest finished faded part of `topic` for a re-entry sitting.
+  reentryAbout(topicName) {
+    const topic = list(this.views.map.value).find((t) => t.name === topicName);
+    if (!topic) return [];
+    const modules = list(topic.modules);
+    for (let i = modules.length - 1; i >= 0; i--) {
+      const module = modules[i];
+      const nodes = list(module.nodes);
+      if (this.moduleFinished(module) && nodes.some((n) => n.freshness === "faded")) {
+        return nodes.filter((n) => n.capstone || n.freshness === "faded").map((n) => n.id).filter((id) => typeof id === "string" && id);
+      }
+    }
+    return [];
+  }
+
   // A vault has one dean and one examiner. A tutor is the one for this lesson (or a
   // subject-scoped tutor when `node === null`): a tutor for another lesson of the subject is
   // replaced when this one starts.
@@ -1988,7 +2048,12 @@ export default class Opsimath extends View {
       };
     }
     if (step.kind === "gate" && step.capstone) {
-      return { what: `Part project · ${named}`, title: title(node), label: "Start part project", go: "Go to the part project", say: SAY.capstone };
+      return {
+        what: `Part project walkthrough · ${named}`, title: title(node),
+        detail: `Part project walkthrough · ${named} · about 5–8 min`,
+        label: "Start walkthrough", go: "Go to the walkthrough", say: SAY.capstone,
+        done: `Part project walkthrough · ${title(node)}`,
+      };
     }
     if (step.kind === "gate") return { what: `Exam · ${named}`, title: title(node), label: "Start exam", go: "Go to the exam", say: SAY.exam };
     if (step.kind === "teach") return { what: `Teach-back · ${named}`, title: title(node), label: "Start teach-back", go: "Go to the teach-back", say: SAY.teach };
@@ -1998,6 +2063,13 @@ export default class Opsimath extends View {
     if (step.recap) {
       const shown = nodes.length > 1 ? joinAnd(nodes.map((n) => title(n))) : title(node);
       return { what: `Recap · ${named}`, title: shown, label: step.started ? "Continue recap" : "Start recap", go: "Go to recap" };
+    }
+    if (step.capstone) {
+      return {
+        what: `Build part project · ${named}`, title: title(node),
+        label: step.started ? "Continue part project" : "Start part project", go: "Go to part project",
+        say: SAY.capstoneBuild, warmup: Number.isFinite(step.absorbed) && step.absorbed > 0,
+      };
     }
     return {
       what: `Lesson · ${named}`, title: title(node), label: step.started ? "Continue lesson" : "Start lesson", go: "Go to lesson",
@@ -2095,7 +2167,10 @@ export default class Opsimath extends View {
   reentryItem(topics, t) {
     const { subject } = this.index();
     const names = topics.map((name) => subject(name));
-    const args = topics.length === 1 ? ["tutor", topics[0]] : ["dean"];
+    const about = topics.length === 1 ? this.reentryAbout(topics[0]) : [];
+    const args = topics.length === 1
+      ? (about.length ? ["tutor", topics[0], "--about", ...about] : ["tutor", topics[0]])
+      : ["dean"];
     const role = topics.length === 1 ? "tutor" : "dean";
     const topic = topics.length === 1 ? topics[0] : undefined;
     const node = topics.length === 1 ? null : undefined;
@@ -2106,7 +2181,7 @@ export default class Opsimath extends View {
         .child(div().whitespace_normal().text_color(t.muted).child("Find what has slipped")))
       .child(div().flex_none().pt(6).child(this.work(t, {
         key: "reentry", id: "reentry", role, topic, node, args,
-        start: "Start", short: "Start", go: "Go to the tutor", small: true,
+        start: "Start", short: "Start", go: role === "tutor" ? "Go to the tutor" : "Go to the dean", small: true,
       })));
   }
 
@@ -2133,9 +2208,9 @@ export default class Opsimath extends View {
   }
 
   // A result: "needs another look" with the way to appeal it, or where its appeal stands.
-  result(result, t, label, where, more = null, { capstone = false } = {}) {
+  result(result, t, label, where, more = null, { capstone = false, allConfirmed = true, walkthrough = false } = {}) {
     const said = result.appeal ? ruling(result.appeal)
-      : result.passed && more !== null ? (capstone ? "part confirmed" : "confirmed") : "needs another look";
+      : result.passed && more !== null ? (capstone ? (allConfirmed ? "part confirmed" : "walkthrough passed") : "confirmed") : "needs another look";
     const words = more !== null ? `${label}: ${said.replace(": ", " as ")}.${more ? ` ${more}` : ""}` : label ? `${label} · ${said}` : capital(said);
     const open = !result.appeal && !result.passed && result.appealable;
     // What came of starting a dean for an appeal shows under the result appealed only.
@@ -2147,7 +2222,7 @@ export default class Opsimath extends View {
         .child(div().text_size(12).text_color(t.dim).whitespace_normal().child(words))
         .when(open, (el) => el.child(this.starting.appeal
           ? div().text_size(12).text_color(t.muted).child("Starting the dean…")
-          : action(`appeal-${where}-${result.node}-${result.at}`, "Appeal this result", t, (cx) => this.appeal(result, cx)))))
+          : action(`appeal-${where}-${result.node}-${result.at}`, "Appeal this result", t, (cx) => this.appeal(result, cx, walkthrough)))))
       .when(Boolean(result.reason), (el) => el.child(line(`The dean: ${result.reason}`, t.dim)))
       .when(Boolean(failed), (el) => el.child(line(`Could not start the dean: ${failed}`, t.blocked)))
       .children(warnings.map((warning) => line(warning, t.blocked)));
@@ -2157,15 +2232,15 @@ export default class Opsimath extends View {
   // the dean when no examiner is open, and the session files it once the learner sends it.
   // It goes as a message, never as the answer to a question. With no one to take it, a dean
   // starts, and the box sends nothing until that dean is open.
-  appeal(result, cx) {
+  appeal(result, cx, walkthrough = false) {
     const session = this.live("examiner") ?? this.live("dean");
     if (!this.views.today.value?.channel) {
       if (session) showSession(this.vault, session.id);
       else this.start("appeal", ["dean"], cx, { about: { role: "dean", result: resultKey(result) } });
       return;
     }
-    const cap = result.kind === "gate" && Boolean(this.capstonePart(result.node));
-    const draft = `I want to appeal the result of the ${cap ? "part project" : graded(result.kind)} on ${this.index().title(result.node)}: `;
+    const cap = walkthrough || (result.kind === "gate" && Boolean(this.capstonePart(result.node)));
+    const draft = `I want to appeal the result of the ${cap ? "part project walkthrough" : graded(result.kind)} on ${this.index().title(result.node)}: `;
     const already = appealing(this.pin, this.box.value());
     const text = this.attached.length && !already ? null : appealText(this.box.value(), draft, already);
     if (text === null) {
@@ -2273,7 +2348,11 @@ export default class Opsimath extends View {
     const dueCore = agenda.filter((step) => step.status === "today" && !step.daily_limit && !step.optional);
     const dueOptional = agenda.filter((step) => step.status === "today" && !step.daily_limit && step.optional);
     const due = [...dueCore, ...dueOptional];
-    const reentry = Array.isArray(today.reentry) ? today.reentry.filter((name) => typeof name === "string" && name) : [];
+    const reentry = (Array.isArray(today.reentry) ? today.reentry.filter((name) => typeof name === "string" && name) : [])
+      .filter((name) => {
+        const topic = list(this.views.map.value).find((entry) => entry.name === name);
+        return !topic || this.topicActiveOrKeepFresh(topic);
+      });
     const waiting = agenda.filter((step) => step.status !== "done" && step.daily_limit);
     const rulings = list(today.results).filter((r) => r.ruled && isToday(r.ruled) && !isToday(r.at));
     const each = (name, draw) => (item, i) => this.shielded(name, () => draw(item, i), t);
@@ -2351,7 +2430,7 @@ export default class Opsimath extends View {
     return v_flex().gap(8)
       .child(heading("Coming up", t))
       .when(dated.length > 0, (el) => el.child(v_flex().children((open ? dated : dated.slice(0, SOON)).map((item) => this.shielded("An item coming up", () => {
-        const what = `${item.capstone ? "Part project" : "Exam"} · ${title(item.node)}`;
+        const what = `${item.capstone ? "Part project walkthrough" : "Exam"} · ${title(item.node)}`;
         return h_flex().id(`soon-${item.kind}-${item.node}`).h(26).gap(10).items_center().tooltip(what)
           .child(div().flex_none().w(136).text_color(t.muted).child(opensAt(item.opens, item.kind)))
           .child(div().flex_1().min_w(0).truncate().child(what))
@@ -2544,7 +2623,7 @@ export default class Opsimath extends View {
           freshness,
         ].filter(Boolean);
         const annotation = node.capstone && node.gate_ready ? "capstone_ready" : node.annotation;
-        const mark = annotation === "review_due" || annotation === "stale" ? null : own(m, annotation);
+        const mark = annotation === "review_due" || annotation === "stale" || annotation === "locked" ? null : own(m, annotation);
         const canGoOver = node.level >= 3;
         return v_flex().mx(-6).px(6).rounded(7)
           .when(node.focus || expanded, (el) => el.bg(t.selected))
@@ -2552,12 +2631,12 @@ export default class Opsimath extends View {
             .cursor_pointer().hover((el) => el.bg(t.hover))
             .on_click((_e, cx) => this.toggle(detailKey, cx))
             .child(v_flex().flex_1().min_w(0).gap(1)
-              .child(div().truncate().text_color(node.unlocked ? t.foreground : t.dim).child(firstText(node.title, node.id)))
+              .child(div().truncate().text_color(t.foreground).child(firstText(node.title, node.id)))
               .child(div().text_size(11.5).text_color(t.dim).truncate().child(stateParts.join(" · ")))
               .when(waits, (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate()
-                .child(`${node.capstone ? "Part project" : "Exam"} ${opensIn(node.gate_opens, "gate")}`)))
+                .child(`${node.capstone ? "Walkthrough" : "Exam"} ${opensIn(node.gate_opens, "gate")}`)))
               .when(Boolean(result), (el) => el.child(div().pt(3)
-                .child(this.result(result, t, `${capital(node.capstone && result.kind === "gate" ? "part project" : graded(result?.kind))} ${result ? when(result.at) : ""}`, "subject", null, { capstone: Boolean(node.capstone && result?.kind === "gate") })))))
+                .child(this.result(result, t, `${capital(node.capstone && result.kind === "gate" ? "part project walkthrough" : graded(result?.kind))} ${result ? when(result.at) : ""}`, "subject", null, { capstone: Boolean(node.capstone && result?.kind === "gate") })))))
             .child(tag(mark)))
           .when(expanded && canGoOver, (el) => el.child(div().pb(8).pt(2).child(this.work(t, {
             key: `review:${topic.name}:${node.id}`,

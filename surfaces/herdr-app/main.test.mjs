@@ -3136,7 +3136,8 @@ test("subjects show plain states, fading/faded hints, capstone rows, and Go over
   assert.match(text, /confirmed · fading/);
   assert.match(text, /worked through · faded/);
   assert.match(text, /in progress/);
-  assert.match(text, /part project ready/);
+  assert.match(text, /walkthrough ready/);
+  assert.doesNotMatch(text, /\blocked\b/i);
   // Open detail of in-progress lesson: no Go over this lesson button.
   await p.click("lesson-rust/r1.3");
   assert.doesNotMatch(p.text(), /Go over this lesson/);
@@ -3184,15 +3185,15 @@ test("the day orders capstone/lesson first, shows warm-up, recap, quiet Quick ch
   const p = await open({ plan });
   await p.show("plan");
   const text = p.text();
-  assert.match(text, /Part project · Rust/);
-  assert.match(text, /Start part project/);
+  assert.match(text, /Part project walkthrough · Rust · about 5–8 min/);
+  assert.match(text, /Start walkthrough/);
   assert.match(text, /Recap · Rust/);
   assert.match(text, /Find what has slipped/);
   assert.match(text, /optional · Rust · about 20 min/);
   assert.match(text, /Quick check/);
   assert.match(text, /optional · about 10 min/);
   assert.doesNotMatch(text, /2 lessons in Rust|Review · Moves/);
-  assert.match(text, /Part project · Ownership part project/);
+  assert.match(text, /Part project walkthrough · Ownership part project/);
   assert.match(text, /Next lesson · Structs/);
   // Open lesson step to see warm-up without a number.
   await p.click("row-step:lesson:rust/r1.3");
@@ -3226,6 +3227,77 @@ test("a passed capstone result reads as the part being confirmed with the lesson
   await p.show("conversation");
   await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
   const text = p.text();
-  assert.match(text, /Part project on Ownership part project: part confirmed\. Part “Ownership” confirmed: Moves and Borrowing\./);
-  assert.doesNotMatch(text, /Next: a review|Level went up/);
+  assert.match(text, /Part project walkthrough on Ownership part project: part confirmed\. Part “Ownership” confirmed: Moves and Borrowing\./);
+  assert.match(text, /The part project walkthrough ended at 14:45\./);
+  assert.doesNotMatch(text, /Next: a review|Level went up|The exam ended/);
+});
+
+test("part project build, partial walkthrough with one idea missed, quick check continuation, and active re-entry with --about", async () => {
+  const topics = [{
+    name: "rust", title: "Rust", hold: null,
+    modules: [
+      {
+        id: "r1", title: "Basics", started: true,
+        nodes: [
+          { id: "r1.1", title: "Variables", level: 4, freshness: "faded", provisional: false, review_due: true, stale: true, unlocked: true, focus: false, appeal_open: false },
+          { id: "r1.2", title: "Basics part project", capstone: true, level: 4, freshness: "faded", provisional: false, review_due: true, stale: true, unlocked: true, focus: false, appeal_open: false },
+        ],
+      },
+      {
+        id: "r2", title: "Ownership", started: true,
+        nodes: [
+          { id: "r2.1", title: "Moves", level: 4, freshness: "faded", provisional: false, review_due: true, stale: true, unlocked: true, focus: false, appeal_open: false },
+          { id: "r2.2", title: "Borrowing", level: 3, freshness: "faded", provisional: false, review_due: true, stale: true, unlocked: true, focus: false, appeal_open: false },
+          { id: "r2.3", title: "Ownership part project", capstone: true, level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        ],
+      },
+      {
+        id: "r3", title: "Errors", started: true,
+        nodes: [
+          { id: "r3.1", title: "Result", level: 3, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+          { id: "r3.2", title: "Errors part project", capstone: true, level: 1, provisional: false, review_due: false, stale: false, unlocked: true, focus: true, appeal_open: false },
+          { id: "r3.3", title: "Later", level: 0, provisional: false, review_due: false, stale: false, unlocked: false, annotation: "locked", focus: false, appeal_open: false },
+        ],
+      },
+    ],
+  }];
+  const plan = today({
+    topic_titles: { rust: "Rust" },
+    titles: { "rust/r2.1": "Moves", "rust/r2.2": "Borrowing", "rust/r2.3": "Ownership part project", "rust/r3.2": "Errors part project", "rust/r1.1": "Variables" },
+    reentry: ["rust"],
+    agenda: [
+      { kind: "reviews", status: "done", minutes: 2, nodes: ["rust/r1.1"], topic: null, start: null, started: false, daily_limit: false },
+      { kind: "lesson", status: "today", minutes: 40, nodes: ["rust/r3.2"], topic: "rust", start: ["tutor", "rust", "r3.2"], started: true, daily_limit: false, capstone: true },
+      { kind: "reviews", status: "today", minutes: 4, nodes: ["rust/r2.1"], topic: null, start: ["examiner"], started: false, daily_limit: false, optional: true },
+    ],
+  });
+  const p = await open({ plan, map: topics });
+  await p.show("plan");
+  const text = p.text();
+  assert.match(text, /Build part project · Rust/);
+  assert.match(text, /Continue part project/);
+  assert.match(text, /Find what has slipped/);
+  assert.match(text, /Quick check/);
+  assert.match(text, /optional · about 10 min/);
+  // Re-entry starts tutor with --about for the latest finished faded part (r2.1, r2.2, r2.3).
+  await p.click("start-reentry");
+  assert.ok(p.herdr.calls.some((args) => JSON.stringify(args) === JSON.stringify(["start", "--json", "--about=r2.1", "--about=r2.2", "--about=r2.3", "--", "tutor", "rust"])));
+  // Unreached lesson in Subjects shows no "locked" label.
+  await p.click("subject:rust");
+  assert.doesNotMatch(p.text(), /\blocked\b/i);
+
+  // Partial walkthrough result: one idea missed leaves Borrowing worked through for a short recap while Moves is confirmed.
+  const results = [
+    { kind: "review", node: "rust/r2.2", passed: false, at: at("14:33"), session: "t5", appeal: null, appealable: true, level_before: 3, level_after: 3 },
+    { kind: "gate", node: "rust/r2.3", passed: true, at: at("14:35"), session: "t5", appeal: null, appealable: false, level_before: 3, level_after: 4 },
+  ];
+  const p2 = await open({ sessions: [examiner], messages: [lastWords], plan, map: topics });
+  await p2.show("conversation");
+  await p2.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
+  const conv = p2.text();
+  assert.match(conv, /Part project walkthrough · the examiner/);
+  assert.match(conv, /The part project walkthrough ended at 14:45\./);
+  assert.match(conv, /Part project walkthrough on Borrowing: needs another look\. Still worked through; a short recap is on your plan\./);
+  assert.match(conv, /Part project walkthrough on Ownership part project: walkthrough passed\. Confirmed: Moves\. Still worked through for a short recap: Borrowing\./);
+  assert.doesNotMatch(conv, /Part project walkthrough and a quick check/);
 });

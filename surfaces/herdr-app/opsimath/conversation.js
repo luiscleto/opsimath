@@ -203,11 +203,14 @@ export function stayAfter(state, event) {
   return watching;
 }
 
-// "Lesson: Lifetimes", "An exam and a quick check", "Planning". `kinds`: what an examiner's
-// run graded, when that is known; else it is an "Exam".
-export function whatItWas(group, title, subject, kinds = null) {
+// "Lesson: Lifetimes", "Part project: Ownership", "An exam and a quick check", "Planning".
+// `kinds`: what an examiner's run graded, when that is known; else it is an "Exam".
+export function whatItWas(group, title, subject, kinds = null, isCapstone = () => false) {
   if (group.role === "tutor") {
-    if (group.topic && group.node) return `Lesson: ${title(`${group.topic}/${group.node}`)}`;
+    if (group.topic && group.node) {
+      const key = `${group.topic}/${group.node}`;
+      return `${isCapstone(key) ? "Part project" : "Lesson"}: ${title(key)}`;
+    }
     return group.topic ? `Lesson: ${subject(group.topic)}` : "Lesson";
   }
   if (group.role === "examiner") return examinedTitle(kinds ?? []) || "Exam";
@@ -235,15 +238,15 @@ export function stateWords(level) {
   return "can teach it";
 }
 
-// "Part project", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
+// "Part project walkthrough", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
 export function examinedTitle(kinds) {
   const capstones = kinds.filter((k) => k === "capstone").length;
   const gates = kinds.filter((k) => k === "gate").length;
   const teach = kinds.filter((k) => k === "teach").length;
   const reviews = kinds.filter((k) => k === "review").length;
   if (!capstones && !gates && !teach && reviews > 0) return "Quick check";
-  if (capstones === 1 && !gates && !teach && !reviews) return "Part project";
-  const parts = [["capstone", "a part project", "part projects"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
+  if (capstones === 1 && !gates && !teach && !reviews) return "Part project walkthrough";
+  const parts = [["capstone", "a part project walkthrough", "part project walkthroughs"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
     .map(([kind, one, many]) => [kinds.filter((k) => k === kind).length, one, many])
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => (count === 1 ? one : `${NUMBERS[count] ?? count} ${many}`));
@@ -254,19 +257,24 @@ export function examinedTitle(kinds) {
 // The kinds of result a closed examiner's run gave: as opsi lists them under the run, else
 // those of `results`, today's, it gave from its start until its session's next run or its
 // close.
-export function examined(group, groups, sessions, past, results, isCapstone = () => false) {
+export function examined(group, groups, sessions, past, results, isCapstone = () => false, samePartAs = () => false) {
   if (group.role !== "examiner" || group.run === null) return null;
-  const kindOf = (r) => (r.kind === "gate" && isCapstone(r.node) ? "capstone" : r.kind);
+  const filterKinds = (items) => {
+    const capNodes = items.filter((r) => r.kind === "gate" && isCapstone(r.node)).map((r) => r.node);
+    return items
+      .filter((r) => !(r.kind === "review" && capNodes.some((cap) => samePartAs(r.node, cap))))
+      .map((r) => (r.kind === "gate" && isCapstone(r.node) ? "capstone" : r.kind));
+  };
   const start = startOfRun(group);
   const known = records(past).find((p) => isRun(group, p.id, ms(p.run)));
-  if (Array.isArray(known?.results)) return records(known.results).map(kindOf);
+  if (Array.isArray(known?.results)) return filterKinds(records(known.results));
   const later = [
     ...records(groups).filter((g) => g.id === group.id).map(startOfRun),
     ...[...records(sessions), ...records(past)].filter((s) => s.id === group.id).map(startOf),
     ms(known?.closed),
   ].filter((at) => at > start);
   const end = Math.min(Infinity, ...later);
-  return records(results).filter((r) => r.session === group.id && ms(r.at) >= start && ms(r.at) < end).map(kindOf);
+  return filterKinds(records(results).filter((r) => r.session === group.id && ms(r.at) >= start && ms(r.at) < end));
 }
 
 // "continues the conversation from 09:50", or from "Mon 23 Nov, 09:50" when that was on
@@ -276,8 +284,17 @@ export function continues(from, start) {
   return `continues the conversation from ${sameDay(from, start) ? clock(from) : dated(from)}`;
 }
 
-// "The lesson ended at 13:42."
-export function endLine(role, closed) {
+// "The lesson ended at 13:42.", "The part project walkthrough ended at 14:28."
+export function endLine(role, closed, title = null) {
+  if (role === "tutor" && typeof title === "string" && title.startsWith("Part project:")) {
+    return `The part project sitting ended at ${clock(closed)}.`;
+  }
+  if (role === "examiner" && title === "Part project walkthrough") {
+    return `The part project walkthrough ended at ${clock(closed)}.`;
+  }
+  if (role === "examiner" && title === "Quick check") {
+    return `The quick check ended at ${clock(closed)}.`;
+  }
   const what = own({ tutor: "The lesson", examiner: "The exam", dean: "The session with the dean" }, role) ?? "The session";
   return `${what} ended at ${clock(closed)}.`;
 }
@@ -574,7 +591,7 @@ export function viewNote(name, view) {
 
 // A graded record and where it stands on appeal, in the learner's words. A kind or ruling
 // from a newer opsi shows as opsi names it.
-const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "part project" };
+const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "part project walkthrough" };
 const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: confirmed", "set-aside": "set aside" };
 const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
 export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");
