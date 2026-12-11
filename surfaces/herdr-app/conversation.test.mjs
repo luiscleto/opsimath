@@ -6,7 +6,7 @@ import {
   runsOf, isRun, isLive, chapterOf, layout, closedAt, follows, whatItWas, who, continues, endLine, struckLine, sameMinute,
   recipient, pinOf, delivery, boxLine, notReply, logged, matchSend, cannotRun, appealText, webLink, settle,
   enqueue, viewNote, capital, graded, ruling, codeColors, clockWords, INSTALL, startOfRun, afterSend, pinAfterSend,
-  examinedTitle, examined, twin, opened, tooOld, TOO_OLD, END, appealing, heldTo, pastAsked, saysClosed, tint,
+  examinedTitle, examined, twin, opened, tooOld, TOO_OLD, END, appealing, heldTo, pastAsked, saysClosed, tint, stateWords,
 } from "./opsimath/conversation.js";
 import { parts, sizeWords, typeWords, placed, limitsOf, markdownOf, callouts, opening, notOpened, INSPECT, inspected, namesOf } from "./opsimath/material.js";
 import { own, stayAfter, NO_STAY } from "./opsimath/conversation.js";
@@ -345,9 +345,17 @@ test("heads, rows and the end line use the app's words", () => {
   assert.equal(whatItWas(run, title, (s) => s), "Lesson: Ownership");
   assert.equal(whatItWas({ role: "dean" }, title, title), "Planning");
   assert.equal(whatItWas({ role: "examiner" }, title, title), "Exam");
-  assert.equal(whatItWas({ role: "examiner" }, title, title, ["gate", "review", "review"]), "An exam and two reviews");
+  assert.equal(whatItWas({ role: "examiner" }, title, title, ["gate", "review", "review"]), "An exam and a quick check");
   assert.equal(whatItWas({ role: "examiner" }, title, title, []), "Exam", "results that name nothing leave Exam");
-  assert.equal(examinedTitle(["teach", "gate", "gate", "review"]), "Two exams, a teach-back and a review");
+  assert.equal(examinedTitle(["teach", "gate", "gate", "review"]), "Two exams, a teach-back and a quick check");
+  assert.equal(examinedTitle(["review", "review"]), "Quick check");
+  assert.equal(examinedTitle(["capstone"]), "Capstone");
+  assert.equal(stateWords(0), "not started");
+  assert.equal(stateWords(1), "in progress");
+  assert.equal(stateWords(2), "in progress");
+  assert.equal(stateWords(3), "worked through");
+  assert.equal(stateWords(4), "confirmed");
+  assert.equal(stateWords(5), "can teach it");
   assert.equal(who("tutor", ms("09:50"), ms("10:41"), NOW), "the tutor · 09:50 to 10:41 · ended");
   assert.equal(who("dean", ms("11:00"), null, NOW), "the dean · 11:00 · now");
   assert.equal(who("tutor", ms("23:50", 3), ms("00:20", 2), NOW), "the tutor · Sat 21 Nov, 23:50 to Sun 22 Nov, 00:20 · ended");

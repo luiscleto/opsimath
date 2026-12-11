@@ -203,7 +203,7 @@ export function stayAfter(state, event) {
   return watching;
 }
 
-// "Lesson: Lifetimes", "An exam and two reviews", "Planning". `kinds`: what an examiner's
+// "Lesson: Lifetimes", "An exam and a quick check", "Planning". `kinds`: what an examiner's
 // run graded, when that is known; else it is an "Exam".
 export function whatItWas(group, title, subject, kinds = null) {
   if (group.role === "tutor") {
@@ -226,30 +226,47 @@ export function who(role, start, end, now, exact = false) {
 
 const NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
-// "An exam and two reviews", from the kinds of result a run gave.
+// A lesson's state in the learner's words, matching opsi.
+export function stateWords(level) {
+  if (!Number.isFinite(level) || level <= 0) return "not started";
+  if (level <= 2) return "in progress";
+  if (level === 3) return "worked through";
+  if (level === 4) return "confirmed";
+  return "can teach it";
+}
+
+// "Capstone", "Quick check", "Exam and a quick check", from the kinds of result a run gave.
 export function examinedTitle(kinds) {
-  const parts = [["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"], ["review", "a review", "reviews"]]
+  const capstones = kinds.filter((k) => k === "capstone").length;
+  const gates = kinds.filter((k) => k === "gate").length;
+  const teach = kinds.filter((k) => k === "teach").length;
+  const reviews = kinds.filter((k) => k === "review").length;
+  if (!capstones && !gates && !teach && reviews > 0) return "Quick check";
+  if (capstones === 1 && !gates && !teach && !reviews) return "Capstone";
+  const parts = [["capstone", "a capstone", "capstones"], ["gate", "an exam", "exams"], ["teach", "a teach-back", "teach-backs"]]
     .map(([kind, one, many]) => [kinds.filter((k) => k === kind).length, one, many])
     .filter(([count]) => count > 0)
     .map(([count, one, many]) => (count === 1 ? one : `${NUMBERS[count] ?? count} ${many}`));
+  if (reviews > 0) parts.push("a quick check");
   return capital(parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] ?? "");
 }
 
 // The kinds of result a closed examiner's run gave: as opsi lists them under the run, else
 // those of `results`, today's, it gave from its start until its session's next run or its
 // close.
-export function examined(group, groups, sessions, past, results) {
+export function examined(group, groups, sessions, past, results, isCapstone = () => false) {
   if (group.role !== "examiner" || group.run === null) return null;
+  const kindOf = (r) => (r.kind === "gate" && isCapstone(r.node) ? "capstone" : r.kind);
   const start = startOfRun(group);
   const known = records(past).find((p) => isRun(group, p.id, ms(p.run)));
-  if (Array.isArray(known?.results)) return records(known.results).map((r) => r.kind);
+  if (Array.isArray(known?.results)) return records(known.results).map(kindOf);
   const later = [
     ...records(groups).filter((g) => g.id === group.id).map(startOfRun),
     ...[...records(sessions), ...records(past)].filter((s) => s.id === group.id).map(startOf),
     ms(known?.closed),
   ].filter((at) => at > start);
   const end = Math.min(Infinity, ...later);
-  return records(results).filter((r) => r.session === group.id && ms(r.at) >= start && ms(r.at) < end).map((r) => r.kind);
+  return records(results).filter((r) => r.session === group.id && ms(r.at) >= start && ms(r.at) < end).map(kindOf);
 }
 
 // "continues the conversation from 09:50", or from "Mon 23 Nov, 09:50" when that was on
@@ -557,8 +574,8 @@ export function viewNote(name, view) {
 
 // A graded record and where it stands on appeal, in the learner's words. A kind or ruling
 // from a newer opsi shows as opsi names it.
-const GRADED = { review: "review", gate: "exam", teach: "teach-back" };
-const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: passed", "set-aside": "set aside" };
+const GRADED = { review: "quick check", gate: "exam", teach: "teach-back", capstone: "capstone" };
+const RULINGS = { open: "under appeal", upheld: "appeal upheld", regraded: "regraded: confirmed", "set-aside": "set aside" };
 const named = (text, fallback) => (typeof text === "string" && text ? text : fallback);
 export const capital = (text) => (text ? String(text)[0].toUpperCase() + String(text).slice(1) : "");
 export const graded = (kind) => own(GRADED, kind) ?? named(kind, "result");

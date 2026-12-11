@@ -1239,7 +1239,9 @@ const fullDay = () => ({
     focus: [{ kind: "continue", node: "rust/r2" }],
     results: [{ kind: "gate", node: "rust/r1", at: at("13:00"), passed: false, appealable: true, session: "t3" },
       { kind: "review", node: "rust/r1", at: at("13:00", 3), passed: false, appealable: true, session: "t3" }],
-    upcoming: Array.from({ length: 7 }, (_, i) => ({ kind: "review", node: "rust/r1", opens: at("10:00", -2 - i) })),
+    upcoming: Array.from({ length: 7 }, (_, i) => ({ kind: "gate", capstone: true, node: "rust/r1", opens: at("10:00", -2 - i) })),
+    coming_next: [{ node: "rust/r2" }],
+    reentry: ["rust"],
     appeals: [{ kind: "gate", node: "rust/r1", objection: "I said Copy." }],
     warning_items: [{ kind: "other", text: "A warning." }],
     held: [{ topic: "go" }],
@@ -1280,7 +1282,7 @@ const ITEMS = new Set(["A message", "A conversation", "A step", "A step done tod
 
 test("no item of any opsi view, null included, throws outside a section's guard, with every part open", async () => {
   const lists = [
-    ["plan", "agenda"], ["plan", "focus"], ["plan", "results"], ["plan", "upcoming"], ["plan", "appeals"],
+    ["plan", "agenda"], ["plan", "focus"], ["plan", "results"], ["plan", "upcoming"], ["plan", "coming_next"], ["plan", "reentry"], ["plan", "appeals"],
     ["plan", "warning_items"], ["plan", "held"], ["plan", "resumes"], ["plan", "resumes", 0, "lines"], ["map"], ["map", 0, "modules"],
     ["map", 0, "modules", 0, "nodes"], ["sessions"], ["past"], ["messages"],
   ];
@@ -2480,9 +2482,10 @@ test("an examiner's ended run says for each lesson whether it passed and how its
   await p.show("conversation");
   await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
   const text = p.text();
-  assert.match(text, /Exam on Ownership: passed\. Level went up from 3 to 4\. Next: a review on Fri 27 Nov\./);
-  assert.match(text, /Review on Borrowing: not passed\. Level went down from 3 to 2\. Next: a review once the lesson is back at level 3\./);
-  assert.match(text, /Teach-back on Lifetimes: passed\. Level stayed at 5\./);
+  assert.match(text, /Exam on Ownership: confirmed\. Now: confirmed\./);
+  assert.doesNotMatch(text, /Level went up|Level went down|Level stayed|Next: a review/);
+  assert.match(text, /Quick check on Borrowing: needs another look\./);
+  assert.match(text, /Teach-back on Lifetimes: confirmed\./);
   assert.match(said(p.find(/^appeal-end-rust\/r2-/)), /Appeal this result/, "a result that did not pass can still be appealed");
 });
 
@@ -2710,9 +2713,9 @@ test("a next step whose time has come reads as open now, and a regrade reads pla
   const p = await open({ sessions: [examiner], messages: [lastWords], plan });
   await p.show("conversation");
   await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
-  assert.match(p.text(), /Teach-back on Ownership: not passed\. Level stayed at 4\. Next: a teach-back, open now\./);
-  assert.match(p.text(), /Exam on Borrowing: regraded as passed\. Level went up from 3 to 4\./);
-  assert.doesNotMatch(p.text(), /on Yesterday|: regraded:/);
+  assert.match(p.text(), /Teach-back on Ownership: needs another look\. Next: a teach-back, open now\./);
+  assert.match(p.text(), /Exam on Borrowing: regraded as confirmed\. Now: confirmed\./);
+  assert.doesNotMatch(p.text(), /Level stayed|Level went|on Yesterday|: regraded:/);
 });
 
 test("two sessions of one role are told apart in the line by their subject", async () => {
@@ -3103,4 +3106,126 @@ test("a pending line left behind once sending ends still shows as unconfirmed", 
   answer.give({ code: 0, stdout: "", stderr: "" });
   await flush();
   assert.match(p.text(), /Could not confirm that it arrived/);
+});
+
+test("subjects show plain states, fading/faded hints, capstone rows, and Go over this lesson on level 3+", async () => {
+  const topics = [{
+    name: "rust", title: "Rust", hold: null, percent: 60,
+    modules: [{
+      id: "r1", title: "Ownership", started: true,
+      nodes: [
+        { id: "r1.1", title: "Moves", level: 4, provisional: false, review_due: true, stale: true, freshness: "fading", unlocked: true, focus: false, appeal_open: false, annotation: "review_due" },
+        { id: "r1.2", title: "Borrowing", level: 3, provisional: false, review_due: false, stale: true, freshness: "faded", unlocked: true, focus: false, appeal_open: false, annotation: "stale" },
+        { id: "r1.3", title: "Slices", level: 1, provisional: false, review_due: false, stale: false, unlocked: true, focus: true, appeal_open: false, annotation: "focus" },
+        { id: "r1.4", title: "Ownership capstone", capstone: true, level: 0, provisional: false, review_due: false, stale: false, gate_ready: true, unlocked: true, focus: false, appeal_open: false, annotation: "gate_ready" },
+      ],
+    }],
+  }];
+  const start = deferred();
+  const p = await open({
+    map: topics,
+    plan: today({ topic_titles: { rust: "Rust" }, titles: { "rust/r1.1": "Moves", "rust/r1.2": "Borrowing", "rust/r1.3": "Slices", "rust/r1.4": "Ownership capstone" } }),
+    answer: { start: () => start.promise },
+  });
+  await p.show("plan");
+  assert.match(p.text(), /2 of 4/);
+  assert.doesNotMatch(p.text(), /60%/);
+  await p.click("subject:rust");
+  const text = p.text();
+  assert.doesNotMatch(text, /Bars show how well|review due/i);
+  assert.match(text, /confirmed · fading/);
+  assert.match(text, /worked through · faded/);
+  assert.match(text, /in progress/);
+  assert.match(text, /capstone ready/);
+  // Open detail of in-progress lesson: no Go over this lesson button.
+  await p.click("lesson-rust/r1.3");
+  assert.doesNotMatch(p.text(), /Go over this lesson/);
+  // Open detail of confirmed lesson: Go over this lesson runs tutor --about.
+  await p.click("lesson-rust/r1.1");
+  assert.match(p.text(), /Go over this lesson/);
+  await p.click("start-review:rust:r1.1");
+  assert.match(p.text(), /Starting…/);
+  assert.deepEqual(p.herdr.calls.at(-1), ["start", "--json", "--", "tutor", "rust", "--about", "r1.1"]);
+  start.give({ code: 1, stdout: "", stderr: "error: rust is on hold" });
+  await flush();
+  assert.match(p.text(), /Could not start: rust is on hold/);
+  // When a subject-scoped tutor is already open and blocked, Go over shows blocked state.
+  const reviewTutor = session("t9", "tutor", at("14:50"), { topic: "rust", node: null, status: "blocked" });
+  p.herdr.terminals = [{ address: "t9", status: "blocked" }];
+  await p.change({ sessions: [reviewTutor] }, ["/vault/.opsimath/sessions.json"]);
+  await p.show("plan");
+  assert.match(p.text(), /Go to the tutor/);
+  assert.match(p.text(), /Needs you in its terminal/);
+});
+
+test("the day orders capstone/lesson first, shows warm-up, recap, quiet Quick check, re-entry, and coming_next without reviews", async () => {
+  const opens = new Date(2026, 10, 27, 9, 0).toISOString();
+  const plan = today({
+    topic_titles: { rust: "Rust" },
+    titles: {
+      "rust/r1.1": "Moves", "rust/r1.2": "Borrowing", "rust/r1.3": "Slices", "rust/r1.4": "Ownership capstone", "rust/r2.1": "Structs",
+    },
+    reentry: ["rust"],
+    upcoming: [
+      { node: "rust/r1.4", kind: "gate", opens, capstone: true },
+      { node: "rust/r1.1", kind: "review", opens },
+    ],
+    coming_next: [
+      { node: "rust/r2.1" },
+      { node: "rust/r1.4", capstone: true },
+    ],
+    agenda: [
+      { kind: "gate", status: "today", minutes: 15, nodes: ["rust/r1.4"], topic: "rust", start: ["examiner"], started: false, daily_limit: false, capstone: true, takes: { reviews: 2, fading: 1, faded: 1, gates: 1, teach_checks: 0 } },
+      { kind: "lesson", status: "today", minutes: 30, nodes: ["rust/r1.3"], topic: "rust", start: ["tutor", "rust", "r1.3"], started: false, daily_limit: false, absorbed: 2 },
+      { kind: "lesson", status: "today", minutes: 15, nodes: ["rust/r1.1", "rust/r1.2"], topic: "rust", start: ["tutor", "rust", "--about", "r1.1", "r1.2"], started: false, daily_limit: false, recap: true },
+      { kind: "reviews", status: "today", minutes: 4, nodes: ["rust/r1.1", "rust/r1.2"], topic: null, start: null, started: false, daily_limit: false, optional: true },
+    ],
+  });
+  const p = await open({ plan });
+  await p.show("plan");
+  const text = p.text();
+  assert.match(text, /Capstone · Rust/);
+  assert.match(text, /Start capstone/);
+  assert.match(text, /Recap · Rust/);
+  assert.match(text, /Find what has slipped/);
+  assert.match(text, /optional · Rust · about 20 min/);
+  assert.match(text, /Quick check/);
+  assert.match(text, /optional · about 10 min/);
+  assert.doesNotMatch(text, /2 lessons in Rust|Review · Moves/);
+  assert.match(text, /Capstone · Ownership capstone/);
+  assert.match(text, /Next lesson · Structs/);
+  // Open lesson step to see warm-up without a number.
+  await p.click("row-step:lesson:rust/r1.3");
+  assert.match(p.text(), /Starts with a short warm-up\./);
+  assert.doesNotMatch(p.text(), /2 foundations/);
+  // Start re-entry sitting runs subject-scoped tutor.
+  await p.click("start-reentry");
+  assert.ok(p.herdr.calls.some((args) => JSON.stringify(args) === JSON.stringify(["start", "--json", "--", "tutor", "rust"])));
+});
+
+test("a passed capstone result reads as the part being confirmed with the lessons it confirmed", async () => {
+  const topics = [{
+    name: "rust", title: "Rust", hold: null,
+    modules: [{
+      id: "r1", title: "Ownership", started: true,
+      nodes: [
+        { id: "r1.1", title: "Moves", level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        { id: "r1.2", title: "Borrowing", level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+        { id: "r1.3", title: "Ownership capstone", capstone: true, level: 4, provisional: false, review_due: false, stale: false, unlocked: true, focus: false, appeal_open: false },
+      ],
+    }],
+  }];
+  const opens = new Date(2026, 10, 27, 9, 0).toISOString();
+  const results = [{
+    kind: "gate", node: "rust/r1.3", passed: true, at: at("14:35"), session: "t5",
+    appeal: null, appealable: false, level_before: 0, level_after: 4,
+    next: { after: "date", kind: "review", opens },
+  }];
+  const plan = today({ titles: { "rust/r1.3": "Ownership capstone" } });
+  const p = await open({ sessions: [examiner], messages: [lastWords], plan, map: topics });
+  await p.show("conversation");
+  await p.change({ sessions: [], past: [examinerGone(results)] }, BOTH);
+  const text = p.text();
+  assert.match(text, /Capstone on Ownership capstone: part confirmed\. Part “Ownership” confirmed: Moves and Borrowing\./);
+  assert.doesNotMatch(text, /Next: a review|Level went up/);
 });
