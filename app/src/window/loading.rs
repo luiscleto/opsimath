@@ -300,6 +300,7 @@ impl Workspace {
     ) {
         let before = self.sessions.value.clone();
         self.sessions.set_read(began, read);
+        self.sync_shown_messages();
         let Some(after) = &self.sessions.value else {
             return;
         };
@@ -334,6 +335,7 @@ impl Workspace {
         if self.messages.read == Some(began) {
             self.attachment_files = Rc::new(files);
         }
+        self.sync_shown_messages();
     }
 
     /// Reads opsi's limits on attached files. An opsi that gives none cannot attach

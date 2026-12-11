@@ -172,10 +172,11 @@ pub fn conversations(views: Views, now: DateTime<Local>, ended: usize) -> Conver
             days: 0,
             now,
             stay: None,
-            in_flight: None,
+            on_the_way: None,
         },
         all: &all,
         offer: false,
+        way_key: None,
     };
     let mut open: Vec<(bool, Time, Conversation)> = views
         .sessions
@@ -657,5 +658,38 @@ mod tests {
             !list.open[0].waiting,
             "the terminal notice owns the accent when blocked"
         );
+    }
+
+    #[test]
+    fn home_conversation_count_excludes_a_pending_send_filtered_at_the_view_boundary() {
+        use crate::model::recipient::{Pin, Recipient, Sent, without_in_flight};
+
+        let mut examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
+        examiner.question = Some("m2".into());
+        let results_msg = message("m1", &examiner, Kind::Say, "2026-11-24T17:10:00Z");
+        let ask = message("m2", &examiner, Kind::Ask, "2026-11-24T17:11:00Z");
+        let mut pending = message("m3", &examiner, Kind::Reply, "2026-11-24T17:12:00Z");
+        pending.answers = Some("m2".into());
+        pending.text = "Stop for today".into();
+        pending.delivered = None;
+
+        let sessions = [examiner.clone()];
+        let raw = [results_msg, ask, pending];
+        let sent = Sent {
+            after: Some("m2".into()),
+            since: at("2026-11-24T17:11:59Z"),
+            to: Pin::from(&Recipient::Session(examiner)).unwrap(),
+            question: Some("m2".into()),
+            kind: Kind::Reply,
+            text: "Stop for today".into(),
+            files: Vec::new(),
+        };
+        let filtered = without_in_flight(&raw, &sessions, Some(&sent));
+        let during = conversations(views(&filtered, &sessions, None), now(), 0);
+        assert_eq!(during.open[0].count, 2);
+
+        let settled = without_in_flight(&raw, &sessions, None);
+        let after = conversations(views(&settled, &sessions, None), now(), 0);
+        assert_eq!(after.open[0].count, 3);
     }
 }

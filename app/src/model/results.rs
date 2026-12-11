@@ -788,7 +788,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: stay.as_ref(),
-                in_flight: None,
+                on_the_way: None,
             },
         )
         .rows;

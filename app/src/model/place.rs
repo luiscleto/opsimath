@@ -12,8 +12,8 @@ use super::Views;
 use super::aside::{Aside, Boxed, Carried, OnTheWay, conversation, same};
 use super::chapters::chapter_key;
 use super::recipient::{
-    Drafts, Held, Leave, Look, Pick, Pin, Recipient, Stay, answers, lapsed, leave_stay,
-    pin_after_step, recipient, stay_after, stay_after_exam, while_staying,
+    Drafts, Held, Leave, Look, Pick, Pin, Recipient, Stay, lapsed, leave_stay, pin_after_step,
+    recipient, stay_after, stay_after_exam, while_staying,
 };
 use super::room::{Went, closed_room, entered, room};
 
@@ -263,25 +263,12 @@ pub fn step(place: &mut Place, event: Event, world: &World, boxed: &mut Boxed) -
         }
         Event::Settings => {}
         Event::Send => {
-            let recipient = place.recipient(views);
-            let to = Pin::from(&recipient);
+            let to = Pin::from(&place.recipient(views));
             let free = place.on_the_way.is_none() && !place.starting && !boxed.is_empty();
             if let Some(to) = to.filter(|_| free) {
-                let question = answers(
-                    &recipient,
-                    examining.as_ref().map(|e| e.id.as_str()),
-                    !boxed.appealing.is_empty(),
-                );
-                let after = messages.last().map(|m| m.id.clone());
                 let sent = std::mem::take(boxed);
                 let new_dean = to == Pin::NewDean;
-                place.on_the_way = Some(OnTheWay {
-                    to,
-                    sent,
-                    new_dean,
-                    after,
-                    question,
-                });
+                place.on_the_way = Some(OnTheWay { to, sent, new_dean });
                 place.pin = None;
             }
         }
@@ -1813,44 +1800,5 @@ mod tests {
         let stay = place.stay.clone();
         after(&mut place, Event::Settings, &[], &messages, false);
         assert_eq!(place.stay, stay, "opening Settings keeps the stay intact");
-    }
-
-    #[test]
-    fn send_records_cursor_and_question_on_the_way() {
-        let mut ex = examiner(false);
-        ex.question = Some("m4".into());
-        let sessions = vec![ex.clone()];
-        let mut messages = vec![message("m4", &ex, Kind::Ask, "2026-11-24T17:10:00Z")];
-        let world = World {
-            views: views(&messages, &sessions, None),
-            takes: false,
-            limits: None,
-            now: now(),
-        };
-        let mut place = Place::default();
-        let mut boxed = Boxed::words("Stop for today");
-        step(&mut place, Event::Send, &world, &mut boxed);
-        let way = place.on_the_way.as_ref().unwrap();
-        assert_eq!(way.after.as_deref(), Some("m4"));
-        assert_eq!(way.question.as_deref(), Some("m4"));
-
-        // An appeal is always a tell, never an answer to the open question.
-        let mut appeal_place = Place::default();
-        let mut appeal_box = Boxed {
-            text: "I want to appeal: ".into(),
-            appealing: vec!["I want to appeal: ".into()],
-            ..Boxed::default()
-        };
-        messages.push(message("m5", &ex, Kind::Say, "2026-11-24T17:11:00Z"));
-        let world = World {
-            views: views(&messages, &sessions, None),
-            takes: false,
-            limits: None,
-            now: now(),
-        };
-        step(&mut appeal_place, Event::Send, &world, &mut appeal_box);
-        let way = appeal_place.on_the_way.as_ref().unwrap();
-        assert_eq!(way.after.as_deref(), Some("m5"));
-        assert_eq!(way.question, None);
     }
 }

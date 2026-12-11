@@ -9,9 +9,9 @@ use crate::views::{GradedResult, Message, Role, Session, Time};
 
 use super::Views;
 use super::alerts::Blocked;
-use super::aside::{InFlight, OnTheWay, conversation, same};
+use super::aside::{OnTheWay, conversation, same};
 use super::chapters::{
-    Chapter, Head, Row, chapter_key, chapters, chapters_without, head_key, struck_key, what_it_was,
+    Chapter, Head, Row, chapter_key, chapters, head_key, struck_key, what_it_was,
 };
 use super::day::next_step;
 use super::recipient::{Pin, Recipient, Stay};
@@ -31,8 +31,8 @@ pub struct Show<'a> {
     /// The stay: its run's chapter stays open as the one that has just ended, whatever
     /// came after it, and proposes nothing, since the box's place offers the way on.
     pub stay: Option<&'a Stay>,
-    /// A send currently on its way, so its pending log line is not drawn as unconfirmed.
-    pub in_flight: Option<&'a InFlight>,
+    /// The thread box's send currently on its way, placed in the same pass as its chapter.
+    pub on_the_way: Option<&'a OnTheWay>,
 }
 
 /// The thread's rows, and how many earlier days it could reach back to.
@@ -52,10 +52,16 @@ pub struct Thread {
 /// latest message.
 pub fn thread(views: Views, show: Show) -> Thread {
     let today = show.now.date_naive();
-    let pending = show
-        .in_flight
-        .and_then(|sending| sending.pending_id(views.messages, views.sessions));
-    let all = chapters_without(&views, pending);
+    let all = chapters(&views);
+    let way_key = show
+        .on_the_way
+        .and_then(|way| match conversation(&way.to, views.sessions) {
+            Pin::Run { id, run, .. } => Some(chapter_key(&id, run, false)),
+            Pin::NewDean => None,
+        });
+    let way_chapter_present = way_key
+        .as_deref()
+        .is_some_and(|key| all.iter().any(|c| !c.struck && c.key() == key));
     let live = |c: &Chapter| is_live(&views, c);
     let day_of = |c: &Chapter| day_of(&views, c, today);
     let current = show.recipient.session().and_then(|session| {
@@ -94,6 +100,7 @@ pub fn thread(views: Views, show: Show) -> Thread {
         show: &show,
         all: &all,
         offer: !studying && show.stay.is_none(),
+        way_key: way_key.as_deref(),
     };
     for day in earlier.iter().take(show.days).rev() {
         rows.push(Row::Date(*day));
@@ -135,6 +142,12 @@ pub fn thread(views: Views, show: Show) -> Thread {
         && (open_exam.is_none() || show.sending || working || recipient_blocked)
     {
         rows.push(Row::Chapter(empty_head(&views, show.recipient)));
+    }
+    if let Some(way) = show.on_the_way
+        && !way_chapter_present
+        && Pin::from(show.recipient).is_some_and(|pin| same(&pin, &way.to, views.sessions))
+    {
+        rows.push(on_the_way_row(way));
     }
     if show.sending || working {
         rows.push(Row::Writing(show.recipient.role()));
@@ -312,6 +325,8 @@ pub(super) struct Place<'a, 'b> {
     pub(super) all: &'b [Chapter<'a>],
     /// The chapter that has just ended proposes the next step.
     pub(super) offer: bool,
+    /// The chapter key that holds `show.on_the_way`, when its conversation is a run.
+    pub(super) way_key: Option<&'b str>,
 }
 
 impl Place<'_, '_> {
@@ -411,6 +426,10 @@ impl Place<'_, '_> {
             .iter()
             .map(|m| Row::Message((*m).clone()))
             .collect();
+        let way = self
+            .show
+            .on_the_way
+            .filter(|_| self.way_key == Some(chapter.key().as_str()));
         // The card follows the examiner's feedback, the message that ended its exam, so
         // what the learner reads last of the exam says how each level moved.
         let feedback = chapter
@@ -428,10 +447,12 @@ impl Place<'_, '_> {
                         .min(said.len().saturating_sub(1))
                 });
                 said.insert(at, Row::Results(results));
+                insert_on_the_way(&mut said, way);
                 rows.extend(said);
             }
             Some(results) => {
                 said.insert(feedback.unwrap_or(said.len()), Row::Results(results));
+                insert_on_the_way(&mut said, way);
                 rows.extend(said);
                 if !live {
                     rows.push(Row::Ended(self.ended(chapter)));
@@ -444,6 +465,7 @@ impl Place<'_, '_> {
                 }
             }
             None if !live => {
+                insert_on_the_way(&mut said, way);
                 rows.extend(said);
                 rows.push(Row::Ended(self.ended(chapter)));
                 if offer
@@ -453,7 +475,10 @@ impl Place<'_, '_> {
                     rows.push(Row::Next(next));
                 }
             }
-            None => rows.extend(said),
+            None => {
+                insert_on_the_way(&mut said, way);
+                rows.extend(said);
+            }
         }
     }
 
@@ -536,59 +561,30 @@ impl Place<'_, '_> {
     }
 }
 
-/// Puts what the learner sent, on its way, `way`, after the last message of the chapter of
-/// the conversation it goes to, while that chapter is unfolded; with no chapter yet, as for
-/// a dean that starts, at the end of the thread while the box writes to that conversation,
-/// `shown`, before any row saying that a session writes.
-pub fn with_on_the_way(rows: &mut Vec<Row>, way: &OnTheWay, views: Views, shown: Option<&Pin>) {
-    let logged = way.in_flight().logged(views.messages, views.sessions);
-    if logged.is_some_and(|m| m.delivered.is_some()) {
-        return;
-    }
-    let files = way.sent.draft.files.iter();
-    let names = files.map(|file| {
-        let name = file.path.file_name().unwrap_or(file.path.as_os_str());
-        name.to_string_lossy().into_owned()
-    });
-    let row = Row::OnTheWay {
+fn on_the_way_row(way: &OnTheWay) -> Row {
+    let files = way
+        .sent
+        .draft
+        .files
+        .iter()
+        .map(|file| {
+            let name = file.path.file_name().unwrap_or(file.path.as_os_str());
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    Row::OnTheWay {
         text: way.sent.text.trim().to_string(),
-        files: names.collect(),
-    };
-    if let Some(pending) = logged.filter(|m| m.delivered.is_none())
-        && let Some(index) = rows
-            .iter()
-            .position(|row| matches!(row, Row::Message(m) if m.id == pending.id))
-    {
-        rows[index] = row;
-        return;
+        files,
     }
-    let key = match conversation(&way.to, views.sessions) {
-        Pin::Run { id, run, .. } => Some(chapter_key(&id, run, false)),
-        Pin::NewDean => None,
-    };
-    let head = key.and_then(|key| head_at(rows, &key));
-    let at = match head {
-        Some(head) => {
-            let unfolded = matches!(&rows[head], Row::Chapter(h) if h.open || h.current);
-            if !unfolded {
-                return;
-            }
-            let end = rows[head + 1..]
-                .iter()
-                .position(starts_part)
-                .map_or(rows.len(), |after| head + 1 + after);
-            rows[head + 1..end]
-                .iter()
-                .rposition(|row| matches!(row, Row::Message(_)))
-                .map_or(head + 1, |last| head + 2 + last)
-        }
-        None if shown.is_some_and(|pin| same(pin, &way.to, views.sessions)) => rows
-            .iter()
-            .rposition(|row| !matches!(row, Row::Writing(_) | Row::Exam { .. }))
-            .map_or(0, |last| last + 1),
-        None => return,
-    };
-    rows.insert(at, row);
+}
+
+fn insert_on_the_way(said: &mut Vec<Row>, way: Option<&OnTheWay>) {
+    let Some(way) = way else { return };
+    let at = said
+        .iter()
+        .rposition(|row| matches!(row, Row::Message(_)))
+        .map_or(0, |last| last + 1);
+    said.insert(at, on_the_way_row(way));
 }
 
 /// The head that names the first open chapter in view at `index`: never a folded row or
@@ -836,7 +832,7 @@ pub fn last_said(rows: &[Row], key: &str) -> Landing {
 mod tests {
     use super::*;
     use crate::model::fixtures::{
-        LESSON, exam_run, graded, labels, lesson_step, message, now, resume, rows_of, session,
+        LESSON, at, exam_run, graded, labels, lesson_step, message, now, resume, rows_of, session,
         shown, step, today, tutor, views,
     };
     use crate::model::recipient;
@@ -991,7 +987,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: None,
+                on_the_way: None,
             },
         );
         let key = head_key(&thread.rows[0]).unwrap().to_string();
@@ -1051,7 +1047,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: None,
+                on_the_way: None,
             },
         );
         assert_eq!(thread.earlier, 2);
@@ -1071,7 +1067,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: None,
+                on_the_way: None,
             },
         );
         assert_eq!(labels(&thread.rows), [&format!("== {LESSON}"), "m1"]);
@@ -1099,7 +1095,7 @@ mod tests {
                 days: 1,
                 now: now(),
                 stay: None,
-                in_flight: None,
+                on_the_way: None,
             },
         );
         let rows = &thread.rows;
@@ -1527,7 +1523,7 @@ mod tests {
                         days: 0,
                         now: now(),
                         stay,
-                        in_flight: None,
+                        on_the_way: None,
                     },
                 )
                 .rows,
@@ -1600,7 +1596,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: None,
+                on_the_way: None,
             },
         );
         let rows = thread.rows;
@@ -1835,24 +1831,28 @@ mod tests {
             message("m2", &lesson, Kind::Say, "2026-11-24T09:00:00Z"),
         ];
         let toggled = HashSet::from([chapter_key("t5", dean.run, false)]);
-        let mut rows = rows_of(
-            views(&messages, &[dean.clone(), lesson.clone()], None),
-            &Recipient::Session(lesson.clone()),
-            &toggled,
-            0,
-        );
         let way = OnTheWay {
-            to: Pin::from(&Recipient::Session(dean)).unwrap(),
+            to: Pin::from(&Recipient::Session(dean.clone())).unwrap(),
             sent: crate::model::Boxed {
                 text: "Can we move the exam?".into(),
                 ..Default::default()
             },
             new_dean: false,
-            after: Some("m2".into()),
-            question: None,
         };
-        let seen = views(&messages, &[], None);
-        with_on_the_way(&mut rows, &way, seen, None);
+        let sessions = [dean.clone(), lesson.clone()];
+        let rows = thread(
+            views(&messages, &sessions, None),
+            Show {
+                recipient: &Recipient::Session(lesson.clone()),
+                sending: false,
+                toggled: &toggled,
+                days: 0,
+                now: now(),
+                stay: None,
+                on_the_way: Some(&way),
+            },
+        )
+        .rows;
         assert_eq!(
             labels(&rows),
             [
@@ -1863,31 +1863,67 @@ mod tests {
                 "m2"
             ]
         );
-        let mut folded = rows_of(
+        let seen = views(&messages, &[], None);
+        let folded = thread(
             seen,
-            &Recipient::Session(lesson.clone()),
-            &HashSet::new(),
-            0,
+            Show {
+                recipient: &Recipient::Session(lesson.clone()),
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+                stay: None,
+                on_the_way: Some(&way),
+            },
+        )
+        .rows;
+        assert_eq!(
+            folded,
+            rows_of(
+                seen,
+                &Recipient::Session(lesson.clone()),
+                &HashSet::new(),
+                0
+            ),
+            "not under a folded chapter"
         );
-        let before = folded.clone();
-        with_on_the_way(&mut folded, &way, seen, None);
-        assert_eq!(folded, before, "not under a folded chapter");
         let to_new_dean = OnTheWay {
             to: Pin::NewDean,
             ..way
         };
-        let mut rows = rows_of(seen, &Recipient::Session(lesson.clone()), &toggled, 0);
-        let before = rows.clone();
-        with_on_the_way(
-            &mut rows,
-            &to_new_dean,
+        let other_rows = thread(
             seen,
-            Pin::from(&Recipient::Session(lesson)).as_ref(),
-        );
-        assert_eq!(rows, before, "not in another conversation's chapter");
-        with_on_the_way(&mut rows, &to_new_dean, seen, Some(&Pin::NewDean));
+            Show {
+                recipient: &Recipient::Session(lesson.clone()),
+                sending: false,
+                toggled: &toggled,
+                days: 0,
+                now: now(),
+                stay: None,
+                on_the_way: Some(&to_new_dean),
+            },
+        )
+        .rows;
         assert_eq!(
-            labels(&rows).last().unwrap(),
+            other_rows,
+            rows_of(seen, &Recipient::Session(lesson), &toggled, 0),
+            "not in another conversation's chapter"
+        );
+        let dean_rows = thread(
+            seen,
+            Show {
+                recipient: &Recipient::NewDean,
+                sending: false,
+                toggled: &toggled,
+                days: 0,
+                now: now(),
+                stay: None,
+                on_the_way: Some(&to_new_dean),
+            },
+        )
+        .rows;
+        assert_eq!(
+            labels(&dean_rows).last().unwrap(),
             "on the way: Can we move the exam?"
         );
     }
@@ -2005,7 +2041,7 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: Some(&stay),
-                in_flight: None,
+                on_the_way: None,
             },
         )
         .rows;
@@ -2141,19 +2177,6 @@ mod tests {
         // Sending to a new dean while an exam is open keeps OnTheWay and Writing above the card.
         let sessions = [examiner.clone()];
         let v = views(&messages, &sessions, Some(&plan));
-        let mut sending_rows = thread(
-            v,
-            Show {
-                recipient: &Recipient::NewDean,
-                toggled: &HashSet::new(),
-                stay: None,
-                sending: true,
-                days: 0,
-                now: now(),
-                in_flight: None,
-            },
-        )
-        .rows;
         let way = OnTheWay {
             to: Pin::NewDean,
             new_dean: true,
@@ -2162,10 +2185,20 @@ mod tests {
                 draft: crate::drafts::Draft::default(),
                 appealing: Vec::new(),
             },
-            after: Some("m5".into()),
-            question: None,
         };
-        with_on_the_way(&mut sending_rows, &way, v, Some(&Pin::NewDean));
+        let sending_rows = thread(
+            v,
+            Show {
+                recipient: &Recipient::NewDean,
+                toggled: &HashSet::new(),
+                stay: None,
+                sending: true,
+                days: 0,
+                now: now(),
+                on_the_way: Some(&way),
+            },
+        )
+        .rows;
         assert_eq!(
             labels(&sending_rows),
             [
@@ -2258,7 +2291,7 @@ mod tests {
                 sending: false,
                 days: 0,
                 now: now(),
-                in_flight: None,
+                on_the_way: None,
             },
         )
         .rows;
@@ -2378,34 +2411,38 @@ mod tests {
             to: Pin::from(&recipient).unwrap(),
             sent: crate::model::Boxed::words("Stop for today"),
             new_dean: false,
-            after: Some("m2".into()),
-            question: Some("m2".into()),
         };
-        let build = |messages: &[Message], way: Option<&OnTheWay>| {
-            let v = views(messages, &sessions, Some(&plan));
-            let in_flight = way.map(OnTheWay::in_flight);
-            let mut rows = thread(
+        let sent = crate::model::Sent {
+            after: Some("m2".into()),
+            since: at("2026-11-24T17:11:59Z"),
+            to: Pin::from(&recipient).unwrap(),
+            question: Some("m2".into()),
+            kind: Kind::Reply,
+            text: "Stop for today".into(),
+            files: Vec::new(),
+        };
+        let build = |messages: &[Message], active: bool| {
+            let shown =
+                crate::model::without_in_flight(messages, &sessions, active.then_some(&sent));
+            let v = views(&shown, &sessions, Some(&plan));
+            thread(
                 v,
                 Show {
                     recipient: &recipient,
-                    sending: way.is_some(),
+                    sending: active,
                     toggled: &toggled,
                     days: 0,
                     now: now(),
                     stay: None,
-                    in_flight: in_flight.as_ref(),
+                    on_the_way: active.then_some(&way),
                 },
             )
-            .rows;
-            if let Some(way) = way {
-                with_on_the_way(&mut rows, way, v, Pin::from(&recipient).as_ref());
-            }
-            rows
+            .rows
         };
 
         // 1. Before opsi logs the pending line: only OnTheWay appears.
         let before = vec![results_msg.clone(), ask.clone()];
-        let rows = build(&before, Some(&way));
+        let rows = build(&before, true);
         assert_eq!(
             labels(&rows),
             [
@@ -2425,7 +2462,7 @@ mod tests {
         pending.text = "Stop for today".into();
         pending.delivered = None;
         let with_pending = vec![results_msg.clone(), ask.clone(), pending];
-        let rows = build(&with_pending, Some(&way));
+        let rows = build(&with_pending, true);
         assert_eq!(
             labels(&rows),
             [
@@ -2440,22 +2477,8 @@ mod tests {
         );
         assert!(matches!(&rows[0], Row::Chapter(head) if head.count == 2));
 
-        // Even if with_on_the_way is called on rows built without in_flight, no duplicate draws.
-        let v = views(&with_pending, &sessions, Some(&plan));
-        let mut standalone = rows_of(v, &recipient, &toggled, 0);
-        with_on_the_way(&mut standalone, &way, v, Pin::from(&recipient).as_ref());
-        assert_eq!(
-            labels(&standalone),
-            [
-                "== Exam",
-                "m1",
-                "results",
-                "m2",
-                "on the way: Stop for today"
-            ]
-        );
-
-        // 3. opsi wrote line 2 ("delivered": true) before Event::Landed: only m3 appears.
+        // 3. opsi wrote line 2 ("delivered": true) before Event::Landed: still one row (OnTheWay)
+        //    until deliver() lands and transitions atomically to m3.
         let mut delivered = message("m3", &examiner, Kind::Reply, "2026-11-24T17:12:00Z");
         delivered.answers = Some("m2".into());
         delivered.text = "Stop for today".into();
@@ -2463,77 +2486,71 @@ mod tests {
         let mut answered = ask.clone();
         answered.state = Some(AskState::Answered);
         let with_delivered = vec![results_msg.clone(), answered.clone(), delivered];
-        let rows = build(&with_delivered, Some(&way));
         assert_eq!(
-            labels(&rows),
-            ["== Exam", "m1", "results", "m2", "m3", "writing"],
-            "a delivered send in the log must not also draw OnTheWay"
+            labels(&build(&with_delivered, true)),
+            [
+                "== Exam",
+                "m1",
+                "results",
+                "m2",
+                "on the way: Stop for today",
+                "writing"
+            ],
+            "a delivered send logged before Event::Landed must not draw beside OnTheWay"
         );
 
-        // 4. After Event::Landed clears on_the_way: only m3 appears.
-        let settled = build(&with_delivered, None);
+        // 4. After Event::Landed clears sending and on_the_way: only m3 appears.
+        let settled = build(&with_delivered, false);
         assert_eq!(labels(&settled), ["== Exam", "m1", "results", "m2", "m3"]);
+        assert!(matches!(&settled[0], Row::Chapter(head) if head.count == 3));
 
-        // 5. A refused send logged before Event::Landed also draws once, never beside OnTheWay.
+        // 5. A refused send logged before Event::Landed never draws "writing" under "Not delivered";
+        //    once Event::Landed clears sending, m3 shows alone without "writing".
         let mut refused = message("m3", &examiner, Kind::Reply, "2026-11-24T17:12:00Z");
         refused.answers = Some("m2".into());
+        refused.text = "Stop for today".into();
         refused.delivered = Some(false);
         refused.reason = Some("the examiner is still working".into());
         let with_refused = vec![results_msg.clone(), ask.clone(), refused];
         assert_eq!(
-            labels(&build(&with_refused, Some(&way))),
-            ["== Exam", "m1", "results", "m2", "m3", "writing"]
+            labels(&build(&with_refused, true)),
+            [
+                "== Exam",
+                "m1",
+                "results",
+                "m2",
+                "on the way: Stop for today",
+                "writing"
+            ]
+        );
+        assert_eq!(
+            labels(&build(&with_refused, false)),
+            ["== Exam", "m1", "results", "m2", "m3"]
         );
 
-        // 6. If opsi stops while pending and Event::Landed clears on_the_way, m3 shows unconfirmed.
+        // 6. If opsi stops while pending and Event::Landed clears sending, m3 shows unconfirmed.
         assert_eq!(
-            labels(&build(&with_pending, None)),
+            labels(&build(&with_pending, false)),
             ["== Exam", "m1", "results", "m2", "m3"]
         );
     }
 
     #[test]
-    fn repeating_the_same_text_in_a_tutor_thread_still_shows_on_the_way_until_logged() {
-        let mut lesson = tutor("t1", "2026-11-24T16:00:00Z");
-        lesson.question = Some("m3".into());
-        let mut first_ask = message("m1", &lesson, Kind::Ask, "2026-11-24T16:05:00Z");
-        first_ask.state = Some(AskState::Answered);
-        let mut first_reply = message("m2", &lesson, Kind::Reply, "2026-11-24T16:06:00Z");
-        first_reply.answers = Some("m1".into());
-        first_reply.text = "yes".into();
-        let mut second_ask = message("m3", &lesson, Kind::Ask, "2026-11-24T16:07:00Z");
-        second_ask.state = Some(AskState::Open);
-
-        let recipient = Recipient::Session(lesson.clone());
-        let sessions = [lesson.clone()];
-        let way = OnTheWay {
-            to: Pin::from(&recipient).unwrap(),
-            sent: crate::model::Boxed::words("yes"),
-            new_dean: false,
-            after: Some("m3".into()),
-            question: Some("m3".into()),
-        };
-
-        let messages = vec![first_ask, first_reply, second_ask];
-        let v = views(&messages, &sessions, None);
-        let mut rows = rows_of(v, &recipient, &HashSet::new(), 0);
-        with_on_the_way(&mut rows, &way, v, Pin::from(&recipient).as_ref());
-        assert_eq!(
-            labels(&rows),
-            [&format!("== {LESSON}"), "m1", "m2", "m3", "on the way: yes"],
-            "an earlier reply with the same text never hides a new send on its way"
-        );
-    }
-
-    #[test]
-    fn sending_to_a_new_dean_or_from_home_hides_pending_until_confirmed() {
+    fn sending_to_a_new_dean_or_from_home_hides_in_flight_until_landed() {
         let dean = session("t5", Role::Dean, "2026-11-24T17:00:00Z");
         let way = OnTheWay {
             to: Pin::NewDean,
             sent: crate::model::Boxed::words("Plan my week"),
             new_dean: true,
+        };
+        let sent = crate::model::Sent {
             after: None,
+            since: at("2026-11-24T17:00:04Z"),
+            to: Pin::NewDean,
             question: None,
+            kind: Kind::Tell,
+            text: "Plan my week".into(),
+            files: Vec::new(),
         };
         let mut pending = message("m1", &dean, Kind::Tell, "2026-11-24T17:00:05Z");
         pending.text = "Plan my week".into();
@@ -2542,10 +2559,10 @@ mod tests {
         // Pending first message to a newly opened dean: empty head + OnTheWay, never unconfirmed.
         let sessions = [dean.clone()];
         let recipient = Recipient::Session(dean.clone());
-        let in_flight = way.in_flight();
-        let v = views(std::slice::from_ref(&pending), &sessions, None);
-        let mut rows = thread(
-            v,
+        let shown =
+            crate::model::without_in_flight(std::slice::from_ref(&pending), &sessions, Some(&sent));
+        let rows = thread(
+            views(&shown, &sessions, None),
             Show {
                 recipient: &recipient,
                 sending: true,
@@ -2553,45 +2570,26 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: Some(&in_flight),
+                on_the_way: Some(&way),
             },
         )
         .rows;
-        with_on_the_way(&mut rows, &way, v, Pin::from(&recipient).as_ref());
         assert_eq!(
             labels(&rows),
             ["== Planning", "on the way: Plan my week", "writing"]
         );
 
-        // Once delivered before Event::Landed: only m1 draws, no OnTheWay.
+        // Home's box (sending without OnTheWay) hides the message while pending and while
+        // delivered-before-landing so text does not show in both the thread and the locked box.
         let mut delivered = pending.clone();
         delivered.delivered = Some(true);
-        let v = views(std::slice::from_ref(&delivered), &sessions, None);
-        let mut rows = thread(
-            v,
-            Show {
-                recipient: &recipient,
-                sending: true,
-                toggled: &HashSet::new(),
-                days: 0,
-                now: now(),
-                stay: None,
-                in_flight: Some(&in_flight),
-            },
-        )
-        .rows;
-        with_on_the_way(&mut rows, &way, v, Pin::from(&recipient).as_ref());
-        assert_eq!(labels(&rows), ["== Planning", "m1", "writing"]);
-
-        // Home's box (in_flight without OnTheWay) suppresses a pending line in the thread.
-        let home_send = InFlight {
-            to: Pin::from(&recipient).unwrap(),
-            after: None,
-            question: None,
-        };
-        let v = views(std::slice::from_ref(&pending), &sessions, None);
+        let shown = crate::model::without_in_flight(
+            std::slice::from_ref(&delivered),
+            &sessions,
+            Some(&sent),
+        );
         let rows = thread(
-            v,
+            views(&shown, &sessions, None),
             Show {
                 recipient: &recipient,
                 sending: true,
@@ -2599,10 +2597,28 @@ mod tests {
                 days: 0,
                 now: now(),
                 stay: None,
-                in_flight: Some(&home_send),
+                on_the_way: None,
             },
         )
         .rows;
         assert_eq!(labels(&rows), ["== Planning", "writing"]);
+
+        // Once sending clears, m1 appears once.
+        let settled =
+            crate::model::without_in_flight(std::slice::from_ref(&delivered), &sessions, None);
+        let rows = thread(
+            views(&settled, &sessions, None),
+            Show {
+                recipient: &recipient,
+                sending: false,
+                toggled: &HashSet::new(),
+                days: 0,
+                now: now(),
+                stay: None,
+                on_the_way: None,
+            },
+        )
+        .rows;
+        assert_eq!(labels(&rows), ["== Planning", "m1"]);
     }
 }

@@ -112,15 +112,6 @@ pub struct Room {
 }
 
 impl Room {
-    /// Drops the pending log entry of a send still in flight from the clarifying exchange
-    /// so it does not show before opsi records its outcome.
-    pub fn without_pending(mut self, pending: Option<&str>) -> Self {
-        if let Some(id) = pending {
-            self.aside.retain(|m| m.id != id);
-        }
-        self
-    }
-
     /// The current question is still waiting for the learner's answer.
     pub fn open_question(&self) -> bool {
         self.question
@@ -1049,9 +1040,8 @@ mod tests {
     }
 
     #[test]
-    fn an_in_flight_send_in_the_exam_room_does_not_show_while_pending() {
-        use crate::model::aside::InFlight;
-        use crate::model::recipient::{Pin, Recipient};
+    fn an_in_flight_exam_room_send_stays_out_of_the_room_until_it_lands() {
+        use crate::model::recipient::{Pin, Recipient, Sent, without_in_flight};
 
         let examiner = session("t2", Role::Examiner, "2026-11-24T17:00:00Z");
         let plan = today(vec![step(
@@ -1062,46 +1052,65 @@ mod tests {
         )]);
         let sessions = [examiner.clone()];
         let mut messages = exam_run(&examiner);
-
-        // Answer box: a pending reply leaves the question open and room.answer empty.
-        let mut pending_answer = message("m6", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
-        pending_answer.answers = Some("m3".into());
-        pending_answer.delivered = None;
-        let with_pending_answer = [messages.clone(), vec![pending_answer]].concat();
-        let shown = room(views(&with_pending_answer, &sessions, Some(&plan))).unwrap();
-        assert!(shown.open_question());
-        assert_eq!(shown.answer, None);
-
-        // Ask box: a pending tell is dropped from aside while in flight, while older tells stay.
         messages[4].delivered = None;
-        let ask_send = InFlight {
-            to: Pin::from(&Recipient::Session(examiner.clone())).unwrap(),
-            after: Some("m5".into()),
-            question: None,
-        };
-        let mut pending_ask = message("m6", &examiner, Kind::Tell, "2026-11-24T17:10:00Z");
-        pending_ask.delivered = None;
-        messages.push(pending_ask);
-        let pending = ask_send.pending_id(&messages, &sessions);
-        assert_eq!(pending, Some("m6"));
-        let shown = room(views(&messages, &sessions, Some(&plan)))
-            .unwrap()
-            .without_pending(pending);
-        let aside: Vec<&str> = shown.aside.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(
-            aside,
-            ["m4", "m5"],
-            "m6 is hidden while pending, while the older unconfirmed m4 stays"
-        );
 
-        // Once delivered, pending_id clears and m6 appears once in aside.
-        messages.last_mut().unwrap().delivered = Some(true);
-        let pending = ask_send.pending_id(&messages, &sessions);
-        assert_eq!(pending, None);
-        let shown = room(views(&messages, &sessions, Some(&plan)))
-            .unwrap()
-            .without_pending(pending);
+        // Ask box: hidden both while pending and once delivered before deliver() clears the box,
+        // while the older unconfirmed m4 stays visible.
+        let ask_sent = Sent {
+            after: Some("m5".into()),
+            since: at("2026-11-24T17:09:59Z"),
+            to: Pin::from(&Recipient::Session(examiner.clone())).unwrap(),
+            question: None,
+            kind: Kind::Tell,
+            text: "Does zero count?".into(),
+            files: Vec::new(),
+        };
+        let mut ask_msg = message("m6", &examiner, Kind::Tell, "2026-11-24T17:10:00Z");
+        ask_msg.text = "Does zero count?".into();
+        ask_msg.delivered = None;
+        messages.push(ask_msg);
+
+        for outcome in [None, Some(true)] {
+            messages.last_mut().unwrap().delivered = outcome;
+            let filtered = without_in_flight(&messages, &sessions, Some(&ask_sent));
+            let shown = room(views(&filtered, &sessions, Some(&plan))).unwrap();
+            let aside: Vec<&str> = shown.aside.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(
+                aside,
+                ["m4", "m5"],
+                "m6 stays out of aside while in flight (delivered={outcome:?})"
+            );
+        }
+
+        // Once sending clears, m6 appears once in aside.
+        let settled = without_in_flight(&messages, &sessions, None);
+        let shown = room(views(&settled, &sessions, Some(&plan))).unwrap();
         let aside: Vec<&str> = shown.aside.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(aside, ["m4", "m5", "m6"]);
+
+        // Answer box: when delivered is logged before deliver() clears the locked answer box,
+        // filtering keeps the answer out of room.answer until sending clears.
+        let answer_sent = Sent {
+            after: Some("m5".into()),
+            since: at("2026-11-24T17:09:59Z"),
+            to: Pin::from(&Recipient::Session(examiner.clone())).unwrap(),
+            question: Some("m3".into()),
+            kind: Kind::Reply,
+            text: "My answer".into(),
+            files: Vec::new(),
+        };
+        let mut answer_msg = message("m7", &examiner, Kind::Reply, "2026-11-24T17:10:00Z");
+        answer_msg.answers = Some("m3".into());
+        answer_msg.text = "My answer".into();
+        answer_msg.delivered = Some(true);
+        let mut with_answer = exam_run(&examiner);
+        with_answer[3].state = Some(AskState::Answered);
+        with_answer.push(answer_msg);
+        let filtered = without_in_flight(&with_answer, &sessions, Some(&answer_sent));
+        let shown = room(views(&filtered, &sessions, Some(&plan))).unwrap();
+        assert_eq!(shown.answer, None);
+        let settled = without_in_flight(&with_answer, &sessions, None);
+        let shown = room(views(&settled, &sessions, Some(&plan))).unwrap();
+        assert_eq!(shown.answer.as_ref().map(|m| m.id.as_str()), Some("m7"));
     }
 }

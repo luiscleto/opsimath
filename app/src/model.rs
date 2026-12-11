@@ -27,7 +27,7 @@ mod fixtures;
 mod walk;
 
 pub use self::alerts::{Blocked, Terminal, after_focus, busy, shell_line, to_notify};
-pub use self::aside::{Boxed, InFlight, same};
+pub use self::aside::{Boxed, same};
 pub use self::chapters::{Head, NO_REASON, Row, RowFocus, RowFocusState};
 pub use self::day::{
     Coming, Day, DayStep, HomeLead, Next, StepState, Subject, day, hold_days, minutes_label,
@@ -52,14 +52,14 @@ pub use self::reading::{
 };
 pub use self::recipient::{
     Go, Handoff, Pin, Recipient, Sent, answers, handoff, handoff_takes_keys, logged, recipient,
-    says_closed, start_outcome, to_line, twin_subject,
+    says_closed, start_outcome, to_line, twin_subject, without_in_flight,
 };
 pub use self::reply::{Appealed, Back, BoxGate, BoxMode, ReplyBox, focus_after_remove};
 pub use self::results::{Appeal, Outcome, Results};
 pub use self::room::{Room, RoomBox, RoomFocus, RoomFocusState, RoomScroll, room, stepped_out};
 pub use self::rows::{
     Landing, Show, at_thread_end, days_to, heading, landing, last_said, new_message, same_place,
-    thread, with_on_the_way,
+    thread,
 };
 pub use self::subjects::{
     Lesson, LessonDetail, NoLessons, Part, detail, no_lessons, open_lesson_session, parts,

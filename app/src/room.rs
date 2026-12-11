@@ -384,7 +384,7 @@ fn card(
             );
         }
     }
-    let open = room.open_question();
+    let open = room.open_question() || gate.is_locked();
     if !open {
         reveal_answer.set(false);
     }
@@ -778,7 +778,7 @@ fn aside(
                     }),
             )
     });
-    let open = room.open_question();
+    let open = room.open_question() || gate.is_locked();
     if !open {
         reveal_ask.set(false);
         if room.aside.is_empty() {

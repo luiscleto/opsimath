@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local};
 
-use crate::views::{Delivery, Kind, Limits, Message, Role, Session, Started, Time, Today};
+use crate::views::{
+    Attachment, Delivery, Kind, Limits, Message, Role, Session, Started, Time, Today,
+};
 
-use super::aside::{Aside, Boxed, same};
+use super::aside::{Aside, Boxed, conversation, same};
 
 /// Who the reply box writes to.
 #[derive(Debug, Clone, PartialEq)]
@@ -635,41 +637,90 @@ fn fallback(speakers: &[&Session], messages: &[Message]) -> Recipient {
         .unwrap_or(Recipient::NewDean)
 }
 
-/// The reply or tell of `text` the log holds for a send opsi gave no answer to, with its
-/// outcome. Only what came after `after`, the newest message read before sending, counts.
-pub fn logged(messages: &[Message], sent: &Sent) -> Option<Delivery> {
-    let start = match sent.after {
-        Some(id) => messages.iter().position(|m| m.id == id)? + 1,
+/// The message in `messages` that `sent` became once opsi logged it: the newest matching
+/// non-struck reply or tell to its conversation logged after `sent.after` at or after
+/// `sent.since`.
+pub fn matched<'a>(
+    messages: &'a [Message],
+    sessions: &[Session],
+    sent: &Sent,
+) -> Option<&'a Message> {
+    let start = match &sent.after {
+        Some(id) => messages.iter().position(|m| m.id == *id)? + 1,
         None => 0,
     };
-    let found = messages[start..].iter().rev().find(|m| {
-        m.kind == sent.kind
-            && m.session == sent.session
-            && m.ts >= sent.since
-            && m.run == Some(sent.run)
-            && m.answers.as_deref() == sent.question
-            && m.text.trim() == sent.text.trim()
-    })?;
+    let to = conversation(&sent.to, sessions);
+    messages[start..].iter().rev().find(|m| {
+        if m.struck || m.kind != sent.kind || m.ts < sent.since {
+            return false;
+        }
+        if m.answers.as_deref() != sent.question.as_deref() {
+            return false;
+        }
+        if m.text.trim() != sent.text.trim() || !same_files(&m.attachments, &sent.files) {
+            return false;
+        }
+        match &to {
+            Pin::Run { id, run, .. } => {
+                m.session == *id
+                    && match sent.kind {
+                        Kind::Reply => m.run.is_none_or(|r| r == *run),
+                        _ => m.run == Some(*run),
+                    }
+            }
+            Pin::NewDean => m.role == Role::Dean,
+        }
+    })
+}
+
+fn same_files(attachments: &[Attachment], names: &[String]) -> bool {
+    attachments.len() == names.len()
+        && attachments
+            .iter()
+            .zip(names)
+            .all(|(attachment, name)| attachment.name == *name)
+}
+
+/// `messages` without the log entry of an in-flight send, so every view reader (thread,
+/// exam room, Home's conversations, stay) agrees until delivery finishes.
+pub fn without_in_flight(
+    messages: &[Message],
+    sessions: &[Session],
+    sent: Option<&Sent>,
+) -> Vec<Message> {
+    let Some(id) = sent
+        .and_then(|s| matched(messages, sessions, s))
+        .map(|m| m.id.as_str())
+    else {
+        return messages.to_vec();
+    };
+    messages.iter().filter(|m| m.id != id).cloned().collect()
+}
+
+/// The outcome the log holds for a send opsi gave no answer to.
+pub fn logged(messages: &[Message], sessions: &[Session], sent: &Sent) -> Option<Delivery> {
+    let found = matched(messages, sessions, sent)?;
     Some(Delivery {
         delivered: found.delivered?,
         reason: found.reason.clone(),
     })
 }
 
-/// A message on its way, for finding it in the log when opsi did not answer.
-#[derive(Debug, Clone)]
-pub struct Sent<'a> {
-    /// The last message the window had read before sending.
-    pub after: Option<&'a str>,
+/// A message on its way, for finding its entry in the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sent {
+    /// The last message id the window had read before sending.
+    pub after: Option<String>,
     /// When the send began, to the second, as the log records it.
     pub since: Time,
-    pub session: &'a str,
-    /// The run it went to; a message without a run is no run's, so never this send's.
-    pub run: Time,
+    /// The conversation it went to: a run, or whichever dean opens.
+    pub to: Pin,
     /// The question it answers, for a reply.
-    pub question: Option<&'a str>,
+    pub question: Option<String>,
     pub kind: Kind,
-    pub text: &'a str,
+    pub text: String,
+    /// Names of the attached files, in order.
+    pub files: Vec<String>,
 }
 
 /// What the box holds once `sent` has arrived: empty, or what the learner added after it
@@ -1673,22 +1724,27 @@ mod tests {
             refused,
         ];
         let sent = Sent {
-            after: Some("m2"),
+            after: Some("m2".into()),
             since: at("2026-11-24T17:19:59Z"),
-            session: "t1",
-            run: tutor.run,
+            to: Pin::Run {
+                id: "t1".into(),
+                run: tutor.run,
+                role: Role::Tutor,
+            },
             question: None,
             kind: Kind::Tell,
-            text: "yes\n",
+            text: "yes\n".into(),
+            files: Vec::new(),
         };
-        let outcome = logged(&log, &sent).unwrap();
+        let sessions = [tutor.clone()];
+        let outcome = logged(&log, &sessions, &sent).unwrap();
         assert!(!outcome.delivered);
         assert_eq!(
             outcome.reason.as_deref(),
             Some("the tutor is still working")
         );
         assert_eq!(
-            logged(&log[..2], &sent),
+            logged(&log[..2], &sessions, &sent),
             None,
             "the same words sent before do not count"
         );
@@ -1696,18 +1752,26 @@ mod tests {
             kind: Kind::Reply,
             ..sent.clone()
         };
-        assert_eq!(logged(&log, &reply), None, "an answer is not a tell");
+        assert_eq!(
+            logged(&log, &sessions, &reply),
+            None,
+            "an answer is not a tell"
+        );
         let other = Sent {
-            session: "t9",
+            to: Pin::Run {
+                id: "t9".into(),
+                run: tutor.run,
+                role: Role::Tutor,
+            },
             ..sent.clone()
         };
-        assert_eq!(logged(&log, &other), None);
+        assert_eq!(logged(&log, &sessions, &other), None);
         let gone = Sent {
-            after: Some("gone"),
+            after: Some("gone".into()),
             ..sent.clone()
         };
         assert_eq!(
-            logged(&log, &gone),
+            logged(&log, &sessions, &gone),
             None,
             "a log that no longer holds the mark says nothing"
         );
@@ -1716,7 +1780,7 @@ mod tests {
             ..sent.clone()
         };
         assert!(
-            logged(&log, &unread).is_some(),
+            logged(&log, &sessions, &unread).is_some(),
             "with nothing read before, the whole log, from when it was sent"
         );
         let older = Sent {
@@ -1725,43 +1789,219 @@ mod tests {
             ..sent.clone()
         };
         assert_eq!(
-            logged(&log, &older),
+            logged(&log, &sessions, &older),
             None,
             "the same words logged before the send began are another message"
         );
         let other_run = Sent {
-            run: at("2026-11-24T18:00:00Z"),
+            to: Pin::Run {
+                id: "t1".into(),
+                run: at("2026-11-24T18:00:00Z"),
+                role: Role::Tutor,
+            },
             ..sent.clone()
         };
-        assert_eq!(logged(&log, &other_run), None, "a later run of the session");
+        assert_eq!(
+            logged(&log, &sessions, &other_run),
+            None,
+            "a later run of the session"
+        );
         let mut unplaced = log.clone();
         for m in &mut unplaced {
             m.run = None;
         }
         assert_eq!(
-            logged(&unplaced, &unread),
+            logged(&unplaced, &sessions, &unread),
             None,
-            "a message without a run is no run's"
+            "a tell without a run is no run's"
         );
 
         let mut answer = message("m4", &tutor, Kind::Reply, "2026-11-24T17:21:00Z");
         answer.text = "B".into();
         answer.answers = Some("q7".into());
-        let log = vec![answer];
-        let to = |question| Sent {
+        let log = vec![answer.clone()];
+        let to = |question: Option<&str>| Sent {
             after: None,
             since: at("2026-11-24T17:20:00Z"),
-            session: "t1",
-            run: tutor.run,
-            question,
+            to: Pin::Run {
+                id: "t1".into(),
+                run: tutor.run,
+                role: Role::Tutor,
+            },
+            question: question.map(str::to_string),
             kind: Kind::Reply,
-            text: "B",
+            text: "B".into(),
+            files: Vec::new(),
         };
-        assert!(logged(&log, &to(Some("q7"))).is_some());
+        assert!(logged(&log, &sessions, &to(Some("q7"))).is_some());
         assert_eq!(
-            logged(&log, &to(Some("q8"))),
+            logged(&log, &sessions, &to(Some("q8"))),
             None,
             "the same answer to another question"
+        );
+        let mut runless_answer = answer;
+        runless_answer.run = None;
+        assert!(
+            logged(&[runless_answer], &sessions, &to(Some("q7"))).is_some(),
+            "a reply to a runless ask still matches"
+        );
+    }
+
+    #[test]
+    fn a_stale_cursor_with_an_earlier_tell_still_hides_only_the_in_flight_send() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let sessions = [dean.clone()];
+        let say = message("m1", &dean, Kind::Say, "2026-11-24T16:05:00Z");
+        let mut outside = message("m2", &dean, Kind::Tell, "2026-11-24T16:06:00Z");
+        outside.text = "First tell outside".into();
+        outside.delivered = Some(true);
+        let mut pending = message("m3", &dean, Kind::Tell, "2026-11-24T16:06:01Z");
+        pending.text = "Second tell from app".into();
+        pending.delivered = None;
+
+        let sent = Sent {
+            after: Some("m1".into()),
+            since: at("2026-11-24T16:06:00Z"),
+            to: Pin::from(&Recipient::Session(dean.clone())).unwrap(),
+            question: None,
+            kind: Kind::Tell,
+            text: "Second tell from app".into(),
+            files: Vec::new(),
+        };
+
+        // Before opsi logs m3, the earlier external tell m2 must not match or be hidden.
+        let before = [say.clone(), outside.clone()];
+        assert_eq!(matched(&before, &sessions, &sent), None);
+        let kept: Vec<String> = without_in_flight(&before, &sessions, Some(&sent))
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(kept, ["m1", "m2"]);
+
+        // Once m3 is logged as pending, only m3 matches and is hidden; m2 stays visible.
+        let during = [say.clone(), outside.clone(), pending.clone()];
+        assert_eq!(
+            matched(&during, &sessions, &sent).map(|m| m.id.as_str()),
+            Some("m3")
+        );
+        let kept: Vec<String> = without_in_flight(&during, &sessions, Some(&sent))
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(kept, ["m1", "m2"]);
+
+        // Even with identical text in the same second, reverse scan picks the newest (m3).
+        let mut same_outside = outside.clone();
+        same_outside.text = "Second tell from app".into();
+        let both_same = [say.clone(), same_outside, pending.clone()];
+        assert_eq!(
+            matched(&both_same, &sessions, &sent).map(|m| m.id.as_str()),
+            Some("m3")
+        );
+
+        // Files-only sends are distinguished by attachment names.
+        let file = |name: &str| Attachment {
+            name: name.into(),
+            path: Some(name.into()),
+            size: 10,
+            media: "image/png".into(),
+            scale: None,
+        };
+        let mut first_files = message("m4", &dean, Kind::Tell, "2026-11-24T16:06:05Z");
+        first_files.text.clear();
+        first_files.attachments = vec![file("a.png")];
+        let mut second_files = message("m5", &dean, Kind::Tell, "2026-11-24T16:06:06Z");
+        second_files.text.clear();
+        second_files.delivered = None;
+        second_files.attachments = vec![file("b.png")];
+        let files_sent = Sent {
+            after: Some("m1".into()),
+            since: at("2026-11-24T16:06:05Z"),
+            to: Pin::from(&Recipient::Session(dean.clone())).unwrap(),
+            question: None,
+            kind: Kind::Tell,
+            text: String::new(),
+            files: vec!["b.png".into()],
+        };
+        assert_eq!(
+            matched(&[say.clone(), first_files.clone()], &sessions, &files_sent),
+            None
+        );
+        assert_eq!(
+            matched(&[say, first_files, second_files], &sessions, &files_sent)
+                .map(|m| m.id.as_str()),
+            Some("m5")
+        );
+
+        // NewDean matches a pending tell to the dean before sessions lists it.
+        let new_dean_sent = Sent {
+            after: None,
+            since: at("2026-11-24T16:06:00Z"),
+            to: Pin::NewDean,
+            question: None,
+            kind: Kind::Tell,
+            text: "Second tell from app".into(),
+            files: Vec::new(),
+        };
+        assert_eq!(
+            matched(std::slice::from_ref(&pending), &[], &new_dean_sent).map(|m| m.id.as_str()),
+            Some("m3")
+        );
+    }
+
+    #[test]
+    fn stay_after_ignores_a_pending_send_filtered_at_the_view_boundary() {
+        let dean = session("t5", Role::Dean, "2026-11-24T16:00:00Z");
+        let mut pending = message("m1", &dean, Kind::Tell, "2026-11-24T16:01:00Z");
+        pending.text = "Plan my week".into();
+        pending.delivered = None;
+        let sent = Sent {
+            after: None,
+            since: at("2026-11-24T16:00:59Z"),
+            to: Pin::from(&Recipient::Session(dean.clone())).unwrap(),
+            question: None,
+            kind: Kind::Tell,
+            text: "Plan my week".into(),
+            files: Vec::new(),
+        };
+        let raw = [pending];
+        let shown = without_in_flight(&raw, &[], Some(&sent));
+        let pin = Pin::Run {
+            id: dean.id.clone(),
+            run: dean.run,
+            role: Role::Dean,
+        };
+        // With the raw log, stay_after would treat the pending line as spoken words.
+        assert!(
+            stay_after(
+                None,
+                &Look {
+                    reading: Some(&pin),
+                    at_end: true,
+                    went: false,
+                    away: None,
+                    now: now(),
+                    sessions: &[],
+                    messages: &raw,
+                },
+            )
+            .is_some()
+        );
+        // Through the shared view boundary, the closed silent session starts no stay.
+        assert_eq!(
+            stay_after(
+                None,
+                &Look {
+                    reading: Some(&pin),
+                    at_end: true,
+                    went: false,
+                    away: None,
+                    now: now(),
+                    sessions: &[],
+                    messages: &shown,
+                },
+            ),
+            None
         );
     }
 

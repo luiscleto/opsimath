@@ -4,20 +4,19 @@
 
 use std::time::Instant;
 
+use chrono::Local;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use crate::confine;
 use crate::controls;
 use crate::drafts::Which;
-use crate::model::{
-    self, Appealed, Back, Event, InFlight, Landed, Landing, Pin, Recipient, ReplyBox,
-};
+use crate::model::{self, Appealed, Back, Event, Landed, Landing, Pin, Recipient, ReplyBox, Sent};
 use crate::send::{self, Notice};
-use crate::views::{Delivery, Message, Role, Time};
+use crate::views::{Delivery, Kind, Message, Role, Time};
 
 use super::attachments::discard_later;
-use super::{Workspace, scrolled_up};
+use super::{Sending, Workspace, scrolled_up};
 
 impl Workspace {
     /// What the reply box's keys and changes do.
@@ -126,7 +125,7 @@ impl Workspace {
             Which::Thread | Which::Dean => self.place.starting,
             Which::Answer | Which::Ask => false,
         };
-        let sending_this = self.sending_box == Some(which);
+        let sending_this = self.sending.as_ref().is_some_and(|s| s.which == which);
         let sending_other = self.sending.is_some() && !sending_this;
         model::BoxGate {
             blocked,
@@ -211,6 +210,9 @@ impl Workspace {
         if self.sending.is_some() || self.viewing.is_some() || !self.has_draft(which, cx) {
             return;
         }
+        let Some(to) = Pin::from(&recipient) else {
+            return;
+        };
         let field = self.field(which).clone();
         let (text, files) = if which == Which::Thread {
             self.step(Event::Send, cx);
@@ -227,17 +229,35 @@ impl Workspace {
         };
         let role = recipient.role();
         let run = recipient.run();
-        let mark = self.messages().last().map(|m| m.id.clone());
-        self.in_flight = (which != Which::Thread)
-            .then(|| Pin::from(&recipient))
-            .flatten()
-            .map(|to| InFlight {
-                to,
+        let mark = self.raw_messages().last().map(|m| m.id.clone());
+        let since = (Local::now() - chrono::Duration::seconds(1)).fixed_offset();
+        let kind = if question.is_some() {
+            Kind::Reply
+        } else {
+            Kind::Tell
+        };
+        let file_names: Vec<String> = files
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        self.sending = Some(Sending {
+            which,
+            sent: Sent {
                 after: mark.clone(),
+                since,
+                to,
                 question: question.clone(),
-            });
-        self.sending = Some(role);
-        self.sending_box = Some(which);
+                kind,
+                text: text.clone(),
+                files: file_names,
+            },
+        });
+        self.sync_shown_messages();
         if !field.read(cx).focus_handle(cx).is_focused(window) {
             controls::clear_app_focus(cx);
             field.update(cx, |state, cx| state.focus(window, cx));
@@ -269,8 +289,6 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.show_box_text(window, cx);
                 this.sending = None;
-                this.sending_box = None;
-                this.in_flight = None;
                 this.keep_messages(began, messages);
                 this.keep_sessions(began, sessions, cx);
                 let send::Handed {

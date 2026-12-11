@@ -33,7 +33,7 @@ use crate::controls;
 use crate::drafts::{self, Attached, Draft, Which};
 use crate::files::Shelf;
 use crate::model::{
-    self, Boxed, Event, InFlight, Pin, Place, Recipient, Room, RoomBox, RoomScroll, Row, Show,
+    self, Boxed, Event, Pin, Place, Recipient, Room, RoomBox, RoomScroll, Row, Sent, Show,
     Terminal, Views, World,
 };
 use crate::opsi::Opsi;
@@ -74,6 +74,12 @@ const CTRL_ENTER_SENDS: &str = "Enter starts a new line. Ctrl+Enter sends your a
 pub struct OpenVault(pub PathBuf, pub bool);
 
 impl EventEmitter<OpenVault> for Workspace {}
+
+/// A send currently on its way: which box started it and how to find its log line.
+pub(super) struct Sending {
+    pub(super) which: Which,
+    pub(super) sent: Sent,
+}
 
 pub struct Workspace {
     opsi: Opsi,
@@ -146,13 +152,10 @@ pub struct Workspace {
     /// The first words of each appeal the box holds, while it holds any: an appeal is told,
     /// never sent as an answer.
     appealing: Vec<String>,
-    /// The role a message is on its way to.
-    sending: Option<Role>,
-    /// The box whose message is on its way.
-    sending_box: Option<Which>,
-    /// Identifies a non-thread send currently on its way, so a watcher refresh never draws
-    /// its pending log line as unconfirmed.
-    in_flight: Option<InFlight>,
+    /// A send currently on its way: which box started it and how to find its log line.
+    sending: Option<Sending>,
+    /// Messages shown to every view reader, without the in-flight send's log line until it lands.
+    shown_messages: Vec<Message>,
     notices: send::Notices,
 
     /// The files waiting in each box.
@@ -421,8 +424,7 @@ impl Workspace {
             reply_placeholder: to_dean,
             appealing: Vec::new(),
             sending: None,
-            sending_box: None,
-            in_flight: None,
+            shown_messages: Vec::new(),
             notices: send::Notices::default(),
             drafts: HashMap::new(),
             chip_focus: HashMap::new(),
@@ -546,8 +548,22 @@ impl Workspace {
         self.sessions.value.as_deref().unwrap_or_default()
     }
 
-    fn messages(&self) -> &[Message] {
+    fn raw_messages(&self) -> &[Message] {
         self.messages.value.as_deref().unwrap_or_default()
+    }
+
+    fn messages(&self) -> &[Message] {
+        &self.shown_messages
+    }
+
+    /// Recomputes the message slice shared by every view reader, leaving out any in-flight
+    /// send's log entry until delivery settles.
+    pub(super) fn sync_shown_messages(&mut self) {
+        self.shown_messages = model::without_in_flight(
+            self.raw_messages(),
+            self.sessions(),
+            self.sending.as_ref().map(|sending| &sending.sent),
+        );
     }
 
     fn map(&self) -> &[MapTopic] {
@@ -569,25 +585,9 @@ impl Workspace {
         self.place.recipient(self.views())
     }
 
-    /// Identifies the send currently on its way, from whichever box started it.
-    fn in_flight(&self) -> Option<InFlight> {
-        self.place
-            .on_the_way
-            .as_ref()
-            .map(|way| way.in_flight())
-            .or_else(|| self.in_flight.clone())
-    }
-
     /// The room that has the window.
     fn room(&self) -> Option<Room> {
-        let views = self.views();
-        let in_flight = self.in_flight();
-        let pending = in_flight
-            .as_ref()
-            .and_then(|sending| sending.pending_id(views.messages, views.sessions));
-        self.place
-            .room(views)
-            .map(|room| room.without_pending(pending))
+        self.place.room(self.views())
     }
 
     /// What an event is judged against, with no control pressed that takes a draft along.
@@ -657,7 +657,6 @@ impl Workspace {
         let away = self.away.take();
         let results_of = self.step(Event::Look { at_end, away }, cx);
         let recipient = self.recipient();
-        let in_flight = self.in_flight();
         let thread = model::thread(
             self.views(),
             Show {
@@ -667,16 +666,11 @@ impl Workspace {
                 days: self.days_back,
                 now: Local::now(),
                 stay: self.place.stay.as_ref(),
-                in_flight: in_flight.as_ref(),
+                on_the_way: self.place.on_the_way.as_ref(),
             },
         );
         self.most_days_back = thread.earlier;
-        let mut rows = thread.rows;
-        if let Some(way) = &self.place.on_the_way {
-            let shown = self.place.shown(self.views());
-            model::with_on_the_way(&mut rows, way, self.views(), shown.as_ref());
-        }
-        splice(&self.scroller, &mut self.rows, rows, cx);
+        splice(&self.scroller, &mut self.rows, thread.rows, cx);
         self.relayout = true;
         if let Some(key) = results_of {
             self.open_at_results(&key, cx);
@@ -723,11 +717,11 @@ impl Workspace {
     /// the dean.
     fn writing_back(&self, recipient: &Recipient) -> bool {
         let shown = Pin::from(recipient);
-        match (self.sending_box, &self.place.on_the_way, shown) {
-            (Some(Which::Thread), Some(way), Some(shown)) => {
+        match (self.sending.as_ref(), &self.place.on_the_way, shown) {
+            (Some(sending), Some(way), Some(shown)) if sending.which == Which::Thread => {
                 model::same(&way.to, &shown, self.sessions())
             }
-            (Some(Which::Dean), _, _) => recipient.role() == Role::Dean,
+            (Some(sending), _, _) if sending.which == Which::Dean => recipient.role() == Role::Dean,
             _ => false,
         }
     }

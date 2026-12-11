@@ -223,8 +223,8 @@ pub fn hand_over(
         warnings: Vec::new(),
     };
     let mut warnings = Vec::new();
-    let (session, run, started) = match recipient {
-        Recipient::Session(session) => (session.id.clone(), session.run, None),
+    let (session, run, role, started) = match recipient {
+        Recipient::Session(session) => (session.id.clone(), session.run, session.role, None),
         Recipient::Closed(role) => return refused(format!("the {} has closed", role.name())),
         Recipient::NewDean => match opsi.start(&["dean".to_string()]) {
             // opsi gives a reason with a dean it found open that closed before it was shown.
@@ -235,7 +235,7 @@ pub fn hand_over(
             Ok(started) => match (started.id, started.run) {
                 (Some(id), Some(run)) => {
                     warnings = started.warnings;
-                    (id.clone(), run, Some((id, run)))
+                    (id.clone(), run, Role::Dean, Some((id, run)))
                 }
                 (Some(_), None) => return refused(opened_too_old()),
                 (None, _) => {
@@ -250,7 +250,7 @@ pub fn hand_over(
         },
     };
     Handed {
-        delivery: send(opsi, &session, run, question, text, files, mark),
+        delivery: send(opsi, &session, run, role, question, text, files, mark),
         started,
         warnings,
     }
@@ -258,10 +258,12 @@ pub fn hand_over(
 
 /// Answers `question`, or tells the run `run` of `session`, and reads what opsi did not say
 /// from the log.
+#[allow(clippy::too_many_arguments)]
 fn send(
     opsi: &Opsi,
     session: &str,
     run: Time,
+    role: Role,
     question: Option<String>,
     text: &str,
     files: &[PathBuf],
@@ -282,16 +284,30 @@ fn send(
         Ok(Some(delivery)) => Some(delivery),
         Ok(None) => {
             let messages = opsi.messages().ok()?;
+            let names = files
+                .iter()
+                .map(|path| {
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
             model::logged(
                 &messages,
+                &[],
                 &model::Sent {
-                    after: mark,
+                    after: mark.map(str::to_string),
                     since,
-                    session,
-                    run,
-                    question: question.as_deref(),
+                    to: model::Pin::Run {
+                        id: session.to_string(),
+                        run,
+                        role,
+                    },
+                    question,
                     kind,
-                    text,
+                    text: text.to_string(),
+                    files: names,
                 },
             )
         }
