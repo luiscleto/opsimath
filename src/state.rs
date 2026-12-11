@@ -302,6 +302,12 @@ impl NodeState {
         self.level >= 3 && self.due && !self.tutor_held && !self.gate_ready && !self.appeal_open
     }
 
+    /// Whether a failed review or exam left this node at level 3 or above without a tutor
+    /// sitting or later pass since, and with no appeal open.
+    pub fn needs_recap(&self) -> bool {
+        self.level >= 3 && self.unanswered_miss && !self.appeal_open
+    }
+
     /// When the node's review opens, respecting any tutor hold.
     pub fn review_opens(&self, offset: FixedOffset) -> Option<Time> {
         let opens = self.card.as_ref()?.opens(offset);
@@ -1933,5 +1939,90 @@ covers = { "a" = 0.5 }
         assert!(!a.gate_ready);
         let ready = derive(&[topic(GRAPH, lvl3)], &config, at(6, 5));
         assert!(ready.node("t/a").unwrap().gate_ready);
+    }
+
+    #[test]
+    fn needs_recap_follows_unanswered_review_or_gate_misses_at_level_3_or_above() {
+        let config = Config::default();
+
+        // Failed review at level 4 needs a recap.
+        let mut records = three_passes("a", 1);
+        records.push(rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)));
+        records.push(rec(at(10, 9), "a", Kind::Review, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, records.clone())], &config, at(10, 12));
+        assert!(state.node("t/a").unwrap().needs_recap());
+
+        // Failed teach-back does not emit an automatic recap.
+        let mut teach_fail = three_passes("a", 1);
+        teach_fail.push(rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)));
+        teach_fail.push(rec(at(3, 9), "a", Kind::Teach, Some(Grade::Again)));
+        let state = derive(&[topic(GRAPH, teach_fail)], &config, at(3, 12));
+        assert!(!state.node("t/a").unwrap().needs_recap());
+
+        // Provisional level 3 failing gate drops to 2 (normal focus, no recap).
+        let prov = vec![
+            with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 3),
+            rec(at(2, 9), "a", Kind::Gate, Some(Grade::Again)),
+        ];
+        let state = derive(&[topic(GRAPH, prov)], &config, at(2, 12));
+        assert_eq!(state.node("t/a").unwrap().level, 2);
+        assert!(!state.node("t/a").unwrap().needs_recap());
+
+        // Open appeal suppresses recap; set-aside/regraded clear it; upheld restores it.
+        let mut appealed = records.clone();
+        let mut appeal = rec(at(10, 10), "a", Kind::Appeal, None);
+        appeal.of = Some(at(10, 9));
+        appealed.push(appeal);
+        let state = derive(&[topic(GRAPH, appealed.clone())], &config, at(10, 12));
+        assert!(!state.node("t/a").unwrap().needs_recap());
+
+        for (ruling_kind, expect) in [
+            (crate::evidence::Ruling::SetAside, false),
+            (crate::evidence::Ruling::Regraded, false),
+            (crate::evidence::Ruling::Upheld, true),
+        ] {
+            let mut ruled = appealed.clone();
+            let mut ruling = rec(at(11, 9), "a", Kind::Ruling, None);
+            ruling.of = Some(at(10, 9));
+            ruling.ruling = Some(ruling_kind);
+            ruled.push(ruling);
+            let state = derive(&[topic(GRAPH, ruled)], &config, at(11, 12));
+            assert_eq!(
+                state.node("t/a").unwrap().needs_recap(),
+                expect,
+                "{ruling_kind:?}"
+            );
+        }
+
+        // Tutor sitting or later pass clears it; solo unassisted lab does not.
+        let mut solo = records.clone();
+        let mut lab = rec(at(10, 11), "a", Kind::Lab, Some(Grade::Good));
+        lab.grader = Grader::Machine;
+        solo.push(lab);
+        assert!(
+            derive(&[topic(GRAPH, solo)], &config, at(10, 12))
+                .node("t/a")
+                .unwrap()
+                .needs_recap()
+        );
+
+        let mut with_tutor = records.clone();
+        let mut lesson = rec(at(10, 11), "a", Kind::Lesson, None);
+        lesson.role = Some("tutor".to_string());
+        with_tutor.push(lesson);
+        assert!(
+            !derive(&[topic(GRAPH, with_tutor)], &config, at(10, 12))
+                .node("t/a")
+                .unwrap()
+                .needs_recap()
+        );
+
+        records.push(rec(at(12, 9), "a", Kind::Review, Some(Grade::Good)));
+        assert!(
+            !derive(&[topic(GRAPH, records)], &config, at(12, 12))
+                .node("t/a")
+                .unwrap()
+                .needs_recap()
+        );
     }
 }

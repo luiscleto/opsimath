@@ -432,15 +432,21 @@ pub fn today_text(today: &Today) -> String {
                 && step.status == StepStatus::Today
         })
         .collect();
-    if today.focus.is_empty() {
+    let has_today_focus = next.iter().any(|step| !step.recap);
+    if today.focus.is_empty() && next.is_empty() {
         out.push_str("  no open lesson below your target level\n");
     } else if next.is_empty() {
         out.push_str("  nothing more fits today's time\n");
     }
-    for step in next {
+    for step in &next {
         match &step.module {
             Some(module) => out.push_str(&format!(
                 "  {}  (part {module} starts with a placement check)  {} min\n",
+                step_label(today, step),
+                step.minutes
+            )),
+            None if step.recap => out.push_str(&format!(
+                "  {}  recap, {} min\n",
                 step_label(today, step),
                 step.minutes
             )),
@@ -453,6 +459,26 @@ pub fn today_text(today: &Today) -> String {
                 step_label(today, step),
                 estimate_text(step),
                 if step.started { ", started" } else { "" }
+            )),
+        }
+    }
+    if !has_today_focus
+        && let Some(beyond_next) = today.agenda.iter().find(|step| {
+            matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
+                && step.status == StepStatus::Beyond
+                && !step.recap
+        })
+    {
+        match &beyond_next.module {
+            Some(module) => out.push_str(&format!(
+                "  {}  (part {module} starts with a placement check, beyond today's time)  {} min\n",
+                step_label(today, beyond_next),
+                beyond_next.minutes
+            )),
+            None => out.push_str(&format!(
+                "  {}  {}, beyond today's time\n",
+                step_label(today, beyond_next),
+                estimate_text(beyond_next),
             )),
         }
     }
@@ -474,9 +500,14 @@ pub fn today_text(today: &Today) -> String {
         }
         out.push_str(&format!("\n{heading}\n"));
         for step in steps {
+            let word = if step.recap {
+                "recap"
+            } else {
+                step_word(step.kind)
+            };
             out.push_str(&format!(
                 "  {}  {}  {}{}\n",
-                step_word(step.kind),
+                word,
                 step_label(today, step),
                 estimate_text(step),
                 appeal_note(today, step)

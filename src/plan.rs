@@ -232,6 +232,9 @@ pub struct Step {
     /// left of a lesson begun on an earlier day.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimate_minutes: Option<u32>,
+    /// A short tutor recap after a missed review or exam, outside `new_per_day`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recap: bool,
     /// For a lesson: how many sources `resources.md` lists under it, as `opsi resources`
     /// lists them. Left out when the file cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,6 +299,9 @@ impl StepStatus {
         }
     }
 }
+
+/// Minutes estimated for a short post-miss tutor recap step.
+pub const RECAP_MINUTES: u32 = 15;
 
 /// How far ahead `upcoming` looks. The list stays short as the graph grows, and a pass
 /// that credits a node can still push later dates out.
@@ -680,6 +686,14 @@ pub fn today(
         sort_in_graph_order(topics, &mut teach_checks);
     }
 
+    let mut recaps = Vec::new();
+    for (key, node_state) in nodes() {
+        if node_state.needs_recap() {
+            recaps.push(key.clone());
+        }
+    }
+    sort_in_graph_order(topics, &mut recaps);
+
     let mut new_today = 0;
     for (_, node_state) in nodes() {
         if let Some(first) = node_state.first_lesson
@@ -759,6 +773,11 @@ pub fn today(
             config.schedule.teach_minutes,
             vec![key.clone()],
         ));
+    }
+    for key in &recaps {
+        let mut recap = step(StepKind::Lesson, RECAP_MINUTES, vec![key.clone()]);
+        recap.recap = true;
+        open.push(recap);
     }
     let mut lessons = Vec::new();
     let mut minutes_under_way = 0;
@@ -1062,6 +1081,7 @@ fn step(kind: StepKind, minutes: u32, nodes: Vec<String>) -> Step {
         spent_minutes: None,
         unmeasured_sittings: None,
         estimate_minutes: None,
+        recap: false,
         sources: None,
         has_lab: None,
     }
@@ -3410,5 +3430,100 @@ module = "m"
         let today =
             super::today(&topics, &state, &config, after_hold, 45, &BTreeMap::new()).unwrap();
         assert_eq!(today.teach_checks, vec!["t/a"]);
+    }
+
+    #[test]
+    fn a_missed_review_or_gate_adds_a_recap_step_beside_focus_outside_new_per_day() {
+        let text = graph(&[("m", &["a", "b", "c"])]);
+        let mut records = level_3("a", "01");
+        records.push(rec(
+            "2026-11-02T09:00:00+00:00",
+            "a",
+            Kind::Gate,
+            Some(Grade::Good),
+        ));
+        records.push(rec(
+            "2026-11-10T09:00:00+00:00",
+            "a",
+            Kind::Review,
+            Some(Grade::Again),
+        ));
+        // b is begun and finished today, using up new_per_day = 1.
+        records.push(rec("2026-11-10T10:00:00+00:00", "b", Kind::Lesson, None));
+        records.extend(level_3("b", "10"));
+        let topics = vec![topic(&text, records.clone())];
+        let mut config = Config::default();
+        config.schedule.new_per_day = 1;
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        let today = today(&topics, &state, &config, now, 60, &BTreeMap::new()).unwrap();
+
+        // Focus still holds c; recap does not displace focus.
+        assert_eq!(
+            today.focus,
+            vec![Focus::Continue {
+                node: "t/c".to_string()
+            }]
+        );
+        let recap = today
+            .agenda
+            .iter()
+            .find(|step| step.recap)
+            .expect("recap step should be in agenda");
+        assert_eq!(recap.kind, StepKind::Lesson);
+        assert_eq!(recap.nodes, vec!["t/a"]);
+        assert_eq!(recap.minutes, 15);
+        assert_eq!(recap.status, StepStatus::Today);
+        assert!(!recap.daily_limit, "recap is outside new_per_day");
+        assert_eq!(
+            recap.start.as_deref(),
+            Some(&["tutor".to_string(), "t".to_string(), "a".to_string()][..])
+        );
+        let next = today
+            .agenda
+            .iter()
+            .find(|step| step.kind == StepKind::Lesson && step.nodes == vec!["t/c"])
+            .unwrap();
+        assert!(!next.recap);
+        assert!(next.daily_limit);
+
+        let json = serde_json::to_value(&today.agenda).unwrap();
+        let recap_json = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["nodes"] == serde_json::json!(["t/a"]) && step["kind"] == "lesson")
+            .unwrap();
+        assert_eq!(recap_json["recap"], true);
+        let next_json = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["nodes"] == serde_json::json!(["t/c"]))
+            .unwrap();
+        assert_eq!(next_json.get("recap"), None);
+
+        let text_out = crate::render::today_text(&today);
+        assert!(text_out.contains("t/a a  recap, 15 min"), "{text_out}");
+    }
+
+    #[test]
+    fn today_text_names_the_next_lesson_even_when_the_days_time_is_used_up() {
+        let text = graph(&[("m", &["a", "b"])]);
+        let mut records = vec![rec("2026-11-10T09:00:00+00:00", "a", Kind::Lesson, None)];
+        records.extend(level_3("a", "10"));
+        let topics = vec![topic(&text, records)];
+        let config = Config::default();
+        let now = at("2026-11-10T12:00:00+00:00");
+        let state = derive(&topics, &config, now);
+        // Budget 30 is completely used by finishing a (30 min).
+        let today = today(&topics, &state, &config, now, 30, &BTreeMap::new()).unwrap();
+        let shown = crate::render::today_text(&today);
+        let next_section = shown.split("\nNext\n").nth(1).unwrap();
+        let next_section = next_section.split("\n\n").next().unwrap();
+        assert!(
+            next_section.contains("t/b b"),
+            "Next section must name the next lesson even when budget is full:\n{shown}"
+        );
     }
 }

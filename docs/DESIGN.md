@@ -322,10 +322,17 @@ level 3 as `waits_for`, the nodes that keep it locked.
 
 `opsi today` orders the day across topics, as `agenda` in its JSON. The
 examiner's work comes first, because one examiner session takes the whole queue:
-one step for the reviews, then a step per gate and per teach check. Then one
-lesson or diagnostic per topic that has one open, in turn: the topic whose last
-lesson, practice or lab is oldest goes first, and a topic never taught goes
-before all of them. Several subjects then move together instead of one at a
+one step for the reviews, then a step per gate and per teach check. Next come
+any short tutor recaps for lessons at level 3 or above whose latest counted
+review or exam missed without a tutor sitting or later pass since: each is a
+step of its own (`"kind": "lesson"`, `"recap": true`, 15 minutes, outside
+`new_per_day`), beside the subject's next lesson and never in its place; none
+shows while an appeal is open or for a record set aside on appeal, and skipping
+one blocks nothing. Then one lesson or diagnostic per topic that has one open,
+in turn: the topic whose last lesson, practice or lab is oldest goes first, and
+a topic never taught goes before all of them. `today` still names the next
+lesson under `Next` when the day's time is used up, so what comes after the
+reviews stays visible. Several subjects then move together instead of one at a
 time. A node under appeal is out of the day until the dean rules. `today` lists
 open appeals before the steps. Its JSON gives today's grades, today's rulings
 with their reason and the dean session that ruled (`ruled_by`), and every
