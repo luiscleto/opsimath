@@ -1148,7 +1148,7 @@ fn done_today(
     for (_, topic, record) in records {
         let key = node_key(&topic.name, &record.node);
         let kind = match record.kind {
-            Kind::Review => StepKind::Reviews,
+            Kind::Review if !crate::state::is_tutor_review(record) => StepKind::Reviews,
             Kind::Gate => StepKind::Gate,
             Kind::Teach => StepKind::Teach,
             Kind::Diagnostic => StepKind::Diagnostic,

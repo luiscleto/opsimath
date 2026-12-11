@@ -164,6 +164,10 @@ impl ReviewCard {
         self.card.stability
     }
 
+    pub fn difficulty(&self) -> f64 {
+        self.card.difficulty
+    }
+
     /// The crate's FSRS-4.5 forgetting curve, counted in whole days since the last rating.
     pub fn retrievability(&self, now: Time) -> f64 {
         self.card.get_retrievability(now.with_timezone(&Utc))

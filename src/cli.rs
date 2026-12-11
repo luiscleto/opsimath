@@ -1568,14 +1568,13 @@ fn run_check(
     if !no_record {
         let state = state::derive(&topics, &vault.config, now);
         let record = draft(Grade::Good, now);
-        let run_start = source.run.as_ref().map(|run| run.started);
         let allowed = record::validate(
             &topics,
             &state,
             &vault.config,
             topic_name,
             &record,
-            run_start,
+            source.run.as_ref(),
         )
         .and_then(|_| match &source.run {
             Some(run) => record::check_own_lesson(run, topic_name, &record),

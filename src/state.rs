@@ -16,6 +16,9 @@ use crate::vault::Topic;
 /// Minimum weight for `covers` credit to apply.
 const COVER_FLOOR: f64 = 0.2;
 
+/// Credit weight of a tutor's cold `review good` check on a foundation or review lesson.
+pub const TUTOR_REVIEW_CREDIT: f64 = 0.75;
+
 /// How long a review must hold after the previous passing exam to count toward level 5.
 const LONG_HOLD_DAYS: i64 = 30;
 
@@ -112,18 +115,20 @@ impl Progress {
                 }
             }
             Kind::Review => {
-                if passed {
-                    self.provisional = false;
-                    if let Some(previous) = self.last_exam_pass
-                        && record.ts - previous >= Duration::days(LONG_HOLD_DAYS)
-                    {
-                        self.long_hold = true;
+                if !is_tutor_review(record) {
+                    if passed {
+                        self.provisional = false;
+                        if let Some(previous) = self.last_exam_pass
+                            && record.ts - previous >= Duration::days(LONG_HOLD_DAYS)
+                        {
+                            self.long_hold = true;
+                        }
+                    } else if self.provisional {
+                        self.level = self.level.saturating_sub(1).max(1);
+                        self.start_afresh();
+                        self.provisional = false;
+                        self.long_hold = false;
                     }
-                } else if self.provisional {
-                    self.level = self.level.saturating_sub(1).max(1);
-                    self.start_afresh();
-                    self.provisional = false;
-                    self.long_hold = false;
                 }
             }
             Kind::Teach => {
@@ -148,7 +153,7 @@ impl Progress {
         if lapsed || matches!(record.kind, Kind::Override | Kind::Diagnostic) {
             // A long hold runs from a passing exam after the latest lapse or reset.
             self.last_exam_pass = None;
-        } else if record.kind.is_exam() && passed {
+        } else if record.kind.is_exam() && passed && !is_tutor_review(record) {
             self.last_exam_pass = Some(record.ts);
         }
         if self.level < 3 {
@@ -487,7 +492,12 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             state.learned_today = true;
         }
         state.progress.apply(record);
-        if matches!(record.kind, Kind::Review | Kind::Gate) && !record.passed() {
+        let tutor_review = is_tutor_review(record);
+        if tutor_review {
+            // A cold tutor check handles the node in place: no separate recap is asked for,
+            // and any recap already waiting on it is cleared.
+            state.unanswered_miss = false;
+        } else if matches!(record.kind, Kind::Review | Kind::Gate) && !record.passed() {
             state.unanswered_miss = true;
         } else if (record.kind.is_exam() && record.passed())
             || tutored(record)
@@ -501,7 +511,14 @@ pub fn derive(topics: &[Topic], config: &Config, now: Time) -> State {
             state.card = None;
             state.last_tutored_at = None;
         } else if let Some(card) = &mut state.card {
-            if let Some(grade) = record.grade
+            if tutor_review {
+                if record.passed() {
+                    scheduler.credit(card, record.ts, TUTOR_REVIEW_CREDIT);
+                } else if let Some(grade) = record.grade {
+                    scheduler.rate(card, grade, record.ts);
+                    state.last_tutored_at = Some(record.ts);
+                }
+            } else if let Some(grade) = record.grade
                 && record.kind.is_exam()
             {
                 scheduler.rate(card, grade, record.ts);
@@ -645,11 +662,19 @@ fn covered_targets(topics: &[Topic], topic_name: &str, node_id: &str) -> BTreeMa
 }
 
 fn gives_credit(record: &Record) -> bool {
+    if is_tutor_review(record) {
+        return false;
+    }
     let strong = matches!(record.grade, Some(Grade::Good) | Some(Grade::Easy));
     if record.kind.is_exam() {
         return strong;
     }
     record.kind == Kind::Lab && record.passed() && !record.assisted
+}
+
+/// Whether `record` is a tutor's cold review check.
+pub(crate) fn is_tutor_review(record: &Record) -> bool {
+    record.kind == Kind::Review && record.role.as_deref() == Some(crate::session::TUTOR)
 }
 
 /// Whether a tutor taught the node here (not a solo unassisted lab check).
@@ -2210,5 +2235,188 @@ covers = { "d" = 0.3 }
         assert_eq!(a.level, 4, "credit never earns level 5");
         assert!(!a.progress.long_hold, "credit never sets long_hold");
         assert!(a.progress.provisional, "credit never clears provisional");
+    }
+
+    #[test]
+    fn tutor_cold_review_good_credits_075_without_reset_hold_long_hold_or_confirming_placement() {
+        let graph = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+[[node]]
+id = "b"
+title = "B"
+module = "m"
+requires = ["a"]
+covers = { a = 0.5 }
+"#;
+        let config = Config::default();
+
+        // Compare a tutor cold `review good` (0.75 credit) against an examiner direct `good`
+        // and verify same-day union with later `covers` credit stays strictly below direct.
+        let mut base = vec![
+            rec(at(1, 9), "a", Kind::Lesson, None),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)),
+        ];
+        base.push(rec(at(10, 9), "a", Kind::Review, Some(Grade::Good)));
+        let s_before = derive(&[topic(graph, base.clone())], &config, at(20, 9))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        let d_before = derive(&[topic(graph, base.clone())], &config, at(20, 9))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .difficulty();
+
+        let mut direct = base.clone();
+        direct.push(rec(at(20, 9), "a", Kind::Review, Some(Grade::Good)));
+        let s_direct = derive(&[topic(graph, direct)], &config, at(20, 10))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+
+        let mut tutor_only = base.clone();
+        let mut tr = rec(at(20, 9), "a", Kind::Review, Some(Grade::Good));
+        tr.role = Some("tutor".to_string());
+        tr.grader = Grader::Tutor;
+        tutor_only.push(tr.clone());
+        let state_tutor = derive(&[topic(graph, tutor_only.clone())], &config, at(20, 10));
+        let a = state_tutor.node("t/a").unwrap();
+        let s_tutor = a.card.as_ref().unwrap().stability();
+        let d_tutor = a.card.as_ref().unwrap().difficulty();
+        assert!(
+            s_tutor > s_before && s_tutor < s_direct,
+            "{s_before} < {s_tutor} < {s_direct}"
+        );
+        assert!(
+            (d_tutor - d_before).abs() < 1e-9,
+            "difficulty stays untouched"
+        );
+        assert!(a.tutor_hold.is_none(), "cold good starts no tutor hold");
+        assert!(!a.tutor_held);
+
+        // Same-day union with b reaching level 3 (covers a at 0.5) gives w_eff = 0.875 < 1.0.
+        let mut union = tutor_only;
+        for min in [1, 2, 3] {
+            let mut p = rec(
+                at(20, 9) + Duration::minutes(min),
+                "b",
+                Kind::Practice,
+                Some(Grade::Good),
+            );
+            p.question = Some(format!("q{min}"));
+            union.push(p);
+        }
+        let s_union = derive(&[topic(graph, union)], &config, at(20, 10))
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+        assert!(
+            s_union > s_tutor && s_union < s_direct,
+            "{s_tutor} < {s_union} < {s_direct}"
+        );
+
+        // Never sets long_hold or confirms provisional placement, and clears unanswered_miss.
+        let mut prov = vec![
+            with_level(rec(at(1, 9), "a", Kind::Diagnostic, None), 4),
+            rec(at(2, 9), "a", Kind::Teach, Some(Grade::Good)),
+        ];
+        let mut late_tr = rec(
+            at(2, 9) + Duration::days(LONG_HOLD_DAYS + 5),
+            "a",
+            Kind::Review,
+            Some(Grade::Good),
+        );
+        late_tr.role = Some("tutor".to_string());
+        late_tr.grader = Grader::Tutor;
+        prov.push(late_tr);
+        let st = derive(
+            &[topic(graph, prov)],
+            &config,
+            at(2, 9) + Duration::days(LONG_HOLD_DAYS + 6),
+        );
+        let a = st.node("t/a").unwrap();
+        assert!(
+            a.progress.provisional,
+            "tutor review good never confirms provisional"
+        );
+        assert!(
+            !a.progress.long_hold,
+            "tutor review good never earns long_hold"
+        );
+        assert_eq!(a.level, 4);
+    }
+
+    #[test]
+    fn tutor_cold_review_again_rates_card_starts_hold_and_clears_recap() {
+        let graph = r#"
+[[module]]
+id = "m"
+title = "M"
+[[node]]
+id = "a"
+title = "A"
+module = "m"
+"#;
+        let config = Config::default();
+        let mut records = vec![
+            rec(at(1, 9), "a", Kind::Lesson, None),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(1, 9), "a", Kind::Practice, Some(Grade::Good)),
+            rec(at(2, 9), "a", Kind::Gate, Some(Grade::Good)),
+            // Earlier examiner miss asks for a recap.
+            rec(at(10, 9), "a", Kind::Review, Some(Grade::Again)),
+        ];
+        let before = derive(&[topic(graph, records.clone())], &config, at(11, 9));
+        assert!(before.node("t/a").unwrap().needs_recap());
+        let s_before = before
+            .node("t/a")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap()
+            .stability();
+
+        // Tutor cold review `again` rates card, starts 20h hold, asks for no recap and clears
+        // the existing recap.
+        let mut tr = rec(at(12, 9), "a", Kind::Review, Some(Grade::Again));
+        tr.role = Some("tutor".to_string());
+        tr.grader = Grader::Tutor;
+        records.push(tr);
+
+        let after = derive(&[topic(graph, records)], &config, at(12, 10));
+        let a = after.node("t/a").unwrap();
+        assert_eq!(a.level, 4, "level is kept");
+        assert!(
+            !a.needs_recap(),
+            "tutor review again asks for no recap and clears prior recap"
+        );
+        assert!(a.tutor_held, "starts the day's tutor hold");
+        assert_eq!(a.tutor_hold, Some(at(13, 5)));
+        let s_after = a.card.as_ref().unwrap().stability();
+        assert!(
+            s_after <= s_before,
+            "card was rated Again: {s_after} <= {s_before}"
+        );
     }
 }

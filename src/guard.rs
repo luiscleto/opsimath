@@ -133,10 +133,10 @@ pub fn check_record(
         _ => "grade",
     };
     let (at, latest) = latest_answer(log, run, what)?;
-    let mine: Vec<&Record> = topics
+    let mine: Vec<(&str, &Record)> = topics
         .iter()
-        .flat_map(|topic| topic.records.iter())
-        .filter(|earlier| {
+        .flat_map(|t| t.records.iter().map(move |r| (t.name.as_str(), r)))
+        .filter(|(_, earlier)| {
             // A record of the run's whose clock stepped back before its start still names
             // a message of the run.
             let names_one_of_ours = earlier
@@ -155,7 +155,7 @@ pub fn check_record(
     // no message, or one the log does not hold, is compared by time, strictly: the learner's
     // message must come after it, so a doubt refuses.
     let rests_here =
-        |earlier: &&Record| match earlier.message.as_deref().and_then(|id| position(log, id)) {
+        |earlier: &Record| match earlier.message.as_deref().and_then(|id| position(log, id)) {
             Some(earlier_at) => earlier_at >= at,
             None => latest.ts <= earlier.ts,
         };
@@ -167,7 +167,7 @@ pub fn check_record(
             });
             let appealed = mine
                 .iter()
-                .any(|earlier| earlier.kind == Kind::Appeal && rests_here(earlier));
+                .any(|(_, earlier)| earlier.kind == Kind::Appeal && rests_here(earlier));
             if posted {
                 bail!(
                     "the learner has not answered since your last message, so a placement \
@@ -206,11 +206,29 @@ pub fn check_record(
                 );
             }
         }
+        Kind::Review if run.role == "tutor" => {
+            // A tutor's warm-up reply can carry several cold review checks on distinct nodes,
+            // never two on the same node and never sharing a reply with another grade kind.
+            let clash = mine.iter().any(|(earlier_topic, earlier)| {
+                is_grade(earlier)
+                    && rests_here(earlier)
+                    && (earlier.kind != Kind::Review
+                        || (*earlier_topic == topic && earlier.node == record.node))
+            });
+            if clash {
+                bail!(
+                    "the learner's message {} already carries a grade for that lesson or another \
+                     grade kind: ask one graded question at a time, end your turn and wait for \
+                     the answer",
+                    latest.id
+                );
+            }
+        }
         _ => {
             // Every grade of the run, not the latest by the clock, which can step back.
             let taken = mine
                 .iter()
-                .any(|earlier| is_grade(earlier) && rests_here(earlier));
+                .any(|(_, earlier)| is_grade(earlier) && rests_here(earlier));
             if taken {
                 bail!(
                     "the learner's message {} already carries a grade: ask one graded question \
@@ -331,5 +349,53 @@ mod tests {
             check_record(&replied, &[], "rust", &record, &run, true).unwrap(),
             Some("m2".to_string())
         );
+    }
+
+    #[test]
+    fn tutor_reviews_on_distinct_nodes_share_one_learner_reply() {
+        let tutor = run();
+        let replied = vec![
+            msg("m1", 1, MessageKind::Ask),
+            msg("m2", 2, MessageKind::Reply),
+        ];
+        let review = |node: &str| {
+            let mut r = lesson();
+            r.node = node.to_string();
+            r.kind = Kind::Review;
+            r.grade = Some(crate::evidence::Grade::Good);
+            r.message = Some("m2".to_string());
+            r
+        };
+        let mut first = review("r1.0");
+        first.message = None;
+        assert_eq!(
+            check_record(&replied, &[], "rust", &first, &tutor, true).unwrap(),
+            Some("m2".to_string())
+        );
+        let topics = vec![Topic {
+            name: "rust".to_string(),
+            dir: std::path::PathBuf::from("rust"),
+            graph: crate::graph::Graph::default(),
+            records: vec![review("r1.0")],
+            log: vec![review("r1.0")],
+        }];
+        // Distinct foundation node shares m2.
+        let mut second = review("r1.2");
+        second.message = None;
+        assert_eq!(
+            check_record(&replied, &topics, "rust", &second, &tutor, true).unwrap(),
+            Some("m2".to_string())
+        );
+        // Same node on m2 is refused.
+        assert!(check_record(&replied, &topics, "rust", &first, &tutor, true).is_err());
+        // Practice on m2 after a review is refused.
+        let mut pr = lesson();
+        pr.kind = Kind::Practice;
+        pr.grade = Some(crate::evidence::Grade::Good);
+        assert!(check_record(&replied, &topics, "rust", &pr, &tutor, true).is_err());
+        // An examiner still grades only one review per learner reply.
+        let mut examiner = tutor;
+        examiner.role = "examiner".to_string();
+        assert!(check_record(&replied, &topics, "rust", &second, &examiner, true).is_err());
     }
 }

@@ -104,6 +104,58 @@ impl Graph {
     }
 }
 
+/// Minimum `covers` weight for a one-hop foundation of a lesson.
+pub const FOUNDATION_COVER_MIN: f64 = 0.4;
+
+/// A one-hop foundation of a lesson: a direct prerequisite or a covered node with weight
+/// at least `FOUNDATION_COVER_MIN`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Foundation {
+    pub key: String,
+    pub required: bool,
+    pub cover_weight: Option<f64>,
+}
+
+/// One-hop foundations of `topic`/`node`, deduplicated by key and never including itself.
+pub fn foundations(topic: &str, node: &Node) -> Vec<Foundation> {
+    let origin = node_key(topic, &node.id);
+    let mut by_key: BTreeMap<String, Foundation> = BTreeMap::new();
+    for req in &node.requires {
+        let key = node_key(topic, req);
+        if key == origin {
+            continue;
+        }
+        by_key
+            .entry(key.clone())
+            .and_modify(|f| f.required = true)
+            .or_insert(Foundation {
+                key,
+                required: true,
+                cover_weight: None,
+            });
+    }
+    for (cov, &weight) in &node.covers {
+        if weight < FOUNDATION_COVER_MIN {
+            continue;
+        }
+        let key = node_key(topic, cov);
+        if key == origin {
+            continue;
+        }
+        by_key
+            .entry(key.clone())
+            .and_modify(|f| {
+                f.cover_weight = Some(f.cover_weight.map_or(weight, |old| old.max(weight)));
+            })
+            .or_insert(Foundation {
+                key,
+                required: false,
+                cover_weight: Some(weight),
+            });
+    }
+    by_key.into_values().collect()
+}
+
 /// The vault-wide key of a node: `topic/id`. A reference with a slash already names its topic.
 pub fn node_key(topic: &str, reference: &str) -> String {
     if reference.contains('/') {
