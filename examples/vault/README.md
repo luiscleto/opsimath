@@ -8,12 +8,16 @@ CLI or `hc` is needed to inspect it.
 
 From the repository root, after installing `opsi`:
 
-    OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault map
-    OPSI_NOW=2026-11-12T09:00:00Z opsi --vault examples/vault today
+    OPSI_NOW=2026-11-28T09:00:00Z opsi --vault examples/vault map
+    OPSI_NOW=2026-11-28T09:00:00Z opsi --vault examples/vault today
 
-`OPSI_NOW` pins the clock to the day after the last logged session, so `today`
-shows one review due, one exam ready, the next lesson and one review coming up.
-Without `OPSI_NOW`, the same commands run against today's clock.
+`OPSI_NOW` pins the clock a couple of weeks after the last logged session.
+`map` lists the eight lessons by plain state (three worked through, two
+confirmed, one exam ready and one in progress), and `today` shows the resume
+notes, the next lesson (`Structs and ownership`), the ready exam (`Slices`), a
+one-item optional quick check, and the next lesson coming up (`Recoverable
+errors with Result`). Without `OPSI_NOW`, the same commands run against
+today's clock.
 
 Other read-only commands to inspect the vault:
 
