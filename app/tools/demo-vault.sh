@@ -194,6 +194,20 @@ title = "$question"
 module = "r9"
 requires = ["r9.1"]
 EOF
+case $labbed in lab* | home-lab)
+  printf 'check = "code"\ncheck_cmd = "sh check.sh"\n' >>"$dir/rust/graph.toml"
+  ;;
+esac
+cat >>"$dir/rust/graph.toml" <<EOF
+
+[[node]]
+id = "r9.3"
+title = "Errors part project"
+module = "r9"
+capstone = true
+requires = ["r9.1", "r9.2"]
+covers = { "r9.1" = 0.8, "r9.2" = 0.8 }
+EOF
 cat >"$dir/go/graph.toml" <<EOF
 title = "$go"
 
@@ -207,7 +221,6 @@ title = "Errors as values"
 module = "g3"
 EOF
 case $labbed in lab* | home-lab)
-  printf 'check = "code"\ncheck_cmd = "sh check.sh"\n' >>"$dir/rust/graph.toml"
   lab=$dir/rust/labs/r9.2
   mkdir -p "$lab/src"
   cat >"$lab/README.md" <<'EOF'
@@ -637,7 +650,14 @@ EOF
 esac
 
 OPSI_NOW=$(ago 3000) "$opsi" --vault "$dir" override rust r9.1 3 --note "placed by hand" >/dev/null
+OPSI_NOW=$(ago 2000) "$opsi" --vault "$dir" override rust r9.2 1 --note "placed by hand" >/dev/null
 OPSI_NOW=$(ago 43200) "$opsi" --vault "$dir" override rust r4.1 4 --note "placed by hand" >/dev/null
+case $scene in
+placements | results | subjects | graded | beyond) ;;
+*)
+  OPSI_NOW=$(ago 4000) "$opsi" --vault "$dir" override go g3.1 1 --note "placed by hand" >/dev/null
+  ;;
+esac
 cat >>"$dir/rust/resources.md" <<'EOF'
 
 ## r9.2
@@ -673,7 +693,7 @@ if [ "$scene" = days ]; then
     old=$(entry "t$((5 + n))" opsi-dean dean "" $((n * 1440 + 60)))
     register "$old"
     live "$(term "t$((5 + n))" opsi-dean idle)"
-    as "t$((5 + n))" $((n * 1440 + 55)) say "Day $n back: the plan was one lesson of Rust and a review."
+    as "t$((5 + n))" $((n * 1440 + 55)) say "Day $n back: the plan was one lesson of Rust and a quick check."
     as "" $((n * 1440 + 50)) tell "t$((5 + n))" "Fine. I have about an hour on day $n back."
     as "t$((5 + n))" $((n * 1440 + 45)) say "An hour fits both. The tutor takes it from here."
     keep "$old" $((n * 1440 + 30))
@@ -682,7 +702,7 @@ fi
 register "$dean,$tutor"
 live "$(term t5 opsi-dean idle),$(term t1 opsi-tutor-rust idle)"
 
-[ "$back" = 0 ] && as t5 38 say "Your plan for today: the exam on **Recoverable errors with Result**, then **Result and the ? operator**."
+[ "$back" = 0 ] && as t5 38 say "Your plan for today: continue **Result and the ? operator**."
 
 as t1 $((back + 20)) say "$(cat <<'EOF'
 On `Ok(v)`, `?` hands you `v`. On `Err(e)`, it returns `Err(e)` at once. So:
@@ -745,9 +765,15 @@ EOF
 }
 
 go_note() {
-  printf '%s\n' "Go starts with a placement check, about 15 minutes." \
-    "No lessons yet: the dean builds them after the check." |
-    HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 29) "$opsi" --vault "$dir" note resume go >/dev/null
+  if [ "$scene" = placements ]; then
+    printf '%s\n' "Go starts with a placement check, about 15 minutes." \
+      "The check sets where to begin in Errors." |
+      HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 29) "$opsi" --vault "$dir" note resume go >/dev/null
+  else
+    printf '%s\n' "Errors as values is in progress." \
+      "Next: wrapping errors with \`fmt.Errorf\`." |
+      HC_TERMINAL_ID=t5 OPSI_NOW=$(ago 29) "$opsi" --vault "$dir" note resume go >/dev/null
+  fi
 }
 
 case $scene in
@@ -756,9 +782,9 @@ asking | dean-blocked)
     "Result and the ? operator is in progress." \
     "To clear up: you thought \`?\` works in any function, \`main\` included." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
-  as t5 30 say "Yesterday's lesson ended with one point to clear up. Today starts with an exam."
+  as t5 30 say "Yesterday's lesson ended with one point to clear up. Today continues with Result and the ? operator."
   go_note
-  as t5 4 ask "Before the exam: would you rather take it now, or after a short review of \`?\`?"
+  as t5 4 ask "Before we continue: would you rather pick up Result and the ? operator now, or start with Go?"
   register "$dean"
   if [ "$scene" = dean-blocked ]; then
     live "$(term t5 opsi-dean blocked)"
@@ -775,12 +801,12 @@ chapters)
   noon=$(entry t6 opsi-dean dean "" 200)
   register "$morning,$noon,$dean"
   live "$(term t4 opsi-dean idle),$(term t6 opsi-dean idle),$(term t5 opsi-dean idle)"
-  as t4 298 say "Good morning. Today: the exam on **Recoverable errors with Result**, then a placement check for Go."
+  as t4 298 say "Good morning. Today: **Result and the ? operator**, then **Errors as values** in Go."
   as "" 296 tell t4 "Can Go wait until tomorrow?"
   as t4 290 say "Done: Go waits until tomorrow. Nothing is lost by the gap."
   as t6 199 say "Go is back on today's plan, as you asked."
   as "" 197 tell t6 "Thanks. I will start after lunch."
-  as t5 30 say "Welcome back. The exam is first, about 14 minutes."
+  as t5 30 say "Welcome back. Rust is first today, about 30 minutes."
   register "$dean"
   live "$(term t5 opsi-dean idle)"
   keep "$tutor" $((back + 3))
@@ -794,7 +820,7 @@ home | earlier | hold | placements | empty | empty-held | ten-subjects)
     "To clear up: you thought \`?\` works in any function, \`main\` included." \
     "The tutor starts next time from \`?\` inside \`main\`." |
     HC_TERMINAL_ID=t1 OPSI_NOW=$(ago $((back + 5))) "$opsi" --vault "$dir" note resume rust >/dev/null
-  as t5 30 say "Yesterday's lesson ended with one point to clear up. Today starts with an exam."
+  as t5 30 say "Yesterday's lesson ended with one point to clear up. Today continues with Result and the ? operator."
   go_note
   register ""
   live ""
@@ -990,6 +1016,8 @@ EOF
   keep "$dean"
   ;;
 exam | exam-blocked)
+  OPSI_NOW=$(ago 2600) "$opsi" --vault "$dir" override rust r9.2 3 --note "placed by hand" >/dev/null
+  OPSI_NOW=$(ago 2400) "$opsi" --vault "$dir" override rust r9.3 3 --note "built and checked" >/dev/null
   register "$dean"
   examiner
   [ "$scene" = exam-blocked ] && live "$(term t5 opsi-dean idle),$(term t2 opsi-examiner blocked)"
@@ -1098,7 +1126,7 @@ results | subjects | graded | beyond)
   as "" 12 reply "$second" "let n = value.parse::<u16>()?; Ok(n). The caller gets 0 when the line is port=x."
   as t2 11 record rust r9.1 gate fail --question "what ? returns | parse_port" \
     --note "Recall was right. On the problem you said the caller gets 0 for \`port=x\`. \`?\` hands the \`Err\` from \`parse\` straight back, so the caller gets \`Err(ParseIntError)\`; nothing turns into 0."
-  as t2 9 say --results "That is all for today's exam and review. Moves and copies passed. Recoverable errors with Result did not pass: \`?\` returns the error to the caller instead of a default. If you think a grade is wrong, say so and the dean will review it."
+  as t2 9 say --results "That is all for today's check. Moves and copies is confirmed. Recoverable errors with Result needs another look: \`?\` returns the error to the caller instead of a default. If you think a result is wrong, appeal it and the dean will rule on it."
   as t2 8 ask "Next is the placement check for Go, about 15 minutes. Start it now, or stop for today?"
   keep "$dean"
   if [ "$scene" = graded ] || [ "$scene" = beyond ]; then
