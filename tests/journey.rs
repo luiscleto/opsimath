@@ -291,11 +291,12 @@ fn a_learner_across_several_days() {
     assert_eq!(map_line(vault, afternoon, "r1.2"), "not started  <- next");
     assert_eq!(map_line(vault, afternoon, "r1.3"), "not started  locked");
 
-    // Its review falls due after its gate opens, so the gate is the one thing coming up.
+    // Its gate opens tomorrow, and the next lesson after the current focus is listed under Coming up.
     let today = ok(vault, afternoon, "today", &["today"]);
     assert!(
-        today
-            .ends_with("\nComing up\n  Tue 2026-11-03 06:30  exam    rust/r1.1 Moves and copies\n"),
+        today.ends_with(
+            "\nComing up\n  Tue 2026-11-03 06:30  exam      rust/r1.1 Moves and copies\n  next lesson           rust/r1.3 Lifetimes\n"
+        ),
         "{today}"
     );
     let plan: serde_json::Value =
@@ -362,16 +363,13 @@ fn a_learner_across_several_days() {
     );
     assert_eq!(map_line(vault, day2, "r1.1"), "confirmed");
 
-    // The review it gives is due from the first minute of the day it names.
+    // The review it gives is due from the first minute of the day it names, and reviews
+    // are never listed under Coming up.
     let review_day = gate.trim_end().rsplit(' ').next().unwrap().to_string();
     let day = chrono::NaiveDate::parse_from_str(&review_day, "%Y-%m-%d").unwrap();
     let eve = format!("{}T23:59:00+00:00", day.pred_opt().unwrap());
     let today = ok(vault, &eve, "today", &["today"]);
-    assert!(
-        today.contains("        review  rust/r1.1 Moves and copies\n"),
-        "{today}"
-    );
-    assert!(today.contains(&review_day), "{today}");
+    assert!(!today.contains("review  rust/r1.1"), "{today}");
     assert_eq!(ok(vault, &eve, "due", &["due"]), "Nothing due.\n");
     let morning = format!("{review_day}T00:01:00+00:00");
     let due = ok(vault, &morning, "due", &["due"]);
@@ -4705,20 +4703,25 @@ fn a_subject_on_hold_leaves_the_day_until_it_comes_back() {
         ]
     );
 
-    // Until a date: beta's review stays out of due and upcoming until 10 November.
-    let upcoming = |now: &str| -> serde_json::Value {
+    // Until a date: beta leaves the day and due until 10 November.
+    let focus_nodes = |now: &str| -> Vec<String> {
         let plan: serde_json::Value =
             serde_json::from_str(&ok(vault, now, "today", &["today", "--json"])).unwrap();
-        plan["upcoming"].clone()
+        plan["focus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["node"].as_str().unwrap().to_string())
+            .collect()
     };
-    assert_eq!(upcoming(day3)[0]["node"], "beta/b");
+    assert!(focus_nodes(day3).iter().any(|n| n == "beta/a"));
     ok(
         vault,
         day3,
         "dean-1",
         &["topic", "hold", "beta", "--until", "2026-11-10"],
     );
-    assert_eq!(upcoming(day3), serde_json::json!([]));
+    assert!(!focus_nodes(day3).iter().any(|n| n == "beta/a"));
     let day8 = "2026-11-09T09:00:00+00:00";
     assert_eq!(ok(vault, day8, "due", &["due"]), "Nothing due.\n");
     let map: serde_json::Value =
@@ -13398,8 +13401,12 @@ fn a_lesson_begun_on_an_earlier_day_is_charged_what_was_left_when_the_day_began(
     assert_eq!(done["minutes"], 15, "{done}");
     assert_eq!(done["estimate_minutes"], 45, "{done}");
     assert_eq!(
-        agenda_item(&today, "gate", "rust/r1.1", false)["status"],
+        agenda_item(&today, "lesson", "rust/r1.3", false)["status"],
         "today"
+    );
+    assert_eq!(
+        agenda_item(&today, "gate", "rust/r1.1", false)["status"],
+        "beyond"
     );
 }
 
@@ -14119,7 +14126,7 @@ fn example_vault_lints_clean_and_plans_pinned_day() {
     assert_eq!(lint.trim(), "0 errors, 0 warnings");
 
     let today = ok(&vault, now, "test", &["today"]);
-    assert!(today.contains("Reviews: 1"), "{today}");
+    assert!(today.contains("Quick check (optional): 1 item"), "{today}");
     assert!(today.contains("rust/r1.2"), "{today}");
     assert!(today.contains("Exams ready"), "{today}");
     assert!(today.contains("rust/r1.3"), "{today}");
@@ -14129,4 +14136,63 @@ fn example_vault_lints_clean_and_plans_pinned_day() {
     assert_eq!(plan["reviews"][0]["node"], "rust/r1.2");
     assert_eq!(plan["gates"], serde_json::json!(["rust/r1.3"]));
     assert_eq!(plan["focus"][0]["node"], "rust/r1.4");
+}
+
+#[test]
+fn recap_command_and_start_tutor_about_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path();
+    let now = "2026-11-10T09:00:00+00:00";
+    ok(vault, now, "setup", &["init", vault.to_str().unwrap()]);
+    ok(vault, now, "setup", &["topic", "new", "rust"]);
+    std::fs::write(vault.join("rust").join("graph.toml"), GRAPH).unwrap();
+
+    let queued = ok(vault, now, "dean", &["recap", "rust", "r1.1", "r1.2"]);
+    assert!(
+        queued.contains("Queued review lesson for rust: r1.1, r1.2"),
+        "{queued}"
+    );
+
+    let plan = today_json(vault, now, &[]);
+    assert_eq!(plan["agenda"][0]["kind"], "lesson");
+    assert_eq!(plan["agenda"][0]["recap"], true);
+    assert_eq!(
+        plan["agenda"][0]["nodes"],
+        serde_json::json!(["rust/r1.1", "rust/r1.2"])
+    );
+    assert_eq!(
+        plan["agenda"][0]["start"],
+        serde_json::json!(["tutor", "rust", "--about", "r1.1", "r1.2"])
+    );
+
+    let dry = ok(
+        vault,
+        now,
+        "dean",
+        &[
+            "start",
+            "tutor",
+            "rust",
+            "--about",
+            "r1.1",
+            "r1.2",
+            "--with",
+            "claude",
+            "--dry-run",
+        ],
+    );
+    assert!(
+        dry.contains("review lesson covering: `r1.1`, `r1.2`"),
+        "{dry}"
+    );
+
+    ok(vault, now, "dean", &["recap", "--drop"]);
+    let after = today_json(vault, now, &[]);
+    assert!(
+        after["agenda"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("recap").is_none())
+    );
 }

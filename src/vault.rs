@@ -10,7 +10,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Record};
 use crate::graph::{Graph, Hold};
-use crate::plan::Day;
+use crate::plan::{Day, RecapRequest};
 
 pub const CONFIG_FILE: &str = "opsimath.toml";
 
@@ -241,6 +241,49 @@ impl Vault {
     pub fn set_day(&self, day: &Day) -> Result<()> {
         let text = serde_json::to_string(day)?;
         write_atomic(&self.day_path(), &(text + "\n"))
+    }
+
+    fn requests_path(&self) -> PathBuf {
+        self.root.join(".opsimath").join("requests.json")
+    }
+
+    /// Pending review-lesson requests kept beside `day.json`. Missing or unreadable files
+    /// leave the list empty with a warning.
+    pub fn recap_requests(&self) -> Vec<RecapRequest> {
+        let path = self.requests_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(err) => {
+                eprintln!("warning: could not read {}: {err}", path.display());
+                return Vec::new();
+            }
+        };
+        match serde_json::from_str(&text) {
+            Ok(requests) => requests,
+            Err(err) => {
+                eprintln!(
+                    "warning: {} cannot be read ({err}); ignoring queued recap requests",
+                    path.display()
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn set_recap_requests(&self, requests: &[RecapRequest]) -> Result<()> {
+        let path = self.requests_path();
+        if requests.is_empty() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => {
+                    return Err(err).with_context(|| format!("removing {}", path.display()));
+                }
+            }
+        }
+        let text = serde_json::to_string_pretty(requests)?;
+        write_atomic(&path, &(text + "\n"))
     }
 
     /// Creates the topic's files that are missing, and sets its title when given.

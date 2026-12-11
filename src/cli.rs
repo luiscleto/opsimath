@@ -283,6 +283,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Queue a review lesson for a later sitting, or drop queued requests
+    Recap {
+        /// Subject to review
+        topic: Option<String>,
+        /// Lessons to go over
+        nodes: Vec<String>,
+        /// Remove queued review lessons (for this subject, or all when no subject is given)
+        #[arg(long)]
+        drop: bool,
+    },
     /// Write .opsimath/state.json
     State {
         #[arg(long)]
@@ -304,6 +314,9 @@ enum Command {
         /// The lesson for a tutor, builder, or the dean's placement check; for a scout, the
         /// module to draft
         node: Option<String>,
+        /// For a subject tutor (review lesson), the lessons to go over
+        #[arg(long, num_args = 1..)]
+        about: Vec<String>,
         #[arg(long)]
         dry_run: bool,
         /// Start this one session with another agent: a known name or a command
@@ -621,6 +634,7 @@ pub fn run() -> Result<i32> {
             run,
             json,
         } => tell(&session, run.as_deref(), text, &attach, wait, json),
+        Command::Recap { topic, nodes, drop } => recap_command(topic.as_deref(), &nodes, drop),
         Command::State { json } => state_command(json),
         Command::Role(RoleCommand::List) => role_list(),
         Command::Role(RoleCommand::Show { role }) => role_show(&role),
@@ -633,6 +647,7 @@ pub fn run() -> Result<i32> {
             role,
             topic,
             node,
+            about,
             dry_run,
             with,
             json,
@@ -643,6 +658,7 @@ pub fn run() -> Result<i32> {
                     &role,
                     topic.as_deref(),
                     node.as_deref(),
+                    &about,
                     dry_run,
                     with.as_deref(),
                     json,
@@ -840,7 +856,7 @@ fn init(dir: Option<PathBuf>, start_dean: bool, choice: Choice, json: bool) -> R
         false
     };
     if start_now {
-        return start(&vault, session::DEAN, None, None, false, None, false);
+        return start(&vault, session::DEAN, None, None, &[], false, None, false);
     }
     println!(
         "\nNext: in {}, run `opsi start dean`, or open any agent there, which claims the dean role.",
@@ -1229,8 +1245,9 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
         })?;
     }
     let day = loaded.vault.day();
+    let requests = loaded.vault.recap_requests();
     let budget = plan::day_budget(config, loaded.now, requested, day.as_ref())?;
-    let today = plan::today(
+    let today = plan::today_with_requests(
         &loaded.topics,
         &loaded.state,
         config,
@@ -1238,12 +1255,81 @@ fn today(minutes: Option<u32>, hours: Option<f64>, more: Option<u32>, json: bool
         budget,
         &taken,
         examiner_minutes,
+        &requests,
     )?;
     if json {
         print_json(&today)?;
     } else {
         print!("{}", render::today_text(&today));
     }
+    Ok(0)
+}
+
+fn recap_command(topic: Option<&str>, nodes: &[String], drop: bool) -> Result<i32> {
+    let vault = Vault::find()?;
+    let now = clock::now()?;
+    let mut requests = vault.recap_requests();
+    if drop {
+        if let Some(topic) = topic {
+            if nodes.is_empty() {
+                requests.retain(|r| r.topic != topic);
+            } else {
+                for request in &mut requests {
+                    if request.topic == topic {
+                        request.nodes.retain(|id| !nodes.contains(id));
+                    }
+                }
+                requests.retain(|r| !r.nodes.is_empty());
+            }
+        } else {
+            requests.clear();
+        }
+        vault.set_recap_requests(&requests)?;
+        println!("Dropped queued review lessons.");
+        return Ok(0);
+    }
+    let Some(topic_name) = topic else {
+        if requests.is_empty() {
+            println!("No review lessons queued.");
+        } else {
+            for req in &requests {
+                println!("{}  {}", req.topic, req.nodes.join(" "));
+            }
+        }
+        return Ok(0);
+    };
+    if nodes.is_empty() {
+        bail!("give at least one lesson: `opsi recap <topic> <node>...`");
+    }
+    let loaded = vault.load_topic(topic_name)?;
+    let mut unique = Vec::new();
+    for id in nodes {
+        if loaded.graph.node(id).is_none() {
+            bail!(
+                "subject {topic_name} has no lesson {id:?}; `opsi map {topic_name}` lists its \
+                 lessons"
+            );
+        }
+        if !unique.contains(id) {
+            unique.push(id.clone());
+        }
+    }
+    // Prune requests already worked on before saving the new one.
+    requests.retain(|req| {
+        vault
+            .load_topic(&req.topic)
+            .is_ok_and(|t| !plan::open_recap_nodes(&t, req).is_empty())
+    });
+    requests.push(plan::RecapRequest {
+        topic: topic_name.to_string(),
+        nodes: unique.clone(),
+        requested_at: now,
+    });
+    vault.set_recap_requests(&requests)?;
+    println!(
+        "Queued review lesson for {topic_name}: {}",
+        unique.join(", ")
+    );
     Ok(0)
 }
 
@@ -2437,11 +2523,13 @@ fn refuse_held(topic: &Topic, now: Time) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start(
     vault: &Vault,
     role: &str,
     topic: Option<&str>,
     node: Option<&str>,
+    about: &[String],
     dry_run: bool,
     with: Option<&str>,
     json: bool,
@@ -2464,6 +2552,16 @@ fn start(
     config.command_for(role)?;
     let now = clock::now()?;
     let mut placement = None;
+    if !about.is_empty() {
+        if role != session::TUTOR {
+            bail!(
+                "--about is only for a tutor review lesson: `opsi start tutor <topic> --about <node>...`"
+            );
+        }
+        if node.is_some() {
+            bail!("pass either a single lesson or --about <node>..., not both");
+        }
+    }
     if role == session::DEAN {
         placement = asked_placement(vault, topic, node, now)?;
     } else if role == session::EXAMINER {
@@ -2505,6 +2603,11 @@ fn start(
             }
             _ => {}
         }
+        for id in about {
+            if loaded_topic.graph.node(id).is_none() {
+                bail!("subject {topic} has no lesson {id:?}");
+            }
+        }
     }
     // The dean is the vault's whatever check it is asked for, so it keeps no subject.
     let (topic, node) = if role == session::DEAN {
@@ -2513,7 +2616,7 @@ fn start(
         (topic, node)
     };
     let root = absolute(&vault.root)?;
-    let mut message = session::first_message(role, topic, node, placement.as_ref());
+    let mut message = session::first_message_about(role, topic, node, placement.as_ref(), about);
     let lesson = session::lesson(role, node);
 
     let Some(host) = host::find() else {

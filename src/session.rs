@@ -97,6 +97,16 @@ pub fn first_message(
     node: Option<&str>,
     placement: Option<&Placement>,
 ) -> String {
+    first_message_about(role, topic, node, placement, &[])
+}
+
+pub fn first_message_about(
+    role: &str,
+    topic: Option<&str>,
+    node: Option<&str>,
+    placement: Option<&Placement>,
+    about: &[String],
+) -> String {
     let follow =
         format!("Run `opsi role show {role}` and follow it exactly before doing anything else.");
     let Some(topic) = topic else {
@@ -114,6 +124,14 @@ pub fn first_message(
         }
         return message;
     };
+    if role == TUTOR && node.is_none() && !about.is_empty() {
+        let list: Vec<String> = about.iter().map(|id| format!("`{id}`")).collect();
+        return format!(
+            "You are the {role} for the subject `{topic}` in this opsimath vault. {follow} \
+             This is a review lesson covering: {}.",
+            list.join(", ")
+        );
+    }
     // A scout drafts a module; the others work on a lesson.
     let part = if role == "scout" { "module" } else { "lesson" };
     let lesson = match node {

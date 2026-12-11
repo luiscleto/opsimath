@@ -11,7 +11,7 @@ use crate::clock::Time;
 use crate::config::Config;
 use crate::evidence::{self, Grade, Grader, Kind, Record, Ruling};
 use crate::graph::{Hold, node_key};
-use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, UpcomingKind, Week};
+use crate::plan::{self, Day, SlotStatus, Step, StepKind, StepStatus, Today, Week};
 use crate::state::{Freshness, NodeState, State};
 use crate::vault::{self, Topic, Vault};
 
@@ -373,71 +373,15 @@ pub fn today_text(today: &Today) -> String {
             .iter()
             .filter(move |step| step.kind == kind && step.status == StepStatus::Today)
     };
-    let reviews_fit = open(StepKind::Reviews).next().is_some();
-    let (shown, minutes) = if reviews_fit {
-        (today.reviews.len(), today.review_minutes)
-    } else {
-        (0, 0)
-    };
-    out.push_str(&format!("\nReviews: {shown} ({minutes} minutes)"));
-    if today.reviews_left > 0 {
-        out.push_str(&format!(", {} left for another day", today.reviews_left));
-    }
-    out.push('\n');
-    if !reviews_fit && today.reviews.is_empty() && today.reviews_left == 0 {
-        out.push_str("  none due\n");
-    } else if !reviews_fit && !today.reviews.is_empty() {
-        out.push_str("  none fit today's time\n");
-    }
-    if reviews_fit {
-        for item in &today.reviews {
-            let mut line = format!(
-                "  {}  recall {}",
-                labelled(today, &item.node),
-                percent_text(item.retrievability)
-            );
-            if item.covers_due > 0 {
-                line.push_str(&format!(", stands in for {} more", item.covers_due));
-            }
-            if let Some(freshness) = item.freshness {
-                line.push_str(&format!(", {}", freshness.word()));
-            }
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-
-    let gates: Vec<&Step> = open(StepKind::Gate).collect();
-    if !gates.is_empty() {
-        out.push_str("\nExams ready\n");
-        for step in gates {
-            out.push_str(&format!(
-                "  {}  {} min\n",
-                step_label(today, step),
-                step.minutes
-            ));
-        }
-    }
-
-    let teach: Vec<&Step> = open(StepKind::Teach).collect();
-    if !teach.is_empty() {
-        out.push_str("\nTeach-backs ready\n");
-        for step in teach {
-            out.push_str(&format!(
-                "  {}  {} min\n",
-                step_label(today, step),
-                step.minutes
-            ));
-        }
-    }
 
     out.push_str("\nNext\n");
     let next: Vec<&Step> = today
         .agenda
         .iter()
         .filter(|step| {
-            matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
-                && step.status == StepStatus::Today
+            step.status == StepStatus::Today
+                && (matches!(step.kind, StepKind::Lesson | StepKind::Diagnostic)
+                    || (step.kind == StepKind::Gate && step.capstone))
         })
         .collect();
     let has_today_focus = next.iter().any(|step| !step.recap);
@@ -447,6 +391,14 @@ pub fn today_text(today: &Today) -> String {
         out.push_str("  nothing more fits today's time\n");
     }
     for step in &next {
+        if step.kind == StepKind::Gate && step.capstone {
+            out.push_str(&format!(
+                "  {}  capstone, {} min\n",
+                step_label(today, step),
+                step.minutes
+            ));
+            continue;
+        }
         match &step.module {
             Some(module) => out.push_str(&format!(
                 "  {}  (part {module} starts with a placement check)  {} min\n",
@@ -497,6 +449,54 @@ pub fn today_text(today: &Today) -> String {
         ));
     }
 
+    let gates: Vec<&Step> = open(StepKind::Gate).filter(|step| !step.capstone).collect();
+    if !gates.is_empty() {
+        out.push_str("\nExams ready\n");
+        for step in gates {
+            out.push_str(&format!(
+                "  {}  {} min\n",
+                step_label(today, step),
+                step.minutes
+            ));
+        }
+    }
+
+    let teach: Vec<&Step> = open(StepKind::Teach).collect();
+    if !teach.is_empty() {
+        out.push_str("\nTeach-backs ready\n");
+        for step in teach {
+            out.push_str(&format!(
+                "  {}  {} min\n",
+                step_label(today, step),
+                step.minutes
+            ));
+        }
+    }
+
+    let reviews_fit = open(StepKind::Reviews).next().is_some();
+    if reviews_fit {
+        out.push_str(&format!(
+            "\nQuick check (optional): {} ({} minutes)\n",
+            count(today.reviews.len(), "item"),
+            today.review_minutes
+        ));
+        for item in &today.reviews {
+            let mut line = format!(
+                "  {}  recall {}",
+                labelled(today, &item.node),
+                percent_text(item.retrievability)
+            );
+            if item.covers_due > 0 {
+                line.push_str(&format!(", stands in for {} more", item.covers_due));
+            }
+            if let Some(freshness) = item.freshness {
+                line.push_str(&format!(", {}", freshness.word()));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
     let listed = |status: StepStatus, heading: &str, out: &mut String| {
         let steps: Vec<&Step> = today
             .agenda
@@ -508,8 +508,18 @@ pub fn today_text(today: &Today) -> String {
         }
         out.push_str(&format!("\n{heading}\n"));
         for step in steps {
+            if status == StepStatus::Beyond && step.kind == StepKind::Reviews && step.optional {
+                out.push_str(&format!(
+                    "  quick check (optional)  {}  {}\n",
+                    count(step.nodes.len(), "item"),
+                    estimate_text(step),
+                ));
+                continue;
+            }
             let word = if step.recap {
                 "recap"
+            } else if step.capstone {
+                "capstone"
             } else {
                 step_word(step.kind)
             };
@@ -540,17 +550,17 @@ pub fn today_text(today: &Today) -> String {
         }
     }
 
-    if !today.upcoming.is_empty() {
+    if !today.upcoming.is_empty() || !today.coming_next.is_empty() {
         out.push_str("\nComing up\n");
         for item in today.upcoming.iter().take(UPCOMING_LINES) {
-            // A review opens with its day; a gate opens hours after level 3, at a time.
-            let when = match item.kind {
-                UpcomingKind::Review => item.opens.format("%a %Y-%m-%d").to_string(),
-                UpcomingKind::Gate => item.opens.format("%a %Y-%m-%d %H:%M").to_string(),
+            let when = item.opens.format("%a %Y-%m-%d %H:%M").to_string();
+            let label = if item.capstone {
+                "capstone"
+            } else {
+                item.kind.name()
             };
             out.push_str(&format!(
-                "  {when:<20}  {:<6}  {}\n",
-                item.kind.name(),
+                "  {when:<20}  {label:<8}  {}\n",
                 labelled(today, &item.node)
             ));
         }
@@ -560,6 +570,14 @@ pub fn today_text(today: &Today) -> String {
                 "  and {more} more in the next {} days\n",
                 plan::UPCOMING_DAYS
             ));
+        }
+        for item in &today.coming_next {
+            let label = if item.capstone {
+                "capstone"
+            } else {
+                "next lesson"
+            };
+            out.push_str(&format!("  {label:<20}  {}\n", labelled(today, &item.node)));
         }
     }
     out
